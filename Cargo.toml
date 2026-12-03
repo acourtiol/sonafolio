@@ -5,6 +5,7 @@ members = [
     "crates/browser-bridge",
     "crates/capture",
     "crates/desktop",
+    "crates/google",
     "crates/inference",
     "crates/library-sync",
     "crates/mcp",
