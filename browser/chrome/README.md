@@ -4,11 +4,9 @@ This Manifest V3 companion captures a user-selected region of one Google Meet or
 
 ## Install for development
 
-1. Publish `src/Sonafolio.BrowserHost` on Windows with `dotnet publish src/Sonafolio.BrowserHost -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true`. Keep the published host in a stable directory.
-2. Open `chrome://extensions`, enable Developer mode, select **Load unpacked** and choose `browser/chrome`. The bundled public manifest key fixes its ID to `dpcehelioamjefefinbbbmmglebpobae`.
-3. Run `pwsh tools/install-browser-bridge.ps1 -HostDirectory <publish-directory>`. This registers a per-user Chrome native host and writes its exact extension-origin allow-list alongside the executable. Packaged apps can invoke `BrowserBridgeRegistration.Register()` from their setup button. It returns the bundled extension folder for Chrome's picker.
-4. Start a Sonafolio recording and copy the notebook's pairing code. Open the Meet meeting or Teams web call and click the extension action. Enter the code and choose Slides only, Tab audio only — no images, or Slides + tab audio. For slides, preview the tab, select the presentation region and confirm it. Audio-only starts without any video track, preview or crop.
-5. Select **Save slide now** or enable automatic changes. Keep the companion window open. The browser's capture indicator and an in-tab Sonafolio indicator show capture. Stop ends this tab’s selected capture modes. Microphone recording continues in Sonafolio.
+1. Follow [Chrome companion setup](../../README.md#chrome-companion) to register the native host and load the extension.
+2. Start a Sonafolio recording and copy the notebook's pairing code. Open the Meet or Teams web call and click the extension action. Enter the code and choose Slides only, Tab audio only, or Slides + tab audio. For slides, preview the tab, select the presentation region, and confirm it.
+3. Select **Save slide now** or enable automatic changes. Keep the companion window open while capturing. Stop ends the selected capture modes. Microphone recording continues in Sonafolio.
 
 ## Optional isolated tab audio
 
@@ -22,7 +20,7 @@ Current apps negotiate 50 ms PCM packets; old apps/extensions retain 200 ms comp
 
 Pausing, navigation, closing the companion, native disconnection or transport backpressure stops tab audio. The app keeps the browser-only remote scope and waits for explicit pairing again. It never switches to system audio on browser loss. Stopping tab capture restores Chrome's regular playback path. Switching to system mix or another app remains an explicit console action.
 
-The host must be republished for app runtime upgrades. Register the manifest again when its directory changes. To unregister use the same install command with `-Uninstall`.
+Register the native host manifest again whenever the executable moves.
 
 Chrome supports this unpacked extension through its Developer mode **Load unpacked** flow. Native-host registration prepares the app connection. The user must also load the extension directory. A Chrome Web Store release requires publication and alignment of its assigned extension identity with the bundled manifest key and native allow-list. [Chrome installation guide](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked).
 
@@ -37,7 +35,7 @@ Chrome supports this unpacked extension through its Developer mode **Load unpack
 
 ## Verification
 
-Run `node --test browser/chrome/capture.test.js browser/chrome/capture-page.test.js` and the app's `BrowserMeetingBridgeTests` on Windows. Complete a real Meet and Teams web smoke test with capture, selected crop, slide change, pin, pause/resume, tab navigation, app exit and an ongoing audio recording. Browser UI behavior needs that manual validation.
+Run `node --test browser/chrome/capture.test.js browser/chrome/capture-page.test.js` and `cargo test --locked -p sonafolio-browser-bridge`. Complete a real Meet and Teams web smoke test with capture, selected crop, slide change, pin, pause/resume, tab navigation, app exit and an ongoing audio recording. Browser UI behavior needs that manual validation.
 
 Also test tab audio against a second unrelated playing tab, headset output selection/unplug, a pause while enabling, two companion windows, and stop/resume. Assert the retained remote file contains only meeting-tab sound, playback remains audible on the selected headset, and reconnect requires consent. The deterministic suites cover PCM resampling, ordering, timestamps, stale tokens, queued invalidation and the controller's prohibition on automatic system-audio fallback.
 
@@ -45,5 +43,4 @@ Also test tab audio against a second unrelated playing tab, headset output selec
 
 The browser smoke generates synthetic tones that may be audible even when a null output is requested. Run it only with explicit playback authorization: `node browser/chrome/tests/smoke.mjs --allow-audio` on Linux/WSL with Node 22+, Python 3 and agent-browser installed. It creates a temporary Chromium testing profile, maps synthetic Meet and Teams calls through local CDP responses, blocks external DNS, and registers a native protocol fixture only inside that profile. The harness requests a null output, which is not an acoustic isolation guarantee. It exercises the real extension action, permissions, tabCapture stream, crop, equal-brightness slide color changes, manual pinning, PCM transport, playback state, navigation, leaving, pause, fresh pairing and stop. It compares a 440 Hz meeting tone against an unrelated tab's 880 Hz tone and reports duration/alignment measurements.
 
-The protocol peer in this browser smoke is a Python test fixture. Physical headset switching and a real one-hour meeting require Windows qualification. Pass `--keep` to retain synthetic images, PCM and event logs for inspection. Regular browser profiles and Windows native-host registry entries are untouched.
-
+The browser smoke uses a Python native host fixture. Pass `--keep` to retain synthetic images, PCM, and event logs for inspection. See the [qualification notes](tests/QUALIFICATION.md) for historical results and limitations.
