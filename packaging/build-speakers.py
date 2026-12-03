@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from typing import NoReturn
 
 
-VERSION = "2.0.3"
+PINS = json.loads((pathlib.Path(__file__).resolve().parents[1] / "build/SpeakerRuntime.json").read_text())
+VERSION = PINS["version"]
 MAX_ARCHIVE_EXPANSION = 128 * 1024 * 1024
 MAX_MODEL_ARCHIVE_EXPANSION = 32 * 1024 * 1024
 
@@ -31,91 +32,10 @@ class Asset:
     sha256: str
 
 
-RUNTIMES = {
-    "linux-x64": Asset(
-        "sherpa-onnx-v2.0.3-linux-x64-shared-no-tts-lib.tar.bz2",
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/"
-        "sherpa-onnx-v2.0.3-linux-x64-shared-no-tts-lib.tar.bz2",
-        9_754_798,
-        "7e8dcc277dfab8efdb4a3461df46983fa565a95313732ecb4ae1682f0b3ff58d",
-    ),
-    "windows-x64": Asset(
-        "sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-no-tts-lib.tar.bz2",
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/"
-        "sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-no-tts-lib.tar.bz2",
-        8_307_815,
-        "06bfa330d96cba1963fc7f43df1049db785e0662724a15ff8eb8467d3086db16",
-    ),
-    "macos-arm64": Asset(
-        "sherpa-onnx-v2.0.3-osx-arm64-shared-no-tts-lib.tar.bz2",
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/"
-        "sherpa-onnx-v2.0.3-osx-arm64-shared-no-tts-lib.tar.bz2",
-        8_763_090,
-        "fb8854a17d2abd0704217da577a555a6b4b949f509f54f6e5386ded7c74b8818",
-    ),
-}
-
-MODELS = {
-    "campplus": Asset(
-        "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
-        "speaker-recongition-models/"
-        "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
-        28_281_165,
-        "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b",
-    ),
-    "segmentation_archive": Asset(
-        "sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
-        "speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
-        6_958_444,
-        "24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488",
-    ),
-    "segmentation_model": Asset(
-        "model.onnx",
-        "",
-        5_992_913,
-        "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
-    ),
-    "segmentation_license": Asset(
-        "pyannote-LICENSE",
-        "",
-        1_061,
-        "14d7016ad68e7394d6e6b78d96cc2ae431c905287b89674cfdf021e79e62b8ba",
-    ),
-}
-
-LICENSES = {
-    "apache": Asset(
-        "Apache-2.0.txt",
-        "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v2.0.3/LICENSE",
-        11_358,
-        "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    ),
-    "3dspeaker": Asset(
-        "3D-Speaker-Apache-2.0.txt",
-        "https://raw.githubusercontent.com/modelscope/3D-Speaker/"
-        "065629c313eaf1a01c65c640c46d77e61e9607b4/LICENSE",
-        11_357,
-        "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-    ),
-}
-
-RUNTIME_FILES = {
-    "linux-x64": {
-        "sherpa-onnx-v2.0.3-linux-x64-shared-no-tts-lib/lib/libonnxruntime.so": "lib/libonnxruntime.so",
-        "sherpa-onnx-v2.0.3-linux-x64-shared-no-tts-lib/lib/libsherpa-onnx-c-api.so": "lib/libsherpa-onnx-c-api.so",
-    },
-    "windows-x64": {
-        "sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-no-tts-lib/lib/onnxruntime.dll": "lib/onnxruntime.dll",
-        "sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-no-tts-lib/lib/onnxruntime_providers_shared.dll": "lib/onnxruntime_providers_shared.dll",
-        "sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-no-tts-lib/lib/sherpa-onnx-c-api.dll": "lib/sherpa-onnx-c-api.dll",
-    },
-    "macos-arm64": {
-        "sherpa-onnx-v2.0.3-osx-arm64-shared-no-tts-lib/lib/libonnxruntime.dylib": "lib/libonnxruntime.dylib",
-        "sherpa-onnx-v2.0.3-osx-arm64-shared-no-tts-lib/lib/libsherpa-onnx-c-api.dylib": "lib/libsherpa-onnx-c-api.dylib",
-    },
-}
+RUNTIMES = {k: Asset(**v) for k, v in PINS["runtimes"].items()}
+MODELS = {k: Asset(**v) for k, v in PINS["models"].items()}
+LICENSES = {k: Asset(**v) for k, v in PINS["licenses"].items()}
+RUNTIME_FILES = PINS["runtime_files"]
 RUNTIME_ARCHIVE_MEMBERS = {
     "linux-x64": {
         "sherpa-onnx-v2.0.3-linux-x64-shared-no-tts-lib",

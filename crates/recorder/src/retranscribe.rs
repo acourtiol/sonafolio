@@ -19,8 +19,11 @@ use std::{
 };
 use symphonia::{
     core::{
-        audio::SampleBuffer, codecs::DecoderOptions, errors::Error as SymphoniaError,
-        formats::FormatOptions, io::MediaSourceStream, meta::MetadataOptions, probe::Hint,
+        codecs::audio::AudioDecoderOptions,
+        errors::Error as SymphoniaError,
+        formats::{FormatOptions, probe::Hint},
+        io::MediaSourceStream,
+        meta::MetadataOptions,
     },
     default::{get_codecs, get_probe},
 };
@@ -575,21 +578,25 @@ fn decode_audio(source: &Path, target: &Path, cancelled: &AtomicBool) -> io::Res
             .and_then(|value| value.to_str())
             .unwrap_or("flac"),
     );
-    let probed = get_probe()
-        .format(
+    let mut format = get_probe()
+        .probe(
             &hint,
             mss,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
         .map_err(|error| invalid(&format!("Could not decode retained FLAC: {error}")))?;
-    let mut format = probed.format;
     let track = format
-        .default_track()
+        .default_track(symphonia::core::formats::TrackType::Audio)
         .ok_or_else(|| invalid("Retained audio has no audio track"))?;
     let track_id = track.id;
+    let codec_params = track
+        .codec_params
+        .as_ref()
+        .and_then(|params| params.audio())
+        .ok_or_else(|| invalid("Retained audio has no audio codec parameters"))?;
     let mut decoder = get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
+        .make_audio_decoder(codec_params, &AudioDecoderOptions::default())
         .map_err(|error| invalid(&format!("Could not decode retained FLAC: {error}")))?;
     let mut output = WavWriter::create(
         target,
@@ -606,7 +613,8 @@ fn decode_audio(source: &Path, target: &Path, cancelled: &AtomicBool) -> io::Res
     loop {
         check_cancelled(cancelled)?;
         let packet = match format.next_packet() {
-            Ok(packet) => packet,
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
             Err(SymphoniaError::IoError(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
                 break;
             }
@@ -617,22 +625,22 @@ fn decode_audio(source: &Path, target: &Path, cancelled: &AtomicBool) -> io::Res
             }
             Err(error) => return Err(invalid(&format!("Could not read retained FLAC: {error}"))),
         };
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
         let decoded = decoder
             .decode(&packet)
             .map_err(|error| invalid(&format!("Could not decode retained FLAC: {error}")))?;
-        let rate = decoded.spec().rate;
+        let rate = decoded.spec().rate();
         if input_rate != 0 && rate != input_rate {
             return Err(invalid("Retained audio changes sample rate mid-stream"));
         }
         input_rate = rate;
-        let channels = decoded.spec().channels.count();
-        let mut samples = SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
-        samples.copy_interleaved_ref(decoded);
+        let channels = decoded.spec().channels().count();
+        let mut samples = vec![0.0_f32; decoded.samples_interleaved()];
+        decoded.copy_to_slice_interleaved(&mut samples);
         let resampler = resampler.get_or_insert_with(|| StreamingResampler::new(rate));
-        for frame in samples.samples().chunks(channels) {
+        for frame in samples.chunks(channels) {
             let mono = frame.iter().copied().sum::<f32>() / channels as f32;
             resampler.push(mono, &mut output)?;
         }
