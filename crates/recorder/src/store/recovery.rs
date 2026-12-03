@@ -184,6 +184,8 @@ struct Checkpoint {
     remote_source_changes: Vec<super::RemoteSourceChange>,
     microphone: Option<Value>,
     markers: Vec<Line>,
+    #[serde(default)]
+    notes: String,
     moments: Vec<NotebookMoment>,
     slides: Vec<Value>,
     audio: [Option<AudioCheckpoint>; 2],
@@ -234,6 +236,7 @@ impl CheckpointWriter {
             remote_source_changes: writer.remote_source_changes.clone(),
             microphone: writer.microphone.clone(),
             markers: writer.lines.clone(),
+            notes: writer.notes.clone(),
             moments: writer.moments.clone(),
             slides: writer.slides.clone(),
             audio: [Some(&writer.local), writer.remote.as_ref()].map(|track| {
@@ -562,9 +565,9 @@ fn rebuild_stage(
             }));
         }
     }
-    let has_moments = checkpoint
-        .as_ref()
-        .is_some_and(|data| !data.moments.is_empty() || !data.slides.is_empty());
+    let has_moments = checkpoint.as_ref().is_some_and(|data| {
+        !data.notes.is_empty() || !data.moments.is_empty() || !data.slides.is_empty()
+    });
     let elapsed = checkpoint.as_ref().map_or(0, |data| data.elapsed_ms);
     if (retained_sources.is_empty() && (!transcript_only || elapsed == 0))
         && !has_moments
@@ -641,7 +644,7 @@ fn rebuild_stage(
         && has_moments
         && !path_exists(&working.join("notebook/notebook.json"))?
     {
-        write_notebook(working, &data.moments, &data.slides)?;
+        write_notebook(working, &data.notes, &data.moments, &data.slides)?;
     }
     let (segment_count, marker_count) =
         write_transcript(working, destination, title, &meta.matter_ids, &mut lines)?;
@@ -1098,6 +1101,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut writer = SessionWriter::new(root.path(), true, Vec::new()).unwrap();
         writer.marker(Duration::ZERO, "Recording started.");
+        writer.notes = "Mon agenda\nPrivate reflection".into();
         writer.mark_moment(NotebookMoment::new(25, MomentKind::Action, "Send the draft").unwrap());
         add_audio(&mut writer, AudioSource::Microphone, 1_600);
         add_audio(&mut writer, AudioSource::System, 480);
@@ -1200,6 +1204,7 @@ mod tests {
         );
         let annotations = Notebook::read_annotations(&session).unwrap();
         assert_eq!(annotations.entries[0].text, "Send the draft");
+        assert_eq!(annotations.notes, "Mon agenda\nPrivate reflection");
         let hints = sonafolio_notebook::speaker_hints::load(&session).unwrap();
         assert_eq!(hints.len(), 1);
         assert_eq!(hints[0].name, "Morgan");
