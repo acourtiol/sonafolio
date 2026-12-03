@@ -3618,6 +3618,7 @@ dependencies = [
  "time 0.3.55",
  "unicode-normalization",
  "uuid",
+ "walkdir",
  "windows-timezones",
  "zip 9.9.0",
 ]

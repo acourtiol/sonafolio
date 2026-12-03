@@ -1,5 +1,6 @@
 //! Compatible projection and notebook operations for LocalScribe sessions.
 mod annotations;
+pub mod backup;
 pub mod calendar_import;
 mod correction;
 pub mod exports;
