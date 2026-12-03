@@ -115,7 +115,7 @@ pub fn signature(
         }
     }
 
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(hex::encode(hash.finalize()))
 }
 
 /// A freshness key for local engine benchmarks with a caller-provided workload and device identity.
@@ -130,7 +130,7 @@ pub fn local_engine_signature(
     stamp_required(&mut hash, "engine", executable)?;
     stamp_required(&mut hash, "model", model)?;
     stamp_runtime_libraries(&mut hash, get_parent(executable)?, "engine-library")?;
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(hex::encode(hash.finalize()))
 }
 
 /// Read valid profiles only. Missing, corrupt, unsupported, or oversized stores are treated

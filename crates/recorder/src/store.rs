@@ -847,7 +847,7 @@ impl SessionWriter {
             .tempfile_in(&directory)?;
         temporary.write_all(&slide.jpeg)?;
         temporary.as_file().sync_all()?;
-        let hash = format!("{:x}", Sha256::digest(&slide.jpeg));
+        let hash = hex::encode(Sha256::digest(&slide.jpeg));
         slide.shared.publish(|| {
             if !teams_slides::fresh(slide.fresh_at, Instant::now()) {
                 return Err(io::Error::new(
@@ -1326,7 +1326,7 @@ impl<'a> SealedFile<'a> {
         }
         Ok(Self {
             name,
-            sha256: format!("{:x}", hash.finalize()),
+            sha256: hex::encode(hash.finalize()),
             size_bytes: meta.len(),
             modified_utc: utc(OffsetDateTime::from(meta.modified()?))?,
             sample_rate: if spans.is_some() { SAMPLE_RATE } else { 0 },
@@ -1614,10 +1614,9 @@ mod tests {
         );
         assert_eq!(
             remote["sha256"],
-            format!(
-                "{:x}",
-                Sha256::digest(fs::read(saved.path.join("remote.wav")).unwrap())
-            )
+            hex::encode(Sha256::digest(
+                fs::read(saved.path.join("remote.wav")).unwrap()
+            ))
         );
     }
 

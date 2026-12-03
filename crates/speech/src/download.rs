@@ -336,7 +336,7 @@ pub(crate) fn verify_contents_with_progress(
             received.store(read_bytes.min(bytes), Ordering::Relaxed);
         }
     }
-    if !format!("{:x}", digest.finalize()).eq_ignore_ascii_case(sha256) {
+    if !hex::encode(digest.finalize()).eq_ignore_ascii_case(sha256) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "The model file failed checksum verification.",
@@ -356,7 +356,7 @@ mod tests {
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(b"wrong").unwrap();
         file.rewind().unwrap();
-        let correct = format!("{:x}", Sha256::digest(b"right"));
+        let correct = hex::encode(Sha256::digest(b"right"));
         assert_eq!(
             verify_contents(&mut file, 5, &correct, &cancelled)
                 .unwrap_err()

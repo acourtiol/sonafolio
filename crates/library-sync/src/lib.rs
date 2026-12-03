@@ -72,7 +72,7 @@ fn publish_marker(root: &Path) -> io::Result<Library> {
 fn connect_lock(root: &Path) -> io::Result<File> {
     let mut hash = Sha256::new();
     hash.update(root.as_os_str().to_string_lossy().to_lowercase().as_bytes());
-    let key = format!("{:x}", hash.finalize());
+    let key = hex::encode(hash.finalize());
     let path = std::env::temp_dir().join(format!("sonafolio-library-connect-{key}.lock"));
     let mut options = OpenOptions::new();
     options.create(true).truncate(false).read(true).write(true);
@@ -394,7 +394,7 @@ fn digest(path: &Path) -> io::Result<String> {
         }
         hash.update(&buffer[..n]);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(hex::encode(hash.finalize()))
 }
 fn valid_hash(value: &str) -> bool {
     value.len() == 64
@@ -736,7 +736,7 @@ impl Library {
             .take(1024 * 1024)
             .read_to_end(&mut bytes)
             .ok()?;
-        if format!("{:x}", Sha256::digest(&bytes)) != *hash {
+        if hex::encode(Sha256::digest(&bytes)) != *hash {
             return None;
         }
         let meta: serde_json::Value = serde_json::from_slice(&bytes).ok()?;

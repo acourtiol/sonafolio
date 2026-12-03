@@ -527,7 +527,7 @@ fn cursor_scope(book: &Notebook, span: &Range<usize>) -> String {
         }
         digest.update([0]);
     }
-    format!("{:x}", digest.finalize())
+    hex::encode(digest.finalize())
 }
 
 fn parse_args<T: DeserializeOwned>(args: Value) -> Result<T, String> {

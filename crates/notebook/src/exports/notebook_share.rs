@@ -203,7 +203,7 @@ pub fn share_notebook(
                     hasher.update(&buffer[..count]);
                     archive.write_all(&buffer[..count])?;
                 }
-                let actual = format!("{:x}", hasher.finalize());
+                let actual = hex::encode(hasher.finalize());
                 if copied != opened.len()
                     || input.metadata()?.modified().ok() != opened.modified().ok()
                     || (!slide.sha256.is_empty() && !actual.eq_ignore_ascii_case(&slide.sha256))
@@ -376,7 +376,7 @@ mod tests {
         let id = "a9afaf31-8439-4478-b711-c8ca5657f59c";
         let file_name = "a9afaf3184394478b711c8ca5657f59c.jpg";
         let image = b"synthetic slide bytes";
-        let hash = format!("{:x}", Sha256::digest(image));
+        let hash = hex::encode(Sha256::digest(image));
         fs::write(session.join("notebook/slides").join(file_name), image).unwrap();
         let annotations = serde_json::json!({
             "schemaVersion": 1,

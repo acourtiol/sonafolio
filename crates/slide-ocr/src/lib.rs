@@ -193,7 +193,7 @@ fn read_image(path: &Path, expected_hash: &str) -> io::Result<(Vec<u8>, image::I
             "The saved slide exceeds 16 MB.",
         ));
     }
-    if !expected_hash.eq_ignore_ascii_case(&format!("{:x}", Sha256::digest(&bytes))) {
+    if !expected_hash.eq_ignore_ascii_case(&hex::encode(Sha256::digest(&bytes))) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "The saved slide has changed.",
@@ -412,7 +412,7 @@ mod tests {
         let slide = directory.path().join("slide.png");
         image::GrayImage::new(2, 2).save(&slide).unwrap();
         let bytes = fs::read(&slide).unwrap();
-        let hash = format!("{:x}", Sha256::digest(&bytes));
+        let hash = hex::encode(Sha256::digest(&bytes));
         let (snapshot, format) = read_image(&slide, &hash).unwrap();
         assert_eq!(format, image::ImageFormat::Png);
         assert_eq!(snapshot, bytes);
@@ -463,7 +463,7 @@ mod tests {
             executable: configured,
             ..Settings::default()
         };
-        let hash = format!("{:x}", Sha256::digest(fs::read(&fixture).unwrap()));
+        let hash = hex::encode(Sha256::digest(fs::read(&fixture).unwrap()));
         let stop = AtomicBool::new(false);
         let runtime = Runtime::default();
         let checked = runtime.check(&settings, &[], &stop).unwrap();
