@@ -75,6 +75,7 @@ pub struct MultilineTextInput {
     focus_handle: FocusHandle,
     content: String,
     max_utf16: Option<usize>,
+    preferred_height: Option<Pixels>,
     limit_hit: bool,
     history: super::history::History,
     placeholder: String,
@@ -105,6 +106,7 @@ impl MultilineTextInput {
             focus_handle,
             content,
             max_utf16: None,
+            preferred_height: None,
             limit_hit: false,
             history: Default::default(),
             placeholder: placeholder.into(),
@@ -118,6 +120,17 @@ impl MultilineTextInput {
             scroll: px(0.),
             is_selecting: false,
         }
+    }
+
+    pub fn with_height(mut self, height: Pixels) -> Self {
+        self.preferred_height = Some(height);
+        self
+    }
+
+    fn content_height(&self, window: &Window) -> Pixels {
+        self.preferred_height.map_or(px(216.), |h| {
+            h.min(window.viewport_size().height * 0.26).max(px(36.))
+        })
     }
 
     pub fn with_limit(mut self, max_utf16: usize) -> Self {
@@ -140,6 +153,10 @@ impl MultilineTextInput {
 
     pub fn value(&self) -> &str {
         &self.content
+    }
+
+    pub fn selected_text_or_line(&self) -> &str {
+        selected_text_or_line(&self.content, &self.selected_range)
     }
 
     pub fn append_paragraph(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
@@ -502,6 +519,17 @@ fn replacement_fits(content: &str, range: &Range<usize>, inserted: &str, limit: 
     added <= removed || content.encode_utf16().count() - removed + added <= limit
 }
 
+fn selected_text_or_line<'a>(content: &'a str, selection: &Range<usize>) -> &'a str {
+    if !selection.is_empty() {
+        return content[selection.clone()].trim();
+    }
+    let before = &content[..selection.start];
+    let after = &content[selection.start..];
+    let start = before.rfind('\n').map_or(0, |index| index + 1);
+    let end = selection.start + after.find('\n').unwrap_or(after.len());
+    content[start..end].trim()
+}
+
 fn normalize_newlines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
@@ -726,7 +754,7 @@ impl Element for MultilineElement {
     ) -> (LayoutId, ()) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = px(216.).into();
+        style.size.height = self.input.read(cx).content_height(window).into();
         (window.request_layout(style, [], cx), ())
     }
     fn prepaint(
@@ -923,7 +951,8 @@ impl Element for MultilineElement {
 }
 
 impl Render for MultilineTextInput {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let height = self.content_height(window);
         let focus = self.focus_handle.clone();
         div()
             .id("multiline-text-input")
@@ -965,7 +994,7 @@ impl Render for MultilineTextInput {
             .on_scroll(cx.listener(Self::scroll))
             .flex_1()
             .min_w_0()
-            .h(px(230.))
+            .h(height + px(14.))
             .px_3()
             .py_2()
             .bg(colors(cx).background)
@@ -974,7 +1003,7 @@ impl Render for MultilineTextInput {
             .rounded_md()
             .child(
                 div()
-                    .h(px(216.))
+                    .h(height)
                     .w_full()
                     .child(MultilineElement { input: cx.entity() }),
             )
@@ -1002,6 +1031,25 @@ impl Focusable for MultilineTextInput {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn marking_a_note_only_uses_the_selection_or_current_line() {
+        let text = "Private introduction\n  Décider jeudi.  \nPrivate follow-up\n";
+        let decision = text.find("Décider").unwrap();
+        let word = text.find("jeudi").unwrap();
+        assert_eq!(
+            super::selected_text_or_line(text, &(decision..decision)),
+            "Décider jeudi."
+        );
+        assert_eq!(
+            super::selected_text_or_line(text, &(word..word + 5)),
+            "jeudi"
+        );
+        assert_eq!(
+            super::selected_text_or_line(text, &(text.len()..text.len())),
+            ""
+        );
+    }
+
     use super::{normalize_newlines, utf8_to_utf16, utf16_to_utf8};
 
     #[test]
