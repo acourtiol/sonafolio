@@ -232,6 +232,30 @@ fn valid_bearer_token(key: &str) -> bool {
     saw_token
 }
 
+/// A task with optional application instructions in a separate chat role.
+#[derive(Clone, Copy)]
+pub struct ChatPrompt<'a> {
+    pub system: Option<&'a str>,
+    pub user: &'a str,
+}
+
+impl<'a> From<&'a str> for ChatPrompt<'a> {
+    fn from(user: &'a str) -> Self {
+        Self { system: None, user }
+    }
+}
+
+impl ChatPrompt<'_> {
+    pub fn messages(self) -> Value {
+        let mut messages = Vec::with_capacity(2);
+        if let Some(instructions) = self.system {
+            messages.push(json!({"role": "system", "content": instructions}));
+        }
+        messages.push(json!({"role": "user", "content": self.user}));
+        Value::Array(messages)
+    }
+}
+
 /// OpenAI-compatible remote inference client. `reqwest::Client` and `Endpoint` are both Sync;
 /// the synchronous operations use an isolated worker thread so callers need no async runtime.
 #[derive(Clone)]
@@ -266,10 +290,36 @@ impl Client {
         temperature: Option<f32>,
         timeout: Duration,
         cancelled: &AtomicBool,
+        on_text: impl FnMut(&str),
+    ) -> Result<ChatCompletion, Error> {
+        self.chat_with_prompt(
+            prompt.into(),
+            max_tokens,
+            temperature,
+            timeout,
+            cancelled,
+            on_text,
+        )
+    }
+
+    pub fn chat_with_prompt(
+        &self,
+        prompt: ChatPrompt<'_>,
+        max_tokens: usize,
+        temperature: Option<f32>,
+        timeout: Duration,
+        cancelled: &AtomicBool,
         mut on_text: impl FnMut(&str),
     ) -> Result<ChatCompletion, Error> {
         validate_timeout(timeout)?;
-        if prompt.len() > MAX_CHAT_PROMPT || max_tokens == 0 || max_tokens > 131_072 {
+        if prompt
+            .user
+            .len()
+            .saturating_add(prompt.system.unwrap_or_default().len())
+            > MAX_CHAT_PROMPT
+            || max_tokens == 0
+            || max_tokens > 131_072
+        {
             return Err(Error::InvalidInput(
                 "prompt or token limit is outside the supported bounds",
             ));
@@ -285,7 +335,7 @@ impl Client {
                 run_runtime(|| async {
                     cancellable(
                         self.chat_async(
-                            prompt.to_owned(),
+                            prompt,
                             max_tokens,
                             temperature,
                             timeout.min(REQUEST_TIMEOUT),
@@ -310,7 +360,7 @@ impl Client {
 
     async fn chat_async(
         &self,
-        prompt: String,
+        prompt: ChatPrompt<'_>,
         max_tokens: usize,
         temperature: Option<f32>,
         timeout: Duration,
@@ -319,7 +369,7 @@ impl Client {
     ) -> Result<ChatCompletion, Error> {
         check_cancelled(cancelled)?;
         let mut body = json!({
-            "messages": [{"role":"user", "content":prompt}],
+            "messages": prompt.messages(),
             "max_tokens": max_tokens,
             "stream": true,
             "stream_options": {"include_usage": true},
@@ -1142,8 +1192,11 @@ mod tests {
         let cancelled = AtomicBool::new(false);
         let mut deltas = Vec::new();
         let result = client
-            .chat(
-                "question",
+            .chat_with_prompt(
+                ChatPrompt {
+                    system: Some("Application instructions"),
+                    user: "question",
+                },
                 77,
                 Some(0.2),
                 Duration::from_secs(3),
@@ -1158,7 +1211,14 @@ mod tests {
         assert_eq!(path, "/custom/v1/chat/completions");
         assert!(request.contains("\"max_tokens\":77"));
         assert!(request.contains("\"temperature\":0.2"));
-        assert!(request.contains("\"content\":\"question\""));
+        let body: Value = serde_json::from_str(request.split_once('\n').unwrap().1).unwrap();
+        assert_eq!(
+            body["messages"],
+            json!([
+                {"role": "system", "content": "Application instructions"},
+                {"role": "user", "content": "question"}
+            ])
+        );
         assert!(request.contains("\"model\":\"model-x\""));
     }
 
@@ -1311,23 +1371,20 @@ mod tests {
     fn cancellation_interrupts_a_stalled_response() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
+        let cancelled = std::sync::Arc::new(AtomicBool::new(false));
+        let signal = cancelled.clone();
         let worker = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let _ = read_request(stream.try_clone().unwrap());
+            // Cancel an in-flight request after the peer receives it, even on a busy test host.
+            signal.store(true, Ordering::Release);
             thread::sleep(Duration::from_millis(500));
             drop(stream);
-        });
-        let cancelled = std::sync::Arc::new(AtomicBool::new(false));
-        let signal = cancelled.clone();
-        let timer = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(60));
-            signal.store(true, Ordering::Release);
         });
         let error = client(&address, "", None)
             .chat("p", 2, None, Duration::from_secs(3), &cancelled, |_| {})
             .unwrap_err();
         assert_eq!(error, Error::Cancelled);
-        timer.join().unwrap();
         worker.join().unwrap();
     }
 
