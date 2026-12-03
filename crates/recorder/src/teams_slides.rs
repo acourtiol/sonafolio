@@ -1,6 +1,6 @@
 use super::Control;
 use image::{ExtendedColorType, RgbImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
-use sonafolio_capture::{SlideFrame, SlideRegion, TeamsSlideSource, TeamsWindow};
+use sonafolio_capture::{CaptureWindow, SlideFrame, SlideRegion, TeamsSlideSource};
 use std::{
     io,
     sync::{
@@ -118,7 +118,7 @@ impl SlideSession {
     }
 }
 
-/// A live, explicitly selected Teams window. Dropping the handle clears the in-memory
+/// A live, explicitly selected presentation window. Dropping the handle clears the in-memory
 /// preview, stops the native source, and prevents outstanding frames from being saved.
 pub struct TeamsSlides(Arc<SlideSession>);
 
@@ -135,10 +135,7 @@ impl TeamsSlides {
             .as_ref()
             .filter(|_| state.snapshot.phase == TeamsSlidesPhase::SelectingRegion)
             .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "Wait for a Teams window preview.",
-                )
+                io::Error::new(io::ErrorKind::WouldBlock, "Wait for a window preview.")
             })?;
         let size = preview.source_size;
         region.pixels(size.0, size.1)?;
@@ -155,7 +152,7 @@ impl TeamsSlides {
         if state.snapshot.phase != TeamsSlidesPhase::Capturing {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "Select a Teams slide area first.",
+                "Select an area in the window preview first.",
             ));
         }
         state.snapshot.pin_pending = true;
@@ -174,12 +171,12 @@ impl Drop for TeamsSlides {
 
 pub(super) struct StartSlides {
     shared: Arc<SlideSession>,
-    target: TeamsWindow,
+    target: CaptureWindow,
     control: Sender<Control>,
 }
 
 impl StartSlides {
-    pub(super) fn prepare(target: TeamsWindow, control: Sender<Control>) -> (TeamsSlides, Self) {
+    pub(super) fn prepare(target: CaptureWindow, control: Sender<Control>) -> (TeamsSlides, Self) {
         let shared = Arc::new(SlideSession::default());
         let handle = TeamsSlides(Arc::clone(&shared));
         (
@@ -259,7 +256,7 @@ impl StartSlides {
             {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "The Teams window did not produce a preview.",
+                    "The selected window did not produce a preview.",
                 ));
             }
             self.shared.wait(SAMPLE_INTERVAL);
@@ -364,6 +361,7 @@ impl StartSlides {
         self.control
             .send(Control::SaveTeamsSlide(SaveSlide {
                 shared: Arc::clone(&self.shared),
+                source: presentation_provider(&self.target),
                 jpeg,
                 captured_at,
                 fresh_at,
@@ -384,6 +382,7 @@ impl StartSlides {
 
 pub(super) struct SaveSlide {
     pub(super) shared: Arc<SlideSession>,
+    pub(super) source: String,
     pub(super) jpeg: Vec<u8>,
     pub(super) captured_at: Instant,
     pub(super) fresh_at: Instant,
@@ -391,8 +390,16 @@ pub(super) struct SaveSlide {
     pub(super) ack: Sender<io::Result<()>>,
 }
 
+fn presentation_provider(target: &CaptureWindow) -> String {
+    if target.application() == "Microsoft Teams" {
+        "Teams desktop".to_owned()
+    } else {
+        format!("{} window", target.application())
+    }
+}
+
 pub(super) fn stopped() -> io::Error {
-    io::Error::new(io::ErrorKind::Interrupted, "Teams slide capture stopped.")
+    io::Error::new(io::ErrorKind::Interrupted, "Presentation capture stopped.")
 }
 
 pub(super) fn fresh(captured_at: Instant, now: Instant) -> bool {
@@ -405,7 +412,7 @@ fn validate_frame(frame: &SlideFrame, crop: Option<ApprovedCrop>) -> io::Result<
         if crop.size != frame.source_size {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "The Teams window changed size. Choose its presentation area again.",
+                "The selected window changed size. Choose its presentation area again.",
             ));
         }
         let pixels = crop.region.pixels(crop.size.0, crop.size.1)?;
@@ -421,7 +428,7 @@ fn validate_frame(frame: &SlideFrame, crop: Option<ApprovedCrop>) -> io::Result<
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Teams returned an unexpected picture region.",
+            "The selected window returned an unexpected picture region.",
         ));
     }
     Ok(())
@@ -471,7 +478,7 @@ fn encode_jpeg(frame: &SlideFrame) -> io::Result<Vec<u8>> {
         rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
     }
     let image = RgbImage::from_raw(frame.width, frame.height, rgb)
-        .ok_or_else(|| io::Error::other("Invalid Teams picture."))?;
+        .ok_or_else(|| io::Error::other("Invalid presentation image."))?;
     let image = if image.width().max(image.height()) > 1920 {
         let scale = 1920.0 / f64::from(image.width().max(image.height()));
         let width = (f64::from(image.width()) * scale).round().max(1.0) as u32;
@@ -492,7 +499,7 @@ fn encode_jpeg(frame: &SlideFrame) -> io::Result<Vec<u8>> {
     if output.len() > MAX_SLIDE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "The cropped Teams slide is too large.",
+            "The cropped presentation image is too large.",
         ));
     }
     Ok(output)

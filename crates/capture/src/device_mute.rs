@@ -40,8 +40,8 @@ impl DeviceMuteWatch {
         #[cfg(target_os = "macos")]
         let expected = HostId::CoreAudio;
 
-        let DeviceId(host, id) = id.parse().ok()?;
-        if host != expected {
+        let device = id.parse::<DeviceId>().ok()?;
+        if device.host() != expected {
             return None;
         }
         let (sender, updates) = mpsc::channel();
@@ -57,7 +57,7 @@ impl DeviceMuteWatch {
                 });
             }
         });
-        let native = platform::watch(&id, report)?;
+        let native = platform::watch(device.id(), report)?;
         Some(Self {
             _native: native,
             updates,

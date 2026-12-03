@@ -18,7 +18,7 @@ use windows::{
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
     },
     Win32::{
-        Foundation::{CloseHandle, HWND, LPARAM},
+        Foundation::{CloseHandle, HWND, LPARAM, RECT},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::{
@@ -27,6 +27,7 @@ use windows::{
                 D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
                 ID3D11Texture2D,
             },
+            Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
             Dxgi::{
                 Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
                 IDXGIDevice,
@@ -51,16 +52,18 @@ use windows::{
             CUIAutomation8, IUIAutomation2, IUIAutomationElement, IUIAutomationTreeWalker,
         },
         UI::WindowsAndMessaging::{
-            EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-            IsWindow, IsWindowVisible,
+            EnumWindows, GW_OWNER, GWL_EXSTYLE, GetDesktopWindow, GetShellWindow, GetWindow,
+            GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+            GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WS_EX_TOOLWINDOW,
         },
     },
     core::{Interface, PWSTR},
 };
 
-use super::{PixelRegion, SlideFrame, SlideRegion, TeamsWindow, validate_frame_dimensions};
+use super::{CaptureWindow, PixelRegion, SlideFrame, SlideRegion, validate_frame_dimensions};
 
 const TEAMS_IMAGE: &str = "ms-teams";
+const LEGACY_TEAMS_IMAGE: &str = "Teams";
 const MAX_FRAME_DRAIN: usize = 8;
 const MAX_SPEAKER_NODES: usize = 512;
 const MAX_SPEAKER_DEPTH: usize = 24;
@@ -68,10 +71,29 @@ const UIA_CONNECTION_TIMEOUT_MS: u32 = 300;
 const UIA_TRANSACTION_TIMEOUT_MS: u32 = 400;
 const SPEAKER_SCAN_BUDGET: Duration = Duration::from_secs(5);
 
-pub(super) fn speaker_name(target: &TeamsWindow) -> io::Result<Option<String>> {
-    let _apartment = ComApartment::initialize().map_err(win_error)?;
+pub(super) fn speaker_name(target: &CaptureWindow) -> io::Result<Option<String>> {
+    if !is_teams_application(target.application_id()) {
+        return Ok(None);
+    }
     let hwnd = HWND(target.id() as usize as *mut _);
-    verify_target(hwnd, target.process_id())?;
+    verify_target(
+        hwnd,
+        target.process_id(),
+        target.application_id(),
+        target.title(),
+    )?;
+    let result = read_speaker_name(hwnd, target.title())?;
+    verify_target(
+        hwnd,
+        target.process_id(),
+        target.application_id(),
+        target.title(),
+    )?;
+    Ok(result)
+}
+
+fn read_speaker_name(hwnd: HWND, expected_title: &str) -> io::Result<Option<String>> {
+    let _apartment = ComApartment::initialize().map_err(win_error)?;
     let automation = unsafe {
         let automation: IUIAutomation2 =
             CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).map_err(win_error)?;
@@ -85,17 +107,20 @@ pub(super) fn speaker_name(target: &TeamsWindow) -> io::Result<Option<String>> {
     };
     let root = unsafe { automation.ElementFromHandle(hwnd) }.map_err(win_error)?;
     let title = unsafe { root.CurrentName() }.map_err(win_error)?;
-    if title != target.title() {
-        verify_target(hwnd, target.process_id())?;
+    if title != expected_title {
         return Ok(None);
     }
     let walker = unsafe { automation.ControlViewWalker() }.map_err(win_error)?;
     let deadline = Instant::now() + SPEAKER_SCAN_BUDGET;
-    let mut names = std::collections::BTreeSet::new();
+    let mut names = Vec::new();
     let mut visited = 0usize;
     collect_speaker_names(&root, &walker, 0, deadline, &mut visited, &mut names)?;
-    verify_target(hwnd, target.process_id())?;
     Ok((names.len() == 1).then(|| names.into_iter().next().unwrap()))
+}
+
+#[cfg(test)]
+pub(super) fn fixture_speaker_name(target: &CaptureWindow) -> io::Result<Option<String>> {
+    read_speaker_name(HWND(target.id() as usize as *mut _), target.title())
 }
 
 fn collect_speaker_names(
@@ -104,7 +129,7 @@ fn collect_speaker_names(
     depth: usize,
     deadline: Instant,
     visited: &mut usize,
-    names: &mut std::collections::BTreeSet<String>,
+    names: &mut Vec<String>,
 ) -> io::Result<()> {
     if Instant::now() >= deadline || *visited >= MAX_SPEAKER_NODES {
         return Err(io::Error::new(
@@ -119,23 +144,27 @@ fn collect_speaker_names(
     }
     let label = unsafe { root.CurrentName() }.map_err(win_error)?;
     let label = label.to_string();
-    if label.encode_utf16().count() <= 190
-        && let Some(name) = super::parse_speaking_label(&label)
-    {
-        names.insert(name);
+    if super::is_speaking_label(&label) {
+        if let Some(name) = super::parse_speaking_label(&label) {
+            names.push(name);
+        } else {
+            names.resize(2, String::new());
+        }
         if names.len() > 1 {
             return Ok(());
         }
     }
 
-    if depth >= MAX_SPEAKER_DEPTH {
-        return Ok(());
-    }
     let mut child = match unsafe { walker.GetFirstChildElement(root) } {
         Ok(child) => Some(child),
         Err(error) if error.code() == windows::core::HRESULT(0) => None,
         Err(error) => return Err(win_error(error)),
     };
+    if depth >= MAX_SPEAKER_DEPTH && child.is_some() {
+        return Err(invalid_data(
+            "The selected Teams accessibility tree exceeded its depth limit.",
+        ));
+    }
     let mut sibling_count = 0;
     while let Some(element) = child {
         if Instant::now() >= deadline || *visited + sibling_count >= MAX_SPEAKER_NODES {
@@ -222,15 +251,16 @@ fn create_uncached_frame_pool(
     Ok(unsafe { Direct3D11CaptureFramePool::from_raw(result) })
 }
 
-pub(super) fn list() -> io::Result<Vec<TeamsWindow>> {
+pub(super) fn list(teams_only: bool) -> io::Result<Vec<CaptureWindow>> {
     struct Enumeration {
-        windows: Vec<TeamsWindow>,
+        windows: Vec<CaptureWindow>,
         error: Option<io::Error>,
+        teams_only: bool,
     }
 
     unsafe extern "system" fn visit(hwnd: HWND, context: LPARAM) -> windows::core::BOOL {
         let context = unsafe { &mut *(context.0 as *mut Enumeration) };
-        match describe_window(hwnd) {
+        match describe_window(hwnd, context.teams_only) {
             Ok(Some(window)) => context.windows.push(window),
             Ok(None) => {}
             Err(error) => context.error = Some(error),
@@ -241,6 +271,7 @@ pub(super) fn list() -> io::Result<Vec<TeamsWindow>> {
     let mut state = Enumeration {
         windows: Vec::new(),
         error: None,
+        teams_only,
     };
     unsafe {
         EnumWindows(
@@ -261,6 +292,8 @@ pub(super) fn list() -> io::Result<Vec<TeamsWindow>> {
 pub(super) struct Source {
     hwnd: HWND,
     process_id: u32,
+    application_id: String,
+    title: String,
     width: u32,
     height: u32,
     device: ID3D11Device,
@@ -278,10 +311,15 @@ pub(super) struct Source {
 }
 
 impl Source {
-    pub(super) fn open(target: &TeamsWindow, cancelled: &AtomicBool) -> io::Result<Self> {
+    pub(super) fn open(target: &CaptureWindow, cancelled: &AtomicBool) -> io::Result<Self> {
         check_cancelled(cancelled)?;
         let hwnd = HWND(target.id as *mut _);
-        verify_target(hwnd, target.process_id)?;
+        verify_target(
+            hwnd,
+            target.process_id(),
+            target.application_id(),
+            target.title(),
+        )?;
         let apartment = Apartment::new()?;
         check_cancelled(cancelled)?;
 
@@ -343,13 +381,20 @@ impl Source {
             Ok(())
         });
         let closed_token = item.Closed(&handler).map_err(win_error)?;
-        verify_target(hwnd, target.process_id)?;
+        verify_target(
+            hwnd,
+            target.process_id(),
+            target.application_id(),
+            target.title(),
+        )?;
         check_cancelled(cancelled)?;
         session.StartCapture().map_err(win_error)?;
 
         Ok(Self {
             hwnd,
-            process_id: target.process_id,
+            process_id: target.process_id(),
+            application_id: target.application_id().to_owned(),
+            title: target.title().to_owned(),
             width,
             height,
             device,
@@ -370,14 +415,19 @@ impl Source {
         cancelled: &AtomicBool,
     ) -> io::Result<Option<SlideFrame>> {
         check_cancelled(cancelled)?;
-        verify_target(self.hwnd, self.process_id)?;
+        verify_target(
+            self.hwnd,
+            self.process_id,
+            &self.application_id,
+            &self.title,
+        )?;
         if self.closed.load(Ordering::Acquire) {
-            return Err(invalid_data("The selected Teams window was closed."));
+            return Err(invalid_data("The selected window was closed."));
         }
         let item_size = self.item.Size().map_err(win_error)?;
         if (item_size.Width, item_size.Height) != (self.width as i32, self.height as i32) {
             return Err(invalid_data(
-                "The selected Teams window changed size. Reopen slide capture to continue.",
+                "The selected window changed size. Reopen presentation capture to continue.",
             ));
         }
 
@@ -409,14 +459,19 @@ impl Source {
         }
         let Some(frame) = latest else {
             check_cancelled(cancelled)?;
-            verify_target(self.hwnd, self.process_id)?;
+            verify_target(
+                self.hwnd,
+                self.process_id,
+                &self.application_id,
+                &self.title,
+            )?;
             if self.closed.load(Ordering::Acquire) {
-                return Err(invalid_data("The selected Teams window was closed."));
+                return Err(invalid_data("The selected window was closed."));
             }
             let size = self.item.Size().map_err(win_error)?;
             if (size.Width, size.Height) != (self.width as i32, self.height as i32) {
                 return Err(invalid_data(
-                    "The selected Teams window changed size. Reopen slide capture to continue.",
+                    "The selected window changed size. Reopen presentation capture to continue.",
                 ));
             }
             return Ok(None);
@@ -433,11 +488,16 @@ impl Source {
         cancelled: &AtomicBool,
     ) -> io::Result<SlideFrame> {
         check_cancelled(cancelled)?;
-        verify_target(self.hwnd, self.process_id)?;
+        verify_target(
+            self.hwnd,
+            self.process_id,
+            &self.application_id,
+            &self.title,
+        )?;
         let content = frame.ContentSize().map_err(win_error)?;
         if (content.Width, content.Height) != (self.width as i32, self.height as i32) {
             return Err(invalid_data(
-                "The selected Teams window changed size. Reopen slide capture to continue.",
+                "The selected window changed size. Reopen presentation capture to continue.",
             ));
         }
         let source_size = (self.width, self.height);
@@ -462,7 +522,7 @@ impl Source {
             || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
         {
             return Err(invalid_data(
-                "Windows returned an unexpected Teams capture surface.",
+                "Windows returned an unexpected capture surface.",
             ));
         }
         let staging_desc = D3D11_TEXTURE2D_DESC {
@@ -501,7 +561,12 @@ impl Source {
                 .CopySubresourceRegion(&staging, 0, 0, 0, 0, &texture, 0, Some(&box_));
         }
         check_cancelled(cancelled)?;
-        verify_target(self.hwnd, self.process_id)?;
+        verify_target(
+            self.hwnd,
+            self.process_id,
+            &self.application_id,
+            &self.title,
+        )?;
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         unsafe {
             self.context
@@ -517,7 +582,12 @@ impl Source {
             frame.SystemRelativeTime().map_err(win_error)?.Duration,
         )?;
         check_cancelled(cancelled)?;
-        verify_target(self.hwnd, self.process_id)?;
+        verify_target(
+            self.hwnd,
+            self.process_id,
+            &self.application_id,
+            &self.title,
+        )?;
         Ok(SlideFrame {
             width: crop.width,
             height: crop.height,
@@ -555,17 +625,22 @@ impl Drop for Apartment {
     }
 }
 
-fn describe_window(hwnd: HWND) -> io::Result<Option<TeamsWindow>> {
+fn describe_window(hwnd: HWND, teams_only: bool) -> io::Result<Option<CaptureWindow>> {
     unsafe {
-        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        if !eligible_window(hwnd) {
             return Ok(None);
         }
         let mut process_id = 0;
         if GetWindowThreadProcessId(hwnd, Some(&mut process_id)) == 0 || process_id == 0 {
             return Ok(None);
         }
-        if process_image_stem(process_id).is_none_or(|stem| !stem.eq_ignore_ascii_case(TEAMS_IMAGE))
-        {
+        if process_id == std::process::id() {
+            return Ok(None);
+        }
+        let Some(application_id) = process_image_stem(process_id) else {
+            return Ok(None);
+        };
+        if teams_only && !is_teams_application(&application_id) {
             return Ok(None);
         }
         let length = GetWindowTextLengthW(hwnd).max(0) as usize;
@@ -578,38 +653,80 @@ fn describe_window(hwnd: HWND) -> io::Result<Option<TeamsWindow>> {
             return Ok(None);
         }
         title.truncate(count as usize);
-        Ok(Some(TeamsWindow {
+        let title = OsString::from_wide(&title).to_string_lossy().into_owned();
+        if title.trim().is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(CaptureWindow {
             id: hwnd.0 as usize as u64,
             process_id,
-            title: OsString::from_wide(&title).to_string_lossy().into_owned(),
+            title,
+            application: application_name(&application_id),
+            application_id,
         }))
     }
 }
 
-fn verify_target(hwnd: HWND, process_id: u32) -> io::Result<()> {
+fn verify_target(hwnd: HWND, process_id: u32, application_id: &str, title: &str) -> io::Result<()> {
     unsafe {
         if !IsWindow(Some(hwnd)).as_bool() {
-            return Err(invalid_data("The selected Teams window was closed."));
+            return Err(invalid_data("The selected window was closed."));
         }
-        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        if !eligible_window(hwnd) {
             return Err(invalid_data(
-                "The selected Teams window is hidden or minimized.",
+                "The selected window is hidden, minimized, or is not an application window.",
             ));
         }
         let mut actual_pid = 0;
         if GetWindowThreadProcessId(hwnd, Some(&mut actual_pid)) == 0 || actual_pid != process_id {
             return Err(invalid_data(
-                "The selected Teams window was replaced by another process.",
+                "The selected window was replaced by another process.",
             ));
         }
-        if process_image_stem(process_id).is_none_or(|stem| !stem.eq_ignore_ascii_case(TEAMS_IMAGE))
+        if process_image_stem(process_id)
+            .is_none_or(|stem| !stem.eq_ignore_ascii_case(application_id))
         {
-            return Err(invalid_data(
-                "The selected window is no longer owned by Microsoft Teams.",
-            ));
+            return Err(invalid_data("The selected window changed applications."));
+        }
+        let title_length = GetWindowTextLengthW(hwnd).max(0) as usize;
+        let mut current_title = vec![0u16; title_length.saturating_add(1)];
+        let count = GetWindowTextW(hwnd, &mut current_title);
+        current_title.truncate(count.max(0) as usize);
+        if OsString::from_wide(&current_title).to_string_lossy() != title {
+            return Err(invalid_data("The selected window was replaced or renamed."));
         }
     }
     Ok(())
+}
+
+unsafe fn eligible_window(hwnd: HWND) -> bool {
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool()
+            || IsIconic(hwnd).as_bool()
+            || GetWindow(hwnd, GW_OWNER).is_ok()
+            || GetShellWindow() == hwnd
+            || GetDesktopWindow() == hwnd
+        {
+            return false;
+        }
+        if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as isize != 0 {
+            return false;
+        }
+        let mut cloaked = 0u32;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut _,
+            std::mem::size_of::<u32>() as u32,
+        )
+        .is_err()
+            || cloaked != 0
+        {
+            return false;
+        }
+        let mut rect = RECT::default();
+        GetWindowRect(hwnd, &mut rect).is_ok() && rect.right > rect.left && rect.bottom > rect.top
+    }
 }
 
 fn process_image_stem(process_id: u32) -> Option<String> {
@@ -633,12 +750,29 @@ fn process_image_stem(process_id: u32) -> Option<String> {
     }
 }
 
+fn is_teams_application(application_id: &str) -> bool {
+    application_id.eq_ignore_ascii_case(TEAMS_IMAGE)
+        || application_id.eq_ignore_ascii_case(LEGACY_TEAMS_IMAGE)
+}
+
+fn application_name(application_id: &str) -> String {
+    match application_id.to_ascii_lowercase().as_str() {
+        "ms-teams" | "teams" => "Microsoft Teams".to_owned(),
+        "zoom" | "zoomrooms" => "Zoom".to_owned(),
+        "chrome" => "Google Chrome".to_owned(),
+        "msedge" => "Microsoft Edge".to_owned(),
+        "firefox" => "Firefox".to_owned(),
+        "slack" => "Slack".to_owned(),
+        _ => application_id.to_owned(),
+    }
+}
+
 fn checked_dimensions(width: i32, height: i32) -> io::Result<(u32, u32)> {
     let (width, height) = (
         u32::try_from(width)
-            .map_err(|_| invalid_data("The Teams window has invalid dimensions."))?,
+            .map_err(|_| invalid_data("The selected window has invalid dimensions."))?,
         u32::try_from(height)
-            .map_err(|_| invalid_data("The Teams window has invalid dimensions."))?,
+            .map_err(|_| invalid_data("The selected window has invalid dimensions."))?,
     );
     validate_frame_dimensions(width, height)?;
     Ok((width, height))
@@ -712,7 +846,7 @@ fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
     if cancelled.load(Ordering::Acquire) {
         Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Teams slide capture was cancelled.",
+            "Presentation capture was cancelled.",
         ))
     } else {
         Ok(())

@@ -8,13 +8,15 @@ mod native;
 mod native;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TeamsWindow {
+pub struct CaptureWindow {
     id: u64,
     process_id: u32,
     title: String,
+    application_id: String,
+    application: String,
 }
 
-impl TeamsWindow {
+impl CaptureWindow {
     pub fn title(&self) -> &str {
         &self.title
     }
@@ -26,7 +28,18 @@ impl TeamsWindow {
     pub fn id(&self) -> u64 {
         self.id
     }
+
+    pub fn application(&self) -> &str {
+        &self.application
+    }
+
+    pub fn application_id(&self) -> &str {
+        &self.application_id
+    }
 }
+
+/// Compatibility for existing integrations which exposed Teams-only window targets.
+pub type TeamsWindow = CaptureWindow;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlideRegion {
@@ -62,7 +75,7 @@ impl SlideRegion {
         }
         Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Choose a rectangle inside the Teams preview.",
+            "Choose a rectangle inside the window preview.",
         ))
     }
 
@@ -102,15 +115,31 @@ pub struct SlideFrame {
     pub captured_at: Instant,
 }
 
-pub const fn supports_teams_slides() -> bool {
+pub const fn supports_presentations() -> bool {
     cfg!(any(windows, target_os = "macos"))
 }
 
-/// List eligible Teams windows only. Call on a background worker after opening the picker.
+pub const fn supports_teams_slides() -> bool {
+    supports_presentations()
+}
+
+/// List eligible visible application windows only. Call after the user opens the picker.
+pub fn presentation_windows() -> io::Result<Vec<CaptureWindow>> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        native::list(false)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Err(unsupported())
+    }
+}
+
+/// Keep the legacy Teams-only picker available to older callers.
 pub fn teams_windows() -> io::Result<Vec<TeamsWindow>> {
     #[cfg(any(windows, target_os = "macos"))]
     {
-        native::list()
+        native::list(true)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -133,6 +162,21 @@ pub fn teams_speaker_name(target: &TeamsWindow) -> io::Result<Option<String>> {
 }
 
 #[cfg(any(test, windows, target_os = "macos"))]
+fn is_speaking_label(label: &str) -> bool {
+    label.starts_with("Speaking: ")
+        || [
+            " is speaking.",
+            " is speaking",
+            " prend la parole.",
+            " prend la parole",
+            " parle.",
+            " parle",
+        ]
+        .iter()
+        .any(|suffix| label.ends_with(suffix))
+}
+
+#[cfg(any(test, windows, target_os = "macos"))]
 fn parse_speaking_label(label: &str) -> Option<String> {
     if label.encode_utf16().count() > 190 || label.chars().any(char::is_control) {
         return None;
@@ -141,21 +185,64 @@ fn parse_speaking_label(label: &str) -> Option<String> {
         .strip_prefix("Speaking: ")
         .or_else(|| label.strip_suffix(" is speaking."))
         .or_else(|| label.strip_suffix(" is speaking"))
+        .or_else(|| label.strip_suffix(" prend la parole."))
+        .or_else(|| label.strip_suffix(" prend la parole"))
         .or_else(|| label.strip_suffix(" parle."))
         .or_else(|| label.strip_suffix(" parle"))?
         .trim();
     let length = name.encode_utf16().count();
-    (length > 0 && length <= 160 && !name.chars().any(char::is_control)).then(|| name.to_owned())
+    let folded = name.to_lowercase();
+    let non_person = matches!(
+        folded.as_str(),
+        "i" | "me"
+            | "myself"
+            | "you"
+            | "self"
+            | "unknown"
+            | "unknown speaker"
+            | "speaker"
+            | "participant"
+            | "the meeting"
+            | "meeting"
+            | "someone"
+            | "je"
+            | "moi"
+            | "vous"
+            | "inconnu"
+            | "inconnue"
+            | "intervenant"
+            | "intervenante"
+            | "participante"
+            | "la réunion"
+            | "réunion"
+    );
+    let composite = [
+        " is speaking",
+        "speaking:",
+        " parle",
+        " prend la parole",
+        " and ",
+        " et ",
+    ]
+    .iter()
+    .any(|phrase| folded.contains(phrase));
+    (length > 0
+        && length <= 160
+        && !name.chars().any(char::is_control)
+        && !name.contains([':', ';'])
+        && !non_person
+        && !composite)
+        .then(|| name.to_owned())
 }
 
 /// Native capture resources stay on the worker that opened the chosen window.
-pub struct TeamsSlideSource {
+pub struct PresentationSource {
     #[cfg(any(windows, target_os = "macos"))]
     source: native::Source,
 }
 
-impl TeamsSlideSource {
-    pub fn open(target: &TeamsWindow, cancelled: &AtomicBool) -> io::Result<Self> {
+impl PresentationSource {
+    pub fn open(target: &CaptureWindow, cancelled: &AtomicBool) -> io::Result<Self> {
         #[cfg(any(windows, target_os = "macos"))]
         {
             native::Source::open(target, cancelled).map(|source| Self { source })
@@ -184,11 +271,13 @@ impl TeamsSlideSource {
     }
 }
 
+pub type TeamsSlideSource = PresentationSource;
+
 fn validate_frame_dimensions(width: u32, height: u32) -> io::Result<()> {
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 33_554_432 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "The Teams window is too large or empty.",
+            "The selected window is too large or empty.",
         ));
     }
     Ok(())
@@ -198,7 +287,7 @@ fn validate_frame_dimensions(width: u32, height: u32) -> io::Result<()> {
 fn unsupported() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
-        "Teams window capture requires Windows or macOS.",
+        "Presentation window capture requires Windows or macOS.",
     )
 }
 
@@ -225,7 +314,11 @@ mod tests {
     }
 
     #[test]
-    fn speaking_label_parser_accepts_only_the_three_explicit_patterns() {
+    fn speaking_label_parser_requires_one_explicit_person_label() {
+        assert!(is_speaking_label("Unknown speaker is speaking"));
+        assert!(is_speaking_label("Alex is speaking. Blair parle."));
+        assert!(!is_speaking_label("Alex"));
+        assert!(!is_speaking_label("Alex is speaking now"));
         assert_eq!(
             parse_speaking_label("Alex is speaking"),
             Some("Alex".into())
@@ -240,6 +333,10 @@ mod tests {
         );
         assert_eq!(parse_speaking_label("Zoé parle."), Some("Zoé".into()));
         assert_eq!(parse_speaking_label("Zoé parle"), Some("Zoé".into()));
+        assert_eq!(
+            parse_speaking_label("Zoé prend la parole."),
+            Some("Zoé".into())
+        );
         let too_long = format!("{} is speaking", "A".repeat(161));
         for label in [
             "",
@@ -247,18 +344,98 @@ mod tests {
             "Alex is speaking now",
             " is speaking",
             "Speaking: \nAlex",
+            "The meeting is speaking.",
+            "Alex is speaking. Blair parle.",
+            "Speaking: Alex is speaking",
+            "Speaking: Alex and Blair",
+            "Unknown speaker is speaking",
+            "Vous prenez la parole",
+            "Vous prend la parole",
+            "Alex prend la parole maintenant",
             too_long.as_str(),
         ] {
             assert_eq!(parse_speaking_label(label), None, "{label:?}");
         }
-        assert_eq!(
-            parse_speaking_label("The meeting is speaking."),
-            Some("The meeting".into())
-        );
-        assert_eq!(
-            parse_speaking_label("Alex is speaking. Blair parle."),
-            Some("Alex is speaking. Blair".into())
-        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "requires the isolated synthetic Windows accessibility fixture"]
+    fn synthetic_teams_speaker_windows() {
+        use std::{process::Command, thread, time::Duration};
+
+        struct Fixture(std::process::Child);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let fixture = std::env::var_os("SONAFOLIO_TEST_TEAMS_SPEAKER_FIXTURE")
+            .expect("path to synthetic ms-teams.exe fixture");
+        for (scenario, expected) in [
+            ("single", Some("Alex")),
+            ("hidden", Some("Alex")),
+            ("scoped", Some("Alex")),
+            ("simultaneous", None),
+            ("pinned", None),
+            ("room", Some("Conference Room")),
+            ("room-and-person", None),
+            ("aggregated", None),
+            ("self", None),
+            ("french", Some("Zoé")),
+            ("duplicate", None),
+            ("unknown-speaker", None),
+            ("silent-person", Some("Alex")),
+            ("deep", None),
+        ] {
+            let handle_path = std::env::temp_dir().join(format!(
+                "sonafolio-teams-fixture-{}-{scenario}.txt",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&handle_path);
+            let child = Fixture(
+                Command::new(&fixture)
+                    .arg(scenario)
+                    .env("SONAFOLIO_TEST_TEAMS_HANDLE", &handle_path)
+                    .spawn()
+                    .unwrap(),
+            );
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let hwnd = loop {
+                if let Ok(value) = std::fs::read_to_string(&handle_path) {
+                    break value.trim().parse::<u64>().expect("fixture HWND");
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "fixture window did not appear: {scenario}"
+                );
+                thread::sleep(Duration::from_millis(100));
+            };
+            let _ = std::fs::remove_file(handle_path);
+            let target = CaptureWindow {
+                id: hwnd,
+                process_id: child.0.id(),
+                title: format!("Sonafolio synthetic Teams {scenario}"),
+                application_id: "ms-teams".into(),
+                application: "Microsoft Teams".into(),
+            };
+            let observed = match teams_speaker_name(&target) {
+                Ok(name) => Ok(name),
+                Err(error) if std::env::var_os("SONAFOLIO_TEST_PRIVATE_DESKTOP").is_some() => {
+                    eprintln!(
+                        "Private desktop cannot validate window eligibility ({error}); exercising the same UIA reader directly."
+                    );
+                    native::fixture_speaker_name(&target)
+                }
+                Err(error) => Err(error),
+            };
+            if scenario == "deep" {
+                assert!(observed.is_err(), "depth cut must fail closed");
+            } else {
+                assert_eq!(observed.unwrap().as_deref(), expected, "{scenario}");
+            }
+        }
     }
 
     #[test]

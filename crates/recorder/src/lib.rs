@@ -29,13 +29,20 @@ pub use remote::{RemoteAudio, RemoteChange};
 pub use speaker_hints::NativeCueProblem;
 pub use store::{RecoveryIssue, RecoveryReport, recover_library};
 pub use teams_slides::{TeamsSlidePreview, TeamsSlides, TeamsSlidesPhase, TeamsSlidesSnapshot};
+pub type PresentationCapture = TeamsSlides;
+pub type PresentationCapturePreview = TeamsSlidePreview;
+pub type PresentationCapturePhase = TeamsSlidesPhase;
+pub type PresentationCaptureSnapshot = TeamsSlidesSnapshot;
+
+#[cfg(target_os = "linux")]
+pub use sonafolio_capture::playback_monitor_available;
 
 pub use sonafolio_capture::{
-    AudioActivity, MeetingAppMute, MeetingMicrophoneState, MeetingMuteAccess, MicrophoneActivity,
-    MicrophoneInventory, ProcessChoice, RemoteTarget, SlideRegion, TeamsWindow, meeting_app_mute,
-    meeting_mute_access, microphone_activity, microphones, playback_activity,
-    request_meeting_mute_access, running_processes, supports_microphone_activity,
-    supports_teams_slides, teams_windows,
+    AudioActivity, CaptureWindow, MeetingAppMute, MeetingMicrophoneState, MeetingMuteAccess,
+    MicrophoneActivity, MicrophoneInventory, ProcessChoice, RemoteTarget, SlideRegion, TeamsWindow,
+    meeting_app_mute, meeting_mute_access, microphone_activity, microphones, playback_activity,
+    presentation_windows, request_meeting_mute_access, running_processes,
+    supports_microphone_activity, supports_presentations, supports_teams_slides, teams_windows,
 };
 use sonafolio_capture::{AudioSource, Capture, CaptureEvent, MicrophoneSelection};
 use sonafolio_notebook::{MomentKind, NotebookMoment, matters, vocabulary};
@@ -409,10 +416,14 @@ impl Recording {
     }
 
     pub fn start_teams_slides(&self, target: TeamsWindow) -> io::Result<TeamsSlides> {
+        self.start_presentation_capture(target)
+    }
+
+    pub fn start_presentation_capture(&self, target: CaptureWindow) -> io::Result<TeamsSlides> {
         if self.progress().phase != Phase::Recording {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "Start or resume recording before choosing a Teams window.",
+                "Start or resume recording before choosing a presentation window.",
             ));
         }
         let (handle, start) = StartSlides::prepare(target, self.control.clone());
