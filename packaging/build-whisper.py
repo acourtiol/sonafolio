@@ -17,9 +17,9 @@ from typing import NoReturn
 import urllib.request
 
 
-UPSTREAM_VERSION = "1.9.5"
-UPSTREAM_COMMIT = "d1be6fde11ac6e0407606b4e42fe72d34add8037"
-SOURCE_SHA256 = "645445da884df6dbd52b30f82d7be7c01d1767c938714e477e786b88d529e9f4"
+UPSTREAM_VERSION = "1.9.6"
+UPSTREAM_COMMIT = "96ec4d9823e9d0211944172da35f9f29134af990"
+SOURCE_SHA256 = "4d46e659151f31535b3947e322a58b0c604d3cbe93dfb284294e989a19d25ad7"
 SOURCE_URL = (
     "https://github.com/ggml-org/whisper.cpp/archive/"
     f"{UPSTREAM_COMMIT}.tar.gz"
@@ -82,7 +82,7 @@ def main() -> None:
     parser.add_argument(
         "--backend",
         required=True,
-        choices=("metal", "vulkan", "rocm", "npu", "cpu"),
+        choices=("metal", "coreml", "vulkan", "rocm", "npu", "cpu"),
     )
     parser.add_argument(
         "--output",
@@ -100,9 +100,12 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    if args.backend == "metal":
+    if args.backend in ("metal", "coreml"):
         if sys.platform != "darwin" or platform.machine() not in ("arm64", "aarch64"):
-            fail("the Metal runtime must be built natively on Apple Silicon macOS")
+            fail(f"the {args.backend} runtime must be built natively on Apple Silicon macOS")
+    elif args.backend == "cpu":
+        if sys.platform not in ("darwin", "win32", "linux"):
+            fail("the CPU runtime must be built on macOS, Windows, or Linux")
     elif sys.platform != "win32":
         fail(f"the {args.backend} runtime must be built on Windows")
     if args.backend != "rocm" and args.amdgpu_targets:
@@ -128,17 +131,22 @@ def main() -> None:
         ]
         if args.backend == "metal":
             options.extend(("-DGGML_METAL=ON", "-DGGML_METAL_EMBED_LIBRARY=ON"))
+        elif args.backend == "coreml":
+            # Keep Core ML distinct from the Metal binary so execution diagnostics,
+            # model compatibility and CPU fallback remain explicit.
+            options.append("-DWHISPER_COREML=ON")
         elif args.backend == "vulkan":
             options.append("-DGGML_VULKAN=ON")
         elif args.backend == "cpu":
-            # CMP0091 must be NEW before the pinned project's first project()
-            # call for CMake to honor this static MSVC CRT selection.
-            options.extend(
-                (
-                    "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
-                    "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
+            if sys.platform == "win32":
+                # CMP0091 must be NEW before the pinned project's first project()
+                # call for CMake to honor this static MSVC CRT selection.
+                options.extend(
+                    (
+                        "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
+                        "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
+                    )
                 )
-            )
         elif args.backend == "rocm":
             options.extend(("-DGGML_HIP=ON", "-DGGML_HIP_GRAPHS=OFF"))
             if args.amdgpu_targets:
@@ -167,7 +175,7 @@ def main() -> None:
         binary = output / binary_name
         shutil.copy2(matches[0], binary)
         if os.name != "nt":
-            binary.chmod(binary.stat().st_mode | 0o111)
+            binary.chmod(0o755)
         upstream_license = source / "LICENSE"
         if not upstream_license.is_file():
             fail("pinned whisper.cpp source archive is missing its LICENSE")

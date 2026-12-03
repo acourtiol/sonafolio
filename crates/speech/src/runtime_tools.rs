@@ -4,6 +4,8 @@ use crate::{
     download::{check_cancelled, download_to_temp, verify_contents_with_progress},
     managed_runtime::Compute,
 };
+mod previous;
+
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -17,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-const LLAMA_VERSION: &str = "b10221";
+const LLAMA_VERSION: &str = "b12963";
 const FFMPEG_VERSION: &str = "9.1-7-gb19b76de55";
 const MAX_EXPANDED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_MEMBERS: usize = 100_000;
@@ -64,56 +66,57 @@ pub struct Package {
 enum Layout {
     LlamaWindows,
     LlamaMac,
+    LlamaLinux,
     FfmpegWindows,
 }
 
 const CPU_ASSET: PackageAsset = PackageAsset {
-    filename: "llama-b10221-bin-win-cpu-x64.zip",
-    bytes: 18_352_727,
-    sha256: "61dd281e1c5be8a7ae0b403efd0feee9da126e40605c27df35f9d5bef49caaf9",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b10221/llama-b10221-bin-win-cpu-x64.zip",
+    filename: "llama-b12963-bin-win-cpu-x64.zip",
+    bytes: 25_597_608,
+    sha256: "6ba8a030c514096875cf7d00a50940ae72a178b678e874929801db0b76394876",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b12963/llama-b12963-bin-win-cpu-x64.zip",
     format: ArchiveFormat::Zip,
 };
 const VULKAN_ASSET: PackageAsset = PackageAsset {
-    filename: "llama-b10221-bin-win-vulkan-x64.zip",
-    bytes: 34_089_103,
-    sha256: "0d33b349f685f34182dfa5ebd463737c31510c4f93e49865fe0e77e2a6aff78f",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b10221/llama-b10221-bin-win-vulkan-x64.zip",
+    filename: "llama-b12963-bin-win-vulkan-x64.zip",
+    bytes: 38_595_205,
+    sha256: "a63149efddc47dc89a174bb45142a8b87cb3b043226be37cce8323228ce249f3",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b12963/llama-b12963-bin-win-vulkan-x64.zip",
     format: ArchiveFormat::Zip,
 };
 const CUDA_MAIN: PackageAsset = PackageAsset {
-    filename: "llama-b10221-bin-win-cuda-12.4-x64.zip",
-    bytes: 250_449_227,
-    sha256: "fec188b2ac94a11bd69553504d268087e6d3ec58d623eaa936d4356b5f1ac09f",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b10221/llama-b10221-bin-win-cuda-12.4-x64.zip",
+    filename: "llama-b12963-bin-win-cuda-12.4-x64.zip",
+    bytes: 375_547_382,
+    sha256: "b7e719aa92a68fd79910b9f4b5b2bf5950e6337a3fb8b8235ed80875a2a57b93",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b12963/llama-b12963-bin-win-cuda-12.4-x64.zip",
     format: ArchiveFormat::Zip,
 };
 const CUDA_RUNTIME: PackageAsset = PackageAsset {
     filename: "cudart-llama-bin-win-cuda-12.4-x64.zip",
     bytes: 391_443_627,
     sha256: "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b10221/cudart-llama-bin-win-cuda-12.4-x64.zip",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b12963/cudart-llama-bin-win-cuda-12.4-x64.zip",
     format: ArchiveFormat::Zip,
 };
 const HIP_ASSET: PackageAsset = PackageAsset {
-    filename: "llama-b10221-bin-win-hip-radeon-x64.zip",
-    bytes: 324_597_188,
-    sha256: "5198438be71efaca1fce58964d0c5d429f31eb25c3f61388dc952a9a7df62d66",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b10221/llama-b10221-bin-win-hip-radeon-x64.zip",
+    filename: "llama-b12963-bin-win-rocm-10.0-x64.zip",
+    bytes: 314_779_276,
+    sha256: "8f8fb404f03034f771598b4961615df5659c6dfa1334f9db6716ea4b1d632744",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b12963/llama-b12963-bin-win-rocm-10.0-x64.zip",
     format: ArchiveFormat::Zip,
 };
 const MAC_ASSET: PackageAsset = PackageAsset {
-    filename: "llama-b10221-bin-macos-arm64.tar.gz",
-    bytes: 10_941_074,
-    sha256: "e0cf88b3611cd9bedaff14235cc61b36e38a391204966daa49e73b41d7eba155",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b10221/llama-b10221-bin-macos-arm64.tar.gz",
+    filename: "llama-b12963-bin-macos-arm64.tar.gz",
+    bytes: 17_063_983,
+    sha256: "fec8931255c92ae34653e0878e35359329bce7193fc646b953402cc4ad0daca5",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b12963/llama-b12963-bin-macos-arm64.tar.gz",
     format: ArchiveFormat::TarGz,
 };
 const FFMPEG_ASSET: PackageAsset = PackageAsset {
     filename: "ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-shared-9.1.zip",
-    bytes: 82_792_900,
-    sha256: "6a8af335105d39a89a4314b03d913e5e2d37a54301ba3c88e9d4a02b04fdced7",
-    url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-shared-9.1.zip",
+    bytes: 82_802_100,
+    sha256: "17ded4428c0897adc2fb114ef399bd98a2f8ef6d2047ed2656042e92bda31a9b",
+    url: "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-03-12-48/ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-shared-9.1.zip",
     format: ArchiveFormat::Zip,
 };
 
@@ -128,7 +131,7 @@ const SERVER: &[&str] = &["llama-server"];
 const MEDIA_EXES: &[&str] = &["ffmpeg.exe", "ffprobe.exe"];
 
 const LLAMA_CPU: Package = Package {
-    id: "llama-cpu-b10221",
+    id: "llama-cpu-b12963",
     tool: Tool::Assistant,
     backend: Compute::Cpu,
     version: LLAMA_VERSION,
@@ -138,8 +141,30 @@ const LLAMA_CPU: Package = Package {
     executables: SERVER_EXE,
     layout: Layout::LlamaWindows,
 };
+#[cfg(target_os = "linux")]
+const LLAMA_LINUX_CPU_ASSET: PackageAsset = PackageAsset {
+    filename: "llama-b12963-bin-ubuntu-x64.tar.gz",
+    bytes: 23_766_419,
+    sha256: "1feaf2cbda7745e968b3e5308ea422e433d533d0f4aa6601c661bdb22b86d282",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b12963/llama-b12963-bin-ubuntu-x64.tar.gz",
+    format: ArchiveFormat::TarGz,
+};
+#[cfg(target_os = "linux")]
+const LLAMA_LINUX_CPU_ASSETS: &[PackageAsset] = &[LLAMA_LINUX_CPU_ASSET];
+#[cfg(target_os = "linux")]
+const LLAMA_LINUX_CPU: Package = Package {
+    id: "llama-cpu-b12963-linux",
+    tool: Tool::Assistant,
+    backend: Compute::Cpu,
+    version: "b12963",
+    bytes: LLAMA_LINUX_CPU_ASSET.bytes,
+    assets: LLAMA_LINUX_CPU_ASSETS,
+    executable: "llama-server",
+    executables: SERVER,
+    layout: Layout::LlamaLinux,
+};
 const LLAMA_VULKAN: Package = Package {
-    id: "llama-vulkan-b10221",
+    id: "llama-vulkan-b12963",
     tool: Tool::Assistant,
     backend: Compute::Vulkan,
     version: LLAMA_VERSION,
@@ -150,7 +175,7 @@ const LLAMA_VULKAN: Package = Package {
     layout: Layout::LlamaWindows,
 };
 const LLAMA_CUDA: Package = Package {
-    id: "llama-cuda-12.4-b10221",
+    id: "llama-cuda-12.4-b12963",
     tool: Tool::Assistant,
     backend: Compute::Cuda,
     version: LLAMA_VERSION,
@@ -161,7 +186,7 @@ const LLAMA_CUDA: Package = Package {
     layout: Layout::LlamaWindows,
 };
 const LLAMA_ROCM: Package = Package {
-    id: "llama-rocm-b10221",
+    id: "llama-rocm-b12963",
     tool: Tool::Assistant,
     backend: Compute::Rocm,
     version: LLAMA_VERSION,
@@ -172,7 +197,7 @@ const LLAMA_ROCM: Package = Package {
     layout: Layout::LlamaWindows,
 };
 const LLAMA_METAL: Package = Package {
-    id: "llama-metal-b10221",
+    id: "llama-metal-b12963",
     tool: Tool::Assistant,
     backend: Compute::Metal,
     version: LLAMA_VERSION,
@@ -183,7 +208,7 @@ const LLAMA_METAL: Package = Package {
     layout: Layout::LlamaMac,
 };
 const FFMPEG: Package = Package {
-    id: "ffmpeg-lgpl-9.1",
+    id: "ffmpeg-lgpl-9.1-20261203",
     tool: Tool::Media,
     backend: Compute::Cpu,
     version: FFMPEG_VERSION,
@@ -195,18 +220,24 @@ const FFMPEG: Package = Package {
 };
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-static PACKAGES: [Package; 5] = [LLAMA_CPU, LLAMA_VULKAN, LLAMA_CUDA, LLAMA_ROCM, FFMPEG];
+static PACKAGES: [&Package; 5] = [&LLAMA_CPU, &LLAMA_VULKAN, &LLAMA_CUDA, &LLAMA_ROCM, &FFMPEG];
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-static PACKAGES: [Package; 1] = [LLAMA_METAL];
+static PACKAGES: [&Package; 1] = [&LLAMA_METAL];
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+static PACKAGES: [&Package; 1] = [&LLAMA_LINUX_CPU];
 #[cfg(not(any(
     all(target_os = "windows", target_arch = "x86_64"),
-    all(target_os = "macos", target_arch = "aarch64")
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "linux", target_arch = "x86_64")
 )))]
-static PACKAGES: [Package; 0] = [];
+static PACKAGES: [&Package; 0] = [];
 
 /// Packages supported by this host for the selected tool.
 pub fn available(tool: Tool) -> impl Iterator<Item = &'static Package> {
-    PACKAGES.iter().filter(move |package| package.tool == tool)
+    PACKAGES
+        .iter()
+        .copied()
+        .filter(move |package| package.tool == tool)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -237,8 +268,25 @@ fn package_dir(root: &Path, package: &Package) -> PathBuf {
 
 /// Find a package only when the manifest and every installed file still match its pins.
 pub fn installed_executable(root: &Path, package: &Package) -> Option<PathBuf> {
-    verify_package(root, package, &AtomicBool::new(false)).ok()?;
-    Some(package_dir(root, package).join(package.executable))
+    let candidate = installed_pin(root, package);
+    verify_package(root, candidate, &AtomicBool::new(false)).ok()?;
+    Some(package_dir(root, candidate).join(candidate.executable))
+}
+
+/// Identify the installed generation for update discovery, including the first pilot.
+pub fn installed_pin<'p>(root: &Path, package: &'p Package) -> &'p Package {
+    if fs::symlink_metadata(package_dir(root, package)).is_ok() {
+        return package;
+    }
+    previous::PACKAGES
+        .iter()
+        .find(|old| {
+            old.tool == package.tool
+                && old.backend == package.backend
+                && old.layout == package.layout
+                && manifest_matches(&package_dir(root, old), old)
+        })
+        .unwrap_or(package)
 }
 
 /// Install and atomically publish one of the pinned tool packages.
@@ -371,15 +419,28 @@ fn publish_verified_payload(
     }
 }
 
-fn all_packages() -> [&'static Package; 6] {
-    [
-        &LLAMA_CPU,
-        &LLAMA_VULKAN,
-        &LLAMA_CUDA,
-        &LLAMA_ROCM,
-        &LLAMA_METAL,
-        &FFMPEG,
-    ]
+#[cfg(target_os = "linux")]
+static ALL_PACKAGES: [&Package; 7] = [
+    &LLAMA_CPU,
+    &LLAMA_VULKAN,
+    &LLAMA_CUDA,
+    &LLAMA_ROCM,
+    &LLAMA_METAL,
+    &FFMPEG,
+    &LLAMA_LINUX_CPU,
+];
+#[cfg(not(target_os = "linux"))]
+static ALL_PACKAGES: [&Package; 6] = [
+    &LLAMA_CPU,
+    &LLAMA_VULKAN,
+    &LLAMA_CUDA,
+    &LLAMA_ROCM,
+    &LLAMA_METAL,
+    &FFMPEG,
+];
+
+fn all_packages() -> &'static [&'static Package] {
+    &ALL_PACKAGES
 }
 
 fn path_exists_lstat(path: &Path) -> io::Result<bool> {
@@ -723,7 +784,7 @@ fn zip_output(package: &Package, components: &[String]) -> Option<String> {
                 None
             }
         }
-        Layout::LlamaMac => None,
+        Layout::LlamaMac | Layout::LlamaLinux => None,
     }
 }
 
@@ -736,6 +797,7 @@ fn extract_tar_gz(
     expanded: &mut u64,
 ) -> io::Result<()> {
     let decoder = GzDecoder::new(input);
+    let expected_root = format!("llama-{}", package.version);
     let mut archive = tar::Archive::new(decoder);
     let entries = archive.entries()?;
     let mut count = 0usize;
@@ -764,23 +826,26 @@ fn extract_tar_gz(
             .filter(|sum| *sum <= MAX_EXPANDED_BYTES)
             .ok_or_else(|| invalid("Archive expands beyond the safety limit."))?;
         if entry_type.is_dir() {
-            if components.len() != 1 || components[0] != "llama-b10221" {
-                return Err(invalid("Metal package contains an unexpected directory."));
+            if components.len() != 1 || components[0] != expected_root {
+                return Err(invalid("Llama package contains an unexpected directory."));
             }
             continue;
         }
         if entry_type.is_symlink() {
-            if package.layout != Layout::LlamaMac
+            if !matches!(package.layout, Layout::LlamaMac | Layout::LlamaLinux)
                 || components.len() != 2
-                || components[0] != "llama-b10221"
+                || components[0] != expected_root
             {
                 return Err(invalid("Archive contains an unexpected symlink."));
             }
             let name = components[1].clone();
-            if !name.to_ascii_lowercase().ends_with(".dylib") {
-                return Err(invalid(
-                    "Metal package symlinks are limited to dylib aliases.",
-                ));
+            let allowed_link = if package.layout == Layout::LlamaLinux {
+                name.contains(".so")
+            } else {
+                name.to_ascii_lowercase().ends_with(".dylib")
+            };
+            if !allowed_link {
+                return Err(invalid("Llama package symlink has an unsupported name."));
             }
             let target = entry
                 .link_name()?
@@ -789,9 +854,14 @@ fn extract_tar_gz(
                 .to_str()
                 .ok_or_else(|| invalid("Metal package symlink target is not UTF-8."))?;
             let target_components = safe_archive_path(target, false)?;
-            if target_components.len() != 1 || !target.to_ascii_lowercase().ends_with(".dylib") {
+            let target_allowed = if package.layout == Layout::LlamaLinux {
+                target.contains(".so")
+            } else {
+                target.to_ascii_lowercase().ends_with(".dylib")
+            };
+            if target_components.len() != 1 || !target_allowed {
                 return Err(invalid(
-                    "Metal package symlink target must be a same-directory dylib name.",
+                    "Llama package symlink target must be a same-directory library name.",
                 ));
             }
             links.insert(name, target.to_owned());
@@ -800,15 +870,18 @@ fn extract_tar_gz(
         if !entry_type.is_file() {
             return Err(invalid("Metal archive contains a non-file member."));
         }
-        if components.len() != 2 || components[0] != "llama-b10221" {
+        if components.len() != 2 || components[0] != expected_root {
             return Err(invalid(
-                "Metal archive file is outside the expected package directory.",
+                "Llama archive file is outside the expected package directory.",
             ));
         }
         let name = components[1].clone();
         let wanted = name == "llama-server"
             || name == "LICENSE"
-            || name.to_ascii_lowercase().ends_with(".dylib");
+            || name.to_ascii_lowercase().ends_with(".dylib")
+            || (package.layout == Layout::LlamaLinux
+                && name.starts_with("lib")
+                && name.contains(".so"));
         if !wanted {
             // Upstream ships CLI utilities too; only the server and its dylib dependencies belong
             // in the managed runtime.
@@ -825,7 +898,7 @@ fn extract_tar_gz(
         regular_paths.insert(name.clone(), output);
         files.insert(name, item);
     }
-    if package.layout != Layout::LlamaMac {
+    if !matches!(package.layout, Layout::LlamaMac | Layout::LlamaLinux) {
         return Err(invalid("Tar archive is not valid for this package."));
     }
     let mut state = HashMap::<String, LinkState>::new();
@@ -1078,6 +1151,12 @@ fn valid_payload_path(package: &Package, path: &str) -> bool {
                     )
             }
         }
+        Layout::LlamaLinux => {
+            parts.len() == 1
+                && (parts[0] == "llama-server"
+                    || parts[0] == "LICENSE"
+                    || (parts[0].starts_with("lib") && parts[0].contains(".so")))
+        }
         Layout::LlamaMac => {
             parts.len() == 1
                 && (parts[0] == "llama-server"
@@ -1167,6 +1246,40 @@ mod tests {
     use tar::{Builder as TarBuilder, EntryType, Header};
     use zip::write::SimpleFileOptions;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn installs_real_linux_llama_archive_when_provided() {
+        let Some(archive) = std::env::var_os("SONAFOLIO_LLAMA_LINUX_ARCHIVE") else {
+            return;
+        };
+        let root = tempfile::tempdir().unwrap();
+        let installed = install(
+            root.path(),
+            &LLAMA_LINUX_CPU,
+            Some(Path::new(&archive)),
+            &AtomicBool::new(false),
+            &AtomicU64::new(0),
+        )
+        .unwrap();
+        assert!(installed.is_file());
+        assert!(installed.parent().unwrap().join("LICENSE").is_file());
+        assert!(
+            installed
+                .parent()
+                .unwrap()
+                .join("libggml-base.so")
+                .is_file()
+        );
+        assert!(
+            std::process::Command::new(installed)
+                .arg("--version")
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(installed_executable(root.path(), &LLAMA_LINUX_CPU).is_some());
+    }
+
     fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, bytes) in entries {
@@ -1187,7 +1300,7 @@ mod tests {
         server.set_size(3);
         server.set_cksum();
         builder
-            .append_data(&mut server, "llama-b10221/llama-server", &b"srv"[..])
+            .append_data(&mut server, "llama-b12963/llama-server", &b"srv"[..])
             .unwrap();
         let mut dylib = Header::new_gnu();
         dylib.set_entry_type(EntryType::Regular);
@@ -1195,7 +1308,7 @@ mod tests {
         dylib.set_size(3);
         dylib.set_cksum();
         builder
-            .append_data(&mut dylib, "llama-b10221/libggml.0.18.dylib", &b"lib"[..])
+            .append_data(&mut dylib, "llama-b12963/libggml.0.18.dylib", &b"lib"[..])
             .unwrap();
         let mut first = Header::new_gnu();
         first.set_entry_type(EntryType::Symlink);
@@ -1203,7 +1316,7 @@ mod tests {
         builder
             .append_link(
                 &mut first,
-                "llama-b10221/libggml.0.dylib",
+                "llama-b12963/libggml.0.dylib",
                 "libggml.0.18.dylib",
             )
             .unwrap();
@@ -1213,7 +1326,7 @@ mod tests {
         builder
             .append_link(
                 &mut alias,
-                "llama-b10221/libggml.dylib",
+                "llama-b12963/libggml.dylib",
                 if cyclic_links {
                     "libggml.dylib"
                 } else {
@@ -1428,6 +1541,30 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert!(fs::read_dir(target).unwrap().next().is_none());
         assert!(payload.join(MANIFEST).is_file());
+    }
+
+    #[test]
+    fn previous_offline_package_is_verified_and_superseded_by_the_current_pin() {
+        let root = tempfile::tempdir().unwrap();
+        let old = previous::PACKAGES
+            .iter()
+            .find(|pack| pack.id == "llama-cpu-b10221")
+            .unwrap();
+        let directory = package_dir(root.path(), old);
+        synthetic_package_directory(&directory, old);
+        assert_eq!(installed_pin(root.path(), &LLAMA_CPU).version, "b10221");
+        assert_eq!(
+            installed_executable(root.path(), &LLAMA_CPU),
+            Some(directory.join("llama-server.exe"))
+        );
+        fs::write(directory.join("llama-server-impl.dll"), b"modified-bytes").unwrap();
+        assert_eq!(installed_executable(root.path(), &LLAMA_CPU), None);
+        let current = package_dir(root.path(), &LLAMA_CPU);
+        synthetic_package_directory(&current, &LLAMA_CPU);
+        assert_eq!(
+            installed_executable(root.path(), &LLAMA_CPU),
+            Some(current.join("llama-server.exe"))
+        );
     }
 
     #[test]
