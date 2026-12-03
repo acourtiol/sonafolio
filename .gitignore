@@ -1,2 +1,3 @@
 target/
+client_secret_*.apps.googleusercontent.com.json
 !crates/**/src/bin/

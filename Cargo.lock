@@ -3315,6 +3315,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "localscribe-google"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "time",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "localscribe-inference"
 version = "0.1.0"
 dependencies = [
@@ -5080,6 +5095,7 @@ checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "http",
@@ -5098,6 +5114,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
