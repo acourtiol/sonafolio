@@ -2,8 +2,11 @@ use sonafolio_speakers::{SAMPLE_RATE, TimeRange};
 use std::{fs::File, io, path::Path};
 use symphonia::{
     core::{
-        audio::SampleBuffer, codecs::DecoderOptions, errors::Error, formats::FormatOptions,
-        io::MediaSourceStream, meta::MetadataOptions, probe::Hint,
+        codecs::audio::AudioDecoderOptions,
+        errors::Error,
+        formats::{FormatOptions, probe::Hint},
+        io::MediaSourceStream,
+        meta::MetadataOptions,
     },
     default::{get_codecs, get_probe},
 };
@@ -21,49 +24,45 @@ pub fn read(path: &Path) -> io::Result<Vec<f32>> {
     }
     let input = MediaSourceStream::new(Box::new(File::open(path)?), Default::default());
     let mut format = get_probe()
-        .format(
+        .probe(
             &hint,
             input,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
-        .map_err(io::Error::other)?
-        .format;
+        .map_err(io::Error::other)?;
     let track = format
-        .default_track()
+        .default_track(symphonia::core::formats::TrackType::Audio)
         .ok_or_else(|| io::Error::other("The retained audio has no track."))?;
     let track_id = track.id;
-    let expected_frames = track.codec_params.n_frames;
+    let codec_params = track
+        .codec_params
+        .as_ref()
+        .and_then(|params| params.audio())
+        .ok_or_else(|| io::Error::other("The retained audio has no audio codec parameters."))?;
     let mut decoder = get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
+        .make_audio_decoder(codec_params, &AudioDecoderOptions::default())
         .map_err(io::Error::other)?;
     let mut pcm = Vec::new();
-    let mut buffer: Option<SampleBuffer<f32>> = None;
     loop {
         let packet = match format.next_packet() {
-            Ok(packet) => packet,
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
             Err(Error::IoError(error)) if error.kind() == io::ErrorKind::UnexpectedEof => break,
             Err(error) => return Err(io::Error::other(error)),
         };
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
         let decoded = decoder.decode(&packet).map_err(io::Error::other)?;
-        let spec = *decoded.spec();
-        if spec.rate != SAMPLE_RATE || spec.channels.count() != 1 {
+        let spec = decoded.spec();
+        if spec.rate() != SAMPLE_RATE || spec.channels().count() != 1 {
             return Err(io::Error::other(
                 "The retained audio must be mono at 16 kHz.",
             ));
         }
-        if buffer
-            .as_ref()
-            .is_none_or(|buffer| buffer.capacity() < decoded.capacity())
-        {
-            buffer = Some(SampleBuffer::new(decoded.capacity() as u64, spec));
-        }
-        let buffer = buffer.as_mut().expect("buffer was allocated");
-        buffer.copy_interleaved_ref(decoded);
-        let samples = buffer.samples();
+        let mut samples = vec![0.0_f32; decoded.samples_interleaved()];
+        decoded.copy_to_slice_interleaved(&mut samples);
         if pcm.len().saturating_add(samples.len()) > i32::MAX as usize {
             return Err(io::Error::other(
                 "The retained audio is too long for speaker analysis.",
@@ -78,7 +77,7 @@ pub fn read(path: &Path) -> io::Result<Vec<f32>> {
             }
         }));
     }
-    if pcm.is_empty() || expected_frames.is_some_and(|frames| frames > pcm.len() as u64) {
+    if pcm.is_empty() {
         return Err(io::Error::other(
             "The retained audio is empty or incomplete.",
         ));

@@ -1,6 +1,6 @@
 //! Isolated CPU transcription mode using Sherpa-ONNX's pinned v2.0.3 C API.
 
-use crate::native::{load_library, model_path};
+use crate::native::{LoadedLibrary, load_library, model_path};
 use libloading::Library;
 use serde_json::json;
 use std::{
@@ -122,7 +122,7 @@ impl<T> Drop for NativeHandle<'_, T> {
 }
 
 pub(crate) struct ParakeetEngine {
-    api: Library,
+    api: LoadedLibrary,
     recognizer: *const OfflineRecognizer,
     destroy_recognizer: Destructor<OfflineRecognizer>,
     _paths: [CString; 4],
@@ -596,8 +596,15 @@ mod tests {
         assert_eq!(config.model.transducer.joiner, paths[2].as_ptr());
         assert_eq!(config.model.tokens, paths[3].as_ptr());
         assert_eq!(config.model.num_threads, 3);
-        assert_eq!(config.model.provider, c"cpu".as_ptr());
-        assert_eq!(config.model.model_type, c"nemo_transducer".as_ptr());
+        // The C string value is the contract. Separate translation units may store identical literals at different addresses.
+        assert_eq!(
+            unsafe { std::ffi::CStr::from_ptr(config.model.provider) },
+            c"cpu"
+        );
+        assert_eq!(
+            unsafe { std::ffi::CStr::from_ptr(config.model.model_type) },
+            c"nemo_transducer"
+        );
         assert!(config.model.whisper.language.is_null());
     }
 }

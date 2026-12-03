@@ -164,8 +164,11 @@ mod tests {
     use std::fs::{self, File};
     use symphonia::{
         core::{
-            audio::SampleBuffer, codecs::DecoderOptions, errors::Error as SymphoniaError,
-            formats::FormatOptions, io::MediaSourceStream, meta::MetadataOptions, probe::Hint,
+            codecs::audio::AudioDecoderOptions,
+            errors::Error as SymphoniaError,
+            formats::{FormatOptions, probe::Hint},
+            io::MediaSourceStream,
+            meta::MetadataOptions,
         },
         default::{get_codecs, get_probe},
     };
@@ -193,28 +196,33 @@ mod tests {
         let stream = MediaSourceStream::new(Box::new(source), Default::default());
         let mut hint = Hint::new();
         hint.with_extension("flac");
-        let probed = get_probe()
-            .format(
+        let mut format = get_probe()
+            .probe(
                 &hint,
                 stream,
-                &FormatOptions::default(),
-                &MetadataOptions::default(),
+                FormatOptions::default(),
+                MetadataOptions::default(),
             )
             .map_err(|error| io::Error::other(format!("Symphonia FLAC probe failed: {error:?}")))?;
-        let mut format = probed.format;
         let track = format
-            .default_track()
+            .default_track(symphonia::core::formats::TrackType::Audio)
             .ok_or_else(|| invalid_wav("Decoded FLAC has no audio track."))?;
         let track_id = track.id;
+        let codec_params = track
+            .codec_params
+            .as_ref()
+            .and_then(|params| params.audio())
+            .ok_or_else(|| invalid_wav("Decoded FLAC has no audio codec parameters."))?;
         let mut decoder = get_codecs()
-            .make(&track.codec_params, &DecoderOptions::default())
+            .make_audio_decoder(codec_params, &AudioDecoderOptions::default())
             .map_err(|error| {
                 io::Error::other(format!("Symphonia FLAC decoder setup failed: {error:?}"))
             })?;
         let mut output = Vec::new();
         loop {
             let packet = match format.next_packet() {
-                Ok(packet) => packet,
+                Ok(Some(packet)) => packet,
+                Ok(None) => break,
                 Err(SymphoniaError::IoError(error))
                     if error.kind() == io::ErrorKind::UnexpectedEof =>
                 {
@@ -226,15 +234,15 @@ mod tests {
                     )));
                 }
             };
-            if packet.track_id() != track_id {
+            if packet.track_id != track_id {
                 continue;
             }
             let decoded = decoder.decode(&packet).map_err(|error| {
                 io::Error::other(format!("Symphonia FLAC decode failed: {error:?}"))
             })?;
-            let mut samples = SampleBuffer::<i16>::new(decoded.capacity() as u64, *decoded.spec());
-            samples.copy_interleaved_ref(decoded);
-            output.extend_from_slice(samples.samples());
+            let mut samples = vec![0_i16; decoded.samples_interleaved()];
+            decoded.copy_to_slice_interleaved(&mut samples);
+            output.extend_from_slice(&samples);
         }
         Ok(output)
     }
