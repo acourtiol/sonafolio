@@ -15,13 +15,58 @@ const MAX_CONSENT_BYTES: u64 = super::MAX_FILE_BYTES;
 const MAX_ALLOWED_MATTERS: usize = 10_000;
 const MAX_MATTER_ID_BYTES: usize = 256;
 
-/// Local MCP exposure settings. Matter identifiers are compared ordinally and case-sensitively.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+/// Client profiles are local configuration choices for stdio launchers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Client {
+    #[default]
+    Custom,
+    Claude,
+    Gemini,
+}
+
+impl Client {
+    pub const ALL: [Self; 3] = [Self::Custom, Self::Claude, Self::Gemini];
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Custom => "custom",
+            Self::Claude => "claude-desktop",
+            Self::Gemini => "gemini-cli",
+        }
+    }
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|client| client.id() == id)
+    }
+    fn file(self) -> &'static str {
+        match self {
+            Self::Custom => "consent.json",
+            Self::Claude => "consent-claude.json",
+            Self::Gemini => "consent-gemini.json",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, rename_all = "snake_case")]
 pub struct Consent {
     pub enabled: bool,
     pub allowed_matter_ids: Vec<String>,
     pub allow_unassigned: bool,
+    pub reviewed_minutes: bool,
+    pub transcripts: bool,
+    pub generated_summaries: bool,
+}
+
+impl Default for Consent {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            allowed_matter_ids: Vec::new(),
+            allow_unassigned: false,
+            reviewed_minutes: false,
+            transcripts: true,
+            generated_summaries: true,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -31,6 +76,9 @@ struct ConsentDocument {
     enabled: bool,
     allowed_matter_ids: Vec<String>,
     allow_unassigned: bool,
+    reviewed_minutes: bool,
+    transcripts: bool,
+    generated_summaries: bool,
     updated_utc: String,
 }
 
@@ -41,6 +89,9 @@ impl Default for ConsentDocument {
             enabled: false,
             allowed_matter_ids: Vec::new(),
             allow_unassigned: false,
+            reviewed_minutes: false,
+            transcripts: true,
+            generated_summaries: true,
             updated_utc: "0001-01-01T00:00:00+00:00".to_owned(),
         }
     }
@@ -50,12 +101,20 @@ impl Consent {
     /// Re-read consent on every call. Any missing, corrupt, unsafe, or forward-version document
     /// produces the disabled policy, matching the .NET fail-closed behavior.
     pub fn load(root: &Path) -> Self {
-        load_current(root).unwrap_or_default()
+        Self::for_client(root, Client::Custom)
+    }
+
+    pub fn for_client(root: &Path, client: Client) -> Self {
+        load_current(root, client).unwrap_or_default()
     }
 
     /// Atomically save consent under `<root>/mcp/consent.json`. The timestamp is generated here
     /// rather than trusted from a caller, and the stable lock serializes independent processes.
     pub fn save(&self, root: &Path) -> io::Result<()> {
+        self.save_for(root, Client::Custom)
+    }
+
+    pub fn save_for(&self, root: &Path, client: Client) -> io::Result<()> {
         validate_consent(self)?;
         let root = super::canonical_root(root)?;
         let mcp_dir = super::ensure_child_dir(&root, "mcp", true)?;
@@ -66,7 +125,7 @@ impl Consent {
                 "The MCP consent folder changed while saving.",
             ));
         }
-        let path = mcp_dir.join("consent.json");
+        let path = mcp_dir.join(client.file());
         super::validate_existing_file(&path, MAX_CONSENT_BYTES)?;
         let updated_utc = OffsetDateTime::now_utc()
             .format(&Rfc3339)
@@ -76,6 +135,9 @@ impl Consent {
             enabled: self.enabled,
             allowed_matter_ids: self.allowed_matter_ids.clone(),
             allow_unassigned: self.allow_unassigned,
+            reviewed_minutes: self.reviewed_minutes,
+            transcripts: self.transcripts,
+            generated_summaries: self.generated_summaries,
             updated_utc,
         };
         let mut temporary = NamedTempFile::new_in(&mcp_dir)?;
@@ -104,14 +166,14 @@ impl Consent {
     }
 }
 
-fn load_current(root: &Path) -> io::Result<Consent> {
+fn load_current(root: &Path, client: Client) -> io::Result<Consent> {
     let root = super::canonical_root(root)?;
     let mcp_dir = match super::ensure_child_dir(&root, "mcp", false) {
         Ok(path) => path,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Consent::default()),
         Err(error) => return Err(error),
     };
-    let path = mcp_dir.join("consent.json");
+    let path = mcp_dir.join(client.file());
     let file = match super::open_regular_file(&path, MAX_CONSENT_BYTES) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Consent::default()),
@@ -125,13 +187,16 @@ fn load_current(root: &Path) -> io::Result<Consent> {
         ));
     }
     let document: ConsentDocument = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-    if document.schema_version > SCHEMA_VERSION {
+    if document.schema_version != SCHEMA_VERSION {
         return Ok(Consent::default());
     }
     let consent = Consent {
         enabled: document.enabled,
         allowed_matter_ids: document.allowed_matter_ids,
         allow_unassigned: document.allow_unassigned,
+        reviewed_minutes: document.reviewed_minutes,
+        transcripts: document.transcripts,
+        generated_summaries: document.generated_summaries,
     };
     if validate_consent(&consent).is_err() {
         return Ok(Consent::default());
@@ -190,6 +255,7 @@ mod tests {
             enabled: true,
             allowed_matter_ids: vec!["Matter-A".to_owned()],
             allow_unassigned: true,
+            ..Consent::default()
         };
         enabled.save(root.path()).unwrap();
         let path = root.path().join("mcp/consent.json");
@@ -221,6 +287,7 @@ mod tests {
             enabled: true,
             allowed_matter_ids: vec!["m-1".to_owned()],
             allow_unassigned: false,
+            ..Consent::default()
         };
         assert!(consent.visible(&["m-1".into()]));
         assert!(!consent.visible(&["m-1".into(), "m-2".into()]));

@@ -44,6 +44,10 @@ impl Entry {
         &self.descriptor.id
     }
 
+    pub fn active_version(&self) -> &str {
+        self.descriptor.active_version.as_deref().unwrap_or("v1")
+    }
+
     pub fn collections(&self) -> &[String] {
         &self.admission.matter_ids
     }
@@ -67,7 +71,7 @@ impl Entry {
     }
 
     pub fn transcript(&self) -> io::Result<Notebook> {
-        let version = self.descriptor.active_version.as_deref().unwrap_or("v1");
+        let version = self.active_version();
         let version_dir = if version == "v1" {
             self.path.clone()
         } else {

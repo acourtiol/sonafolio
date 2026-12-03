@@ -210,7 +210,7 @@ pub fn serve(
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
                     "serverInfo": server_info(),
-                    "instructions": "LocalScribe exposes only the tools enabled by the user's MCP consent settings."
+                    "instructions": "Sonafolio exposes only the tools enabled by the user's MCP consent settings."
                 });
                 write_message(&output, &rpc_result(id, result))?;
                 continue;
@@ -240,7 +240,7 @@ pub fn serve(
                         "supportedVersions": ALL_VERSIONS,
                         "capabilities": {"tools": {}},
                         "_meta": {SERVER_INFO_KEY: server_info()},
-                        "instructions": "LocalScribe exposes only the tools enabled by the user's MCP consent settings.",
+                        "instructions": "Sonafolio exposes only the tools enabled by the user's MCP consent settings.",
                         "ttlMs": 60000,
                         "cacheScope": "public"
                     });
@@ -463,7 +463,7 @@ fn add_server_meta(mut result: Value, modern: bool) -> Value {
 }
 
 fn server_info() -> Value {
-    json!({"name":"LocalScribe", "version": env!("CARGO_PKG_VERSION")})
+    json!({"name":"Sonafolio", "version": env!("CARGO_PKG_VERSION")})
 }
 
 fn valid_id(id: &Value) -> bool {

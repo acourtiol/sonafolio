@@ -72,12 +72,13 @@ fn filters_before_disclosure_and_reloads_consent_on_every_tool_call() {
     );
     assert_eq!(
         call("list_sessions", json!({})).unwrap_err(),
-        "MCP access not enabled in LocalScribe Settings"
+        "MCP access not enabled in Sonafolio Settings"
     );
     let mut consent = Consent {
         enabled: true,
         allowed_matter_ids: vec!["project".into()],
         allow_unassigned: false,
+        ..Consent::default()
     };
     consent.save(path).unwrap();
     let search = call("search_transcripts", json!({"query":"roadmap"})).unwrap();
@@ -103,7 +104,7 @@ fn filters_before_disclosure_and_reloads_consent_on_every_tool_call() {
     consent.save(path).unwrap();
     assert_eq!(
         call("read_transcript", json!({"session_id":"public"})).unwrap_err(),
-        "MCP access not enabled in LocalScribe Settings"
+        "MCP access not enabled in Sonafolio Settings"
     );
     let logs = fs::read_dir(audit::directory(path))
         .unwrap()
@@ -176,5 +177,179 @@ fn cursor_is_bound_to_the_same_scope_and_projected_transcript() {
             .call("read_transcript", request, &cancelled)
             .unwrap_err()
             .starts_with("Cursor invalid")
+    );
+}
+
+#[test]
+fn profiles_snapshots_and_paged_approvals_remain_independent() {
+    use crate::Client;
+    use localscribe_notebook::{
+        Notebook,
+        minutes::{Minutes, Selection},
+    };
+    let library = tempfile::tempdir().unwrap();
+    let root = library.path();
+    let path = session(root, "alpha", &["work"], "Transcript-only evidence");
+    write(
+        &path.join("notebook/notebook.json"),
+        &json!({
+            "schemaVersion":1,"drafts":[],"notes":"PRIVATE SCRATCHPAD",
+            "entries":[{"id":"action1","kind":"Action","text":"Send report","elapsedMs":500,"owner":"Morgan"},
+                       {"id":"decision1","kind":"Decision","text":"PRIVATE DECISION","elapsedMs":900}],
+            "slides":[{"id":"slide1","ocrText":"PRIVATE SLIDE"}]
+        }),
+    );
+    let book = Notebook::open_transcript(&path).unwrap();
+    let notes = Notebook::read_annotations(&path).unwrap();
+    let mut choice = Selection {
+        summary: true,
+        moments: vec!["action1".into()],
+        ..Selection::default()
+    };
+    let minutes = Minutes::prepare(&book, &notes, "Résumé", &choice);
+    let cancel = AtomicBool::new(false);
+    let claude = Corpus::new(root.to_owned(), None).with_client(Client::Claude);
+    let gemini = Corpus::new(root.to_owned(), None).with_client(Client::Gemini);
+    let mut consent = Consent {
+        enabled: true,
+        allowed_matter_ids: vec!["work".into()],
+        transcripts: false,
+        generated_summaries: false,
+        reviewed_minutes: true,
+        ..Consent::default()
+    };
+    consent.save_for(root, Client::Claude).unwrap();
+    let get = || json!({"session_id":"alpha"});
+    assert!(claude.call("read_minutes", get(), &cancel).is_err());
+    Minutes::replace(&path, None, Some(&minutes)).unwrap();
+    let first = claude
+        .call(
+            "read_minutes",
+            json!({"session_id":"alpha","limit":1}),
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(first["sections"][0]["text"], "Résumé");
+    assert_eq!(first["next_offset"], 1);
+    let second = claude
+        .call(
+            "read_minutes",
+            json!({"session_id":"alpha","offset":1,"revision":first["revision"]}),
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(second["sections"][0]["owner"], "Morgan");
+    assert!(second["next_offset"].is_null());
+    assert!(!format!("{first}{second}").contains("PRIVATE"));
+    assert!(
+        claude
+            .call(
+                "read_minutes",
+                json!({"session_id":"alpha","offset":1}),
+                &cancel
+            )
+            .is_err()
+    );
+    assert!(claude.call("read_transcript", get(), &cancel).is_err());
+    assert!(gemini.call("read_minutes", get(), &cancel).is_err());
+    assert!(!Consent::load(root).enabled);
+    assert!(Minutes::replace(&path, Some(minutes.revision), Some(&minutes)).is_err());
+
+    // Explicit consent is the sole path from the private scratchpad to MCP.
+    choice.private_notes = true;
+    let revised = Minutes::prepare(&book, &notes, "Résumé", &choice);
+    assert!(Minutes::replace(&path, None, Some(&revised)).is_err());
+    Minutes::replace(&path, Some(minutes.revision), Some(&revised)).unwrap();
+    assert!(
+        claude
+            .call(
+                "read_minutes",
+                json!({"session_id":"alpha","offset":1,"revision":first["revision"]}),
+                &cancel
+            )
+            .is_err()
+    );
+    assert!(
+        claude
+            .call("read_minutes", get(), &cancel)
+            .unwrap()
+            .to_string()
+            .contains("PRIVATE SCRATCHPAD")
+    );
+    Notebook::save_notes(&path, "PRIVATE SCRATCHPAD", "CHANGED SCRATCHPAD").unwrap();
+    assert!(
+        !claude
+            .call("read_minutes", get(), &cancel)
+            .unwrap()
+            .to_string()
+            .contains("CHANGED")
+    );
+    consent.reviewed_minutes = false;
+    consent.save_for(root, Client::Claude).unwrap();
+    assert!(claude.call("read_minutes", get(), &cancel).is_err());
+    consent.reviewed_minutes = true;
+    consent.save_for(root, Client::Claude).unwrap();
+    // In-place transcript corrections invalidate approvals even when the version name is unchanged.
+    let edited = fs::read_to_string(path.join("transcript.jsonl"))
+        .unwrap()
+        .replace("Transcript-only evidence", "Changed evidence");
+    fs::write(path.join("transcript.jsonl"), edited).unwrap();
+    assert!(claude.call("read_minutes", get(), &cancel).is_err());
+    Minutes::replace(&path, Some(revised.revision), None).unwrap();
+    assert!(Minutes::read(&path).unwrap().is_none());
+    let logs = fs::read_dir(audit::directory(root))
+        .unwrap()
+        .flatten()
+        .map(|f| f.path())
+        .filter(|f| f.extension().is_some_and(|e| e == "jsonl"))
+        .map(|f| fs::read_to_string(f).unwrap())
+        .collect::<String>();
+    for sensitive in [
+        "alpha",
+        "work",
+        "Résumé",
+        "PRIVATE",
+        "Morgan",
+        "Send report",
+    ] {
+        assert!(!logs.contains(sensitive));
+    }
+    assert!(logs.contains("claude-desktop"));
+}
+
+#[test]
+fn summary_permission_exposes_only_current_transcript_generation() {
+    let library = tempfile::tempdir().unwrap();
+    let root = library.path();
+    let path = session(root, "meeting", &[], "Spoken material");
+    let summary = |id: &str, day: u8, version: &str, stale: bool, parent: Option<&str>| {
+        json!({
+            "id":id,"createdAt":format!("2026-04-{day:02}T00:00:00Z"),"sourceTranscriptVersion":version,
+            "contentMarkdown":id,"stale":stale,"revisedFrom":parent,"promptVersion":1,
+            "model":{"file":"local","sha256":"","backend":"cpu"}
+        })
+    };
+    write(
+        &path.join("assistant/summaries.json"),
+        &json!({"versions":[
+        summary("spoken",1,"v1",false,None),summary("private addition",3,"v1",false,Some("spoken")),
+        summary("old transcript",4,"v2",false,None),summary("stale",5,"v1",true,None)]}),
+    );
+    let mut consent = Consent {
+        enabled: true,
+        allow_unassigned: true,
+        ..Consent::default()
+    };
+    consent.save(root).unwrap();
+    let corpus = Corpus::new(root.to_owned(), None);
+    let cancel = AtomicBool::new(false);
+    let get = || corpus.call("get_summary", json!({"session_id":"meeting"}), &cancel);
+    assert_eq!(get().unwrap()["content_markdown"], "spoken");
+    consent.generated_summaries = false;
+    consent.save(root).unwrap();
+    assert!(get().is_err());
+    assert_eq!(
+        corpus.call("list_sessions", json!({}), &cancel).unwrap()["sessions"][0]["has_summary"],
+        false
     );
 }

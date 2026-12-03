@@ -52,8 +52,21 @@ pub(crate) fn definitions() -> Vec<Value> {
             &[],
         ),
         definition(
+            "get_meeting",
+            "Read meeting details, speakers and the selected transcript revision for an authorized recording.",
+            json!({"session_id": session_id}),
+            &["session_id"],
+        ),
+        definition(
+            "read_minutes",
+            "Read only the minutes, decisions, actions, questions and slide text explicitly approved for sharing. Continue with the returned revision and next_offset.",
+            json!({"session_id":session_id, "revision":string("Revision from the first page"),
+              "offset":integer("First section index"), "limit":number("Maximum sections per page",1,10,10)}),
+            &["session_id"],
+        ),
+        definition(
             "get_summary",
-            "Read a recording’s newest saved summary and its model and transcript version.",
+            "Read the newest generated summary for the current transcript and its model. User-edited notes can be shared through approved minutes.",
             json!({"session_id": session_id}),
             &["session_id"],
         ),

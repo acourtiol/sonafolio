@@ -1,5 +1,5 @@
 use crate::{
-    Consent,
+    Client, Consent,
     audit::{self, AuditEntry},
     catalog::{Catalog, Entry, check_cancelled, read_json},
     ensure_child_dir,
@@ -27,15 +27,16 @@ const CONTRACT: usize = 1;
 const MAX_READ_CHARS: usize = 15_000;
 const MAX_READ_ROWS: usize = 300;
 const MAX_SUMMARY_BYTES: u64 = 16 * 1024 * 1024;
-const NOT_ENABLED: &str = "MCP access not enabled in LocalScribe Settings";
+const NOT_ENABLED: &str = "MCP access not enabled in Sonafolio Settings";
 const NOT_VISIBLE: &str = "not found or not exposed";
-const UNAVAILABLE: &str = "Could not read the selected LocalScribe library.";
+const UNAVAILABLE: &str = "Could not read the selected Sonafolio library.";
 const INVALID_CURSOR: &str = "Cursor invalid or the transcript changed. Restart the read.";
 
 /// Read-only access to the authorized part of one local recording library.
 pub struct Corpus {
     root: PathBuf,
     semantic: Option<SemanticConfig>,
+    client: Client,
 }
 
 type Payload = (Value, Vec<String>, usize);
@@ -43,7 +44,16 @@ type Reply = Result<Payload, String>;
 
 impl Corpus {
     pub fn new(root: PathBuf, semantic: Option<SemanticConfig>) -> Self {
-        Self { root, semantic }
+        Self {
+            root,
+            semantic,
+            client: Client::Custom,
+        }
+    }
+
+    pub fn with_client(mut self, client: Client) -> Self {
+        self.client = client;
+        self
     }
 
     fn call_authorized(
@@ -53,6 +63,15 @@ impl Corpus {
         consent: &Consent,
         cancelled: &AtomicBool,
     ) -> Reply {
+        if (!consent.transcripts
+            && matches!(
+                name,
+                "search_transcripts" | "search_transcripts_semantic" | "read_transcript"
+            ))
+            || (!consent.generated_summaries && name == "get_summary")
+        {
+            return Err(NOT_VISIBLE.into());
+        }
         match name {
             "search_transcripts" | "search_transcripts_semantic" => {
                 let arguments: QueryArgs = parse_args(arguments)?;
@@ -97,9 +116,105 @@ impl Corpus {
                 let query = arguments.filters.query(String::new())?;
                 let catalog = Catalog::scan(&self.root, consent, cancelled)
                     .map_err(|_| UNAVAILABLE.to_owned())?;
-                Self::list_sessions(catalog, &query, arguments, &self.labels(consent), cancelled)
+                Self::list_sessions(
+                    catalog,
+                    &query,
+                    arguments,
+                    &self.labels(consent),
+                    consent.generated_summaries,
+                    cancelled,
+                )
             }
             "list_matters" => self.list_collections(consent, cancelled),
+            "get_meeting" => {
+                let args: SessionArgs = parse_args(arguments)?;
+                let entry = self.one(&args.session_id, consent)?;
+                let book = entry.transcript().map_err(|_| UNAVAILABLE.to_owned())?;
+                let people: BTreeSet<_> = book
+                    .transcript
+                    .iter()
+                    .filter(|row| consent.transcripts && !row.marker && !row.label.is_empty())
+                    .map(|row| &row.label)
+                    .collect();
+                Ok((
+                    json!({
+                        "contract_version": CONTRACT, "session_id": book.id, "version_id": book.active_version,
+                        "title": book.title, "started_at_utc": book.started_at_utc, "duration_ms": book.duration_ms,
+                        "app": book.app, "collections": book.matter_ids, "speakers": people.into_iter().take(100).collect::<Vec<_>>(),
+                    }),
+                    vec![book.id],
+                    1,
+                ))
+            }
+            "read_minutes" => {
+                if !consent.reviewed_minutes {
+                    return Err(NOT_VISIBLE.into());
+                }
+                let args: MinutesArgs = parse_args(arguments)?;
+                let entry = self.one(&args.session_id, consent)?;
+                let book = entry.transcript().map_err(|_| UNAVAILABLE.to_owned())?;
+                let dir = ensure_child_dir(&entry.path, "notebook", false)
+                    .map_err(|_| NOT_VISIBLE.to_owned())?;
+                use localscribe_notebook::minutes::{FILE_NAME, MAX_BYTES, Minutes};
+                let minutes: Minutes = read_json(&dir.join(FILE_NAME), MAX_BYTES)
+                    .map_err(|_| NOT_VISIBLE.to_owned())?;
+                if !minutes.matches_transcript(&book) {
+                    return Err(NOT_VISIBLE.into());
+                }
+                let revision = minutes.revision.to_string();
+                if (args.offset > 0 && args.revision.is_none())
+                    || args.revision.as_ref().is_some_and(|id| id != &revision)
+                {
+                    return Err("The reviewed minutes changed. Restart the read.".into());
+                }
+                let mut sections = Vec::new();
+                let mut append = |kind: &str,
+                                  text: &str,
+                                  id: Option<&str>,
+                                  time: Option<u64>,
+                                  owner: Option<&str>,
+                                  completed: bool| {
+                    // Bound individual evidence sections as well as result pages.
+                    let mut chars = text.chars().peekable();
+                    while chars.peek().is_some() {
+                        let text: String = chars.by_ref().take(2000).collect();
+                        sections.push(json!({"kind":kind,"text":text,"id":id,"start_ms":time,"owner":owner,"completed":completed}));
+                    }
+                };
+                append("Summary", &minutes.summary, None, None, None, false);
+                append(
+                    "ApprovedNotes",
+                    &minutes.selected_notes,
+                    None,
+                    None,
+                    None,
+                    false,
+                );
+                for item in &minutes.items {
+                    append(
+                        &item.kind,
+                        &item.text,
+                        Some(&item.id),
+                        Some(item.elapsed_ms),
+                        item.owner.as_deref(),
+                        item.completed,
+                    );
+                }
+                let total = sections.len();
+                let page: Vec<_> = sections
+                    .into_iter()
+                    .skip(args.offset)
+                    .take(args.limit.clamp(1, 10))
+                    .collect();
+                let count = page.len();
+                let end = args.offset.saturating_add(count);
+                Ok((
+                    json!({"contract_version":CONTRACT,"session_id":book.id,"version_id":minutes.transcript_version,
+                    "revision":revision,"title":minutes.title,"sections":page,"next_offset":(end < total).then_some(end)}),
+                    vec![book.id],
+                    count,
+                ))
+            }
             "read_transcript" => {
                 let arguments: ReadArgs = parse_args(arguments)?;
                 let entry = self.one(&arguments.session_id, consent)?;
@@ -111,7 +226,7 @@ impl Corpus {
                 let entry = self.one(&arguments.session_id, consent)?;
                 Self::get_summary(&entry)
             }
-            _ => Err("Unknown LocalScribe tool.".into()),
+            _ => Err("Unknown Sonafolio tool.".into()),
         }
     }
 
@@ -182,6 +297,7 @@ impl Corpus {
                         "speaker": hit.speaker, "seq": hit.seq,
                         "part_index": hit.part_index, "start_ms": hit.start_ms,
                         "snippet": hit.snippet, "matches_original_only": hit.matches_original_only,
+                        "version_id": book.active_version,
                         "is_speaker_name_match": hit.is_speaker_name_match
                     }),
                 });
@@ -212,6 +328,7 @@ impl Corpus {
         query: &SearchQuery,
         args: ListArgs,
         labels: &BTreeMap<String, String>,
+        include_summaries: bool,
         cancelled: &AtomicBool,
     ) -> Reply {
         let mut candidates = Vec::new();
@@ -233,7 +350,7 @@ impl Corpus {
                     "date_local": entry.date(session.started_at_utc.as_deref()), "app": session.app,
                     "matters": collection_labels(&session.matter_ids, labels),
                     "approx_duration_ms": (book.duration_ms > 0).then_some(book.duration_ms),
-                    "has_summary": summary(&entry).is_some()
+                    "has_summary": include_summaries && summary(&entry).is_some()
                 })));
             }
         }
@@ -318,7 +435,8 @@ impl Corpus {
             rows.push(json!({
                 "kind": if row.marker { "marker" } else { "speech" },
                 "seq": anchored.then_some(row.seq), "part_index": anchored.then_some(row.part_index),
-                "start_ms": row.start_ms, "end_ms": row.end_ms,
+                "start_ms": (!row.timing_unavailable).then_some(row.start_ms), "end_ms": (!row.timing_unavailable).then_some(row.end_ms),
+                "track": row.source,
                 "speaker": (!row.marker).then_some(&row.label), "text": row.text,
                 "insertion_id": row.insertion_id
             }));
@@ -358,17 +476,18 @@ impl ToolProvider for Corpus {
     }
 
     fn call(&self, name: &str, args: Value, cancelled: &AtomicBool) -> Result<Value, String> {
-        let consent = Consent::load(&self.root);
+        let consent = Consent::for_client(&self.root, self.client);
         let mut audit = AuditEntry {
-            tool: name.to_owned(),
-            args_json: args.to_string(),
-            matter_ids: args
-                .get("matter_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .into_iter()
-                .collect(),
-            session_ids: Vec::new(),
+            tool: if crate::tools::definitions()
+                .iter()
+                .any(|tool| tool["name"] == name)
+            {
+                name
+            } else {
+                "unknown"
+            }
+            .to_owned(),
+            client: self.client,
             result_count: 0,
             result_chars: 0,
             outcome: "denied".into(),
@@ -380,21 +499,20 @@ impl ToolProvider for Corpus {
         };
         let outcome = match outcome {
             Ok((value, ids, count)) if !cancelled.load(AtomicOrdering::Acquire) => {
-                let current = Consent::load(&self.root);
-                if current.enabled != consent.enabled
-                    || current.allow_unassigned != consent.allow_unassigned
-                    || current.allowed_matter_ids != consent.allowed_matter_ids
-                {
+                let current = Consent::for_client(&self.root, self.client);
+                if current != consent || ids.iter().any(|id| self.one(id, &current).is_err()) {
                     Err("Notebook access changed. Run the request again.".into())
                 } else {
-                    audit.session_ids = ids;
                     audit.result_count = count;
                     audit.result_chars = value.to_string().chars().count();
                     audit.outcome = "ok".into();
                     Ok(value)
                 }
             }
-            Ok(_) => Err("Request cancelled.".into()),
+            Ok(_) => {
+                audit.outcome = "cancelled".into();
+                Err("Request cancelled.".into())
+            }
             Err(error) => {
                 if error != NOT_ENABLED && error != NOT_VISIBLE {
                     audit.outcome = "error".into();
@@ -404,7 +522,7 @@ impl ToolProvider for Corpus {
         };
         let saved = audit::append(&self.root, &audit);
         if saved.is_err() && outcome.is_ok() {
-            return Err("Could not write the LocalScribe access log.".into());
+            return Err("Could not write the Sonafolio access log.".into());
         }
         outcome
     }
@@ -456,11 +574,16 @@ fn semantic_candidates(
 fn summary(entry: &Entry) -> Option<SummaryVersion> {
     let dir = ensure_child_dir(&entry.path, "assistant", false).ok()?;
     let file: SummariesFile = read_json(&dir.join("summaries.json"), MAX_SUMMARY_BYTES).ok()?;
-    if file.schema_version > 1 {
+    if file.schema_version != 1 {
         return None;
     }
     file.versions
         .into_iter()
+        .filter(|version| {
+            !version.stale
+                && version.revised_from.is_none()
+                && version.source_transcript_version == entry.active_version()
+        })
         .max_by_key(|version| OffsetDateTime::parse(&version.created_at, &Rfc3339).ok())
 }
 
@@ -521,6 +644,7 @@ fn cursor_scope(book: &Notebook, span: &Range<usize>) -> String {
         digest.update(row.part_index.to_le_bytes());
         digest.update(row.start_ms.to_le_bytes());
         digest.update(row.end_ms.to_le_bytes());
+        digest.update([u8::from(row.timing_unavailable)]);
         digest.update([u8::from(row.marker)]);
         if let Some(id) = &row.insertion_id {
             digest.update(id.as_bytes());
@@ -531,7 +655,7 @@ fn cursor_scope(book: &Notebook, span: &Range<usize>) -> String {
 }
 
 fn parse_args<T: DeserializeOwned>(args: Value) -> Result<T, String> {
-    serde_json::from_value(args).map_err(|_| "Invalid LocalScribe tool arguments.".into())
+    serde_json::from_value(args).map_err(|_| "Invalid Sonafolio tool arguments.".into())
 }
 
 fn now() -> String {
@@ -586,6 +710,21 @@ struct QueryArgs {
     filters: Facets,
     #[serde(default = "ten")]
     limit: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MinutesArgs {
+    session_id: String,
+    revision: Option<String>,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default = "minutes_limit")]
+    limit: usize,
+}
+
+fn minutes_limit() -> usize {
+    10
 }
 
 #[derive(Deserialize)]
