@@ -267,10 +267,7 @@ fn open_indicator(
             "Sonafolio Recording Controls",
             "Commandes d’enregistrement Sonafolio",
         ),
-        Mode::Compact => locale.pick(
-            "Sonafolio Compact Console",
-            "Console compacte Sonafolio",
-        ),
+        Mode::Compact => locale.pick("Sonafolio Compact Console", "Console compacte Sonafolio"),
     };
     let mut native_error = None;
     let handle = cx
@@ -569,7 +566,9 @@ impl Render for RecordingIndicator {
                         .id("indicator-warning")
                         .text_sm()
                         .text_color(palette.warning)
-                        .tooltip(move |_, cx| cx.new(|_| IndicatorTooltip(header.clone())).into())
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| crate::workspace::Tooltip(header.clone())).into()
+                        })
                         .child(warning),
                 )
             })
@@ -621,7 +620,9 @@ impl Render for RecordingIndicator {
                         .min_w_0()
                         .truncate()
                         .text_sm()
-                        .tooltip(move |_, cx| cx.new(|_| IndicatorTooltip(full.clone())).into())
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| crate::workspace::Tooltip(full.clone())).into()
+                        })
                         .child(caption),
                 )
             })
@@ -693,25 +694,6 @@ impl Render for RecordingIndicator {
                 )
             })
             .into_any_element()
-    }
-}
-
-struct IndicatorTooltip(String);
-
-impl Render for IndicatorTooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = colors(cx);
-        div()
-            .max_w(px(WIDTH - 32.))
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .border_1()
-            .border_color(palette.border)
-            .bg(palette.surface)
-            .text_color(palette.text)
-            .text_sm()
-            .child(self.0.clone())
     }
 }
 

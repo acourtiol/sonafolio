@@ -19,6 +19,8 @@ use std::{
 };
 
 pub(super) enum LibraryTools {
+    Agenda,
+    Drive,
     Search(Box<SearchTool>),
     Collections(Box<CollectionTool>),
 }
@@ -111,6 +113,8 @@ impl Reader {
 
     pub(super) fn render_library_tools(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         match self.tools.as_ref() {
+            Some(LibraryTools::Agenda) => self.render_agenda(cx).into_any_element(),
+            Some(LibraryTools::Drive) => self.render_drive(cx).into_any_element(),
             Some(LibraryTools::Search(tool)) => self.render_search(tool, cx).into_any_element(),
             Some(LibraryTools::Collections(tool)) => tool.render(self, cx).into_any_element(),
             None => div().into_any_element(),
@@ -448,6 +452,10 @@ impl Reader {
         }).detach();
     }
 
+    pub(super) fn related_search_working(&self) -> bool {
+        matches!(&self.tools, Some(LibraryTools::Search(tool)) if tool.related.progress.is_some() || tool.loading)
+    }
+
     pub(super) fn resume_related_search(&mut self, cx: &mut Context<Self>) {
         let paused = self.settings_open
             || self.recording.visible
@@ -611,6 +619,16 @@ impl Reader {
         hit: Option<SearchHit>,
         cx: &mut Context<Self>,
     ) {
+        self.open_tool_session_at(path, hit, None, cx);
+    }
+
+    pub(super) fn open_tool_session_at(
+        &mut self,
+        path: PathBuf,
+        hit: Option<SearchHit>,
+        elapsed: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         if self.loading {
             return;
         }
@@ -646,7 +664,16 @@ impl Reader {
                 reader.loading = false;
                 match result {
                     Ok((path, book)) => {
-                        let target = hit.as_ref().and_then(|hit| hit_row_index(&book, hit));
+                        let target = hit
+                            .as_ref()
+                            .and_then(|hit| hit_row_index(&book, hit))
+                            .or_else(|| {
+                                let at = elapsed?;
+                                book.transcript
+                                    .iter()
+                                    .position(|row| !row.marker && row.end_ms >= at)
+                                    .or_else(|| book.transcript.iter().rposition(|row| !row.marker))
+                            });
                         let target_slide = hit.as_ref().and_then(|hit| slide_hit_index(&book, hit));
                         reader.assistant.close_view();
                         reader.show_notebook(book);
@@ -654,6 +681,13 @@ impl Reader {
                             reader.selected = target;
                             reader.list.scroll_to_reveal_item(target);
                         }
+                        reader.notebook_tab = if target_slide.is_some() {
+                            crate::workspace::NotebookTab::Presentations
+                        } else if target.is_some() {
+                            crate::workspace::NotebookTab::Transcript
+                        } else {
+                            crate::workspace::NotebookTab::Notes
+                        };
                         reader.slide_index = target_slide;
                         reader.local_path = Some(path);
                         reader.local_library = None;
@@ -723,7 +757,7 @@ pub(super) fn hit_row_index(book: &Notebook, hit: &SearchHit) -> Option<usize> {
     }
 }
 
-fn slide_hit_index(book: &Notebook, hit: &SearchHit) -> Option<usize> {
+pub(super) fn slide_hit_index(book: &Notebook, hit: &SearchHit) -> Option<usize> {
     let slide_id = hit.slide_id.as_ref()?;
     book.slides.iter().position(|slide| {
         slide.id == *slide_id
@@ -814,8 +848,8 @@ mod tests {
             ],
             audio: Vec::new(),
             voice_ranges: Default::default(),
-            speaker_hints: Vec::new(),
             meeting_cues: Default::default(),
+            speaker_hints: Vec::new(),
             slides: Vec::new(),
         }
     }

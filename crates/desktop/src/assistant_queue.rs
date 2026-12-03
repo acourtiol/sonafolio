@@ -92,8 +92,21 @@ impl AssistantQueue {
     }
 
     pub fn request(&self) -> (JobHandle, Ticket) {
+        self.enqueue(false)
+    }
+
+    /// Requests work that must precede queued assistant jobs without interrupting running work.
+    pub fn request_front(&self) -> (JobHandle, Ticket) {
+        self.enqueue(true)
+    }
+
+    fn enqueue(&self, front: bool) -> (JobHandle, Ticket) {
         let job = Arc::new(Cancellation::default());
-        self.state().pending.push_back(Arc::clone(&job));
+        if front {
+            self.state().pending.push_front(Arc::clone(&job));
+        } else {
+            self.state().pending.push_back(Arc::clone(&job));
+        }
         (
             JobHandle(Arc::clone(&job)),
             Ticket {
@@ -251,6 +264,29 @@ mod tests {
         drop(first);
         assert!(second.try_start(None).unwrap().is_none());
         drop(second);
+        assert!(!queue.has_work());
+    }
+
+    #[test]
+    fn priority_work_precedes_waiting_jobs_but_does_not_interrupt_running_work() {
+        let queue = AssistantQueue::default();
+        let (_active, active_ticket) = queue.request();
+        assert!(active_ticket.try_start(None).unwrap().is_none());
+        let (_waiting, waiting_ticket) = queue.request();
+        let (_priority, priority_ticket) = queue.request_front();
+        assert!(matches!(
+            priority_ticket.try_start(None),
+            Ok(Some(Waiting::AnotherJob))
+        ));
+        drop(active_ticket);
+        assert!(priority_ticket.try_start(None).unwrap().is_none());
+        assert!(matches!(
+            waiting_ticket.try_start(None),
+            Ok(Some(Waiting::AnotherJob))
+        ));
+        drop(priority_ticket);
+        assert!(waiting_ticket.try_start(None).unwrap().is_none());
+        drop(waiting_ticket);
         assert!(!queue.has_work());
     }
 }

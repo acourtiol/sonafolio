@@ -11,14 +11,15 @@ use super::{
 use gpui::{AnyElement, Context, PathPromptOptions, Role, div, prelude::*};
 use sonafolio_assistant::SummaryRuntime;
 use sonafolio_speech::{
-    catalog::{AssistantModel, EmbeddingModel, Priority},
+    catalog::{AssistantModel, EmbeddingModel, ModelCandidate, Priority},
     download_assistant_model, download_catalog_component,
-    managed_runtime::Compute,
+    managed_runtime::{Compute, RuntimeAsset},
     model_storage::{CatalogModel, SlideTextModel},
     runtime_tools::{self, Package, Tool},
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::VecDeque,
     io,
     path::{Path, PathBuf},
     sync::{
@@ -44,6 +45,9 @@ pub(super) struct LocalSetup {
     inventory: Inventory,
     scanning: bool,
     transfer: Option<Arc<Transfer>>,
+    onboarding_resources: VecDeque<Resource>,
+    onboarding_speech_models: Vec<ModelCandidate>,
+    onboarding_active: bool,
     calibration: calibration::State,
 }
 
@@ -87,8 +91,9 @@ pub(super) enum SummaryModel {
 }
 
 #[derive(Clone, Copy)]
-enum Resource {
+pub(super) enum Resource {
     Package(&'static Package),
+    WhisperRuntime(&'static RuntimeAsset),
     Model(AssistantModel),
     EmbeddingModel(EmbeddingModel),
     SlideText(SlideTextModel),
@@ -108,21 +113,33 @@ struct Transfer {
 }
 
 impl Resource {
-    fn bytes(self) -> u64 {
+    pub(super) fn bytes(self) -> u64 {
         match self {
             Self::Package(package) => package.bytes,
+            Self::WhisperRuntime(asset) => asset.bytes,
             Self::Model(model) => model.bytes(),
             Self::EmbeddingModel(model) => model.bytes(),
             Self::SlideText(model) => CatalogModel::SlideText(model).download_bytes(),
         }
     }
 
-    fn label(self, locale: Language) -> &'static str {
+    pub(super) fn label(self, locale: Language) -> &'static str {
         match self {
             Self::Package(package) if package.tool == Tool::Media => {
                 locale.pick("media decoder", "décodeur multimédia")
             }
             Self::Package(_) => locale.pick("assistant engine", "moteur de l’assistant"),
+            Self::WhisperRuntime(asset) if asset.backend == Compute::FastFlowLmNpu => locale.pick(
+                "Experimental FastFlowLM 1.0.14 · Ryzen AI 400 NPU + Whisper model",
+                "FastFlowLM expérimental 1.0.14 · NPU Ryzen AI 400 + modèle Whisper",
+            ),
+            Self::WhisperRuntime(asset) if asset.backend == Compute::Cuda => {
+                locale.pick("NVIDIA CUDA transcription", "Transcription NVIDIA CUDA")
+            }
+            Self::WhisperRuntime(_) => locale.pick(
+                "Lemonade Ryzen AI 300 NPU runtime v1.8.4",
+                "Moteur NPU Ryzen AI 300 Lemonade v1.8.4",
+            ),
             Self::Model(model) => model.label(),
             Self::EmbeddingModel(model) => model.label(),
             Self::SlideText(model) => crate::model_library::slide_model_label(model, locale),
@@ -137,6 +154,13 @@ impl Resource {
             Self::Package(package) => runtime_tools::install(
                 &runtime_root().ok_or_else(missing_folder)?,
                 package,
+                None,
+                cancelled,
+                received,
+            ),
+            Self::WhisperRuntime(asset) => sonafolio_speech::managed_runtime::install(
+                &runtime_root().ok_or_else(missing_folder)?,
+                asset,
                 None,
                 cancelled,
                 received,
@@ -165,7 +189,9 @@ impl Resource {
 
 impl Inventory {
     fn scan(device: &str) -> Self {
-        let mut system = sysinfo::System::new();
+        crate::speech_engines::check_cuda_driver();
+        let mut system = sysinfo::System::new_all()
+            .unwrap_or_else(|error| panic!("Could not inspect local hardware: {error}"));
         system.refresh_memory();
         let available_ram = system.available_memory();
         let acceleration = [
@@ -183,7 +209,10 @@ impl Inventory {
         .collect();
 
         let managed = runtime_root();
-        let installed = |package| runtime_tools::installed_executable(managed.as_deref()?, package);
+        let installed = |package: &'static runtime_tools::Package| {
+            crate::runtime_updates::active_path(&runtime_component_id(package))
+                .or_else(|| runtime_tools::installed_executable(managed.as_deref()?, package))
+        };
         let mut assistant_engines: Vec<_> = runtime_tools::available(Tool::Assistant)
             .filter_map(|package| Some((package.backend, installed(package)?)))
             .collect();
@@ -264,6 +293,9 @@ impl LocalSetup {
             inventory: Inventory::default(),
             scanning: false,
             transfer: None,
+            onboarding_resources: VecDeque::new(),
+            onboarding_speech_models: Vec::new(),
+            onboarding_active: false,
             calibration: calibration::State::default(),
         }
     }
@@ -279,12 +311,70 @@ impl LocalSetup {
         preferences.semantic_search = self.semantic;
     }
 
+    pub(super) fn health_model(&self) -> Option<(PathBuf, &'static str)> {
+        self.inventory
+            .models
+            .iter()
+            .min_by_key(|(model, _)| model.bytes())
+            .map(|(model, path)| (path.clone(), model.sha256()))
+    }
+
+    pub(super) fn updatable_packages(&self) -> Vec<String> {
+        let mut ids: Vec<_> = self
+            .inventory
+            .assistant_engines
+            .iter()
+            .filter(|(backend, _)| !(cfg!(target_os = "macos") && *backend == Compute::Cpu))
+            .map(|(backend, _)| format!("assistant-{}", backend.as_str()))
+            .collect();
+        if cfg!(windows) && self.inventory.media_engine.is_some() {
+            ids.push("media-ffmpeg".into());
+        }
+        ids
+    }
+
     pub fn installing(&self) -> bool {
         self.transfer.is_some()
     }
 
     pub fn scanning(&self) -> bool {
         self.scanning
+    }
+
+    pub(super) fn ready_for_onboarding(&self) -> bool {
+        !self.scanning
+    }
+
+    pub(super) fn onboarding_download_resources(
+        &self,
+        speech_assets: impl IntoIterator<Item = &'static RuntimeAsset>,
+    ) -> Vec<Resource> {
+        let mut resources: Vec<_> = speech_assets
+            .into_iter()
+            .map(Resource::WhisperRuntime)
+            .collect();
+        if self.engine().is_none()
+            && let Some(package) = self.recommended_engine()
+        {
+            resources.push(Resource::Package(package));
+        }
+        if self.model(AssistantTask::Question).is_none()
+            && let Some(model) = self.model_order(AssistantTask::Question).into_iter().next()
+        {
+            resources.push(Resource::Model(model));
+        }
+        if self.embedding_model().is_none()
+            && let Some(model) = EmbeddingModel::ALL
+                .into_iter()
+                .find(|model| self.inventory.available_ram >= model.bytes() * 2 + GIB)
+        {
+            resources.push(Resource::EmbeddingModel(model));
+        }
+        resources
+    }
+
+    pub(super) fn set_onboarding_speech_models(&mut self, models: Vec<ModelCandidate>) {
+        self.onboarding_speech_models = models;
     }
 
     pub fn semantic_enabled(&self) -> bool {
@@ -499,12 +589,20 @@ impl LocalSetup {
     }
 
     fn automatic_engines(&self) -> impl Iterator<Item = InstalledEngine<'_>> {
+        // The Windows GPU archives include a CPU backend that accepts `-ngl 0`.
+        // Reuse it if a separate CPU executable has not been installed.
+        let cpu = self.installed_engine(Compute::Cpu).or_else(|| {
+            [Compute::Cuda, Compute::Vulkan, Compute::Rocm]
+                .into_iter()
+                .find_map(|backend| self.installed_engine(backend))
+                .map(|(_, executable)| (Compute::Cpu, executable))
+        });
         self.inventory
             .acceleration
             .iter()
             .map(|(backend, _)| *backend)
-            .chain(std::iter::once(Compute::Cpu))
             .filter_map(|backend| self.installed_engine(backend))
+            .chain(cpu)
     }
 
     fn engine(&self) -> Option<InstalledEngine<'_>> {
@@ -630,31 +728,23 @@ impl LocalSetup {
     }
 
     fn recommended_engine(&self) -> Option<&'static Package> {
-        let preferred = if self.compute != Compute::Automatic {
-            self.compute
-        } else if self
-            .inventory
-            .acceleration
-            .iter()
-            .any(|(backend, _)| *backend == Compute::Metal)
-        {
-            Compute::Metal
-        } else if self
-            .inventory
-            .acceleration
-            .iter()
-            .any(|(backend, _)| *backend == Compute::Vulkan)
-        {
-            Compute::Vulkan
-        } else {
-            Compute::Cpu
-        };
-        runtime_tools::available(Tool::Assistant)
-            .find(|package| package.backend == preferred)
-            .or_else(|| {
-                runtime_tools::available(Tool::Assistant)
-                    .find(|package| package.backend == Compute::Metal)
-            })
+        let package_for =
+            |backend| runtime_tools::available(Tool::Assistant).find(|p| p.backend == backend);
+        if self.compute == Compute::Automatic {
+            return self
+                .inventory
+                .acceleration
+                .iter()
+                .map(|&(backend, _)| backend)
+                .chain([Compute::Cpu, Compute::Metal])
+                .find_map(package_for);
+        }
+        package_for(self.compute).or_else(|| {
+            // Apple ships a single assistant executable for GPU offload and CPU-only use.
+            (self.compute == Compute::Cpu)
+                .then(|| package_for(Compute::Metal))
+                .flatten()
+        })
     }
 
     fn inherits_question_model(&self, task: AssistantTask) -> bool {
@@ -1326,7 +1416,18 @@ fn ffmpeg_name() -> &'static str {
     }
 }
 
+fn runtime_component_id(package: &runtime_tools::Package) -> String {
+    if package.tool == Tool::Media {
+        "media-ffmpeg".into()
+    } else {
+        format!("assistant-{}", package.backend.as_str())
+    }
+}
+
 fn bundled_media() -> Option<PathBuf> {
+    if let Some(path) = crate::runtime_updates::active_path("media-ffmpeg") {
+        return Some(path);
+    }
     let executable = std::env::current_exe().ok()?;
     #[cfg(target_os = "macos")]
     if let Some(path) = macos_bundle_helper(&executable, ffmpeg_name()) {
@@ -1336,7 +1437,15 @@ fn bundled_media() -> Option<PathBuf> {
         .parent()?
         .join("runtimes/media")
         .join(ffmpeg_name());
-    path.is_file().then_some(path)
+    if path.is_file() {
+        return Some(path);
+    }
+    #[cfg(target_os = "linux")]
+    return std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|directory| directory.join(ffmpeg_name()))
+        .find(|candidate| candidate.is_file());
+    #[cfg(not(target_os = "linux"))]
+    None
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -1425,10 +1534,30 @@ impl Reader {
                 reader.local_setup.scanning = false;
                 reader.resume_related_search(cx);
                 reader.start_pending_summary(cx);
+                reader.continue_onboarding_setup(cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    pub(super) fn local_setup_recommended(
+        &mut self,
+        resources: Vec<Resource>,
+        cx: &mut Context<Self>,
+    ) {
+        let setup = &mut self.local_setup;
+        setup.onboarding_active = true;
+        setup.onboarding_resources = resources.into();
+        self.install_next_onboarding_resource(cx);
+    }
+
+    fn install_next_onboarding_resource(&mut self, cx: &mut Context<Self>) {
+        if let Some(resource) = self.local_setup.onboarding_resources.pop_front() {
+            self.install_local(resource, cx);
+        } else {
+            self.local_setup.onboarding_active = false;
+        }
     }
 
     fn select_assistant_compute(&mut self, compute: Compute, cx: &mut Context<Self>) {
@@ -1542,7 +1671,7 @@ impl Reader {
         if self.loading
             || self.local_setup.installing()
             || self.local_setup.scanning
-            || self.recording.downloading_tools()
+            || (self.recording.downloading_tools() && !self.local_setup.onboarding_active)
             || self.recording.model_guide.testing_models()
             || self.assistant_testing()
             || self.assistant.generating()
@@ -1566,22 +1695,20 @@ impl Reader {
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.local_setup.transfer = None;
+                let whisper_runtime = matches!(resource, Resource::WhisperRuntime(_));
                 reader.status = match result {
-                    Ok(_) => {
-                        reader.refresh_local_setup(cx);
-                        match resource {
-                            Resource::Package(package) if package.tool == Tool::Media => locale
-                                .pick("Media decoder ready.", "Décodeur multimédia prêt.")
-                                .into(),
-                            Resource::Package(_) => locale
-                                .pick("Assistant engine ready.", "Moteur de l’assistant prêt.")
-                                .into(),
-                            resource => {
-                                let model = resource.label(locale);
-                                locale.pick(format!("{model} ready."), format!("{model} est prêt."))
-                            }
+                    Ok(_) => match resource {
+                        Resource::Package(package) if package.tool == Tool::Media => locale
+                            .pick("Media decoder ready.", "Décodeur multimédia prêt.")
+                            .into(),
+                        Resource::Package(_) => locale
+                            .pick("Assistant engine ready.", "Moteur de l’assistant prêt.")
+                            .into(),
+                        resource => {
+                            let model = resource.label(locale);
+                            locale.pick(format!("{model} ready."), format!("{model} est prêt."))
                         }
-                    }
+                    },
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => locale
                         .pick("Download cancelled.", "Téléchargement annulé.")
                         .into(),
@@ -1590,7 +1717,20 @@ impl Reader {
                         format!("Impossible de terminer le téléchargement. {error}"),
                     ),
                 };
+                if whisper_runtime {
+                    reader.recording.engines.refresh(cx);
+                    let models = std::mem::take(&mut reader.local_setup.onboarding_speech_models);
+                    if !models.is_empty() {
+                        reader.start_onboarding_model_downloads(models, cx);
+                    }
+                    reader.scan_models(cx);
+                }
                 reader.refresh_model_library(cx);
+                if reader.local_setup.onboarding_active {
+                    reader.install_next_onboarding_resource(cx);
+                } else {
+                    reader.refresh_local_setup(cx);
+                }
                 cx.notify();
             });
         })
@@ -1630,6 +1770,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn automatic_skips_accelerators_without_a_host_assistant_package() {
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.inventory.acceleration = vec![(Compute::FastFlowLmNpu, 8 * GIB)];
+        let fallback = setup.recommended_engine().unwrap().backend;
+        assert!(matches!(fallback, Compute::Cpu | Compute::Metal));
+        if let Some(gpu) =
+            runtime_tools::available(Tool::Assistant).find(|p| p.backend != Compute::Cpu)
+        {
+            setup.inventory.acceleration.push((gpu.backend, 4 * GIB));
+            assert_eq!(setup.recommended_engine().unwrap().backend, gpu.backend);
+        }
+    }
+
+    #[test]
     fn macos_bundle_uses_present_sibling_helpers() {
         let stage = tempfile::tempdir().unwrap();
         let contents = stage.path().join("Sonafolio Preview.app/Contents");
@@ -1667,6 +1821,40 @@ mod tests {
             preferred_models(0, 4 * GIB, balanced),
             [AssistantModel::Qwen4B]
         );
+    }
+
+    #[test]
+    fn automatic_gpu_only_install_fits_models_and_retains_a_cpu_fallback() {
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join("llama-server.exe");
+        let model_path = directory.path().join("model.gguf");
+        std::fs::write(&executable, b"runtime").unwrap();
+        std::fs::write(&model_path, b"model").unwrap();
+        for backend in [Compute::Cuda, Compute::Vulkan, Compute::Rocm] {
+            let mut setup = LocalSetup::from_preferences(&Preferences::default());
+            setup.inventory.available_ram = 24 * GIB;
+            setup.inventory.assistant_engines = vec![(backend, executable.clone())];
+            let cpu = (Compute::Cpu, executable.as_path());
+            assert_eq!(setup.engine(), Some(cpu));
+
+            setup.inventory.acceleration = vec![(backend, 4 * GIB)];
+            let model = AssistantModel::Gemma12B;
+            assert!(assistant_memory(model.bytes()) > setup.engine_budget(backend));
+            let primary = (backend, executable.as_path());
+            let route =
+                setup.assistant_route(primary, (Some(model), &model_path), AssistantTask::Question);
+            assert_eq!(route.primary, cpu);
+            assert_eq!(assistant_runtime(cpu.0, cpu.1).gpu_layers, Some(0));
+
+            setup.inventory.acceleration = vec![(backend, 12 * GIB)];
+            let route = setup.assistant_route(
+                primary,
+                (Some(AssistantModel::Qwen4B), &model_path),
+                AssistantTask::Question,
+            );
+            assert_eq!(route.primary, primary);
+            assert_eq!(route.fallback, Some(cpu));
+        }
     }
 
     #[test]

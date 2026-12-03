@@ -13,12 +13,10 @@ use std::{
 use tempfile::Builder;
 use uuid::Uuid;
 
-const SAMPLE_ID: &str = "Sonafolio-bilingual-sample";
+pub(super) const SAMPLE_ID: &str = "Sonafolio-bilingual-sample";
 const DURATION_MS: u64 = 9_634;
-const PILOT_IMAGE: &[u8] =
-    include_bytes!("../../../assets/sample/pilot.jpg");
-const PILOT_AUDIO: &[u8] =
-    include_bytes!("../../../assets/sample/pilot.flac");
+const PILOT_IMAGE: &[u8] = include_bytes!("../../../assets/sample/pilot.jpg");
+const PILOT_AUDIO: &[u8] = include_bytes!("../../../assets/sample/pilot.flac");
 
 impl Reader {
     /// Open the bundled bilingual sample, creating it only when the user explicitly asks.
@@ -301,7 +299,7 @@ fn seal_entry(root: &Path, name: &str) -> io::Result<Value> {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 
 fn write_new_json(path: &Path, value: &Value) -> io::Result<()> {

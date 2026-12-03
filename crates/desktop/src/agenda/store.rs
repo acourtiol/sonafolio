@@ -1,0 +1,225 @@
+use sonafolio_assistant::meeting_prep::Brief;
+use sonafolio_notebook::calendar_import::feed::{FeedWindow, Meeting};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::Path,
+};
+use uuid::Uuid;
+
+const LIMIT: u64 = 32 * 1024 * 1024;
+fn version() -> u8 {
+    1
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Method {
+    OAuth,
+    Feed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Connection {
+    pub id: Uuid,
+    pub method: Method,
+    pub client: Option<Uuid>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct SavedBrief {
+    pub invitation_hash: String,
+    pub library: String,
+    pub brief: Brief,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Cache {
+    version: u8,
+    revision: u64,
+    pub client: Option<Uuid>,
+    pub calendar: Option<Connection>,
+    pub drive: Option<Connection>,
+    pub refreshed: Option<i64>,
+    pub meetings: Vec<Meeting>,
+    pub skipped: usize,
+    pub briefs: BTreeMap<String, SavedBrief>,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self {
+            version: version(),
+            revision: 0,
+            client: None,
+            calendar: None,
+            drive: None,
+            refreshed: None,
+            meetings: vec![],
+            skipped: 0,
+            briefs: BTreeMap::new(),
+        }
+    }
+}
+
+pub(super) fn changed() -> io::Error {
+    io::Error::other("The Google connection or invitation changed. Open the agenda again.")
+}
+
+impl Cache {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn load(path: &Path) -> io::Result<Self> {
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e),
+        };
+        let mut bytes = Vec::new();
+        file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(io::Error::other("The local agenda cache is too large."));
+        }
+        let cache: Self = serde_json::from_slice(&bytes)
+            .map_err(|_| io::Error::other("The local agenda cache could not be read."))?;
+        if cache.version != version() {
+            return Err(io::Error::other(
+                "This agenda cache requires a different Sonafolio version.",
+            ));
+        }
+        Ok(cache)
+    }
+
+    /// The lock guards the read, comparison and replacement, including when two
+    /// app processes refresh concurrently. Credentials are stored in the OS vault.
+    pub fn update(
+        path: &Path,
+        change: impl FnOnce(&mut Self) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing settings directory."))?;
+        fs::create_dir_all(parent)?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path.with_extension("lock"))?;
+        lock.lock()?;
+        let mut cache = Self::load(path)?;
+        change(&mut cache)?;
+        cache.revision = cache
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("Agenda revision overflow."))?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer(&mut tmp, &cache)?;
+        tmp.flush()?;
+        if tmp.as_file().metadata()?.len() > LIMIT {
+            return Err(io::Error::other(
+                "This agenda exceeds the local cache limit.",
+            ));
+        }
+        tmp.as_file().sync_all()?;
+        tmp.persist(path).map_err(|e| e.error)?;
+        Ok(cache)
+    }
+
+    pub fn set_calendar(&mut self, connection: Option<Connection>) {
+        self.calendar = connection;
+        self.meetings.clear();
+        self.skipped = 0;
+        self.briefs.clear();
+        self.refreshed = None;
+    }
+
+    pub fn replace_events(
+        &mut self,
+        owner: Connection,
+        window: FeedWindow,
+        started: i64,
+    ) -> io::Result<()> {
+        if self.calendar != Some(owner) {
+            return Err(changed());
+        }
+        if self.refreshed.is_some_and(|last| last > started) {
+            return Ok(());
+        }
+        let keys: BTreeSet<_> = window.meetings.iter().map(|m| m.id.as_str()).collect();
+        self.briefs.retain(|key, _| keys.contains(key.as_str()));
+        self.meetings = window.meetings;
+        self.skipped = window.skipped;
+        self.refreshed = Some(started);
+        Ok(())
+    }
+}
+
+pub(super) fn invitation_hash(meeting: &Meeting) -> String {
+    hex::encode(Sha256::digest(
+        serde_json::to_vec(meeting).expect("serializable invitation"),
+    ))
+}
+
+pub(super) fn library_key(root: &Path) -> String {
+    hex::encode(Sha256::digest(root.as_os_str().as_encoded_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn disconnect_wins_over_stale_jobs_and_failed_updates_preserve_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agenda.json");
+        let connection = Connection {
+            id: Uuid::new_v4(),
+            method: Method::Feed,
+            client: None,
+        };
+        let meeting = Meeting {
+            id: "a".into(),
+            title: "Private meeting".into(),
+            ..Default::default()
+        };
+        Cache::update(&file, |c| {
+            c.set_calendar(Some(connection));
+            c.replace_events(
+                connection,
+                FeedWindow {
+                    meetings: vec![meeting.clone()],
+                    skipped: 1,
+                },
+                4,
+            )
+        })
+        .unwrap();
+        Cache::update(&file, |c| {
+            c.replace_events(connection, FeedWindow::default(), 3)
+        })
+        .unwrap();
+        assert_eq!(Cache::load(&file).unwrap().meetings[0].title, meeting.title);
+        assert_eq!(Cache::load(&file).unwrap().skipped, 1);
+        Cache::update(&file, |c| {
+            c.set_calendar(None);
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            Cache::update(&file, |c| c.replace_events(
+                connection,
+                FeedWindow {
+                    meetings: vec![meeting],
+                    skipped: 0
+                },
+                7
+            ))
+            .is_err()
+        );
+        assert!(Cache::load(&file).unwrap().meetings.is_empty());
+    }
+}

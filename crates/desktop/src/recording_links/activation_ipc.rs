@@ -28,7 +28,7 @@ pub(crate) fn profile_name() -> Option<String> {
         use std::os::unix::ffi::OsStrExt;
         Sha256::digest(path.as_os_str().as_bytes())
     };
-    Some(format!("Desktop-{digest:x}"))
+    Some(format!("Desktop-{}", hex::encode(digest)))
 }
 
 fn encode(request: &Invocation) -> io::Result<Vec<u8>> {

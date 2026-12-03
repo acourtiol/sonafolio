@@ -1,0 +1,2 @@
+// The native window class and Windows Explorer both use icon resource 1.
+1 ICON "../../assets/Sonafolio.ico"

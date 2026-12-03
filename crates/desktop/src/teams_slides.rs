@@ -9,8 +9,8 @@ use gpui::{
     prelude::*, px, relative,
 };
 use sonafolio_recorder::{
-    Phase, SlideRegion, TeamsSlidePreview, TeamsSlides, TeamsSlidesPhase, TeamsWindow,
-    teams_windows,
+    CaptureWindow, Phase, SlideRegion, TeamsSlidePreview, TeamsSlides, TeamsSlidesPhase,
+    presentation_windows,
 };
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
@@ -26,7 +26,11 @@ enum Picker {
     #[default]
     Closed,
     Scanning,
-    Windows(Vec<TeamsWindow>),
+    Windows(Vec<CaptureWindow>),
+    Prepared {
+        target: CaptureWindow,
+        title: String,
+    },
     Selected(Box<SelectedWindow>),
 }
 
@@ -163,7 +167,7 @@ impl TeamsSlidesPanel {
 
     pub fn render(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
-        let heading = locale.pick("Teams slides", "Diapositives Teams");
+        let heading = locale.pick("Presentation capture", "Capture de la présentation");
         let mut panel = div()
             .id("teams-slide-capture")
             .flex()
@@ -183,9 +187,9 @@ impl TeamsSlidesPanel {
                     div().flex().child(button(
                         "teams-find-window",
                         locale
-                            .pick("Choose Teams window", "Choisir la fenêtre Teams")
+                            .pick("Choose what’s on screen", "Choisir le contenu affiché")
                             .into(),
-                        Reader::find_teams_windows,
+                        Reader::find_presentation_windows,
                         cx,
                     )),
                 );
@@ -194,7 +198,10 @@ impl TeamsSlidesPanel {
                 panel = panel
                     .child(status(
                         locale
-                            .pick("Looking for Teams windows…", "Recherche de fenêtres Teams…")
+                            .pick(
+                                "Looking for available windows…",
+                                "Recherche des fenêtres disponibles…",
+                            )
                             .into(),
                     ))
                     .child(div().flex().child(close_button(cx)));
@@ -211,15 +218,18 @@ impl TeamsSlidesPanel {
                     let window = window.clone();
                     choices = choices.child(button(
                         ("teams-window", index),
-                        window.title().to_owned(),
+                        format!("{} · {}", window.application(), window.title()),
                         move |reader, cx| {
-                            reader.select_teams_window(window.clone(), cx);
+                            reader.select_presentation_window(window.clone(), cx);
                         },
                         cx,
                     ));
                 }
                 let hint = if windows.is_empty() {
-                    locale.pick("Open a meeting or presentation window in the Teams desktop app.", "Ouvrez une fenêtre de réunion ou de présentation dans l’application Teams.")
+                    locale.pick(
+                        "Open your meeting or presentation, then choose its window here.",
+                        "Ouvrez la réunion ou la présentation, puis choisissez sa fenêtre ici.",
+                    )
                 } else {
                     locale.pick(
                         "Select the window that shows the presentation.",
@@ -237,13 +247,30 @@ impl TeamsSlidesPanel {
                             .child(button(
                                 "teams-refresh",
                                 locale
-                                    .pick("Refresh Teams windows", "Actualiser les fenêtres Teams")
+                                    .pick(
+                                        "Refresh available windows",
+                                        "Actualiser les fenêtres disponibles",
+                                    )
                                     .into(),
-                                Reader::find_teams_windows,
+                                Reader::find_presentation_windows,
                                 cx,
                             ))
                             .child(close_button(cx)),
                     );
+            }
+            Picker::Prepared { title, .. } => {
+                panel = panel
+                    .child(div().child(format!("{} · {}", locale.pick("Selected window", "Fenêtre sélectionnée"), title)))
+                    .child(div().text_sm().child(locale.pick(
+                        "When recording starts, a preview of this window will open. Choose the full window or a smaller area to start saving slides.",
+                        "Au début de l’enregistrement, un aperçu de cette fenêtre s’ouvrira. Choisissez toute la fenêtre ou une zone pour commencer à enregistrer les diapositives.",
+                    )))
+                    .child(div().flex().gap_2().child(button(
+                        "presentation-change-preselection",
+                        locale.pick("Choose another window", "Choisir une autre fenêtre").into(),
+                        Reader::find_presentation_windows,
+                        cx,
+                    )).child(close_button(cx)));
             }
             Picker::Selected(window) => {
                 panel = panel.child(window.render(cx));
@@ -267,27 +294,12 @@ impl SelectedWindow {
         let locale = language(cx);
         let snapshot = self.capture.snapshot();
         let mut panel = div().flex().flex_col().gap_2().child(self.title.clone());
-        let actions = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(button(
-                "teams-change-window",
-                locale
-                    .pick(
-                        "Choose another Teams window",
-                        "Choisir une autre fenêtre Teams",
-                    )
-                    .into(),
-                Reader::find_teams_windows,
-                cx,
-            ))
-            .child(close_button(cx));
+        let actions = div().flex().flex_wrap().gap_2().child(close_button(cx));
         match snapshot.phase {
             TeamsSlidesPhase::Opening => {
                 panel = panel.child(status(
                     locale
-                        .pick("Opening the Teams preview…", "Ouverture de l’aperçu Teams…")
+                        .pick("Opening the window preview…", "Ouverture de l’aperçu…")
                         .into(),
                 ));
             }
@@ -307,12 +319,35 @@ impl SelectedWindow {
                     );
                     if crop.entered_region(cx).is_some() {
                         panel = panel.child(
+                            div().flex().flex_wrap().gap_2().children([
+                                button(
+                                    "presentation-confirm-crop",
+                                    locale
+                                        .pick("Use selected area", "Utiliser la zone sélectionnée")
+                                        .into(),
+                                    Reader::confirm_teams_crop,
+                                    cx,
+                                )
+                                .into_any_element(),
+                                button(
+                                    "presentation-confirm-full-window",
+                                    locale
+                                        .pick("Capture full window", "Capturer toute la fenêtre")
+                                        .into(),
+                                    Reader::confirm_full_presentation_window,
+                                    cx,
+                                )
+                                .into_any_element(),
+                            ]),
+                        );
+                    } else {
+                        panel = panel.child(
                             div().flex().child(button(
-                                "teams-confirm-crop",
+                                "presentation-confirm-full-window",
                                 locale
-                                    .pick("Use selected area", "Utiliser la zone sélectionnée")
+                                    .pick("Capture full window", "Capturer toute la fenêtre")
                                     .into(),
-                                Reader::confirm_teams_crop,
+                                Reader::confirm_full_presentation_window,
                                 cx,
                             )),
                         );
@@ -325,21 +360,21 @@ impl SelectedWindow {
                 {
                     locale
                         .pick(
-                            "Waiting for a fresh Teams image…",
-                            "En attente d’une nouvelle image Teams…",
+                            "Waiting for a fresh image…",
+                            "En attente d’une nouvelle image…",
                         )
                         .into()
                 } else {
                     locale.pick(
-                        format!("Saving changed slides · {count} saved"),
-                        format!("Capture des changements · {count} diapositive(s) enregistrée(s)"),
+                        format!("Saving changed images · {count} saved"),
+                        format!("Enregistrement des changements · {count} image(s) enregistrée(s)"),
                     )
                 };
                 panel = panel.child(status(message));
                 if snapshot.pin_timed_out {
                     let label = locale.pick(
-                        "No fresh image arrived. You can try saving the slide again.",
-                        "Aucune nouvelle image n’est arrivée. Vous pouvez réessayer d’enregistrer la diapositive.",
+                        "No fresh image arrived. You can try saving it again.",
+                        "Aucune nouvelle image n’est arrivée. Vous pouvez réessayer.",
                     );
                     panel = panel.child(
                         div()
@@ -369,7 +404,7 @@ impl SelectedWindow {
                         div().flex().child(button(
                             "teams-pin-slide",
                             locale
-                                .pick("Save slide now", "Enregistrer cette diapositive")
+                                .pick("Save image now", "Enregistrer cette image")
                                 .into(),
                             Reader::pin_teams_slide,
                             cx,
@@ -380,18 +415,15 @@ impl SelectedWindow {
             TeamsSlidesPhase::Closed => {
                 panel = panel.child(status(
                     locale
-                        .pick(
-                            "Teams slide capture stopped.",
-                            "La capture des diapositives Teams est arrêtée.",
-                        )
+                        .pick("Presentation capture stopped.", "La capture est arrêtée.")
                         .into(),
                 ));
             }
             TeamsSlidesPhase::Failed => {
                 let problem = snapshot.error.as_deref().unwrap_or_default();
                 panel = panel.child(status(locale.pick(
-                    format!("Teams slide capture ended. {problem}"),
-                    format!("La capture des diapositives Teams s’est arrêtée. {problem}"),
+                    format!("Presentation capture ended. {problem}"),
+                    format!("La capture s’est arrêtée. {problem}"),
                 )));
             }
         }
@@ -404,8 +436,8 @@ fn close_button(cx: &mut Context<Reader>) -> impl IntoElement {
         "teams-stop-slides",
         language(cx)
             .pick(
-                "Stop Teams slide capture",
-                "Arrêter la capture des diapositives Teams",
+                "Stop presentation capture",
+                "Arrêter la capture de la présentation",
             )
             .into(),
         Reader::close_teams_slides,
@@ -447,8 +479,8 @@ fn preview_panel(
         .overflow_hidden()
         .role(Role::Image)
         .aria_label(locale.pick(
-            "Preview of the selected Teams window",
-            "Aperçu de la fenêtre Teams sélectionnée",
+            "Preview of the selected application window",
+            "Aperçu de la fenêtre sélectionnée",
         ))
         .child(
             img(Arc::clone(&preview.image))
@@ -517,21 +549,15 @@ fn normalized(bounds: Option<Bounds<Pixels>>, position: Point<Pixels>) -> Option
 }
 
 impl Reader {
-    fn find_teams_windows(&mut self, cx: &mut Context<Self>) {
-        if !self
-            .recording
-            .active
-            .as_ref()
-            .is_some_and(|capture| capture.progress().phase == Phase::Recording)
-        {
-            return;
-        }
+    fn find_presentation_windows(&mut self, cx: &mut Context<Self>) {
         self.recording.teams_slides.reset(cx);
         let request = self.recording.teams_slides.request;
         self.recording.teams_slides.picker = Picker::Scanning;
         cx.notify();
         cx.spawn(async move |reader, cx| {
-            let windows = cx.background_spawn(async move { teams_windows() }).await;
+            let windows = cx
+                .background_spawn(async move { presentation_windows() })
+                .await;
             _ = reader.update(cx, |reader, cx| {
                 let panel = &mut reader.recording.teams_slides;
                 if request != panel.request {
@@ -542,8 +568,8 @@ impl Reader {
                     Err(error) => {
                         panel.picker = Picker::Closed;
                         panel.notice = Some(language(cx).pick(
-                            format!("Could not list Teams windows. {error}"),
-                            format!("Impossible de lister les fenêtres Teams. {error}"),
+                            format!("Could not list available windows. {error}"),
+                            format!("Impossible de lister les fenêtres disponibles. {error}"),
                         ));
                     }
                 }
@@ -553,12 +579,56 @@ impl Reader {
         .detach();
     }
 
-    fn select_teams_window(&mut self, target: TeamsWindow, cx: &mut Context<Self>) {
-        let Some(recording) = &self.recording.active else {
+    fn select_presentation_window(&mut self, target: CaptureWindow, cx: &mut Context<Self>) {
+        let title = format!("{} · {}", target.application(), target.title());
+        if self
+            .recording
+            .active
+            .as_ref()
+            .is_none_or(|recording| recording.progress().phase != Phase::Recording)
+        {
+            self.recording.teams_slides.picker = Picker::Prepared { target, title };
+            self.recording.teams_slides.notice = None;
+            cx.notify();
             return;
+        }
+        self.start_presentation_window(target, title, cx);
+    }
+
+    /// Start a setup selection once the caller has started recording. The native source
+    /// revalidates the selected window identity before any frame is captured.
+    pub fn start_preselected_presentation(&mut self, cx: &mut Context<Self>) -> bool {
+        let Picker::Prepared { target, title } =
+            std::mem::take(&mut self.recording.teams_slides.picker)
+        else {
+            return false;
         };
-        let title = target.title().to_owned();
-        match recording.start_teams_slides(target) {
+        if !self
+            .recording
+            .active
+            .as_ref()
+            .is_some_and(|recording| recording.progress().phase == Phase::Recording)
+        {
+            self.recording.teams_slides.picker = Picker::Prepared { target, title };
+            return false;
+        }
+        self.start_presentation_window(target, title, cx);
+        true
+    }
+
+    fn start_presentation_window(
+        &mut self,
+        target: CaptureWindow,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
+        let result = self
+            .recording
+            .active
+            .as_ref()
+            .expect("recording phase was checked")
+            .start_presentation_capture(target);
+        match result {
             Ok(capture) => {
                 self.recording.teams_slides.reset(cx);
                 self.recording.teams_slides.picker = Picker::Selected(Box::new(SelectedWindow {
@@ -570,8 +640,8 @@ impl Reader {
             }
             Err(error) => {
                 self.recording.teams_slides.notice = Some(language(cx).pick(
-                    format!("Could not start Teams slide capture. {error}"),
-                    format!("Impossible de démarrer la capture des diapositives Teams. {error}"),
+                    format!("Could not start presentation capture. {error}"),
+                    format!("Impossible de démarrer la capture de la présentation. {error}"),
                 ))
             }
         }
@@ -619,6 +689,28 @@ impl Reader {
                     format!("Could not use that area. {error}"),
                     format!("Impossible d’utiliser cette zone. {error}"),
                 ))
+            }
+        }
+        cx.notify();
+    }
+
+    fn confirm_full_presentation_window(&mut self, cx: &mut Context<Self>) {
+        let panel = &mut self.recording.teams_slides;
+        if let Picker::Selected(window) = &mut panel.picker {
+            match SlideRegion::new(0.0, 0.0, 1.0, 1.0)
+                .and_then(|region| window.capture.confirm(region))
+            {
+                Ok(()) => {
+                    window.crop = None;
+                    release_image(window.preview.take(), cx);
+                    panel.notice = None;
+                }
+                Err(error) => {
+                    panel.notice = Some(language(cx).pick(
+                        format!("Could not use the full window. {error}"),
+                        format!("Impossible d’utiliser toute la fenêtre. {error}"),
+                    ));
+                }
             }
         }
         cx.notify();
