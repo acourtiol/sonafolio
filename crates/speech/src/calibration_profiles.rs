@@ -53,9 +53,40 @@ pub fn signature(
     hash_field(&mut hash, language.unwrap_or_default().as_bytes());
 
     match &config.runtime {
-        crate::Runtime::WhisperCpp { cpu_only } => {
-            hash_field(&mut hash, b"whisper-cpp");
-            hash_field(&mut hash, &[u8::from(*cpu_only)]);
+        crate::Runtime::FastFlowLmWhisper => {
+            hash_field(&mut hash, b"fastflowlm-whisper-npu");
+            hash_field(
+                &mut hash,
+                crate::managed_runtime::fastflowlm::VERSION.as_bytes(),
+            );
+            hash_field(
+                &mut hash,
+                crate::managed_runtime::fastflowlm::MODEL_REVISION.as_bytes(),
+            );
+            stamp_required(&mut hash, "fastflowlm-executable", &config.executable)?;
+            hash_field(
+                &mut hash,
+                crate::managed_runtime::fastflowlm::ASSET.sha256.as_bytes(),
+            );
+            hash_field(
+                &mut hash,
+                b"8fb97604bf5762ee26efa696cfc9eb70724110358c7b4ca628a7973bf8a16291",
+            );
+        }
+        crate::Runtime::WhisperCpp { .. }
+        | crate::Runtime::WhisperCppCoreMl
+        | crate::Runtime::WhisperCppVitisAi => {
+            let runtime_name = match &config.runtime {
+                crate::Runtime::WhisperCppCoreMl => b"whisper-cpp-coreml".as_slice(),
+                crate::Runtime::WhisperCppVitisAi => b"whisper-cpp-vitisai".as_slice(),
+                _ => b"whisper-cpp".as_slice(),
+            };
+            let cpu_only = matches!(
+                config.runtime,
+                crate::Runtime::WhisperCpp { cpu_only: true } | crate::Runtime::WhisperCppVitisAi
+            );
+            hash_field(&mut hash, runtime_name);
+            hash_field(&mut hash, &[u8::from(cpu_only)]);
             stamp_required(&mut hash, "whisper-executable", &config.executable)?;
             stamp_required(&mut hash, "whisper-model", &config.model)?;
             let sidecar = encoder_sidecar(&config.model);
@@ -67,6 +98,35 @@ pub fn signature(
                 get_parent(&config.executable)?,
                 "whisper-runtime-library",
             )?;
+        }
+        crate::Runtime::WhisperOpenVino { device } => {
+            hash_field(&mut hash, b"openvino-whisper-genai");
+            hash_field(&mut hash, device.argument().as_bytes());
+            hash_field(
+                &mut hash,
+                Sha256::digest(include_bytes!("../../../build/OpenVinoModels.json")).as_slice(),
+            );
+            stamp_required(&mut hash, "openvino-python", &config.executable)?;
+            let script = config
+                .executable
+                .parent()
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "OpenVINO Python path has no parent.",
+                    )
+                })?
+                .join("sonafolio_openvino.py");
+            stamp_required(&mut hash, "openvino-script", &script)?;
+            stamp_required(&mut hash, "whisper-model", &config.model)?;
+            let directory = crate::openvino::model_directory(&config.model)?;
+            if !crate::openvino::model_is_installed(&config.model) {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "The OpenVINO Whisper model is incomplete.",
+                ));
+            }
+            hash_field(&mut hash, directory.to_string_lossy().as_bytes());
         }
         crate::Runtime::MlxWhisper => {
             hash_field(&mut hash, b"mlx-whisper");
@@ -485,7 +545,12 @@ fn is_shared_library(path: &Path) -> bool {
 }
 
 fn encoder_sidecar(model: &Path) -> PathBuf {
-    let mut name = model.file_stem().unwrap_or_default().to_os_string();
+    let stem = model.file_stem().unwrap_or_default().to_string_lossy();
+    let stem = ["-q8_0", "-q5_1", "-q5_0", "-q4_1", "-q4_0"]
+        .iter()
+        .find_map(|suffix| stem.strip_suffix(suffix))
+        .unwrap_or(&stem);
+    let mut name: std::ffi::OsString = stem.into();
     name.push("-encoder-vitisai.rai");
     model.with_file_name(name)
 }

@@ -55,7 +55,136 @@ pub fn retranscribe(
     cancelled: &AtomicBool,
     mut progress: impl FnMut(&str),
 ) -> io::Result<Retranscribed> {
-    retranscribe_inner(session_dir, Mode::Local(config), cancelled, &mut progress)
+    retranscribe_inner(
+        session_dir,
+        Mode::Local(config),
+        cancelled,
+        &mut progress,
+        false,
+    )
+}
+
+/// Re-transcribes a freshly captured session only while its original transcript is still the
+/// sole, unedited version. Returns `Ok(None)` when there is no retained audio, the selected model
+/// duplicates the captured model, or a user choice already exists.
+pub fn retranscribe_automatically(
+    session_dir: &Path,
+    config: &Configuration,
+    cancelled: &AtomicBool,
+) -> io::Result<Option<Retranscribed>> {
+    if !automatic_refinement_needed(session_dir, config)? {
+        return Ok(None);
+    }
+    let result = retranscribe_inner(
+        session_dir,
+        Mode::Local(config),
+        cancelled,
+        &mut |_| {},
+        true,
+    );
+    result.map(Some)
+}
+
+/// Whether this session is safe and useful for automatic post-recording refinement.
+pub fn automatic_refinement_needed(session_dir: &Path, config: &Configuration) -> io::Result<bool> {
+    let session_dir = session_dir.canonicalize()?;
+    let session: Value = serde_json::from_slice(&fs::read(session_dir.join("session.json"))?)
+        .map_err(invalid_json)?;
+    automatic_refinement_safe(&session_dir, &session, config)
+}
+
+/// A separate marker survives an app restart without changing sealed notebook metadata.
+pub fn mark_automatic_refinement_pending(session_dir: &Path) -> io::Result<()> {
+    use std::fs::OpenOptions;
+    use std::io::ErrorKind;
+
+    let marker = session_dir.join(".sonafolio-refinement-pending");
+    match OpenOptions::new().write(true).create_new(true).open(marker) {
+        Ok(file) => file.sync_all(),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn automatic_refinement_pending(session_dir: &Path) -> bool {
+    session_dir.join(".sonafolio-refinement-pending").is_file()
+}
+
+pub fn clear_automatic_refinement_pending(session_dir: &Path) -> io::Result<()> {
+    match fs::remove_file(session_dir.join(".sonafolio-refinement-pending")) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn automatic_refinement_safe(
+    session_dir: &Path,
+    session: &Value,
+    config: &Configuration,
+) -> io::Result<bool> {
+    if session.get("endedAtUtc").is_none_or(Value::is_null)
+        || session
+            .get("activeVersion")
+            .and_then(Value::as_str)
+            .is_some_and(|version| version != "v1")
+        || session
+            .get("versions")
+            .and_then(Value::as_array)
+            .is_some_and(|versions| !versions.is_empty())
+    {
+        return Ok(false);
+    }
+    let Some(sources) = session
+        .get("retainedAudioSources")
+        .and_then(Value::as_array)
+    else {
+        return Ok(false);
+    };
+    let has_retained_audio = ["Local", "Remote"].into_iter().any(|source| {
+        sources.iter().any(|entry| entry.as_str() == Some(source))
+            && ["flac", "wav"].into_iter().any(|extension| {
+                session_dir
+                    .join(format!("{}.{extension}", source.to_ascii_lowercase()))
+                    .is_file()
+            })
+    });
+    if !has_retained_audio {
+        return Ok(false);
+    }
+
+    let current_weights = session
+        .get("weightsFile")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let chosen_weights = match &config.runtime {
+        Runtime::Parakeet { .. } => config.model.file_name(),
+        Runtime::FastFlowLmWhisper => Some(std::ffi::OsStr::new("model.q4nx")),
+        Runtime::MlxWhisper => Some(std::ffi::OsStr::new("model.safetensors")),
+        Runtime::WhisperCpp { .. }
+        | Runtime::WhisperCppCoreMl
+        | Runtime::WhisperCppVitisAi
+        | Runtime::WhisperOpenVino { .. } => config.model.file_name(),
+    }
+    .map(|name| name.to_string_lossy());
+    if chosen_weights.as_deref() == Some(current_weights) {
+        return Ok(false);
+    }
+
+    // Root edits and speaker assignments are user-visible choices. A fresh recording has neither;
+    // any content here is enough to leave the active transcript untouched.
+    for path in [
+        session_dir.join("edits.json"),
+        session_dir.join("speakers.json"),
+    ] {
+        if path.exists() {
+            let bytes = fs::read(path)?;
+            if !bytes.is_empty() {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Re-transcribes one finalized recording through an explicitly selected remote endpoint.
@@ -80,6 +209,7 @@ pub fn retranscribe_remote(
         },
         cancelled,
         &mut progress,
+        false,
     )
 }
 
@@ -88,6 +218,7 @@ fn retranscribe_inner(
     mode: Mode<'_>,
     cancelled: &AtomicBool,
     progress: &mut impl FnMut(&str),
+    automatic: bool,
 ) -> io::Result<Retranscribed> {
     let session_dir = session_dir.canonicalize()?;
     let session_path = session_dir.join("session.json");
@@ -453,6 +584,14 @@ fn retranscribe_inner(
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "Session metadata changed during re-transcription; retry to avoid overwriting it",
+            ));
+        }
+        if automatic
+            && !matches!(&mode, Mode::Local(config) if automatic_refinement_safe(&session_dir, &session, config)?)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "A user choice changed during automatic refinement; the active transcript was preserved",
             ));
         }
         check_cancelled(cancelled)?;
@@ -1022,6 +1161,73 @@ fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    fn automatic_fixture(root: &Path) -> Configuration {
+        fs::write(
+            root.join("session.json"),
+            r#"{"id":"meeting","endedAtUtc":"2026-01-01T00:01:00Z","retainedAudioSources":["Local"],"activeVersion":"v1","weightsFile":"small.bin"}"#,
+        )
+        .unwrap();
+        fs::write(root.join("local.flac"), b"audio").unwrap();
+        Configuration {
+            executable: PathBuf::from("whisper-cli"),
+            model: PathBuf::from("large-v3.bin"),
+            language: Some("en".into()),
+            prompt: None,
+            runtime: Runtime::WhisperCpp { cpu_only: true },
+            fallbacks: Vec::new(),
+            timeout: std::time::Duration::from_secs(1),
+        }
+    }
+
+    #[test]
+    fn automatic_refinement_requires_retained_audio_and_no_existing_choices() {
+        let root = tempfile::tempdir().unwrap();
+        let config = automatic_fixture(root.path());
+        assert!(automatic_refinement_needed(root.path(), &config).unwrap());
+
+        fs::write(
+            root.path().join("session.json"),
+            r#"{"id":"meeting","endedAtUtc":"2026-01-01T00:01:00Z","retainedAudioSources":[],"activeVersion":"v1","weightsFile":"small.bin"}"#,
+        )
+        .unwrap();
+        assert!(!automatic_refinement_needed(root.path(), &config).unwrap());
+
+        fs::write(
+            root.path().join("session.json"),
+            r#"{"id":"meeting","endedAtUtc":"2026-01-01T00:01:00Z","retainedAudioSources":["Local"],"activeVersion":"v2","weightsFile":"small.bin"}"#,
+        )
+        .unwrap();
+        assert!(!automatic_refinement_needed(root.path(), &config).unwrap());
+    }
+
+    #[test]
+    fn automatic_refinement_skips_the_same_model_and_preserves_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = automatic_fixture(root.path());
+        config.model = PathBuf::from("small.bin");
+        assert!(!automatic_refinement_needed(root.path(), &config).unwrap());
+
+        config.model = PathBuf::from("large-v3.bin");
+        fs::write(
+            root.path().join("edits.json"),
+            br#"{"corrections":{"1":"edited"}}"#,
+        )
+        .unwrap();
+        assert!(!automatic_refinement_needed(root.path(), &config).unwrap());
+    }
+
+    #[test]
+    fn automatic_refinement_marker_survives_until_cleared() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(!automatic_refinement_pending(root.path()));
+        mark_automatic_refinement_pending(root.path()).unwrap();
+        mark_automatic_refinement_pending(root.path()).unwrap();
+        assert!(automatic_refinement_pending(root.path()));
+        clear_automatic_refinement_pending(root.path()).unwrap();
+        assert!(!automatic_refinement_pending(root.path()));
+    }
     use std::{
         io::Read,
         net::{TcpListener, TcpStream},

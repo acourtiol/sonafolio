@@ -397,7 +397,11 @@ fn backend_label(backend: Compute, locale: Language) -> &'static str {
         Compute::Rocm => "ROCm (AMD)",
         Compute::Vulkan => "Vulkan",
         Compute::Metal => "Metal",
-        Compute::Npu => "Ryzen AI NPU",
+        Compute::CoreMl => "Core ML encoder · CPU decoder",
+        Compute::Npu => "Ryzen AI NPU · v1.8.4",
+        Compute::FastFlowLmNpu => "AMD XDNA2 NPU · FastFlowLM experimental",
+        Compute::OpenVinoNpu => "Intel OpenVINO NPU",
+        Compute::OpenVinoGpu => "OpenVINO GPU",
     }
 }
 
@@ -476,8 +480,9 @@ fn automatic_order(graphics: &Graphics, apple_silicon: bool) -> Vec<Compute> {
 
 pub(super) fn graphics_memory(available_ram: u64, backend: Compute) -> Option<u64> {
     match backend {
-        Compute::Cpu | Compute::Npu => None,
-        Compute::Metal => localscribe_speech::supports_mlx()
+        Compute::Cpu | Compute::Npu | Compute::FastFlowLmNpu | Compute::OpenVinoNpu => None,
+        Compute::OpenVinoGpu => graphics().available,
+        Compute::Metal | Compute::CoreMl => localscribe_speech::supports_mlx()
             .then(|| available_ram.saturating_sub(512 * 1024 * 1024)),
         Compute::Cuda => graphics().nvidia,
         Compute::Rocm => graphics().amd,

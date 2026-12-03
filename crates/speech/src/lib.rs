@@ -15,6 +15,7 @@ pub use download::{
     download_catalog_component, download_model, download_model_with_accelerator,
     verify_embedding_model, verify_speech_model,
 };
+pub use openvino::OpenVinoDevice;
 
 use serde::Deserialize;
 use std::{
@@ -53,9 +54,24 @@ pub struct RuntimeFallback {
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Runtime {
-    WhisperCpp { cpu_only: bool },
+    WhisperCpp {
+        cpu_only: bool,
+    },
+    /// Metal remains available for decoder/GPU work; this variant requires a matching
+    /// Core ML encoder artifact and only reports `coreml` when whisper.cpp loads it.
+    WhisperCppCoreMl,
+    /// Ryzen AI's Vitis AI encoder path; decoder execution stays on the CPU.
+    WhisperCppVitisAi,
+    /// FastFlowLM's isolated Windows Whisper service for AMD XDNA2.
+    FastFlowLmWhisper,
+    /// Intel OpenVINO GenAI Whisper pipeline on an explicitly selected Intel device.
+    WhisperOpenVino {
+        device: OpenVinoDevice,
+    },
     MlxWhisper,
-    Parakeet { directory: PathBuf },
+    Parakeet {
+        directory: PathBuf,
+    },
 }
 
 pub const fn supports_mlx() -> bool {
@@ -207,10 +223,25 @@ enum Input<'a> {
     Pipe(&'a Arc<[u8]>),
 }
 
+impl Input<'_> {
+    fn wav_duration_ms(self) -> Option<u64> {
+        fn length<R: Read>(reader: hound::WavReader<R>) -> Option<u64> {
+            u64::from(reader.duration())
+                .checked_mul(1000)?
+                .checked_div(u64::from(reader.spec().sample_rate))
+        }
+        match self {
+            Self::File(path) => length(hound::WavReader::open(path).ok()?),
+            Self::Pipe(bytes) => length(hound::WavReader::new(&bytes[..]).ok()?),
+        }
+    }
+}
+
 /// Keeps the selected local model loaded when the runtime supports repeated requests.
 pub struct Transcriber<'a> {
     config: &'a Configuration,
     parakeet: Option<parakeet::ParakeetSession>,
+    fastflowlm: Option<managed_runtime::fastflowlm::Session>,
 }
 
 impl<'a> Transcriber<'a> {
@@ -218,6 +249,7 @@ impl<'a> Transcriber<'a> {
         Self {
             config,
             parakeet: None,
+            fastflowlm: None,
         }
     }
 
@@ -228,6 +260,9 @@ impl<'a> Transcriber<'a> {
     ) -> io::Result<Transcript> {
         if matches!(self.config.runtime, Runtime::Parakeet { .. }) {
             return self.transcribe_parakeet(BufReader::new(File::open(path)?), cancelled);
+        }
+        if matches!(self.config.runtime, Runtime::FastFlowLmWhisper) {
+            return self.transcribe_fastflowlm(Input::File(path), cancelled);
         }
         transcribe_whisper(self.config, Input::File(path), cancelled)
     }
@@ -240,7 +275,124 @@ impl<'a> Transcriber<'a> {
         if matches!(self.config.runtime, Runtime::Parakeet { .. }) {
             return self.transcribe_parakeet(wav.as_slice(), cancelled);
         }
+        if matches!(self.config.runtime, Runtime::FastFlowLmWhisper) {
+            let wav: Arc<[u8]> = Arc::from(wav);
+            return self.transcribe_fastflowlm(Input::Pipe(&wav), cancelled);
+        }
         transcribe_whisper(self.config, Input::Pipe(&Arc::from(wav)), cancelled)
+    }
+
+    fn transcribe_fastflowlm(
+        &mut self,
+        input: Input<'_>,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Transcript> {
+        let duration = input.wav_duration_ms();
+        let started = Instant::now();
+        let result = if self.config.timeout.is_zero() {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "transcription timeout must be positive",
+            ))
+        } else if cancelled.load(Ordering::Relaxed) {
+            Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "transcription cancelled",
+            ))
+        } else {
+            let startup = if self.fastflowlm.is_none() {
+                managed_runtime::fastflowlm::Session::start(
+                    &self.config.executable,
+                    &self.config.model,
+                    self.config.timeout,
+                    cancelled,
+                )
+                .map(|session| self.fastflowlm = Some(session))
+            } else {
+                Ok(())
+            };
+            startup.and_then(|()| {
+                let remaining = self.config.timeout.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    Err(timeout(&self.config.runtime))
+                } else {
+                    self.transcribe_fastflowlm_session(input, duration, remaining, cancelled)
+                }
+            })
+        };
+        match result {
+            Ok(transcript) => Ok(transcript),
+            Err(error)
+                if !matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::TimedOut
+                ) && !self.config.fallbacks.is_empty() =>
+            {
+                self.fastflowlm.take();
+                let mut failures = vec![format!("FastFlowLM: {error}")];
+                for fallback in self.config.fallbacks.iter().take(2) {
+                    let config = Configuration {
+                        executable: fallback.executable.clone(),
+                        model: self.config.model.clone(),
+                        language: self.config.language.clone(),
+                        prompt: self.config.prompt.clone(),
+                        runtime: Runtime::WhisperCpp {
+                            cpu_only: fallback.cpu_only,
+                        },
+                        fallbacks: Vec::new(),
+                        timeout: self.config.timeout,
+                    };
+                    match transcribe_whisper(&config, input, cancelled) {
+                        Ok(transcript) => return Ok(transcript),
+                        Err(next)
+                            if matches!(
+                                next.kind(),
+                                io::ErrorKind::Interrupted | io::ErrorKind::TimedOut
+                            ) =>
+                        {
+                            return Err(next);
+                        }
+                        Err(next) => failures.push(next.to_string()),
+                    }
+                }
+                Err(io::Error::other(failures.join(". ")))
+            }
+            Err(error) => {
+                self.fastflowlm.take();
+                Err(error)
+            }
+        }
+    }
+
+    fn transcribe_fastflowlm_session(
+        &mut self,
+        input: Input<'_>,
+        duration: Option<u64>,
+        timeout: Duration,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Transcript> {
+        let session = self
+            .fastflowlm
+            .as_mut()
+            .expect("FastFlowLM session started");
+        match input {
+            Input::File(path) => session.transcribe_file(
+                path,
+                duration,
+                self.config.language.as_deref(),
+                self.config.prompt.as_deref(),
+                timeout,
+                cancelled,
+            ),
+            Input::Pipe(bytes) => session.transcribe_bytes(
+                bytes,
+                duration,
+                self.config.language.as_deref(),
+                self.config.prompt.as_deref(),
+                timeout,
+                cancelled,
+            ),
+        }
     }
 
     fn transcribe_parakeet(
@@ -331,7 +483,10 @@ fn transcribe_whisper(
     }
     let started = Instant::now();
     let mut result = transcribe_once(config, input, cancelled, started, None);
-    if config.runtime != (Runtime::WhisperCpp { cpu_only: false }) {
+    if matches!(
+        config.runtime,
+        Runtime::WhisperCpp { cpu_only: true } | Runtime::MlxWhisper | Runtime::Parakeet { .. }
+    ) {
         return result;
     }
     let mut failures = Vec::new();
@@ -469,8 +624,23 @@ fn transcribe_once(
             .recv_timeout(Duration::from_millis(100))
             .map_err(|_| io::Error::other("The runtime did not consume the audio input."))??;
     }
+    let mut log = Vec::new();
+    if let Ok(file) = File::open(diagnostics) {
+        let _ = file.take(64 * 1024).read_to_end(&mut log);
+    }
+    let log = String::from_utf8_lossy(&log);
+    if let Runtime::WhisperOpenVino { device } = &config.runtime
+        && !log.lines().any(|line| {
+            line.trim() == format!("sonafolio-openvino: executed on {}", device.argument())
+        })
+    {
+        return Err(io::Error::other(
+            "OpenVINO did not confirm the requested accelerator device.",
+        ));
+    }
     let result: Output = serde_json::from_reader(File::open(output)?)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let duration = input.wav_duration_ms();
     let mut segments = Vec::new();
     for item in result.transcription {
         if item.offsets.to < item.offsets.from {
@@ -479,18 +649,17 @@ fn transcribe_once(
                 "invalid transcription timestamps",
             ));
         }
+        // Whisper can emit its padded 30-second window for a much shorter source.
+        let end_ms = duration.map_or(item.offsets.to, |ms| ms.min(item.offsets.to));
+        if duration.is_some_and(|ms| item.offsets.from >= ms) {
+            continue;
+        }
         segments.push(Segment {
             text: item.text,
             start_ms: item.offsets.from,
-            end_ms: item.offsets.to,
+            end_ms,
         });
     }
-    let mut log = Vec::new();
-    if let Ok(file) = File::open(diagnostics) {
-        // whisper.cpp selects the backend before emitting transcript progress.
-        let _ = file.take(64 * 1024).read_to_end(&mut log);
-    }
-    let log = String::from_utf8_lossy(&log);
     if let Some(probe) = calibration {
         probe.load_seconds = calibration::reported_load_seconds(&log);
     }
@@ -514,11 +683,22 @@ fn observed_backend(runtime: &Runtime, log: &str) -> &'static str {
     if *runtime == Runtime::MlxWhisper {
         return "mlx";
     }
-    let mut backend = if *runtime == (Runtime::WhisperCpp { cpu_only: true }) {
+    let mut backend = if *runtime == (Runtime::WhisperCpp { cpu_only: true })
+        || *runtime == Runtime::WhisperCppVitisAi
+    {
         "cpu"
     } else {
         "unknown"
     };
+    if let Runtime::WhisperOpenVino { device } = runtime {
+        return if log.lines().any(|line| {
+            line.trim() == format!("sonafolio-openvino: executed on {}", device.argument())
+        }) {
+            device.backend()
+        } else {
+            "unknown"
+        };
+    }
     for line in log.lines() {
         let line = line.trim_start();
         if line.starts_with("whisper_init_state: ANEForge encoder loaded")
@@ -557,6 +737,15 @@ impl Runtime {
     fn label(&self) -> &'static str {
         match self {
             Self::WhisperCpp { .. } => "Whisper.cpp",
+            Self::WhisperCppCoreMl => "Whisper.cpp Core ML",
+            Self::WhisperCppVitisAi => "Whisper.cpp Ryzen AI",
+            Self::FastFlowLmWhisper => "FastFlowLM Whisper (Ryzen AI 400 NPU)",
+            Self::WhisperOpenVino {
+                device: OpenVinoDevice::Npu,
+            } => "OpenVINO NPU",
+            Self::WhisperOpenVino {
+                device: OpenVinoDevice::Gpu,
+            } => "OpenVINO GPU",
             Self::MlxWhisper => "MLX Whisper",
             Self::Parakeet { .. } => "Parakeet",
         }
@@ -575,7 +764,7 @@ fn command_for(
         .unwrap_or_default()
         .to_string_lossy();
     match &config.runtime {
-        Runtime::WhisperCpp { cpu_only } => {
+        Runtime::WhisperCpp { .. } | Runtime::WhisperCppCoreMl | Runtime::WhisperCppVitisAi => {
             command
                 .arg("-m")
                 .arg(&config.model)
@@ -588,7 +777,10 @@ fn command_for(
             if let Some(prompt) = &config.prompt {
                 command.arg("--prompt").arg(prompt);
             }
-            if *cpu_only {
+            if matches!(
+                config.runtime,
+                Runtime::WhisperCpp { cpu_only: true } | Runtime::WhisperCppVitisAi
+            ) {
                 command.arg("-ng");
             }
             let stem = selected.strip_suffix(".bin").unwrap_or(&selected);
@@ -641,6 +833,109 @@ fn command_for(
                 .env("HF_HUB_DISABLE_TELEMETRY", "1");
             Ok((command, weights_file.into(), selected.into_owned()))
         }
+        Runtime::WhisperOpenVino { device } => {
+            if !openvino::model_is_installed(&config.model) {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Download the matching OpenVINO Whisper model before transcribing.",
+                ));
+            }
+            let script = config
+                .executable
+                .parent()
+                .filter(|path| path.is_absolute())
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "OpenVINO Python path must be absolute.",
+                    )
+                })?
+                .join("sonafolio_openvino.py");
+            if !config.executable.is_file() || !script.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "The bundled Intel OpenVINO runtime is unavailable.",
+                ));
+            }
+            let model = openvino::model_directory(&config.model)?.canonicalize()?;
+            if !model.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Choose an installed OpenVINO Whisper model folder.",
+                ));
+            }
+            command
+                .args(["-I", "-B"])
+                .arg(script)
+                .args(["--device", device.argument(), "--model"])
+                .arg(&model)
+                .args(["--input"])
+                .arg(wav)
+                .args(["--output"])
+                .arg(output);
+            let language = match config.language.as_deref() {
+                Some("en") => "en",
+                Some("fr") => "fr",
+                _ => "auto",
+            };
+            command.args(["--language", language]);
+            if let Some(prompt) = &config.prompt {
+                command.args(["--prompt", prompt]);
+            }
+            Ok((
+                command,
+                selected.into_owned(),
+                openvino::model_name(&config.model)?.to_owned(),
+            ))
+        }
         Runtime::Parakeet { .. } => unreachable!("Parakeet uses the persistent speech helper"),
+        Runtime::FastFlowLmWhisper => unreachable!("FastFlowLM uses its private server session"),
+    }
+}
+
+#[cfg(test)]
+mod accelerator_tests {
+    use super::*;
+
+    #[test]
+    fn encoder_sidecars_normalize_quantized_model_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let weights = directory.path().join("ggml-base-q8_0.bin");
+        let rai = directory.path().join("ggml-base-encoder-vitisai.rai");
+        let file = File::create(&rai).unwrap();
+        file.set_len(
+            catalog::artifacts()
+                .iter()
+                .find(|artifact| artifact.id == "whisper-vitisai-base")
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        assert!(has_vitisai_encoder(&weights));
+        fs::remove_file(rai).unwrap();
+        let coreml = directory.path().join("ggml-base-encoder.mlmodelc");
+        fs::create_dir(&coreml).unwrap();
+        File::create(coreml.join("model.mil")).unwrap();
+        File::create(coreml.join("coremldata.bin")).unwrap();
+        assert!(has_coreml_encoder(&weights));
+    }
+
+    #[test]
+    fn observed_backend_requires_an_accelerator_load_confirmation() {
+        assert_eq!(observed_backend(&Runtime::WhisperCppCoreMl, ""), "unknown");
+        assert_eq!(
+            observed_backend(
+                &Runtime::WhisperCppCoreMl,
+                "whisper_init_state: Core ML model loaded"
+            ),
+            "coreml"
+        );
+        assert_eq!(
+            observed_backend(
+                &Runtime::WhisperCppVitisAi,
+                "whisper_init_state: Vitis AI encoder /models/ggml-base-encoder-vitisai.rai model loaded"
+            ),
+            "npu"
+        );
     }
 }

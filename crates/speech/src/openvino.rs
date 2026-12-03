@@ -406,4 +406,57 @@ mod tests {
         );
         assert!(model_download_bytes(&base).unwrap() > 0);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn transcription_requires_the_explicit_openvino_device_marker() {
+        use crate::{Configuration, Runtime, transcribe};
+        use std::{os::unix::fs::PermissionsExt, time::Duration};
+
+        let root = tempfile::tempdir().unwrap();
+        let weights = root.path().join("ggml-base-q8_0.bin");
+        let model = model_directory(&weights).unwrap();
+        fs::create_dir_all(&model).unwrap();
+        for artifact in &entry("base").unwrap().files {
+            let path = model.join(&artifact.file);
+            File::create(path).unwrap().set_len(artifact.bytes).unwrap();
+        }
+        let runtime = root.path().join("python");
+        let args = root.path().join("args.txt");
+        fs::write(
+            &runtime,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\noutput=''\nwhile [ \"$#\" -gt 0 ]; do if [ \"$1\" = '--output' ]; then shift; output=$1; fi; shift; done\nprintf '%s' '{{\"transcription\":[{{\"text\":\"fixture transcript\",\"offsets\":{{\"from\":100,\"to\":700}}}}],\"result\":{{\"language\":\"en\"}}}}' > \"$output\"\necho 'sonafolio-openvino: executed on NPU' >&2\n",
+                args.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            runtime.with_file_name("sonafolio_openvino.py"),
+            "# test adapter\n",
+        )
+        .unwrap();
+        let wav = root.path().join("fixture.wav");
+        fs::write(&wav, []).unwrap();
+        let configuration = Configuration {
+            executable: runtime,
+            model: weights,
+            language: Some("en".into()),
+            prompt: Some("Sonafolio".into()),
+            runtime: Runtime::WhisperOpenVino {
+                device: OpenVinoDevice::Npu,
+            },
+            fallbacks: Vec::new(),
+            timeout: Duration::from_secs(5),
+        };
+        let transcript = transcribe(&configuration, &wav).unwrap();
+        assert_eq!(transcript.backend, "npu");
+        assert_eq!(transcript.model, "base");
+        assert_eq!(transcript.segments[0].start_ms, 100);
+        let args = fs::read_to_string(args).unwrap();
+        assert!(args.contains("--device\nNPU\n"));
+        assert!(args.contains("--language\nen\n"));
+        assert!(args.contains("--prompt\nSonafolio\n"));
+    }
 }

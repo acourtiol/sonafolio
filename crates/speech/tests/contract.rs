@@ -44,6 +44,46 @@ printf '%s' '{"result":{"language":"fr"},"transcription":[{"offsets":{"from":12,
     }
 
     #[test]
+    fn padded_model_timestamps_stop_at_the_end_of_the_source_wav() {
+        let _fixture_gate = CLI_TESTS.lock().unwrap();
+        let (dir, config) = fixture(
+            r#"while [ "$#" -gt 0 ]; do if [ "$1" = "-of" ]; then out="$2"; shift; fi; shift; done
+cat >/dev/null
+printf '%s' '{"transcription":[{"offsets":{"from":12,"to":30000},"text":"Bonjour"},{"offsets":{"from":12000,"to":30000},"text":"padding"}]}' > "$out.json""#,
+        );
+        let path = dir.path().join("short.wav");
+        let mut writer = hound::WavWriter::create(
+            &path,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 16000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        for _ in 0..1600 {
+            writer.write_sample(0i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        for result in [
+            transcribe(&config, &path).unwrap(),
+            transcribe_wav_bytes_with_cancel(
+                &config,
+                fs::read(&path).unwrap(),
+                &AtomicBool::new(false),
+            )
+            .unwrap(),
+        ] {
+            assert_eq!(result.segments.len(), 1);
+            assert_eq!(
+                (result.segments[0].start_ms, result.segments[0].end_ms),
+                (12, 100)
+            );
+        }
+    }
+
+    #[test]
     fn timeout_and_pre_cancel_return_clear_errors() {
         let _fixture_gate = CLI_TESTS.lock().unwrap();
         let (_dir, mut config) = fixture("exec sleep 5");
@@ -154,6 +194,14 @@ fn real_whisper_transcribes_wav() {
     };
     let wav: PathBuf = std::env::var_os("LOCALSCRIBE_TEST_WAV").unwrap().into();
     let transcript = transcribe(&config, &wav).unwrap();
+    let reader = hound::WavReader::open(&wav).unwrap();
+    let duration = u64::from(reader.duration()) * 1000 / u64::from(reader.spec().sample_rate);
+    assert!(
+        transcript
+            .segments
+            .iter()
+            .all(|segment| segment.end_ms <= duration)
+    );
     assert_eq!(transcript.backend, backend);
     assert!(!transcript.segments.is_empty());
     assert!(
