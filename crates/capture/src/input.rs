@@ -36,7 +36,7 @@ pub fn microphones() -> io::Result<MicrophoneInventory> {
 }
 
 pub(super) fn enumerate_microphones() -> io::Result<MicrophoneInventory> {
-    let host = cpal::default_host();
+    let host = crate::microphone_host();
     let default = default_microphone(&host).and_then(|device| microphone(&device).ok());
 
     let mut microphones = host
@@ -138,7 +138,7 @@ fn communications_microphone() -> Option<DeviceId> {
     let endpoint = enumerator
         .get_default_device_for_role(Direction::Capture, Role::Communications)
         .ok()?;
-    Some(DeviceId(cpal::HostId::Wasapi, endpoint.get_id().ok()?))
+    Some(DeviceId::new(cpal::HostId::Wasapi, endpoint.get_id().ok()?))
 }
 
 #[cfg(test)]

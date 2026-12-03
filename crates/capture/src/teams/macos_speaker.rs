@@ -55,6 +55,12 @@ unsafe extern "C" {
 }
 
 pub(in crate::teams) fn speaker_name(target: &TeamsWindow) -> io::Result<Option<String>> {
+    if !matches!(
+        target.application_id(),
+        "com.microsoft.teams2" | "com.microsoft.teams"
+    ) {
+        return Ok(None);
+    }
     if unsafe { AXIsProcessTrusted() } == 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -225,7 +231,7 @@ fn read_selected_ax_name(
 
     let root = matched.pop().expect("one matching AX window");
     let mut pending = VecDeque::from([(root, 0usize)]);
-    let mut names = BTreeSet::new();
+    let mut selected_name = None;
     let mut visited = 0usize;
     while let Some((node, depth)) = pending.pop_front() {
         if Instant::now() >= deadline || visited >= MAX_AX_NODES {
@@ -241,23 +247,32 @@ fn read_selected_ax_name(
         if hidden_attribute(element)? {
             continue;
         }
+        let mut node_names = BTreeSet::new();
         for attribute in ["AXTitle", "AXDescription", "AXValue", "AXHelp"] {
             if let Some(label) = string_attribute(element, attribute)?
-                && let Some(name) = super::super::parse_speaking_label(&label)
+                && super::super::is_speaking_label(&label)
             {
-                names.insert(name);
-                if names.len() > 1 {
+                let Some(name) = super::super::parse_speaking_label(&label) else {
                     return Ok(None);
-                }
+                };
+                node_names.insert(name);
             }
         }
-        if depth >= MAX_AX_DEPTH {
-            continue;
+        if node_names.len() > 1 || (selected_name.is_some() && !node_names.is_empty()) {
+            return Ok(None);
+        }
+        if let Some(name) = node_names.into_iter().next() {
+            selected_name = Some(name);
         }
         let Some(children) = copy_attribute(element, "AXChildren")? else {
             continue;
         };
         let children = cf_array(children)?;
+        if depth >= MAX_AX_DEPTH && !children.is_empty() {
+            return Err(invalid_data(
+                "The selected Teams accessibility tree exceeded its depth limit.",
+            ));
+        }
         if children.len() > MAX_CHILDREN || pending.len() + visited + children.len() > MAX_AX_NODES
         {
             return Err(invalid_data(
@@ -270,7 +285,7 @@ fn read_selected_ax_name(
             }
         }
     }
-    Ok((names.len() == 1).then(|| names.into_iter().next().unwrap()))
+    Ok(selected_name)
 }
 
 fn hidden_attribute(element: AXUIElementRef) -> io::Result<bool> {

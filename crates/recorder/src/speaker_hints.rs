@@ -71,19 +71,20 @@ impl NativeSampler {
             match result {
                 Ok(name) => {
                     self.problem = None;
-                    if let Some(name) = name.filter(|_| now.saturating_sub(at) <= MAX_NATIVE_AGE) {
-                        let at = at.as_millis() as u64;
-                        hints.observe(
+                    let at_ms = at.as_millis() as u64;
+                    match name {
+                        Some(name) if now.saturating_sub(at) <= MAX_NATIVE_AGE => hints.observe(
                             Channel::Teams,
                             SpeakerHint {
                                 name,
                                 source: "Teams visible label".into(),
                                 process_id: target.process_id(),
                                 window_handle: target.id() as i64,
-                                start_ms: at,
-                                end_ms: at,
+                                start_ms: at_ms,
+                                end_ms: at_ms,
                             },
-                        );
+                        ),
+                        _ => hints.clear_channel(Channel::Teams, at_ms),
                     }
                 }
                 Err(error) => {

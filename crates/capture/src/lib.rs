@@ -21,7 +21,8 @@ mod input;
 pub use input::{Microphone, MicrophoneInventory, MicrophoneSelection, microphones};
 mod teams;
 pub use teams::{
-    PixelRegion, SlideFrame, SlideRegion, TeamsSlideSource, TeamsWindow, supports_teams_slides,
+    CaptureWindow, PixelRegion, PresentationSource, SlideFrame, SlideRegion, TeamsSlideSource,
+    TeamsWindow, presentation_windows, supports_presentations, supports_teams_slides,
     teams_speaker_name, teams_windows,
 };
 
@@ -84,6 +85,8 @@ pub struct Capture {
     microphone_mute_watch: Option<DeviceMuteWatch>,
     sender: SyncSender<CaptureEvent>,
     epoch: Instant,
+    #[cfg(target_os = "linux")]
+    _monitor: Option<Stream>,
     #[cfg(windows)]
     _process: Option<process::ProcessCapture>,
     #[cfg(target_os = "macos")]
@@ -96,6 +99,22 @@ fn error(message: impl std::fmt::Display) -> io::Error {
     io::Error::other(message.to_string())
 }
 
+fn microphone_host() -> cpal::Host {
+    #[cfg(target_os = "linux")]
+    {
+        cpal::host_from_id(cpal::HostId::Alsa).expect("ALSA host is available")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cpal::default_host()
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn playback_monitor_available() -> bool {
+    linux_monitor::default_monitor().is_ok()
+}
+
 impl Capture {
     /// Monotonic origin shared by all packets from this capture instance.
     pub fn packet_epoch(&self) -> Instant {
@@ -104,7 +123,7 @@ impl Capture {
 
     /// System loopback uses WASAPI on Windows and Core Audio taps on macOS 15+.
     pub fn supports_system_audio() -> bool {
-        cfg!(any(windows, target_os = "macos"))
+        cfg!(any(windows, target_os = "macos", target_os = "linux"))
     }
 
     /// Capture the default microphone and, when requested, system playback.
@@ -153,7 +172,7 @@ impl Capture {
         include_microphone: bool,
         sender: SyncSender<CaptureEvent>,
     ) -> io::Result<(Self, Option<MicrophoneSelection>)> {
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         if matches!(target, RemoteTarget::System | RemoteTarget::Process(_)) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -162,7 +181,7 @@ impl Capture {
         }
         #[cfg(windows)]
         let input_apartment = windows_audio::Apartment::for_microphone()?;
-        let host = cpal::default_host();
+        let host = microphone_host();
         let epoch = Instant::now();
         let (microphone, microphone_selection) = if include_microphone {
             let (device, selection) = input::resolve(&host, requested_id)?;
@@ -183,6 +202,17 @@ impl Capture {
             RemoteTarget::System => Some(tap::Tap::start(None, epoch, sender.clone())?),
             RemoteTarget::Process(pid) => Some(tap::Tap::start(Some(pid), epoch, sender.clone())?),
         };
+        #[cfg(target_os = "linux")]
+        let monitor = match target {
+            RemoteTarget::System => Some(linux_monitor::start(epoch, sender.clone())?),
+            RemoteTarget::Process(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Isolated application audio is unavailable on Linux.",
+                ));
+            }
+            RemoteTarget::None | RemoteTarget::Browser => None,
+        };
         if let Some(stream) = &microphone {
             stream.play().map_err(error)?;
         }
@@ -195,6 +225,8 @@ impl Capture {
                 microphone_mute_watch,
                 sender,
                 epoch,
+                #[cfg(target_os = "linux")]
+                _monitor: monitor,
                 #[cfg(windows)]
                 _process: process,
                 #[cfg(target_os = "macos")]
@@ -226,7 +258,7 @@ impl Capture {
                 "The microphone is already capturing.",
             ));
         }
-        let host = cpal::default_host();
+        let host = microphone_host();
         let (device, selection) = input::resolve(&host, requested_id)?;
         let stream = build_microphone(&device, self.epoch, self.sender.clone())?;
         stream.play().map_err(error)?;
@@ -265,7 +297,19 @@ impl Capture {
                     self._tap = Some(tap);
                     Ok(())
                 }
-                #[cfg(not(any(windows, target_os = "macos")))]
+                #[cfg(target_os = "linux")]
+                {
+                    if target != RemoteTarget::System {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "Isolated application audio is unavailable on Linux.",
+                        ));
+                    }
+                    let monitor = linux_monitor::start(self.epoch, self.sender.clone())?;
+                    self._monitor = Some(monitor);
+                    Ok(())
+                }
+                #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
                 {
                     Err(io::Error::new(
                         io::ErrorKind::Unsupported,
@@ -288,6 +332,8 @@ impl Capture {
     }
 }
 
+#[cfg(target_os = "linux")]
+mod linux_monitor;
 #[cfg(windows)]
 mod process;
 #[cfg(target_os = "macos")]
@@ -301,13 +347,23 @@ fn build_microphone(
     sender: SyncSender<CaptureEvent>,
 ) -> io::Result<Stream> {
     let supported = device.default_input_config().map_err(error)?;
-    let config: StreamConfig = supported.clone().into();
+    let config: StreamConfig = supported.into();
     match supported.sample_format() {
-        cpal::SampleFormat::F32 => build_typed::<f32>(device, &config, epoch, sender),
-        cpal::SampleFormat::I16 => build_typed::<i16>(device, &config, epoch, sender),
-        cpal::SampleFormat::U16 => build_typed::<u16>(device, &config, epoch, sender),
-        cpal::SampleFormat::I32 => build_typed::<i32>(device, &config, epoch, sender),
-        cpal::SampleFormat::U32 => build_typed::<u32>(device, &config, epoch, sender),
+        cpal::SampleFormat::F32 => {
+            build_typed::<f32>(device, &config, epoch, sender, AudioSource::Microphone)
+        }
+        cpal::SampleFormat::I16 => {
+            build_typed::<i16>(device, &config, epoch, sender, AudioSource::Microphone)
+        }
+        cpal::SampleFormat::U16 => {
+            build_typed::<u16>(device, &config, epoch, sender, AudioSource::Microphone)
+        }
+        cpal::SampleFormat::I32 => {
+            build_typed::<i32>(device, &config, epoch, sender, AudioSource::Microphone)
+        }
+        cpal::SampleFormat::U32 => {
+            build_typed::<u32>(device, &config, epoch, sender, AudioSource::Microphone)
+        }
         other => Err(error(format!("Unsupported capture sample format: {other}"))),
     }
 }
@@ -317,12 +373,12 @@ fn build_typed<T>(
     config: &StreamConfig,
     epoch: Instant,
     sender: SyncSender<CaptureEvent>,
+    source: AudioSource,
 ) -> io::Result<Stream>
 where
     T: SizedSample + Sample,
     f32: FromSample<T>,
 {
-    let source = AudioSource::Microphone;
     let channels = usize::from(config.channels);
     let rate = config.sample_rate;
     if channels == 0 || rate == 0 {
@@ -332,7 +388,7 @@ where
     let mut dropped = false;
     device
         .build_input_stream(
-            config,
+            *config,
             move |data: &[T], _| {
                 if dropped {
                     match sender.try_send(CaptureEvent::Fault {
