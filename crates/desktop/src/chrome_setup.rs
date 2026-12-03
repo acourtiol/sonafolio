@@ -8,58 +8,129 @@ use std::{
 };
 use std::{io, path::PathBuf};
 
+#[derive(Default)]
+pub(super) enum ChromeSetup {
+    #[default]
+    Idle,
+    Registering,
+    Instructions,
+    Error(String),
+}
+
 impl Reader {
     pub(super) fn render_chrome_setup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         packaged_paths()?;
         let locale = language(cx);
-        let title = locale.pick("Chrome meeting companion", "Compagnon de réunion Chrome");
-        let published = option_env!("SONAFOLIO_CHROME_STORE_AVAILABLE") == Some("1");
-        Some(div().flex().flex_col().gap_2()
-            .child(div().id("chrome-companion-heading").role(Role::Heading).aria_level(3).aria_label(title).child(title))
-            .when(published, |panel| panel.child(div().text_sm().child(locale.pick(
-                "Set up Chrome, then add the Sonafolio companion from the Chrome Web Store.",
-                "Configurez Chrome puis ajoutez le compagnon Sonafolio depuis le Chrome Web Store.",
-            ))))
-            .when(!published, |panel| panel.child(div().text_sm().child(locale.pick(
-                "Connect Chrome to this copy of Sonafolio. In chrome://extensions, turn on Developer mode, choose Load unpacked, and paste the extension folder path.",
-                "Connectez Chrome à cette copie de Sonafolio. Dans chrome://extensions, activez le mode développeur, choisissez Charger l’extension non empaquetée et collez le chemin du dossier.",
-            ))))
-            .child(div().flex().flex_wrap().gap_2()
-                .child(button("setup-chrome-companion", locale.pick("Set up Chrome", "Configurer Chrome").into(), Reader::setup_chrome_companion, cx))
-                .when(published, |actions| actions.child(button(
-                    "open-chrome-store", locale.pick("Add to Chrome", "Ajouter à Chrome").into(),
-                    |_, cx| cx.open_url(&format!("https://chromewebstore.google.com/detail/{}", sonafolio_browser_bridge::EXTENSION_ID)), cx)))
-                .when(!published, |actions| actions.child(button("copy-chrome-extension", locale.pick("Copy extension folder path", "Copier le chemin de l’extension").into(), Reader::copy_chrome_extension, cx))))
-            .into_any_element())
+        let title = locale.pick("Chrome companion", "Compagnon Chrome");
+        let published = sonafolio_browser_bridge::store_extension_id().is_some();
+        let panel = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_1()
+            .child(button(
+                "setup-chrome-companion",
+                locale.pick("Add to Chrome…", "Ajouter à Chrome…").into(),
+                Reader::setup_chrome_companion,
+                cx,
+            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(crate::appearance::colors(cx).muted)
+                    .child(locale.pick(
+                        "Optional · Capture only the Meet or Teams tab you select.",
+                        "Facultatif · Capturez uniquement l’onglet Meet ou Teams choisi.",
+                    )),
+            );
+        let panel = match &self.chrome_setup {
+            ChromeSetup::Idle => panel,
+            ChromeSetup::Registering => panel.child(
+                div()
+                    .id("chrome-registering")
+                    .role(Role::Status)
+                    .text_sm()
+                    .child(locale.pick(
+                        "Connecting Sonafolio to Chrome…",
+                        "Connexion de Sonafolio à Chrome…",
+                    )),
+            ),
+            ChromeSetup::Error(message) => panel.child(
+                div()
+                    .id("chrome-setup-error")
+                    .role(Role::Alert)
+                    .text_sm()
+                    .child(message.clone()),
+            ),
+            ChromeSetup::Instructions => {
+                let help = if published {
+                    locale.pick("Add the extension in Chrome, then pair your meeting tab during recording.",
+                "Ajoutez l’extension dans Chrome puis associez votre onglet pendant l’enregistrement.")
+                } else if cfg!(target_os = "macos") {
+                    locale.pick("Folder copied. In chrome://extensions, turn on Developer mode and choose Load unpacked. In the folder picker press ⌘⇧G, paste the path, press Return, then choose Open. Open your meeting and click Sonafolio to check the connection.",
+                        "Dossier copié. Dans chrome://extensions, activez le mode développeur et choisissez Charger l’extension non empaquetée. Dans le sélecteur, appuyez sur ⌘⇧G, collez le chemin, appuyez sur Entrée puis choisissez Ouvrir. Ouvrez votre réunion et cliquez sur Sonafolio pour vérifier la connexion.")
+                } else if cfg!(windows) {
+                    locale.pick("Folder copied. In chrome://extensions, turn on Developer mode and choose Load unpacked. In the folder picker press Alt+D, paste the path, press Enter, then choose Select Folder. Open your meeting and click Sonafolio to check the connection.",
+                        "Dossier copié. Dans chrome://extensions, activez le mode développeur et choisissez Charger l’extension non empaquetée. Dans le sélecteur, appuyez sur Alt+D, collez le chemin, appuyez sur Entrée puis choisissez Sélectionner un dossier. Ouvrez votre réunion et cliquez sur Sonafolio pour vérifier la connexion.")
+                } else {
+                    locale.pick("Folder copied. In chrome://extensions, turn on Developer mode and choose Load unpacked. In the folder picker press Ctrl+L, paste the path, press Enter, then choose Open. Open your meeting and click Sonafolio to check the connection.",
+                        "Dossier copié. Dans chrome://extensions, activez le mode développeur et choisissez Charger l’extension non empaquetée. Dans le sélecteur, appuyez sur Ctrl+L, collez le chemin, appuyez sur Entrée puis choisissez Ouvrir. Ouvrez votre réunion et cliquez sur Sonafolio pour vérifier la connexion.")
+                };
+                panel
+                    .child(
+                        div()
+                            .id("chrome-next-step")
+                            .role(Role::Status)
+                            .aria_label(title)
+                            .text_sm()
+                            .child(help),
+                    )
+                    .when(!published, |s| {
+                        s.child(button(
+                            "copy-chrome-extension",
+                            locale
+                                .pick("Copy folder path again", "Recopier le chemin du dossier")
+                                .into(),
+                            Reader::copy_chrome_extension,
+                            cx,
+                        ))
+                    })
+            }
+        };
+        Some(panel.into_any_element())
     }
 
     fn setup_chrome_companion(&mut self, cx: &mut Context<Self>) {
-        if self.loading {
+        if matches!(self.chrome_setup, ChromeSetup::Registering) {
             return;
         }
-        let Some((host, _)) = packaged_paths() else {
+        let Some((host, extension)) = packaged_paths() else {
             return;
         };
-        self.loading = true;
+        self.chrome_setup = ChromeSetup::Registering;
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let result = cx
                 .background_spawn(async move { register_host(host) })
                 .await;
             _ = reader.update(cx, |reader, cx| {
-                reader.loading = false;
                 let locale = language(cx);
-                reader.status = match result {
-                    Ok(()) => locale
-                        .pick(
-                            "Chrome setup is ready. Pair the extension during a recording.",
-                            "Chrome est prêt. Associez l’extension pendant un enregistrement.",
-                        )
-                        .into(),
-                    Err(error) => locale.pick(
+                reader.chrome_setup = match result {
+                    Ok(()) => {
+                        if let Some(id) = sonafolio_browser_bridge::store_extension_id() {
+                            cx.open_url(&format!("https://chromewebstore.google.com/detail/{id}"));
+                        } else {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                extension.to_string_lossy().into_owned(),
+                            ));
+                            open_chrome_extensions_page();
+                        }
+                        ChromeSetup::Instructions
+                    }
+                    Err(error) => ChromeSetup::Error(locale.pick(
                         format!("Could not set up Chrome. {error}"),
                         format!("Impossible de configurer Chrome. {error}"),
-                    ),
+                    )),
                 };
                 cx.notify();
             });
@@ -79,6 +150,34 @@ impl Reader {
                 )
                 .into();
             cx.notify();
+        }
+    }
+}
+
+// Internal Chrome pages need Chrome itself, even when another browser is the default.
+// The panel also gives the address if Chrome is installed in a nonstandard location.
+fn open_chrome_extensions_page() {
+    #[cfg(target_os = "linux")]
+    let candidates: Vec<PathBuf> = vec!["google-chrome".into(), "google-chrome-stable".into()];
+    #[cfg(windows)]
+    let candidates: Vec<PathBuf> = ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(|dir| PathBuf::from(dir).join("Google/Chrome/Application/chrome.exe"))
+        .collect();
+    #[cfg(target_os = "macos")]
+    let candidates: Vec<PathBuf> = vec!["/usr/bin/open".into()];
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    let candidates: Vec<PathBuf> = Vec::new();
+    for candidate in candidates {
+        let mut command = std::process::Command::new(candidate);
+        #[cfg(target_os = "macos")]
+        command.args(["-b", "com.google.Chrome"]);
+        if let Ok(mut child) = command.arg("chrome://extensions/").spawn() {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            break;
         }
     }
 }
@@ -116,10 +215,12 @@ fn register_host(host: PathBuf) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("The user home directory is unavailable."))?
         .join("Library/Application Support/Google/Chrome/NativeMessagingHosts");
     #[cfg(target_os = "linux")]
-    let directory = std::env::var_os("HOME")
+    let directory = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
-        .ok_or_else(|| io::Error::other("The user home directory is unavailable."))?
-        .join(".config/google-chrome/NativeMessagingHosts");
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .ok_or_else(|| io::Error::other("The user configuration directory is unavailable."))?
+        .join("google-chrome/NativeMessagingHosts");
     let manifest = directory.join("ai.sonafolio.meeting.json");
     install_host_manifest(&host, &manifest)?;
     #[cfg(windows)]
@@ -137,7 +238,9 @@ fn register_host(_host: PathBuf) -> io::Result<()> {
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 fn install_host_manifest(host: &Path, destination: &Path) -> io::Result<()> {
-    use sonafolio_browser_bridge::{EXTENSION_ID, HOST_NAME, write_host_manifest};
+    use sonafolio_browser_bridge::{
+        EXTENSION_ID, HOST_NAME, companion_origins, write_host_manifest,
+    };
     use serde_json::Value;
 
     let parent = destination
@@ -150,9 +253,11 @@ fn install_host_manifest(host: &Path, destination: &Path) -> io::Result<()> {
             let existing: Value = serde_json::from_reader(fs::File::open(destination)?.take(65536))
                 .map_err(io::Error::other)?;
             let origin = format!("chrome-extension://{EXTENSION_ID}/");
+            let origins = &existing["allowed_origins"];
             if existing["name"] != HOST_NAME
                 || existing["type"] != "stdio"
-                || existing["allowed_origins"] != serde_json::json!([origin])
+                || (*origins != serde_json::json!([origin])
+                    && *origins != serde_json::json!(companion_origins()))
             {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -234,6 +339,18 @@ mod tests {
             value["path"].as_str(),
             other_host.canonicalize().unwrap().to_str()
         );
+        let mut unexpected_origin = value;
+        unexpected_origin["allowed_origins"]
+            .as_array_mut()
+            .unwrap()
+            .push("chrome-extension://unrelated/".into());
+        let unexpected_origin = serde_json::to_vec(&unexpected_origin).unwrap();
+        fs::write(&manifest, &unexpected_origin).unwrap();
+        assert_eq!(
+            install_host_manifest(&host, &manifest).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&manifest).unwrap(), unexpected_origin);
         let foreign = br#"{"name":"other.host"}"#;
         fs::write(&manifest, foreign).unwrap();
         assert_eq!(

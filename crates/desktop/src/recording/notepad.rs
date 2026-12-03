@@ -85,6 +85,13 @@ pub(super) struct CapturePad {
 }
 
 impl CapturePad {
+    pub(super) fn text_to_mark<'a>(&self, cx: &'a Context<Reader>) -> &'a str {
+        self.input.read(cx).selected_text_or_line()
+    }
+
+    pub(super) fn suggested_title(&self) -> Option<String> {
+        suggested_title(&self.text)
+    }
     pub(super) fn render(&self, cx: &Context<Reader>) -> impl IntoElement {
         let l = language(cx);
         div()
@@ -120,6 +127,83 @@ impl CapturePad {
     }
 }
 
+fn suggested_title(notes: &str) -> Option<String> {
+    let first = notes.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let first = first.trim_start_matches(['#', '-', '*', ' ']).trim();
+    if !first.chars().any(char::is_alphanumeric) {
+        return None;
+    }
+    let printable: String = first
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    let normalized = printable.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(
+        normalized
+            .chars()
+            .take(120)
+            .collect::<String>()
+            .trim_end()
+            .to_owned(),
+    )
+}
+
+pub(super) fn abbreviated_title(title: &str) -> String {
+    let mut chars = title.chars();
+    let prefix: String = chars.by_ref().take(48).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
+fn is_untitled_recording(book: &sonafolio_notebook::Notebook) -> bool {
+    is_generated_recording_title(
+        &book.id,
+        &book.title,
+        book.started_at_utc.as_deref(),
+        book.utc_offset_minutes,
+        book.recovered,
+    )
+}
+
+fn is_generated_recording_title(
+    id: &str,
+    title: &str,
+    started_at: Option<&str>,
+    offset_minutes: i32,
+    recovered: bool,
+) -> bool {
+    use chrono::{DateTime, FixedOffset};
+    if !id.contains("_Manual_recording-") {
+        return false;
+    }
+    let Some(started) = started_at.and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+    else {
+        return false;
+    };
+    let Some(offset) = offset_minutes
+        .checked_mul(60)
+        .and_then(FixedOffset::east_opt)
+    else {
+        return false;
+    };
+    let local = started.with_timezone(&offset);
+    let regular = format!("Recording · {}", local.format("%Y-%m-%d %H:%M"));
+    let recovered_title = format!(
+        "Recording · {} UTC",
+        started.with_timezone(&chrono::Utc).format("%Y-%m-%d %H:%M")
+    );
+    title == regular || (recovered && title == recovered_title)
+}
+
 impl Drop for CapturePad {
     fn drop(&mut self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
@@ -129,21 +213,77 @@ impl Drop for CapturePad {
 }
 
 impl Reader {
+    pub(crate) fn render_title_suggestion(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        use gpui::prelude::*;
+        let book = self.notebook.as_ref()?;
+        let path = self.local_path.as_ref()?;
+        if !is_untitled_recording(book) {
+            return None;
+        }
+        let preview = self.overview_preview.as_ref()?;
+        if !preview.loaded
+            || preview.load_error
+            || &preview.path != path
+            || preview.version != book.active_version
+        {
+            return None;
+        }
+        let title = ["Decision", "Action"]
+            .into_iter()
+            .find_map(|kind| {
+                preview
+                    .moments
+                    .iter()
+                    .filter(|moment| moment.kind == kind)
+                    .find_map(|moment| suggested_title(&moment.text))
+            })
+            .or_else(|| {
+                book.transcript
+                    .iter()
+                    .filter(|row| !row.marker)
+                    .find_map(|row| suggested_title(&row.text))
+            })
+            .or_else(|| suggested_title(&book.notes))?;
+        let shown = abbreviated_title(&title);
+        let label = language(cx).pick(
+            format!("Suggested title · {shown}"),
+            format!("Titre suggéré · {shown}"),
+        );
+        let original = book.title.clone();
+        Some(
+            super::super::button(
+                "review-title-suggestion",
+                label,
+                move |reader, cx| {
+                    reader.open_details_editor_with_suggestion(
+                        Some((original.clone(), title.clone())),
+                        cx,
+                    );
+                },
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
     pub(crate) fn open_calendar_recording(
         &mut self,
         title: &str,
         notes: &str,
         cx: &mut Context<Self>,
-    ) {
-        if self.recording.busy_with_audio() || self.editing_notebook() {
-            return;
+    ) -> bool {
+        if self.loading || self.recording.busy_with_audio() || self.editing_notebook() {
+            return false;
         }
         self.show_recording_from_link(Some(title), cx);
         if !self.recording.visible
             || !self.recording.is_configuring()
             || !matches!(self.recording.setup, super::AudioSetup::Record)
         {
-            return;
+            return false;
         }
         self.prepare_capture_pad(cx);
         if let Some(pad) = &self.recording.notepad
@@ -157,8 +297,11 @@ impl Reader {
                     "Votre bloc-notes est plein. La fiche de préparation reste dans l’agenda.",
                 )
                 .into();
+            cx.notify();
+            return false;
         }
         cx.notify();
+        true
     }
 
     pub(super) fn prepare_capture_pad(&mut self, cx: &mut Context<Self>) {
@@ -185,6 +328,7 @@ impl Reader {
         );
         let input = cx.new(|cx| {
             MultilineTextInput::with_value(cx.focus_handle(), placeholder, &initial)
+                .with_height(gpui::px(138.))
                 .with_limit(100_000)
         });
         let observer = cx.observe(&input, |reader, entity, cx| {
@@ -287,6 +431,64 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn note_title_suggestion_uses_only_meaningful_first_line() {
+        assert_eq!(
+            suggested_title("\n# Product sync\nPrivate details"),
+            Some("Product sync".into())
+        );
+        assert_eq!(suggested_title("\n --- \nActual notes"), None);
+        assert_eq!(suggested_title("   \n"), None);
+        assert_eq!(
+            suggested_title("Plan\tfor\0Friday"),
+            Some("Plan for Friday".into())
+        );
+        assert_eq!(suggested_title(&"a".repeat(130)).unwrap().len(), 120);
+    }
+
+    #[test]
+    fn suggestions_only_target_the_generated_ad_hoc_title() {
+        let id = "2026-12-03_0900_Manual_recording-abc";
+        let start = Some("2026-12-03T09:00:00Z");
+        assert!(is_generated_recording_title(
+            id,
+            "Recording · 2026-12-03 10:00",
+            start,
+            60,
+            false
+        ));
+        assert!(!is_generated_recording_title(
+            id, "Planning", start, 60, false
+        ));
+        assert!(!is_generated_recording_title(
+            "calendar-import",
+            "Recording · 2026-12-03 10:00",
+            start,
+            60,
+            false
+        ));
+        assert!(!is_generated_recording_title(
+            id,
+            "Recording · 2026-12-03 09:00 UTC",
+            start,
+            60,
+            false
+        ));
+        assert!(is_generated_recording_title(
+            id,
+            "Recording · 2026-12-03 09:00 UTC",
+            start,
+            60,
+            true
+        ));
+        assert!(!is_generated_recording_title(
+            id,
+            "Recording · 2026-12-03 10:00",
+            None,
+            60,
+            false
+        ));
+    }
     #[test]
     fn private_draft_survives_reopen_and_never_overwrites_a_concurrent_change() {
         let dir = tempfile::tempdir().unwrap();

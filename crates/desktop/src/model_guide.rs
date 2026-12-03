@@ -345,6 +345,14 @@ impl ModelGuide {
         self.scan.is_some()
     }
 
+    fn begin_scan(&mut self, keep_current: bool) -> u64 {
+        self.scan_id = self.scan_id.wrapping_add(1);
+        if !keep_current {
+            self.scan = None;
+        }
+        self.scan_id
+    }
+
     pub(super) fn onboarding_device_label(&self) -> Option<&str> {
         self.scan.as_ref().map(|scan| scan.device_label.as_str())
     }
@@ -532,6 +540,10 @@ impl ModelGuide {
 
     pub fn downloading(&self) -> bool {
         self.download.is_some()
+    }
+
+    pub(super) fn onboarding_downloads_pending(&self) -> bool {
+        self.downloading() || !self.onboarding_downloads.is_empty()
     }
 
     pub fn render_download(&self, cx: &mut Context<Reader>) -> impl IntoElement {
@@ -1081,6 +1093,7 @@ impl Reader {
                 self.recording.model_guide.onboarding_npu = false;
                 self.scan_models(cx);
             }
+            self.finish_pending_setup_if_ready();
             return;
         };
         self.download_speech_model(model, Some(ModelChoice::Automatic), true, cx);
@@ -1171,17 +1184,23 @@ impl Reader {
                     }
                     Err(error) => {
                         if onboarding {
+                            reader.mark_pending_setup_failed();
                             reader.recording.model_guide.onboarding_downloads.clear();
                             reader.recording.model_guide.onboarding_npu = false;
                             reader.scan_models(cx);
                         }
-                        reader.status = format!(
-                            "{} {error}",
-                            language(cx).pick(
-                                "Could not install this model.",
-                                "Impossible d’installer ce modèle."
-                            )
-                        );
+                        reader.status =
+                            crate::runtime_setup::connection_guidance(&error, language(cx))
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| {
+                                    format!(
+                                        "{} {error}",
+                                        language(cx).pick(
+                                            "Could not install this model.",
+                                            "Impossible d’installer ce modèle."
+                                        )
+                                    )
+                                });
                     }
                 }
                 reader.refresh_model_library(cx);
@@ -1209,6 +1228,7 @@ impl Reader {
     }
 
     fn cancel_model_download(&mut self, cx: &mut Context<Self>) {
+        self.cancel_pending_setup();
         if let Some(download) = &self.recording.model_guide.download {
             download.cancelled.store(true, Ordering::Relaxed);
             cx.notify();
@@ -1310,6 +1330,14 @@ impl Reader {
     }
 
     pub(super) fn scan_models(&mut self, cx: &mut Context<Self>) {
+        self.scan_models_inner(false, cx);
+    }
+
+    pub(super) fn refresh_models_for_recording(&mut self, cx: &mut Context<Self>) {
+        self.scan_models_inner(true, cx);
+    }
+
+    fn scan_models_inner(&mut self, keep_current: bool, cx: &mut Context<Self>) {
         let (mlx, mut compute) = self.recording.model_runtime();
         if !mlx && self.recording.model_guide.onboarding_npu {
             compute = Compute::Npu;
@@ -1327,9 +1355,7 @@ impl Reader {
         let directory = self.speech_model_directory();
         let guide = &mut self.recording.model_guide;
         // A runtime change or newer folder selection can finish while this scan is in flight.
-        guide.scan_id += 1;
-        guide.scan = None;
-        let scan_id = guide.scan_id;
+        let scan_id = guide.begin_scan(keep_current);
         let speech_language = guide.language;
         cx.spawn(async move |reader, cx| {
             let scan = cx
@@ -1361,6 +1387,30 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_setup_keeps_a_ready_scan_until_a_new_scan_replaces_it() {
+        let scan = Scan::directory(
+            None,
+            Compute::Cpu,
+            false,
+            calibration::Inputs {
+                engines: Vec::new(),
+                mlx: false,
+                drivers: String::new(),
+            },
+            LanguagePreference::Detect,
+        );
+        let mut guide = ModelGuide {
+            scan: Some(scan),
+            ..Default::default()
+        };
+        let first = guide.begin_scan(true);
+        assert!(guide.scan_ready());
+        let second = guide.begin_scan(false);
+        assert_ne!(first, second);
+        assert!(!guide.scan_ready());
+    }
 
     const GIB: u64 = 1024 * 1024 * 1024;
 

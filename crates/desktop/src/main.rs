@@ -115,10 +115,17 @@ struct Reader {
     agenda: agenda::Agenda,
     appearance: AppearanceSettings,
     notebook_tab: workspace::NotebookTab,
+    overview_preview: Option<workspace::overview::OverviewPreview>,
     notebook_tab_focus: [FocusHandle; 5],
     transcript_options: bool,
     library_options: bool,
+    today: bool,
+    today_source_open: bool,
+    nav_menu_open: bool,
+    library_scroll: gpui::ScrollHandle,
     settings_section: settings::Section,
+    settings_advanced: bool,
+    chrome_setup: chrome_setup::ChromeSetup,
     onboarding: Option<onboarding::Onboarding>,
     consent_notice: Option<onboarding::ConsentNotice>,
     settings_open: bool,
@@ -203,14 +210,20 @@ struct SharedLibrary {
 enum OpenedFolder {
     Notebook(PathBuf, Box<Notebook>),
     Shared(SharedLibrary),
-    Local(local_library::LocalLibrary),
+    Local(Box<local_library::LocalLibrary>),
+}
+
+impl From<local_library::LocalLibrary> for OpenedFolder {
+    fn from(library: local_library::LocalLibrary) -> Self {
+        Self::Local(Box::new(library))
+    }
 }
 
 fn open_folder(path: &Path) -> io::Result<OpenedFolder> {
     if path.join("library-id").try_exists()? {
         sharing::SharedFolder::browse_path(path)
     } else if is_local_recording_library(path) {
-        local_library::LocalLibrary::open(path.to_owned()).map(OpenedFolder::Local)
+        local_library::LocalLibrary::open(path.to_owned()).map(OpenedFolder::from)
     } else {
         Notebook::open(path).map(|book| OpenedFolder::Notebook(path.to_owned(), Box::new(book)))
     }
@@ -228,7 +241,7 @@ fn open_default_library(path: &Path) -> io::Result<OpenedFolder> {
     {
         return Err(error);
     }
-    local_library::LocalLibrary::open(path.to_owned()).map(OpenedFolder::Local)
+    local_library::LocalLibrary::open(path.to_owned()).map(OpenedFolder::from)
 }
 
 fn is_local_recording_library(path: &Path) -> bool {
@@ -293,10 +306,17 @@ impl Reader {
         Self {
             appearance,
             notebook_tab: workspace::NotebookTab::Notes,
+            overview_preview: None,
             notebook_tab_focus: std::array::from_fn(|_| cx.focus_handle()),
             transcript_options: false,
             library_options: false,
+            today: true,
+            today_source_open: false,
+            nav_menu_open: false,
+            library_scroll: gpui::ScrollHandle::new(),
             settings_section: settings::Section::General,
+            settings_advanced: false,
+            chrome_setup: Default::default(),
             onboarding: onboarding::first_run().then(onboarding::Onboarding::default),
             consent_notice: preferences.consent_notice.clone(),
             settings_open: false,
@@ -385,14 +405,26 @@ impl Reader {
     }
 
     fn open_at_startup(&mut self, requested: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.today = requested.is_none();
         if let Some(draft) = &mut self.onboarding {
             draft.requested = requested;
+            self.start_onboarding_setup(cx);
             return;
+        }
+        self.start_workspace_services(cx);
+        self.load_open_folder(requested, cx);
+    }
+
+    fn start_workspace_services(&mut self, cx: &mut Context<Self>) {
+        // A returning session skips the hardware and model checks on the welcome screen.
+        if !self.recording.model_guide.scan_ready() {
+            self.recording.engines.refresh(cx);
+            self.scan_models(cx);
+            self.refresh_local_setup(cx);
         }
         self.start_diagnostics(cx);
         self.check_for_updates_at_startup(cx);
         self.start_calendar_refreshes(cx);
-        self.load_open_folder(requested, cx);
     }
 
     fn open_folder_from_launch(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -410,6 +442,7 @@ impl Reader {
             cx.notify();
             return;
         }
+        self.today = false;
         self.load_open_folder(Some(path), cx);
     }
 
@@ -570,7 +603,7 @@ impl Reader {
                 self.library = None;
                 self.diagnostics.recovery_finished(library.recovery());
                 self.status = library.recovery_status(language(cx));
-                self.local_library = Some(library);
+                self.local_library = Some(*library);
                 self.search_local_library(cx);
                 self.refresh_listing_summaries(cx);
             }
@@ -593,6 +626,7 @@ impl Reader {
             self.notebook_tab = workspace::NotebookTab::Notes;
             self.transcript_options = false;
         }
+        self.overview_preview = None;
         self.speakers.reset_view();
         self.slide_index = None;
         self.notebook_extras = None;
@@ -846,7 +880,9 @@ impl Reader {
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_overview(cx);
         self.focus_correction(window, cx);
+        self.focus_voice_editor(window, cx);
         self.focus_search(window, cx);
         self.focus_details(window, cx);
         self.focus_collection_details(window, cx);
@@ -865,7 +901,17 @@ impl Render for Reader {
             && self.trash_target.is_none()
             && !self.editing_notebook()
             && !self.editing_collection();
-        let compact = window.viewport_size().width < px(890.);
+        self.sync_today_source(
+            navigating
+                && self.today
+                && self.notebook.is_none()
+                && self.library.is_none()
+                && self.tools.is_none(),
+            cx,
+        );
+        let width = window.viewport_size().width;
+        let narrow = width < px(660.);
+        let compact = width < px(1010.);
         let mut heading = div().flex().flex_wrap().gap_2().items_center();
         if !self.recording.visible
             && !self.settings_open
@@ -873,14 +919,7 @@ impl Render for Reader {
             && self.trash_target.is_none()
         {
             if self.recording.live_recording() {
-                heading = heading.child(button(
-                    "show-recording-controls",
-                    language(cx)
-                        .pick("Recording controls", "Commandes d’enregistrement")
-                        .into(),
-                    Reader::show_recording_controls,
-                    cx,
-                ));
+                heading = heading.children(self.render_live_bar(cx));
             } else if !navigating
                 && !self.recording.busy_with_audio()
                 && !self.editing_notebook()
@@ -918,7 +957,12 @@ impl Render for Reader {
                 cx,
             ));
         }
-        let mut body = div().flex_1().min_h_0().flex().flex_col();
+        let mut body = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .children(self.render_chrome_pairing(cx));
         if let Some(draft) = &self.onboarding {
             body = body.child(self.render_onboarding(
                 draft,
@@ -967,7 +1011,8 @@ impl Render for Reader {
             body = body.child(self.render_library_tools(cx));
         } else if let Some(book) = &self.notebook {
             let entity = cx.entity();
-            body = body.child(self.notebook_header(book, cx));
+            body = body.child(self.notebook_header(book, narrow, cx));
+            let alongside = width >= px(1190.) && !self.editing_notebook();
             let editing = self.editing_notebook();
             let tab = self.notebook_tab;
             let mut controls = div()
@@ -987,11 +1032,16 @@ impl Render for Reader {
                         body = body.child(self.notebook_overview(book, cx));
                     }
                     workspace::NotebookTab::Presentations => {
-                        body = body.child(self.presentation_gallery(
-                            book,
-                            window.viewport_size().width >= px(980.),
-                            cx,
-                        ));
+                        let gallery = self.presentation_gallery(book, width >= px(980.), cx);
+                        body = body.child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_h_0()
+                                .gap_4()
+                                .child(div().flex().flex_col().flex_1().min_w_0().child(gallery))
+                                .when(alongside, |s| s.child(self.notes_sidebar(book, cx))),
+                        );
                     }
                     workspace::NotebookTab::People => {
                         controls = controls
@@ -1047,7 +1097,7 @@ impl Render for Reader {
                             .max_h(window.viewport_size().height * 0.38)
                             .overflow_y_scroll()
                             .child(self.render_transcript_tools(cx));
-                        if !book.audio.is_empty() {
+                        if self.transcript_options && !book.audio.is_empty() {
                             controls = controls.child(playback::render_controls(
                                 playback::PlaybackView {
                                     playback: self.playback.as_ref(),
@@ -1063,28 +1113,6 @@ impl Render for Reader {
                                 },
                                 cx,
                             ));
-                        }
-                        if self.local_path.is_some() {
-                            controls = controls.child(
-                                div().flex().child(button(
-                                    "transcript-options",
-                                    if self.transcript_options {
-                                        language(cx).pick(
-                                            "Hide editing tools",
-                                            "Masquer les outils d’édition",
-                                        )
-                                    } else {
-                                        language(cx)
-                                            .pick("Edit transcript", "Modifier la transcription")
-                                    }
-                                    .into(),
-                                    |r, c| {
-                                        r.transcript_options = !r.transcript_options;
-                                        c.notify();
-                                    },
-                                    cx,
-                                )),
-                            );
                         }
                         if self.transcript_options {
                             controls = controls.child(self.notebook_actions(book, cx));
@@ -1129,98 +1157,104 @@ impl Render for Reader {
                         "Ce carnet ne contient aucune transcription.",
                     )));
                 } else {
-                    body = body.child(
-                        list(self.list.clone(), move |index, _, cx| {
-                            let reader = entity.read(cx);
-                            let book = reader.notebook.as_ref().unwrap();
-                            let row = &book.transcript[index];
-                            let locale = language(cx);
-                            let label = speakers::speaker_label(row, locale);
-                            let title = if row.timing_unavailable {
-                                format!(
-                                    "{} · {label}",
-                                    locale.pick("Time unavailable", "Sans horodatage")
-                                )
-                            } else {
-                                match transcript_timestamp(
-                                    book,
-                                    row.start_ms,
-                                    reader.transcript_timestamps,
-                                ) {
-                                    Some(stamp) => format!("{stamp}  {label}"),
-                                    None => label,
-                                }
-                            };
-                            let cue = (!row.marker
-                                && row.source == "Remote"
-                                && row.speaker_participant_id.is_none())
-                            .then(|| {
-                                sonafolio_notebook::speaker_hints::match_ranges(
-                                    [(row.start_ms, row.end_ms)],
-                                    &book.speaker_hints,
-                                )
+                    let rows = list(self.list.clone(), move |index, _, cx| {
+                        let reader = entity.read(cx);
+                        let book = reader.notebook.as_ref().unwrap();
+                        let row = &book.transcript[index];
+                        let locale = language(cx);
+                        let label = speakers::speaker_label(row, locale);
+                        let title = if row.timing_unavailable {
+                            format!(
+                                "{} · {label}",
+                                locale.pick("Time unavailable", "Sans horodatage")
+                            )
+                        } else {
+                            match transcript_timestamp(
+                                book,
+                                row.start_ms,
+                                reader.transcript_timestamps,
+                            ) {
+                                Some(stamp) => format!("{stamp}  {label}"),
+                                None => label,
+                            }
+                        };
+                        let cue = (row.source == "Remote"
+                            && !row.marker
+                            && row.speaker_participant_id.is_none()
+                            && (row.cluster_key.is_none()
+                                || speakers::anonymous_speaker(row).is_some()))
+                        .then(|| book.meeting_cues.line(row.start_ms, row.end_ms))
+                        .flatten()
+                        .map(|cue| speakers::transcript_cue(cue, locale));
+                        let description = match &cue {
+                            Some(cue) => format!("{title}. {}. {cue}", row.text),
+                            None => format!("{title}. {}", row.text),
+                        };
+                        let weak = entity.downgrade();
+                        let click = weak.clone();
+                        div()
+                            .id(("transcript", index))
+                            .role(Role::Button)
+                            .aria_label(description)
+                            .bg(
+                                if reader.selected == index
+                                    || reader.transcript_tools.selected(index)
+                                {
+                                    palette.selected
+                                } else if reader.transcript_tools.find_match(index) {
+                                    palette.surface
+                                } else {
+                                    palette.background
+                                },
+                            )
+                            .hover(|style| style.bg(palette.surface))
+                            .cursor_pointer()
+                            .px_3()
+                            .py_2()
+                            .border_b_1()
+                            .border_color(palette.border)
+                            .child(div().text_sm().text_color(palette.muted).child(title))
+                            .child(div().child(row.text.clone()))
+                            .when_some(cue, |line, cue| {
+                                line.child(div().text_sm().text_color(palette.muted).child(cue))
                             })
-                            .flatten()
-                            .map(|name| speakers::meeting_speaker_cue(name, locale));
-                            let description = match &cue {
-                                Some(cue) => format!("{title}. {}. {cue}", row.text),
-                                None => format!("{title}. {}", row.text),
-                            };
-                            let weak = entity.downgrade();
-                            let click = weak.clone();
-                            div()
-                                .id(("transcript", index))
-                                .role(Role::Button)
-                                .aria_label(description)
-                                .bg(
-                                    if reader.selected == index
-                                        || reader.transcript_tools.selected(index)
-                                    {
-                                        palette.selected
-                                    } else if reader.transcript_tools.find_match(index) {
-                                        palette.surface
-                                    } else {
-                                        palette.background
-                                    },
-                                )
-                                .hover(|style| style.bg(palette.surface))
-                                .cursor_pointer()
-                                .px_3()
-                                .py_2()
-                                .border_b_1()
-                                .border_color(palette.border)
-                                .child(div().text_sm().text_color(palette.muted).child(title))
-                                .child(div().child(row.text.clone()))
-                                .when_some(cue, |line, cue| {
-                                    line.child(div().text_sm().text_color(palette.muted).child(cue))
-                                })
-                                .on_click(move |event, _, cx| {
-                                    let modifiers = event.modifiers();
-                                    _ = click.update(cx, |reader, cx| {
-                                        reader.click_transcript(
-                                            index,
-                                            modifiers.shift,
-                                            modifiers.control || modifiers.platform,
-                                            cx,
-                                        )
-                                    });
-                                })
-                                .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
-                                    _ = weak.update(cx, |reader, cx| {
-                                        reader.click_transcript(index, false, false, cx)
-                                    });
-                                })
-                                .into_any_element()
-                        })
-                        .mt_3()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full(),
+                            .on_click(move |event, _, cx| {
+                                let modifiers = event.modifiers();
+                                _ = click.update(cx, |reader, cx| {
+                                    reader.click_transcript(
+                                        index,
+                                        modifiers.shift,
+                                        modifiers.control || modifiers.platform,
+                                        cx,
+                                    )
+                                });
+                            })
+                            .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
+                                _ = weak.update(cx, |reader, cx| {
+                                    reader.click_transcript(index, false, false, cx)
+                                });
+                            })
+                            .into_any_element()
+                    })
+                    .mt_3()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0();
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .gap_4()
+                            .child(rows)
+                            .when(alongside, |s| s.child(self.notes_sidebar(book, cx))),
                     );
                 }
             }
+        } else if self.today && self.library.is_none() {
+            body = body.child(self.render_today(narrow, cx));
         } else if self.local_library.is_some() {
-            body = body.child(self.render_local_library(cx));
+            body = body.child(self.render_local_library(narrow, cx));
         } else if let Some(shared) = &self.library {
             let heading = language(cx).pick("Shared notebooks", "Carnets partagés");
             body = body.child(
@@ -1325,10 +1359,36 @@ impl Render for Reader {
         } else {
             "Notebook"
         };
+        let route = if self.onboarding.is_some() {
+            "welcome"
+        } else if self.recording.visible {
+            "recorder"
+        } else if self.settings_open {
+            "settings"
+        } else if self.export_dialog.is_some() {
+            "share"
+        } else if self.tools.is_some() {
+            "library-tools"
+        } else if self.notebook.is_some() {
+            match self.notebook_tab {
+                workspace::NotebookTab::Notes => "notes",
+                workspace::NotebookTab::Transcript => "transcript",
+                workspace::NotebookTab::Presentations => "slides",
+                workspace::NotebookTab::People => "people",
+                workspace::NotebookTab::Details => "details",
+            }
+        } else if self.today {
+            "today"
+        } else {
+            "meetings"
+        };
+        let saved =
+            self.status == language(cx).pick("Recording saved.", "Enregistrement sauvegardé.");
         let content = div()
+            .min_h_0()
             .flex_1()
             .min_w_0()
-            .h_full()
+            .when(!narrow, |s| s.h_full())
             .flex()
             .flex_col()
             .gap_2()
@@ -1345,7 +1405,12 @@ impl Render for Reader {
                     .flatten(),
                 |root, notice| root.child(notice),
             )
-            .child(body.gap_3())
+            .child(gpui::AnimationExt::with_animation(
+                body.gap_3(),
+                route,
+                gpui::Animation::new(Duration::from_millis(160)),
+                |s, t| s.opacity(0.82 + 0.18 * t),
+            ))
             .when_some(self.runtime_update_notice(cx), |root, notice| {
                 root.child(notice)
             })
@@ -1355,6 +1420,21 @@ impl Render for Reader {
                         .id("status")
                         .role(Role::Status)
                         .aria_label(self.status.clone())
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when(saved, |s| {
+                            s.child(gpui::AnimationExt::with_animation(
+                                div().child(workspace::glyph(
+                                    workspace::icon!("check"),
+                                    18.,
+                                    palette.accent,
+                                )),
+                                "saved-check",
+                                gpui::Animation::new(Duration::from_millis(210)),
+                                |s, t| s.opacity(t),
+                            ))
+                        })
                         .text_sm()
                         .child(self.status.clone()),
                 )
@@ -1403,14 +1483,18 @@ impl Render for Reader {
             .on_action(cx.listener(|_, _: &Tab, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &BackTab, window, cx| window.focus_prev(cx)))
             .flex()
-            .flex_row()
+            .when(narrow, |s| s.flex_col())
+            .when(!narrow, |s| s.flex_row())
             .size_full()
             .font_family(workspace::BODY)
             .text_size(px(15.))
             .bg(palette.background)
             .text_color(palette.text)
-            .when(self.onboarding.is_none(), |root| {
+            .when(self.onboarding.is_none() && !narrow, |root| {
                 root.child(self.workspace_rail(navigating, compact, cx))
+            })
+            .when(self.onboarding.is_none() && narrow, |root| {
+                root.child(self.mobile_navigation(navigating, cx))
             })
             .child(content)
     }
@@ -1733,6 +1817,9 @@ fn main() {
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // Install the close handler and tray before a Windows window can receive input.
+                // A failed tray leaves the window visible with its normal close behavior.
+                show: !cfg!(windows),
                 #[cfg(target_os = "linux")]
                 icon: image::load_from_memory(include_bytes!("../../../assets/brand/mark-128.png"))
                     .ok()
@@ -1755,11 +1842,20 @@ fn main() {
                 })
             },
         );
-        if let Err(error) = opened {
-            eprintln!("Could not open Sonafolio: {error:#}");
-            cx.quit();
-        } else {
-            cx.activate(true);
+        match opened {
+            Err(error) => {
+                eprintln!("Could not open Sonafolio: {error:#}");
+                cx.quit();
+            }
+            Ok(handle) => {
+                #[cfg(windows)]
+                tray_integration::activate_main_window(handle.into(), cx);
+                #[cfg(not(windows))]
+                {
+                    let _ = handle;
+                    cx.activate(true);
+                }
+            }
         }
     });
 }

@@ -1,3 +1,5 @@
+mod today;
+
 use super::local_review::{self, ReviewItem, ReviewReason};
 use super::{OpenedFolder, Reader, assistant::SummaryOrigin, button};
 use crate::{
@@ -327,7 +329,11 @@ impl Reader {
             .or_else(|| self.notebook_library_path())
     }
 
-    pub(super) fn render_local_library(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_local_library(
+        &self,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let locale = language(cx);
         let palette = colors(cx);
         let mut panel = div().flex().flex_col().gap_3().min_h_0().flex_1().child(
@@ -366,6 +372,34 @@ impl Reader {
         };
         panel = panel
             .child(div().w_full().child(self.library_filter_input.clone()))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(button(
+                        "library-search",
+                        locale
+                            .pick("Search across meetings", "Recherche détaillée")
+                            .into(),
+                        Reader::show_search,
+                        cx,
+                    ))
+                    .child(button(
+                        "library-collections",
+                        locale.pick("Collections", "Collections").into(),
+                        Reader::show_collections,
+                        cx,
+                    ))
+                    .when(!self.recording.busy_with_audio(), |s| {
+                        s.child(button(
+                            "library-import",
+                            locale.pick("Import media", "Importer un média").into(),
+                            Reader::show_import_setup,
+                            cx,
+                        ))
+                    }),
+            )
             .when(self.library_options, |p| {
                 p.child(
                     div()
@@ -455,6 +489,7 @@ impl Reader {
             );
         let mut entries = div()
             .id("local-recordings")
+            .track_scroll(&self.library_scroll)
             .flex()
             .flex_col()
             .gap_2()
@@ -465,7 +500,9 @@ impl Reader {
         let page_count = count.div_ceil(PAGE_SIZE);
         let page = library.page_index(count);
         for (index, item) in library.page_rows(page) {
-            let shortcut = self.listing_summary_action(item, index, SummaryOrigin::Recordings, cx);
+            let shortcut = (!narrow)
+                .then(|| self.listing_summary_action(item, index, SummaryOrigin::Recordings, cx))
+                .flatten();
             let mut description = div()
                 .min_w_0()
                 .flex_1()
@@ -637,6 +674,13 @@ impl Reader {
             .as_ref()
             .map(|library| library.view.clone())
             .unwrap_or_default();
+        let page = view.page;
+        let query = self
+            .library_filter_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
         self.loading = true;
         cx.notify();
         cx.spawn(async move |reader, cx| {
@@ -644,13 +688,18 @@ impl Reader {
                 .background_spawn(async move {
                     LocalLibrary::open(path).map(|mut library| {
                         library.view = view;
-                        OpenedFolder::Local(library)
+                        OpenedFolder::from(library)
                     })
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
                 reader.show(result, cx);
+                if let Some(library) = &mut reader.local_library
+                    && query == library.query
+                {
+                    library.view.page = page;
+                }
                 cx.notify();
             });
         })
@@ -773,7 +822,9 @@ impl Reader {
             return;
         };
         let path = item.path.clone();
-        let hit = library.matches.get(&index).cloned();
+        let hit = (!self.today)
+            .then(|| library.matches.get(&index).cloned())
+            .flatten();
         self.loading = true;
         cx.notify();
         cx.spawn(async move |reader, cx| {

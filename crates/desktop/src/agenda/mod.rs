@@ -57,6 +57,33 @@ pub(super) struct Agenda {
 }
 
 impl Agenda {
+    pub(crate) fn due_event(&self, now: i64) -> Option<&Meeting> {
+        self.cache.calendar?;
+        due_meeting(&self.cache.meetings, now)
+    }
+}
+
+fn due_meeting(meetings: &[Meeting], now: i64) -> Option<&Meeting> {
+    meetings
+        .iter()
+        .filter(|meeting| {
+            if meeting.all_day || meeting.title.trim().is_empty() {
+                return false;
+            }
+            match (event_instant(meeting, false), event_instant(meeting, true)) {
+                (Some(start), Some(end)) => {
+                    end > now && end > start && start <= now.saturating_add(600)
+                }
+                _ => false,
+            }
+        })
+        .min_by_key(|meeting| {
+            let start = event_instant(meeting, false).unwrap_or(i64::MAX);
+            (start > now, start, &meeting.id)
+        })
+}
+
+impl Agenda {
     pub(super) fn drive_busy(&self) -> bool {
         self.drive_op.is_some()
     }
@@ -316,5 +343,64 @@ impl Reader {
             op.flag.store(true, Ordering::Release);
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod due_tests {
+    use super::*;
+
+    fn meeting(id: &str, start: &str, end: &str) -> Meeting {
+        Meeting {
+            id: id.into(),
+            title: id.into(),
+            start: start.into(),
+            end: end.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_timed_current_or_imminent_named_events_are_candidates() {
+        let now = DateTime::parse_from_rfc3339("2026-12-03T10:00:00Z")
+            .unwrap()
+            .timestamp();
+        let mut all_day = meeting("all day", "2026-12-03", "2026-12-04");
+        all_day.all_day = true;
+        let events = vec![
+            all_day,
+            meeting("past", "2026-12-03T09:00:00Z", "2026-12-03T10:00:00Z"),
+            meeting("tomorrow", "2026-12-04T10:00:00Z", "2026-12-04T11:00:00Z"),
+            meeting("future", "2026-12-03T10:10:01Z", "2026-12-03T10:30:00Z"),
+            meeting(
+                "soon",
+                "2026-12-03T11:10:00+01:00",
+                "2026-12-03T11:30:00+01:00",
+            ),
+        ];
+        assert_eq!(
+            due_meeting(&events, now).map(|event| event.id.as_str()),
+            Some("soon")
+        );
+        assert!(due_meeting(&events[..4], now).is_none());
+    }
+
+    #[test]
+    fn active_meetings_precede_upcoming_and_invalid_entries() {
+        let now = DateTime::parse_from_rfc3339("2026-12-03T10:00:00Z")
+            .unwrap()
+            .timestamp();
+        let mut unnamed = meeting("untitled", "2026-12-03T09:00:00Z", "2026-12-03T11:00:00Z");
+        unnamed.title.clear();
+        let events = vec![
+            unnamed,
+            meeting("broken", "2026-12-03T09:00:00Z", "bad"),
+            meeting("upcoming", "2026-12-03T10:01:00Z", "2026-12-03T11:00:00Z"),
+            meeting("active", "2026-12-03T09:59:00Z", "2026-12-03T10:30:00Z"),
+        ];
+        assert_eq!(
+            due_meeting(&events, now).map(|event| event.id.as_str()),
+            Some("active")
+        );
     }
 }
