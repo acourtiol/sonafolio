@@ -480,14 +480,14 @@ pub struct ModelPreferences {
 }
 
 /// Pick a fitting installed model. With an explicit family selection, rank only its artefacts.
-pub fn choose_model(
-    models: &[ModelCandidate],
+pub fn choose_model<'a>(
+    models: impl IntoIterator<Item = &'a ModelCandidate>,
     family: Option<Family>,
     preferences: ModelPreferences,
     hardware: HardwareBudget,
-) -> Option<&ModelCandidate> {
+) -> Option<&'a ModelCandidate> {
     models
-        .iter()
+        .into_iter()
         .filter_map(|model| {
             if family.is_some_and(|family| model.family != family)
                 || !model.family.supports(preferences.language)
