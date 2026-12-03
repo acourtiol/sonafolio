@@ -108,35 +108,43 @@ impl ChatScope {
         evidence: &EvidenceReference,
         locale: Language,
     ) -> io::Result<EvidencePreview> {
-        if let Self::Meeting { path, readonly, .. } = self {
-            return evidence_at(path, *readonly, evidence, locale);
-        }
-        let Self::Matter { library, .. } = self else {
-            unreachable!()
+        let unavailable = || {
+            io::Error::other(locale.pick(
+                "The cited recording is no longer available in this scope.",
+                "L’enregistrement cité n’est plus disponible dans cet espace.",
+            ))
         };
-        // Most library folders have the session id as the folder name. Discover by metadata
-        // as a fallback for older imported libraries and explicitly named fixture folders.
-        let id = evidence.session_id.as_str();
-        let name = Path::new(id).file_name().and_then(|value| value.to_str());
-        if !id.contains(['\\', '/', ':']) && name == Some(id) {
-            let path = library.join("sessions").join(id);
-            if let Ok(book) = Notebook::open_version(&path, &evidence.version_id)
-                && book.id == evidence.session_id
-            {
-                return checked_preview(path, false, book, evidence, locale);
+        match self {
+            Self::Meeting {
+                path,
+                version,
+                readonly,
+            } => {
+                if version != &evidence.version_id {
+                    return Err(unavailable());
+                }
+                evidence_at(path, *readonly, evidence, locale)
+            }
+            Self::Matter { library, id } => {
+                let matter = matters::open_with_sessions(library, id)?.ok_or_else(unavailable)?;
+                let mut matches = matter
+                    .sessions
+                    .into_iter()
+                    .filter(|item| item.id == evidence.session_id);
+                let item = matches.next().ok_or_else(unavailable)?;
+                if matches.next().is_some() {
+                    return Err(unavailable());
+                }
+                let book = Notebook::open(&item.path)?;
+                if book.id != evidence.session_id
+                    || book.active_version != evidence.version_id
+                    || !book.matter_ids.iter().any(|matter_id| matter_id == id)
+                {
+                    return Err(unavailable());
+                }
+                checked_preview(item.path, false, book, evidence, locale)
             }
         }
-        for item in Notebook::discover(library)? {
-            if let Ok(book) = Notebook::open_version(&item.path, &evidence.version_id)
-                && book.id == evidence.session_id
-            {
-                return checked_preview(item.path, false, book, evidence, locale);
-            }
-        }
-        Err(io::Error::other(locale.pick(
-            "The cited recording is no longer available.",
-            "L’enregistrement cité n’est plus disponible.",
-        )))
     }
 }
 
@@ -370,7 +378,13 @@ impl ChatPanel {
                             .child(phase.to_owned()),
                     )
                     .when(!state.preview.is_empty(), |turn| {
-                        turn.child(state.preview.clone())
+                        turn.child(div().text_sm().text_color(colors(cx).muted).child(
+                            language(cx).pick(
+                                "Draft · sources will be checked when complete",
+                                "Brouillon · les sources seront vérifiées à la fin",
+                            ),
+                        ))
+                        .child(state.preview.clone())
                     }),
             );
         }
@@ -660,13 +674,19 @@ fn render_line(line: &AnswerLine, key: String, cx: &mut Context<Reader>) -> impl
         }
     }
     if line.unverifiable {
-        citations = citations.child(div().text_sm().text_color(colors(cx).warning).child(
-            line.reason.clone().unwrap_or_else(|| {
-                language(cx)
-                    .pick("No matching quote", "Aucune citation correspondante")
-                    .into()
-            }),
-        ));
+        citations = citations.child(
+            div()
+                .text_sm()
+                .text_color(colors(cx).warning)
+                .child(match line.reason.as_deref() {
+                    Some("no evidence citation") => language(cx)
+                        .pick("No source citation", "Aucune source citée")
+                        .to_owned(),
+                    _ => language(cx)
+                        .pick("No matching quote", "Aucune citation correspondante")
+                        .to_owned(),
+                }),
+        );
     }
     view.child(citations)
 }
@@ -1255,5 +1275,99 @@ fn question_phase(phase: QuestionPhase, locale: Language) -> &'static str {
         QuestionPhase::CheckingQuotes => {
             locale.pick("Checking quoted sources…", "Vérification des citations…")
         }
+    }
+}
+
+#[cfg(test)]
+mod evidence_scope_tests {
+    use super::*;
+    use localscribe_assistant::evidence::build_context;
+    use std::fs;
+
+    fn session(root: &Path, folder: &str, id: &str, collections: &[&str]) -> Notebook {
+        let path = root.join("sessions").join(folder);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("session.json"),
+            serde_json::json!({
+                "schemaVersion": 4, "id": id, "endedAtUtc": "2026-10-10T09:00:20Z",
+                "activeVersion": "v1", "durationMs": 20_000
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            path.join("meta.json"),
+            serde_json::json!({"schemaVersion": 2, "title": id, "matterIds": collections})
+                .to_string(),
+        )
+        .unwrap();
+        fs::write(path.join("transcript.jsonl"),
+            r#"{"seq":0,"kind":"segment","source":"Remote","startMs":3000,"endMs":5500,"text":"The budget was 5000 euros."}"#,
+        ).unwrap();
+        Notebook::open(&path).unwrap()
+    }
+
+    fn citation(book: &Notebook) -> EvidenceReference {
+        let evidence = build_context("budget", std::slice::from_ref(book), 4096);
+        let (lines, unresolved) = evidence.validate(r#""The budget was 5000 euros." [E1]"#);
+        assert_eq!(unresolved, 0);
+        lines[0].chips[0].evidence.clone().unwrap()
+    }
+
+    #[test]
+    fn collection_citations_open_only_current_unique_linked_meetings() {
+        let root = tempfile::tempdir().unwrap();
+        let matter = root.path().join("matters").join("alpha");
+        fs::create_dir_all(&matter).unwrap();
+        fs::write(
+            matter.join("matter.json"),
+            r#"{"schemaVersion":2,"id":"alpha","name":"Alpha"}"#,
+        )
+        .unwrap();
+        let included = session(root.path(), "other-folder", "included", &["alpha"]);
+        let outsider = session(root.path(), "outsider", "outsider", &[]);
+        let scope = ChatScope::Matter {
+            library: root.path().to_owned(),
+            id: "alpha".into(),
+        };
+        let own = citation(&included);
+        assert!(scope.open_evidence(&own, Language::English).is_ok());
+        assert!(
+            scope
+                .open_evidence(&citation(&outsider), Language::English)
+                .is_err()
+        );
+
+        let path = root.path().join("sessions/other-folder/meta.json");
+        fs::write(
+            &path,
+            r#"{"schemaVersion":2,"title":"included","matterIds":[]}"#,
+        )
+        .unwrap();
+        assert!(scope.open_evidence(&own, Language::English).is_err());
+        fs::write(
+            &path,
+            r#"{"schemaVersion":2,"title":"included","matterIds":["alpha"]}"#,
+        )
+        .unwrap();
+        session(root.path(), "duplicate-folder", "included", &["alpha"]);
+        assert!(scope.open_evidence(&own, Language::English).is_err());
+    }
+
+    #[test]
+    fn single_meeting_citation_cannot_change_the_selected_version() {
+        let root = tempfile::tempdir().unwrap();
+        let book = session(root.path(), "meeting", "one", &[]);
+        let scope = ChatScope::Meeting {
+            path: root.path().join("sessions/meeting"),
+            version: "v2".into(),
+            readonly: false,
+        };
+        assert!(
+            scope
+                .open_evidence(&citation(&book), Language::French)
+                .is_err()
+        );
     }
 }
