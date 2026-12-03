@@ -298,6 +298,7 @@ impl NotebookExtras {
 pub(super) fn moment_action(kind: MomentKind, locale: Language) -> &'static str {
     match kind {
         MomentKind::Decision => locale.pick("Save decision", "Enregistrer la décision"),
+        MomentKind::Question => locale.pick("Save question", "Enregistrer la question"),
         MomentKind::Action => locale.pick("Save action", "Enregistrer l’action"),
         MomentKind::Bookmark => locale.pick("Add bookmark", "Ajouter un signet"),
     }
