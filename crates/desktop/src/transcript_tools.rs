@@ -70,17 +70,31 @@ impl Reader {
             )
         });
         let mut actions = div().flex().flex_wrap().gap_2().items_center();
+        if let Some(book) = &self.notebook
+            && !book.audio.is_empty()
+        {
+            let playing = self.playback.as_ref().is_some_and(|p| p.is_playing());
+            actions = actions.child(button(
+                "transcript-play",
+                if playing {
+                    locale.pick("Pause audio", "Suspendre l’écoute")
+                } else {
+                    locale.pick("Play audio", "Écouter")
+                }
+                .into(),
+                Reader::toggle_playback,
+                cx,
+            ));
+        }
         if self.transcript_tools.find.is_none() {
             actions = actions.child(button(
                 "find-in-transcript",
-                locale
-                    .pick("Find in transcript", "Rechercher dans la transcription")
-                    .into(),
+                locale.pick("Find", "Rechercher").into(),
                 Reader::open_transcript_find,
                 cx,
             ));
         }
-        if can_copy {
+        if can_copy && self.transcript_options {
             actions = actions
                 .child(button(
                     "copy-transcript-selection",
@@ -97,6 +111,20 @@ impl Reader {
                     cx,
                 ));
         }
+        actions = actions.child(button(
+            "transcript-options",
+            if self.transcript_options {
+                locale.pick("Fewer tools", "Moins d’outils")
+            } else {
+                locale.pick("More tools…", "Autres outils…")
+            }
+            .into(),
+            |r, c| {
+                r.transcript_options = !r.transcript_options;
+                c.notify();
+            },
+            cx,
+        ));
         let mut panel = div().flex().flex_col().gap_2().child(actions);
         if let Some(find) = &self.transcript_tools.find {
             let mut field = div()
