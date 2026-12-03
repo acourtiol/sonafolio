@@ -1,0 +1,1713 @@
+//! Capture thread ownership and storage for a standalone Sonafolio recording.
+mod browser;
+mod capture_health;
+mod disk_space;
+mod flac;
+mod import;
+mod live;
+mod live_voice;
+mod power;
+mod recovery_legacy;
+mod recovery_wav;
+mod remote;
+pub mod retranscribe;
+mod speaker_hints;
+mod store;
+mod teams_slides;
+pub use capture_health::CaptureHealthSnapshot;
+use capture_health::{CaptureHealth, CaptureLeg, HealthEvent};
+pub use import::{
+    ImportDate, ImportOptions, import_media, import_media_into_collections,
+    import_media_with_options, import_wav, suggested_import_time,
+};
+pub use live::{Caption, CaptionSnapshot, CaptionSource, CaptionStatus};
+use live::{LiveCaptions, LiveFeed};
+pub use live_voice::RememberedVoiceStatus;
+pub use power::PowerControl;
+use remote::{MeetingCapture, NativeInput};
+pub use remote::{RemoteAudio, RemoteChange};
+pub use speaker_hints::NativeCueProblem;
+pub use store::{RecoveryIssue, RecoveryReport, recover_library};
+pub use teams_slides::{TeamsSlidePreview, TeamsSlides, TeamsSlidesPhase, TeamsSlidesSnapshot};
+
+pub use sonafolio_capture::{
+    AudioActivity, MeetingAppMute, MeetingMicrophoneState, MeetingMuteAccess, MicrophoneActivity,
+    MicrophoneInventory, ProcessChoice, RemoteTarget, SlideRegion, TeamsWindow, meeting_app_mute,
+    meeting_mute_access, microphone_activity, microphones, playback_activity,
+    request_meeting_mute_access, running_processes, supports_microphone_activity,
+    supports_teams_slides, teams_windows,
+};
+use sonafolio_capture::{AudioSource, Capture, CaptureEvent, MicrophoneSelection};
+use sonafolio_notebook::{MomentKind, NotebookMoment, matters, vocabulary};
+use sonafolio_speech::Configuration;
+use std::{
+    io,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant, SystemTime},
+};
+use store::SessionWriter;
+use teams_slides::{SaveSlide, SlideSession, StartSlides};
+
+const CAPTURE_EVENT_CAPACITY: usize = 64;
+
+/// Audio saved with a new notebook. Original imported files retain their provenance
+/// under every choice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioRetention {
+    #[default]
+    Flac,
+    Wav,
+    TranscriptOnly,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LocalIdentity {
+    pub name: String,
+    pub role: Option<String>,
+}
+
+pub struct RecordingOptions {
+    pub library: PathBuf,
+    pub title: Option<String>,
+    pub remote: RemoteAudio,
+    pub browser_companion: bool,
+    pub microphone: Option<String>,
+    pub live_captions: bool,
+    pub matter_ids: Vec<String>,
+    pub identity: LocalIdentity,
+    pub speech: Option<Configuration>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
+    Recording,
+    Paused,
+    Finalizing,
+    Transcribing,
+}
+
+#[derive(Clone, Debug)]
+pub struct Progress {
+    pub phase: Phase,
+    pub elapsed: Duration,
+    pub notice: Option<String>,
+    /// Persistent low-disk warning state for the current recording.
+    pub low_disk_space: bool,
+    pub microphone: Option<String>,
+    pub microphone_fell_back: bool,
+    pub levels: AudioLevels,
+    /// Optional provisional name observed in the currently selected meeting.
+    pub speaker_hint: Option<String>,
+    pub native_speaker_problem: Option<NativeCueProblem>,
+    pub remembered_voices: Option<RememberedVoiceStatus>,
+    /// Intentional microphone state, after the capture worker acknowledges the transition.
+    pub microphone_muted: bool,
+    /// The open input device reports that its endpoint is muted.
+    pub microphone_device_muted: bool,
+    /// True while the worker is stopping or reopening the microphone for a mute transition.
+    pub microphone_mute_pending: bool,
+    /// Per-source capture liveness and sustained-silence warnings.
+    pub capture_health: CaptureHealthSnapshot,
+    pub remote: RemoteAudio,
+    pub remote_on_resume: Option<RemoteAudio>,
+    pub browser_companion: bool,
+}
+
+impl Progress {
+    fn new(remote: RemoteAudio, browser_companion: bool) -> Self {
+        Self {
+            phase: Phase::Recording,
+            elapsed: Duration::ZERO,
+            notice: None,
+            low_disk_space: false,
+            microphone: None,
+            microphone_fell_back: false,
+            levels: AudioLevels::default(),
+            speaker_hint: None,
+            native_speaker_problem: None,
+            remembered_voices: None,
+            microphone_muted: false,
+            microphone_device_muted: false,
+            microphone_mute_pending: false,
+            capture_health: CaptureHealthSnapshot::default(),
+            remote,
+            remote_on_resume: None,
+            browser_companion,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AudioLevels {
+    pub microphone: u8,
+    pub meeting: Option<u8>,
+}
+
+#[derive(Debug)]
+pub struct FinishedRecording {
+    pub path: PathBuf,
+    pub speech_failure: Option<String>,
+}
+
+enum Control {
+    Pause(Option<power::SleepRequest>),
+    Resume {
+        after_sleep: bool,
+    },
+    MicrophoneMute {
+        muted: bool,
+        ack: Sender<io::Result<()>>,
+    },
+    MeetingAudio {
+        source: RemoteAudio,
+        ack: remote::Reply,
+    },
+    BrowserTabAudio {
+        session_id: String,
+        expires_at: Instant,
+        ack: remote::Reply,
+    },
+    Moment(NotebookMoment),
+    BeginTeamsSlides(StartSlides),
+    SaveTeamsSlide(SaveSlide),
+    TeamsSpeakerWindow(Option<TeamsWindow>),
+    RememberedVoices(Option<PathBuf>),
+    Stop,
+    StopForShutdown(mpsc::SyncSender<()>),
+}
+
+pub struct Recording {
+    control: Sender<Control>,
+    worker: Option<JoinHandle<io::Result<FinishedRecording>>>,
+    state: Arc<Mutex<Progress>>,
+    cancelled: Arc<AtomicBool>,
+    pairing_code: String,
+    captions: Option<Result<LiveFeed, String>>,
+    show_captions: bool,
+    retention: AudioRetention,
+    corrections: vocabulary::Corrections,
+    title: String,
+    pending_mutes: Arc<AtomicUsize>,
+}
+
+struct WorkerState {
+    progress: Arc<Mutex<Progress>>,
+    cancelled: Arc<AtomicBool>,
+    pending_mutes: Arc<AtomicUsize>,
+    commands: Sender<Control>,
+}
+
+impl Recording {
+    /// Call from a background task. The first successful return means every requested source started.
+    pub fn start(options: RecordingOptions) -> io::Result<Self> {
+        Self::start_with_retention(options, AudioRetention::Wav)
+    }
+
+    pub fn start_with_retention(
+        mut options: RecordingOptions,
+        retention: AudioRetention,
+    ) -> io::Result<Self> {
+        if let Some(reason) = disk_space::DiskSpaceGuard::start_refusal(&options.library) {
+            return Err(io::Error::new(io::ErrorKind::StorageFull, reason));
+        }
+        let transcript_only = retention == AudioRetention::TranscriptOnly;
+        let show_captions = options.live_captions;
+        if transcript_only && options.speech.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Choose a transcription model for a transcript-only recording.",
+            ));
+        }
+        let collections = vocabulary::collections(&options.library, &options.matter_ids);
+        let global = vocabulary::local_vocabulary();
+        options.matter_ids = collections.iter().map(|matter| matter.id.clone()).collect();
+        if let Some(config) = &mut options.speech {
+            apply_vocabulary_prompt(config, &global, &collections);
+        }
+        let corrections = vocabulary::Corrections::with_global(Some(&global), &collections);
+        let (control, controls) = mpsc::channel();
+        let (ready, readiness) = mpsc::sync_channel::<io::Result<String>>(1);
+        let browser_companion =
+            options.browser_companion || options.remote.target == RemoteTarget::Browser;
+        let pending_mutes = Arc::new(AtomicUsize::new(0));
+        let worker_pending_mutes = Arc::clone(&pending_mutes);
+        let state = Arc::new(Mutex::new(Progress::new(
+            options.remote.clone(),
+            browser_companion,
+        )));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let input_state = Arc::clone(&state);
+        let input_cancellation = Arc::clone(&cancelled);
+        let pairing_code = browser::pairing_code();
+        let worker_code = pairing_code.clone();
+        let (live, captions) = if (show_captions || transcript_only)
+            && let Some(config) = &options.speech
+        {
+            let started = if transcript_only {
+                LiveCaptions::start_without_audio(config.clone())
+            } else {
+                LiveCaptions::start(config.clone())
+            };
+            match started {
+                Ok((live, feed)) => (Some(live), Some(Ok(feed))),
+                Err(error) if transcript_only => return Err(error),
+                Err(error) => (None, Some(Err(error.to_string()))),
+            }
+        } else {
+            (None, None)
+        };
+        let commands = control.clone();
+        let worker = thread::Builder::new()
+            .name("sonafolio-recorder".into())
+            .spawn(move || {
+                run(
+                    options,
+                    retention,
+                    controls,
+                    ready,
+                    worker_code,
+                    live,
+                    WorkerState {
+                        progress: input_state,
+                        cancelled: input_cancellation,
+                        pending_mutes: worker_pending_mutes,
+                        commands,
+                    },
+                )
+            })?;
+        match readiness.recv() {
+            Ok(Ok(title)) => Ok(Self {
+                control,
+                worker: Some(worker),
+                state,
+                cancelled,
+                pairing_code,
+                captions,
+                show_captions,
+                retention,
+                corrections,
+                title,
+                pending_mutes,
+            }),
+            _ => match worker.join() {
+                Ok(Err(error)) => Err(error),
+                _ => Err(io::Error::other("Recording thread ended during startup")),
+            },
+        }
+    }
+
+    pub fn progress(&self) -> Progress {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn pairing_code(&self) -> Option<&str> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .browser_companion
+            .then_some(self.pairing_code.as_str())
+    }
+
+    pub fn audio_retention(&self) -> AudioRetention {
+        self.retention
+    }
+
+    /// True if part of the transcript cannot be recovered from a retained audio track.
+    pub fn transcript_only_is_incomplete(&self) -> bool {
+        self.retention == AudioRetention::TranscriptOnly
+            && matches!(&self.captions, Some(Ok(feed)) if feed.status() == CaptionStatus::Degraded)
+    }
+
+    pub fn captions(&self) -> Option<CaptionSnapshot> {
+        if !self.show_captions {
+            return None;
+        }
+        self.captions.as_ref().map(|feed| match feed {
+            Ok(feed) => {
+                let mut snapshot = feed.snapshot();
+                for caption in &mut snapshot.captions {
+                    self.correct_live_caption(caption);
+                }
+                snapshot
+            }
+            Err(error) => CaptionSnapshot {
+                status: CaptionStatus::Degraded,
+                captions: Vec::new(),
+                dropped_windows: 0,
+                pending_windows: 0,
+                last_error: Some(error.clone()),
+            },
+        })
+    }
+
+    pub fn pause(&self) -> io::Result<()> {
+        self.send(Control::Pause(None))
+    }
+    pub fn resume(&self) -> io::Result<()> {
+        self.send(Control::Resume { after_sleep: false })
+    }
+    pub fn stop(&self) -> io::Result<()> {
+        self.send(Control::Stop)
+    }
+
+    /// Open a new meeting source, or schedule it for Resume while recording is paused.
+    pub fn request_meeting_audio(
+        &self,
+        source: RemoteAudio,
+    ) -> io::Result<Receiver<io::Result<RemoteChange>>> {
+        if !matches!(self.progress().phase, Phase::Recording | Phase::Paused) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "The recording is being saved.",
+            ));
+        }
+        let (ack, result) = mpsc::channel();
+        self.send(Control::MeetingAudio { source, ack })?;
+        Ok(result)
+    }
+
+    pub fn power_control(&self) -> PowerControl {
+        PowerControl {
+            commands: self.control.clone(),
+            cancelled: Arc::clone(&self.cancelled),
+        }
+    }
+
+    /// The newest finalized caption by session time, with the current live-captions status.
+    pub fn latest_live_caption(&self) -> Option<(CaptionStatus, Option<Caption>)> {
+        if !self.show_captions {
+            return None;
+        }
+        match self.captions.as_ref()? {
+            Ok(feed) => {
+                let (status, mut caption) = feed.latest();
+                if let Some(caption) = &mut caption {
+                    self.correct_live_caption(caption);
+                }
+                Some((status, caption))
+            }
+            Err(_) => Some((CaptionStatus::Degraded, None)),
+        }
+    }
+
+    fn correct_live_caption(&self, caption: &mut Caption) {
+        if let std::borrow::Cow::Owned(corrected) = self.corrections.apply(&caption.text) {
+            caption.text = corrected;
+        }
+    }
+
+    pub fn start_teams_slides(&self, target: TeamsWindow) -> io::Result<TeamsSlides> {
+        if self.progress().phase != Phase::Recording {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Start or resume recording before choosing a Teams window.",
+            ));
+        }
+        let (handle, start) = StartSlides::prepare(target, self.control.clone());
+        self.send(Control::BeginTeamsSlides(start))?;
+        Ok(handle)
+    }
+
+    pub fn watch_teams_speaker_names(&self, target: Option<TeamsWindow>) -> io::Result<()> {
+        if target.is_some() && self.progress().phase != Phase::Recording {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Resume recording before choosing a Teams window.",
+            ));
+        }
+        self.send(Control::TeamsSpeakerWindow(target))
+    }
+
+    pub fn watch_remembered_voices(&self, profiles: Option<PathBuf>) -> io::Result<()> {
+        if profiles.is_some() {
+            let progress = self.progress();
+            if progress.phase != Phase::Recording || progress.levels.meeting.is_none() {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "Start recording meeting audio before using saved voices.",
+                ));
+            }
+        }
+        self.send(Control::RememberedVoices(profiles))
+    }
+
+    /// Queue a microphone mute transition and return immediately. The receiver resolves only
+    /// after the capture worker has stopped/reopened the physical mic and saved its boundary.
+    pub fn request_microphone_mute(&self, muted: bool) -> io::Result<Receiver<io::Result<()>>> {
+        let mut progress = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !matches!(progress.phase, Phase::Recording | Phase::Paused) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "The recording is being saved.",
+            ));
+        }
+        let (ack, result) = mpsc::channel();
+        self.control
+            .send(Control::MicrophoneMute { muted, ack })
+            .map_err(|_| {
+                io::Error::new(io::ErrorKind::BrokenPipe, "Recording worker has finished")
+            })?;
+        self.pending_mutes.fetch_add(1, Ordering::Relaxed);
+        progress.microphone_mute_pending = true;
+        Ok(result)
+    }
+
+    /// Synchronous convenience for non-UI callers. UI code should await the receiver from
+    /// `request_microphone_mute` on its background executor.
+    pub fn set_microphone_muted(&self, muted: bool) -> io::Result<()> {
+        self.request_microphone_mute(muted)?
+            .recv()
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "Mute transition ended"))?
+    }
+
+    /// The session title, available once recording has started.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn mark_moment(&self, kind: MomentKind, text: &str) -> io::Result<u64> {
+        let progress = self.progress();
+        if !matches!(progress.phase, Phase::Recording | Phase::Paused) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "The recording is being saved.",
+            ));
+        }
+        let elapsed_ms = progress.elapsed.as_millis().min(u128::from(u64::MAX)) as u64;
+        let moment = NotebookMoment::new(elapsed_ms, kind, text)?;
+        self.send(Control::Moment(moment))?;
+        Ok(elapsed_ms)
+    }
+    pub fn cancel_transcription(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    fn send(&self, control: Control) -> io::Result<()> {
+        self.control
+            .send(control)
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "Recording worker has finished"))
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.worker.as_ref().is_some_and(JoinHandle::is_finished)
+    }
+
+    pub fn finish(mut self) -> io::Result<FinishedRecording> {
+        let _ = self.stop();
+        self.worker
+            .take()
+            .expect("recording owns one worker")
+            .join()
+            .map_err(|_| io::Error::other("Recording thread stopped unexpectedly"))?
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        if self.worker.is_some() {
+            let _ = self.stop();
+            self.cancel_transcription();
+        }
+    }
+}
+
+struct Inputs {
+    capture: Capture,
+    frames: Receiver<CaptureEvent>,
+    offset: Duration,
+    microphone: Option<MicrophoneSelection>,
+    requested_microphone: Option<String>,
+    device_mute: DeviceMuteTracking,
+}
+
+#[derive(Default)]
+struct DeviceMuteTracking {
+    last_known: Option<bool>,
+    since: Duration,
+}
+
+impl DeviceMuteTracking {
+    fn marker(&mut self, muted: Option<bool>) -> Option<&'static str> {
+        let muted = muted?;
+        match (self.last_known.replace(muted), muted) {
+            (None | Some(false), true) => Some("microphone device muted"),
+            (Some(true), false) => Some("microphone device unmuted"),
+            _ => None,
+        }
+    }
+}
+
+impl Inputs {
+    fn start(
+        microphone: Option<&str>,
+        clock: &Instant,
+        microphone_muted: bool,
+    ) -> io::Result<Self> {
+        let requested_microphone = microphone.map(str::to_owned);
+        let (sender, frames) = mpsc::sync_channel(CAPTURE_EVENT_CAPACITY);
+        let (capture, microphone) = if microphone_muted {
+            (
+                Capture::start_without_microphone(RemoteTarget::None, sender)?,
+                None,
+            )
+        } else {
+            let (capture, selection) =
+                Capture::start_with_target_and_microphone(RemoteTarget::None, microphone, sender)?;
+            (capture, Some(selection))
+        };
+        let offset = capture.packet_epoch().saturating_duration_since(*clock);
+        Ok(Self {
+            capture,
+            frames,
+            offset,
+            microphone,
+            requested_microphone,
+            device_mute: DeviceMuteTracking::default(),
+        })
+    }
+
+    fn start_microphone(&mut self) -> io::Result<MicrophoneSelection> {
+        let selection = self
+            .capture
+            .start_microphone(self.requested_microphone.as_deref())?;
+        self.microphone = Some(selection.clone());
+        Ok(selection)
+    }
+
+    fn stop_microphone(&mut self) {
+        self.capture.stop_microphone();
+        self.device_mute = DeviceMuteTracking::default();
+    }
+
+    fn restart_microphone(&mut self) -> io::Result<MicrophoneSelection> {
+        self.capture.stop_microphone();
+        self.microphone = None;
+        self.start_microphone()
+    }
+
+    fn drain_device_mute(
+        &mut self,
+        writer: &mut SessionWriter,
+        clock: &Instant,
+        state: &Mutex<Progress>,
+    ) -> bool {
+        let mut wrote_marker = false;
+        for reading in self
+            .capture
+            .microphone_device_mute_updates()
+            .take(CAPTURE_EVENT_CAPACITY)
+        {
+            if let Some(text) = self.device_mute.marker(reading.muted) {
+                let at = reading.observed_at.saturating_duration_since(*clock);
+                writer.marker(at.max(self.device_mute.since), text);
+                wrote_marker = true;
+            }
+            update(state, |progress| {
+                progress.microphone_device_muted = reading.muted == Some(true);
+            });
+        }
+        wrote_marker
+    }
+
+    fn drain_pending(
+        &mut self,
+        writer: &mut SessionWriter,
+        clock: &Instant,
+        state: &Mutex<Progress>,
+    ) -> io::Result<()> {
+        for event in self.frames.try_iter().take(CAPTURE_EVENT_CAPACITY) {
+            handle(event, writer, self.offset, clock.elapsed(), state)?;
+        }
+        Ok(())
+    }
+
+    fn stop(
+        self,
+        writer: &mut SessionWriter,
+        clock: &Instant,
+        state: &Mutex<Progress>,
+    ) -> io::Result<()> {
+        let Self {
+            capture,
+            frames,
+            offset,
+            microphone: _,
+            requested_microphone: _,
+            device_mute: _,
+        } = self;
+        drop(capture);
+        for event in frames.try_iter() {
+            handle(event, writer, offset, clock.elapsed(), state)?;
+        }
+        Ok(())
+    }
+}
+
+fn run(
+    options: RecordingOptions,
+    retention: AudioRetention,
+    controls: Receiver<Control>,
+    ready: mpsc::SyncSender<io::Result<String>>,
+    pairing_code: String,
+    live: Option<LiveCaptions>,
+    worker: WorkerState,
+) -> io::Result<FinishedRecording> {
+    let state = worker.progress.as_ref();
+    let cancelled = worker.cancelled.as_ref();
+    let pending_mutes = worker.pending_mutes.as_ref();
+    if let Some(reason) = disk_space::DiskSpaceGuard::start_refusal(&options.library) {
+        return Err(io::Error::new(io::ErrorKind::StorageFull, reason));
+    }
+    let mut writer = SessionWriter::new_with_retention(
+        &options.library,
+        options.remote.target != RemoteTarget::None,
+        options.matter_ids,
+        retention,
+        options.title,
+        options.identity,
+    )?;
+    writer.set_remote(
+        options.remote.target,
+        options.remote.app.clone(),
+        options.remote.automatic_system_fallback,
+    );
+    writer.live = live;
+    let clock = Instant::now();
+    let setup = (|| {
+        let meeting = MeetingCapture::start(
+            options.remote.clone(),
+            options.browser_companion,
+            pairing_code,
+            &writer,
+            clock,
+            worker.commands,
+        )?;
+        let inputs = Inputs::start(options.microphone.as_deref(), &clock, false)?;
+        Ok::<_, io::Error>((Some(inputs), meeting))
+    })();
+    let (mut capture, mut meeting) = match setup {
+        Ok(inputs) => inputs,
+        Err(error) => {
+            writer.discard();
+            return Err(error);
+        }
+    };
+    writer.marker(Duration::ZERO, "Recording started.");
+    if options.remote.automatic_system_fallback && options.remote.target == RemoteTarget::System {
+        writer.marker(
+            Duration::ZERO,
+            "Automatic meeting audio selected system audio. Other apps may be audible.",
+        );
+    }
+    if let Some(inputs) = &capture
+        && let Some(microphone) = &inputs.microphone
+    {
+        writer.set_microphone(microphone);
+        note_microphone(state, &mut writer, microphone, Duration::ZERO);
+    }
+    if options.remote.target == RemoteTarget::Browser {
+        writer.marker(
+            Duration::ZERO,
+            "Waiting for audio from the paired Chrome meeting tab.",
+        );
+    }
+    if let Some(inputs) = &mut capture {
+        inputs.drain_device_mute(&mut writer, &clock, state);
+    }
+    checkpoint(&mut writer, clock.elapsed(), state)?;
+    let _ = ready.send(Ok(writer.title().to_owned()));
+    let mut last_checkpoint = Duration::ZERO;
+    let mut last_disk_poll = Duration::ZERO;
+    let mut disk_space = disk_space::DiskSpaceGuard::new();
+    let mut paused = false;
+    let mut sleep_started_at = None;
+    let mut saved_for_shutdown = None;
+    let remote_is_native = meeting.current.is_native();
+    let mut health = CaptureHealth::new(
+        clock.elapsed().as_millis() as u64,
+        !writer.is_microphone_muted(),
+        remote_is_native,
+        remote_is_native,
+    );
+    let mut browser_audio_started = false;
+    let mut teams: Option<Arc<SlideSession>> = None;
+    let mut speaker_hints = speaker_hints::Timeline::default();
+    let mut native_speaker = speaker_hints::NativeSampler::default();
+    let mut voice_profiles = None;
+    let mut voice_worker_error = None;
+    let outcome = (|| {
+        loop {
+            let mut ready_change = None;
+            let command = if paused {
+                match controls.recv_timeout(Duration::from_millis(40)) {
+                    Ok(command) => Ok(command),
+                    Err(RecvTimeoutError::Disconnected) => Err(TryRecvError::Disconnected),
+                    Err(RecvTimeoutError::Timeout) => Err(TryRecvError::Empty),
+                }
+            } else {
+                controls.try_recv()
+            };
+            if let Some(inputs) = &mut capture
+                && inputs.drain_device_mute(&mut writer, &clock, state)
+            {
+                checkpoint(&mut writer, clock.elapsed(), state)?;
+            }
+            match command {
+                Ok(Control::Stop) | Err(TryRecvError::Disconnected) => break,
+                Ok(Control::StopForShutdown(saved)) => {
+                    writer.marker(
+                        clock.elapsed(),
+                        "System shutdown or sign-out. Saving recording.",
+                    );
+                    saved_for_shutdown = Some(saved);
+                    break;
+                }
+                Ok(Control::Moment(moment)) => {
+                    writer.mark_moment(moment);
+                    checkpoint(&mut writer, clock.elapsed(), state)?;
+                }
+                Ok(Control::BeginTeamsSlides(request)) => {
+                    if let Some(window) = teams.take() {
+                        window.close();
+                    }
+                    if paused {
+                        request.close();
+                    } else {
+                        teams = Some(request.launch());
+                    }
+                }
+                Ok(Control::SaveTeamsSlide(slide)) => {
+                    let result = if !paused
+                        && teams
+                            .as_ref()
+                            .is_some_and(|active| Arc::ptr_eq(active, &slide.shared))
+                    {
+                        writer.save_teams_slide(
+                            &slide,
+                            slide.captured_at.saturating_duration_since(clock),
+                        )
+                    } else {
+                        Err(teams_slides::stopped())
+                    };
+                    let _ = slide.ack.send(result);
+                }
+                Ok(Control::TeamsSpeakerWindow(target)) if !paused || target.is_none() => {
+                    let elapsed = clock.elapsed();
+                    speaker_hints
+                        .clear_channel(speaker_hints::Channel::Teams, elapsed.as_millis() as u64);
+                    native_speaker.select(target, elapsed);
+                }
+                Ok(Control::RememberedVoices(profiles)) if !paused || profiles.is_none() => {
+                    voice_profiles = profiles;
+                    speaker_hints.clear_remembered();
+                    voice_worker_error = set_live_voices(&mut writer, voice_profiles.clone());
+                }
+                Ok(Control::MicrophoneMute { muted, ack }) => {
+                    let result = set_local_mute(
+                        muted,
+                        paused,
+                        &mut capture,
+                        &mut writer,
+                        &clock,
+                        state,
+                        &mut health,
+                    );
+                    complete_pending_mute(state, pending_mutes);
+                    let _ = ack.send(result);
+                }
+                Ok(Control::MeetingAudio { source, ack }) => {
+                    ready_change = meeting.request(source, paused, clock, state, ack);
+                }
+                Ok(Control::BrowserTabAudio {
+                    session_id,
+                    expires_at,
+                    ack,
+                }) => {
+                    if paused || session_id != writer.session_id() || Instant::now() >= expires_at {
+                        let _ = ack.send(Err(io::Error::other("The paired tab request expired.")));
+                    } else {
+                        let source = RemoteAudio {
+                            target: RemoteTarget::Browser,
+                            ..RemoteAudio::default()
+                        };
+                        ready_change = meeting.request(source, false, clock, state, ack);
+                    }
+                }
+                Ok(Control::Pause(sleep)) if !paused => {
+                    meeting.cancel_preparation(
+                        "Recording paused before the new meeting source was ready.",
+                    );
+                    if let Some(window) = teams.take() {
+                        window.close();
+                    }
+                    if let Some(browser) = &mut meeting.browser {
+                        browser.set_paused(true);
+                        for event in browser.drain(&mut writer, &mut speaker_hints)? {
+                            apply_browser_health(event, &mut health);
+                        }
+                    }
+                    if let Some(native) = meeting.native.take() {
+                        native.stop(&mut writer, state, clock.elapsed(), false)?;
+                    }
+                    finish_live_voices(&mut writer, &mut speaker_hints, clock.elapsed());
+                    speaker_hints.clear(clock.elapsed().as_millis() as u64);
+                    native_speaker.invalidate(clock.elapsed());
+                    if let Some(inputs) = capture.take() {
+                        inputs.stop(&mut writer, &clock, state)?;
+                    }
+                    health.disable(CaptureLeg::Microphone, clock.elapsed().as_millis() as u64);
+                    health.disable(CaptureLeg::Meeting, clock.elapsed().as_millis() as u64);
+                    browser_audio_started = false;
+                    if let Some(live) = &mut writer.live {
+                        live.flush();
+                    }
+                    writer.marker(
+                        clock.elapsed(),
+                        if sleep.is_some() {
+                            "Recording paused for system sleep."
+                        } else {
+                            "Recording paused."
+                        },
+                    );
+                    checkpoint(&mut writer, clock.elapsed(), state)?;
+                    paused = true;
+                    sleep_started_at = sleep.as_ref().map(|request| request.time);
+                    update(state, |progress| {
+                        progress.phase = Phase::Paused;
+                        progress.microphone_device_muted = false;
+                        progress.speaker_hint = None;
+                        progress.native_speaker_problem = None;
+                        progress.remembered_voices = None;
+                    });
+                    if let Some(sleep) = sleep {
+                        let _ = sleep.saved.send(());
+                    }
+                }
+                Ok(Control::Resume { after_sleep })
+                    if paused && (!after_sleep || sleep_started_at.is_some()) =>
+                {
+                    if let Some(slept_at) = sleep_started_at.take() {
+                        writer.marker(
+                            clock.elapsed(),
+                            power::sleep_gap(slept_at, SystemTime::now()),
+                        );
+                        checkpoint(&mut writer, clock.elapsed(), state)?;
+                    }
+                    let resumed = (|| {
+                        let native = meeting.open_on_resume(clock)?;
+                        let inputs = Inputs::start(
+                            options.microphone.as_deref(),
+                            &clock,
+                            writer.is_microphone_muted(),
+                        )?;
+                        let at = meeting.resume(native, &mut writer, clock, state)?;
+                        Ok::<_, io::Error>((inputs, at))
+                    })();
+                    match resumed {
+                        Ok((mut inputs, resumed_at)) => {
+                            if let Some(microphone) = &inputs.microphone {
+                                note_microphone(state, &mut writer, microphone, clock.elapsed());
+                                writer.set_microphone(microphone);
+                            }
+                            writer.marker(resumed_at, "Recording resumed.");
+                            paused = false;
+                            voice_worker_error =
+                                set_live_voices(&mut writer, voice_profiles.clone());
+                            let resumed_at_ms = resumed_at.as_millis() as u64;
+                            if !writer.is_microphone_muted() {
+                                health.enable(CaptureLeg::Microphone, resumed_at_ms);
+                            }
+                            health.configure_meeting_source(
+                                meeting.current.is_native(),
+                                resumed_at_ms,
+                            );
+                            browser_audio_started = false;
+                            update(state, |progress| {
+                                progress.phase = Phase::Recording;
+                                progress.notice = None;
+                            });
+                            inputs.device_mute.since = resumed_at;
+                            inputs.drain_device_mute(&mut writer, &clock, state);
+                            capture = Some(inputs);
+                            checkpoint(&mut writer, clock.elapsed(), state)?;
+                        }
+                        Err(error) => update(state, |p| {
+                            p.notice = Some(format!("Could not resume recording. {error}"))
+                        }),
+                    }
+                }
+                _ => {}
+            }
+            if let Some(change) = ready_change.or_else(|| meeting.poll())
+                && meeting.apply(change, &mut writer, clock, state, &mut speaker_hints)?
+            {
+                let at = clock.elapsed();
+                health.configure_meeting_source(meeting.current.is_native(), at.as_millis() as u64);
+                browser_audio_started = false;
+                finish_live_voices(&mut writer, &mut speaker_hints, at);
+                speaker_hints.clear_remembered();
+                voice_worker_error = set_live_voices(&mut writer, voice_profiles.clone());
+                update(state, |progress| {
+                    progress.capture_health = health.snapshot();
+                    if progress
+                        .notice
+                        .as_deref()
+                        .is_some_and(|notice| notice.starts_with("Meeting audio"))
+                    {
+                        progress.notice = None;
+                    }
+                });
+            }
+            if let Some(browser) = &mut meeting.browser {
+                for event in browser.drain(&mut writer, &mut speaker_hints)? {
+                    if meeting.current.target != RemoteTarget::Browser {
+                        continue;
+                    }
+                    match event {
+                        browser::BrowserAudioHealthEvent::Started(at_ms) => {
+                            browser_audio_started = true;
+                            health.enable(CaptureLeg::Meeting, at_ms);
+                        }
+                        browser::BrowserAudioHealthEvent::Ended(at_ms) => {
+                            browser_audio_started = false;
+                            health.disable(CaptureLeg::Meeting, at_ms);
+                        }
+                        browser::BrowserAudioHealthEvent::Frame { at_ms, peak } => {
+                            if !browser_audio_started {
+                                browser_audio_started = true;
+                                health.enable(CaptureLeg::Meeting, at_ms);
+                            }
+                            let events = health.on_frame(CaptureLeg::Meeting, at_ms, peak);
+                            apply_health_events(
+                                events,
+                                &mut capture,
+                                &mut writer,
+                                &clock,
+                                state,
+                                meeting.native.as_ref(),
+                            )?;
+                        }
+                    }
+                }
+            }
+            if let Some(inputs) = &capture {
+                let native = meeting.native.as_ref().and_then(NativeInput::read);
+                let microphone =
+                    if native.is_some() {
+                        match inputs.frames.try_recv() {
+                            Ok(event) => Ok(event),
+                            Err(TryRecvError::Empty) => Err(RecvTimeoutError::Timeout),
+                            Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
+                        }
+                    } else {
+                        inputs.frames.recv_timeout(Duration::from_millis(
+                            if meeting.native.is_some() { 8 } else { 25 },
+                        ))
+                    };
+                let mic_offset = inputs.offset;
+                if matches!(microphone, Err(RecvTimeoutError::Disconnected)) {
+                    writer.marker(clock.elapsed(), "Capture stopped unexpectedly.");
+                    break;
+                }
+                let ordered = [
+                    microphone.ok().map(|event| (event, mic_offset)),
+                    native.map(|event| (event, Duration::ZERO)),
+                ];
+                for (event, offset) in ordered.into_iter().flatten() {
+                    match event {
+                        CaptureEvent::Packet(packet) => {
+                            let leg = match packet.source {
+                                AudioSource::Microphone => CaptureLeg::Microphone,
+                                AudioSource::System => CaptureLeg::Meeting,
+                            };
+                            let end = packet.elapsed.saturating_add(samples_duration(
+                                packet.samples.len() as u64,
+                                packet.sample_rate,
+                            ));
+                            let at_ms = offset
+                                .saturating_add(end)
+                                .as_millis()
+                                .min(u128::from(u64::MAX))
+                                as u64;
+                            let peak = packet
+                                .samples
+                                .iter()
+                                .filter(|sample| sample.is_finite())
+                                .map(|sample| sample.abs())
+                                .fold(0.0_f32, f32::max);
+                            let has_samples = !packet.samples.is_empty();
+                            writer.append(packet, offset)?;
+                            if has_samples {
+                                let events = health.on_frame(leg, at_ms, peak);
+                                apply_health_events(
+                                    events,
+                                    &mut capture,
+                                    &mut writer,
+                                    &clock,
+                                    state,
+                                    meeting.native.as_ref(),
+                                )?;
+                            }
+                        }
+                        fault @ CaptureEvent::Fault { .. } => {
+                            handle(fault, &mut writer, offset, clock.elapsed(), state)?;
+                        }
+                    }
+                }
+            }
+            let elapsed = clock.elapsed();
+            if !paused {
+                let events = health.poll(elapsed.as_millis().min(u128::from(u64::MAX)) as u64);
+                apply_health_events(
+                    events,
+                    &mut capture,
+                    &mut writer,
+                    &clock,
+                    state,
+                    meeting.native.as_ref(),
+                )?;
+            }
+            if !paused && elapsed.saturating_sub(last_disk_poll) >= disk_space::POLL_INTERVAL {
+                last_disk_poll = elapsed;
+                if disk_space.on_poll(disk_space::available_bytes(&options.library).ok()) {
+                    writer.marker(elapsed, disk_space::LOW_DISK_SPACE_MARKER);
+                    update(state, |progress| progress.low_disk_space = true);
+                    checkpoint(&mut writer, elapsed, state)?;
+                }
+            }
+            let levels = writer.audio_levels(elapsed);
+            if !paused {
+                native_speaker.poll(elapsed, &mut speaker_hints);
+                if let Some(voice) = &mut writer.live_voice {
+                    voice.drain(|hint| {
+                        speaker_hints.observe_remembered(hint, elapsed.as_millis() as u64);
+                    });
+                }
+            }
+            speaker_hints.expire(elapsed.as_millis() as u64);
+            update(state, |progress| {
+                progress.elapsed = elapsed;
+                progress.levels = levels;
+                progress.capture_health = health.snapshot();
+                let current = speaker_hints.current();
+                if progress.speaker_hint.as_deref() != current {
+                    progress.speaker_hint = current.map(str::to_owned);
+                }
+                progress.native_speaker_problem = native_speaker.problem;
+                progress.remembered_voices = writer
+                    .live_voice
+                    .as_ref()
+                    .map(|voice| voice.status)
+                    .or(voice_worker_error);
+            });
+            if elapsed.saturating_sub(last_checkpoint) >= Duration::from_secs(2) {
+                checkpoint(&mut writer, elapsed, state)?;
+                last_checkpoint = elapsed;
+            }
+        }
+        if let Some(window) = teams.take() {
+            window.close();
+        }
+        meeting.cancel_preparation("Recording ended before the new meeting source was ready.");
+        if let Some(mut browser) = meeting.browser.take() {
+            browser.set_paused(true);
+            let _ = browser.drain(&mut writer, &mut speaker_hints)?;
+        }
+        if let Some(native) = meeting.native.take() {
+            native.stop(&mut writer, state, clock.elapsed(), false)?;
+        }
+        if let Some(inputs) = capture.take() {
+            inputs.stop(&mut writer, &clock, state)?;
+        }
+        Ok::<(), io::Error>(())
+    })();
+    if let Some(window) = teams.take() {
+        window.close();
+    }
+    let elapsed = clock.elapsed();
+    finish_live_voices(&mut writer, &mut speaker_hints, elapsed);
+    speaker_hints.clear(elapsed.as_millis() as u64);
+    if let Err(error) = speaker_hints.save(&writer.stage) {
+        update(state, |progress| {
+            progress.notice = Some(format!("Could not save the speaker cues. {error}"))
+        });
+    }
+    update(state, |progress| {
+        progress.phase = Phase::Finalizing;
+        progress.elapsed = elapsed;
+        progress.microphone_device_muted = false;
+        progress.speaker_hint = None;
+        progress.native_speaker_problem = None;
+        progress.remembered_voices = None;
+    });
+    fail_pending_requests(&controls, state, pending_mutes);
+    if let Err(error) = outcome {
+        return Err(io::Error::new(
+            error.kind(),
+            format!(
+                "Recording stopped. Audio recovery folder: {}. {error}",
+                writer.stage.display()
+            ),
+        ));
+    }
+    let result = writer.finish_with_progress(
+        elapsed,
+        options.speech.as_ref(),
+        cancelled,
+        || update(state, |progress| progress.phase = Phase::Transcribing),
+        || update(state, |progress| progress.phase = Phase::Finalizing),
+    );
+    if let Some(saved) = saved_for_shutdown {
+        let _ = saved.send(());
+    }
+    result
+}
+
+fn set_live_voices(
+    writer: &mut SessionWriter,
+    profiles: Option<PathBuf>,
+) -> Option<RememberedVoiceStatus> {
+    writer.live_voice = None;
+    if let Some(profiles) = profiles {
+        match live_voice::LiveVoiceSuggestions::start(profiles) {
+            Ok(voice) => writer.live_voice = Some(voice),
+            Err(_) => return Some(RememberedVoiceStatus::Unavailable),
+        }
+    }
+    None
+}
+
+fn finish_live_voices(
+    writer: &mut SessionWriter,
+    speaker_hints: &mut speaker_hints::Timeline,
+    now: Duration,
+) {
+    if let Some(mut voice) = writer.live_voice.take() {
+        voice.drain(|hint| speaker_hints.observe_remembered(hint, now.as_millis() as u64));
+    }
+}
+
+fn checkpoint(
+    writer: &mut SessionWriter,
+    elapsed: Duration,
+    state: &Mutex<Progress>,
+) -> io::Result<()> {
+    if let Some(error) = writer.checkpoint(elapsed)? {
+        update(state, |progress| {
+            progress.notice = Some(format!(
+                "Could not save the recording recovery information. {error}"
+            ))
+        });
+    }
+    Ok(())
+}
+
+fn set_local_mute(
+    desired: bool,
+    paused: bool,
+    capture: &mut Option<Inputs>,
+    writer: &mut SessionWriter,
+    clock: &Instant,
+    state: &Mutex<Progress>,
+    health: &mut CaptureHealth,
+) -> io::Result<()> {
+    if writer.is_microphone_muted() == desired {
+        return Ok(());
+    }
+    let mut failure = None;
+    if desired {
+        health.disable(CaptureLeg::Microphone, clock.elapsed().as_millis() as u64);
+        if !paused && let Some(inputs) = capture.as_mut() {
+            inputs.stop_microphone();
+        }
+        // A dropped stream cannot deliver new frames. Acknowledge that privacy boundary before
+        // draining queued data so even an unrelated write failure cannot report the mic live.
+        update(state, |progress| {
+            progress.microphone_muted = true;
+            progress.microphone_device_muted = false;
+            progress.levels.microphone = 0;
+        });
+        if !paused
+            && let Some(inputs) = capture.as_mut()
+            && let Err(error) = inputs.drain_pending(writer, clock, state)
+        {
+            failure = Some(error);
+        }
+        let at = clock.elapsed();
+        if let Some(live) = &mut writer.live {
+            live.flush_source(CaptionSource::Microphone);
+        }
+        if let Err(error) = writer.mute_microphone(at) {
+            failure.get_or_insert(error);
+        }
+        writer.marker(at, "microphone muted by user");
+    } else {
+        // Reopening is fallible. Keep both the persisted and visible state muted until a fresh
+        // device has resolved, built, and started successfully.
+        let selection = if paused {
+            None
+        } else {
+            let inputs = capture.as_mut().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "Microphone capture is not active.",
+                )
+            })?;
+            Some(inputs.start_microphone()?)
+        };
+        update(state, |progress| progress.microphone_muted = false);
+        let at = clock.elapsed();
+        if !paused {
+            health.enable(CaptureLeg::Microphone, at.as_millis() as u64);
+        }
+        if let Some(selection) = &selection {
+            writer.set_microphone(selection);
+            note_microphone(state, writer, selection, at);
+        }
+        if let Some(live) = &mut writer.live {
+            live.flush_source(CaptionSource::Microphone);
+        }
+        if let Err(error) = writer.unmute_microphone(at) {
+            failure = Some(error);
+        }
+        writer.marker(at, "microphone unmuted");
+        if let Some(inputs) = capture.as_mut() {
+            inputs.device_mute.since = at;
+            inputs.drain_device_mute(writer, clock, state);
+        }
+    }
+    if let Err(error) = checkpoint(writer, clock.elapsed(), state) {
+        failure.get_or_insert(error);
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+fn fail_pending_requests(
+    controls: &Receiver<Control>,
+    state: &Mutex<Progress>,
+    pending: &AtomicUsize,
+) {
+    for control in controls.try_iter() {
+        match control {
+            Control::MicrophoneMute { ack, .. } => {
+                let _ = ack.send(Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "Recording ended before the microphone mute transition completed.",
+                )));
+            }
+            Control::MeetingAudio { ack, .. } | Control::BrowserTabAudio { ack, .. } => {
+                let _ = ack.send(Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "Recording ended before meeting audio could change.",
+                )));
+            }
+            Control::BeginTeamsSlides(start) => start.close(),
+            Control::SaveTeamsSlide(slide) => {
+                let _ = slide.ack.send(Err(teams_slides::stopped()));
+            }
+            _ => {}
+        }
+    }
+    let mut progress = state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    pending.store(0, Ordering::Relaxed);
+    progress.microphone_mute_pending = false;
+}
+
+fn complete_pending_mute(state: &Mutex<Progress>, pending: &AtomicUsize) {
+    let mut progress = state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    progress.microphone_mute_pending = pending.fetch_sub(1, Ordering::Relaxed) > 1;
+}
+
+fn apply_browser_health(event: browser::BrowserAudioHealthEvent, health: &mut CaptureHealth) {
+    match event {
+        browser::BrowserAudioHealthEvent::Started(at_ms) => {
+            health.enable(CaptureLeg::Meeting, at_ms);
+        }
+        browser::BrowserAudioHealthEvent::Ended(at_ms) => {
+            health.disable(CaptureLeg::Meeting, at_ms);
+        }
+        browser::BrowserAudioHealthEvent::Frame { at_ms, peak } => {
+            health.on_frame(CaptureLeg::Meeting, at_ms, peak);
+        }
+    }
+}
+
+fn apply_health_events(
+    events: Vec<HealthEvent>,
+    capture: &mut Option<Inputs>,
+    writer: &mut SessionWriter,
+    clock: &Instant,
+    state: &Mutex<Progress>,
+    remote: Option<&NativeInput>,
+) -> io::Result<()> {
+    for event in events {
+        match event {
+            HealthEvent::Stalled {
+                leg,
+                restart,
+                terminal,
+                attempt,
+            } => {
+                let at = clock.elapsed();
+                let label = match leg {
+                    CaptureLeg::Microphone => "microphone",
+                    CaptureLeg::Meeting => "meeting audio",
+                };
+                if attempt <= 1 || terminal {
+                    writer.marker(
+                        at,
+                        format!("{label} capture stopped; checking the selected source"),
+                    );
+                }
+                if terminal {
+                    let notice = match leg {
+                        CaptureLeg::Microphone => {
+                            "Microphone capture could not be restarted. The rest of this recording has no microphone audio."
+                        }
+                        CaptureLeg::Meeting => {
+                            "Meeting audio capture could not be restarted. The rest of this recording has no meeting audio."
+                        }
+                    };
+                    writer.marker(at, notice);
+                    update(state, |progress| progress.notice = Some(notice.to_owned()));
+                } else if restart {
+                    let result = match leg {
+                        CaptureLeg::Microphone => {
+                            let Some(inputs) = capture.as_mut() else {
+                                continue;
+                            };
+                            inputs.restart_microphone().map(|selection| {
+                                note_microphone(state, writer, &selection, at);
+                                writer.set_microphone(&selection);
+                            })
+                        }
+                        CaptureLeg::Meeting => remote.map_or_else(
+                            || {
+                                Err(io::Error::new(
+                                    io::ErrorKind::NotConnected,
+                                    "There is no native meeting audio source.",
+                                ))
+                            },
+                            NativeInput::restart,
+                        ),
+                    };
+                    match result {
+                        Ok(()) => {
+                            let text = match leg {
+                                CaptureLeg::Microphone => {
+                                    "Microphone capture restarted; waiting for audio."
+                                }
+                                CaptureLeg::Meeting => {
+                                    "Meeting audio capture restarted; waiting for audio."
+                                }
+                            };
+                            update(state, |progress| progress.notice = Some(text.to_owned()));
+                        }
+                        Err(error) => {
+                            update(state, |progress| {
+                                progress.notice =
+                                    Some(format!("Could not restart {label} capture: {error}"));
+                            });
+                        }
+                    }
+                }
+            }
+            HealthEvent::Recovered(leg) => {
+                let at = clock.elapsed();
+                let text = match leg {
+                    CaptureLeg::Microphone => "Microphone audio resumed.",
+                    CaptureLeg::Meeting => "Meeting audio resumed.",
+                };
+                writer.marker(at, text);
+                update(state, |progress| {
+                    if progress.notice.as_deref().is_some_and(|notice| {
+                        notice.contains("waiting for audio") || notice.contains("Could not restart")
+                    }) {
+                        progress.notice = None;
+                    }
+                });
+            }
+            HealthEvent::Silent(_) | HealthEvent::SoundResumed(_) => {}
+        }
+    }
+    Ok(())
+}
+
+fn samples_duration(samples: u64, sample_rate: u32) -> Duration {
+    if sample_rate == 0 {
+        return Duration::ZERO;
+    }
+    Duration::from_secs(samples / u64::from(sample_rate))
+        + Duration::from_nanos(
+            samples % u64::from(sample_rate) * 1_000_000_000 / u64::from(sample_rate),
+        )
+}
+
+fn handle(
+    event: CaptureEvent,
+    writer: &mut SessionWriter,
+    offset: Duration,
+    elapsed: Duration,
+    state: &Mutex<Progress>,
+) -> io::Result<()> {
+    match event {
+        CaptureEvent::Packet(packet) => writer.append(packet, offset),
+        CaptureEvent::Fault {
+            source: AudioSource::Microphone,
+            ..
+        } if writer.is_microphone_muted() => Ok(()),
+        CaptureEvent::Fault { source, message } => {
+            let label = match source {
+                AudioSource::Microphone => "Microphone",
+                AudioSource::System => "Meeting audio",
+            };
+            let notice = format!("{label}: {message}");
+            update(state, |progress| {
+                if progress.notice.as_deref() != Some(notice.as_str()) {
+                    writer.marker(elapsed, notice.clone());
+                    progress.notice = Some(notice);
+                }
+            });
+            Ok(())
+        }
+    }
+}
+
+fn update(state: &Mutex<Progress>, f: impl FnOnce(&mut Progress)) {
+    f(&mut state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()));
+}
+
+fn note_microphone(
+    state: &Mutex<Progress>,
+    writer: &mut SessionWriter,
+    selection: &MicrophoneSelection,
+    at: Duration,
+) {
+    let name = &selection.actual.name;
+    update(state, |progress| {
+        if selection.fell_back_to_default {
+            writer.marker(
+                at,
+                format!(
+                    "Selected microphone is unavailable. Using the default microphone ({name})."
+                ),
+            );
+        } else if progress
+            .microphone
+            .as_ref()
+            .is_some_and(|previous| previous != name)
+        {
+            writer.marker(at, format!("Microphone changed to {name}."));
+        }
+        progress.microphone = Some(name.clone());
+        progress.microphone_fell_back = selection.fell_back_to_default;
+        progress.microphone_device_muted = false;
+    });
+}
+
+pub fn supports_system_audio() -> bool {
+    Capture::supports_system_audio()
+}
+
+fn record_backend(combined: &mut String, observed: &str) {
+    if combined.is_empty() {
+        combined.push_str(observed);
+    } else if combined != observed && combined != "mixed" {
+        "mixed".clone_into(combined);
+    }
+}
+
+fn apply_vocabulary_prompt(
+    config: &mut Configuration,
+    global: &matters::MatterVocabulary,
+    collections: &[matters::Matter],
+) {
+    if config.runtime.supports_vocabulary_prompt() && config.prompt.is_none() {
+        let prompt = matters::build_initial_prompt(Some(global), collections);
+        if !prompt.is_empty() {
+            config.prompt = Some(prompt);
+        }
+    }
+}
+
+#[cfg(test)]
+mod mute_boundary_tests {
+    use super::*;
+    use hound::WavReader;
+    use serde_json::Value;
+    use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn device_mute_markers_require_a_known_device_state() {
+        let mut device = DeviceMuteTracking::default();
+        assert_eq!(device.marker(None), None);
+        assert_eq!(device.marker(Some(false)), None);
+        assert_eq!(device.marker(Some(true)), Some("microphone device muted"));
+        assert_eq!(device.marker(Some(true)), None);
+        assert_eq!(device.marker(None), None);
+        assert_eq!(device.marker(Some(true)), None);
+        assert_eq!(
+            device.marker(Some(false)),
+            Some("microphone device unmuted")
+        );
+        assert_eq!(device.marker(Some(false)), None);
+    }
+
+    #[test]
+    fn each_open_microphone_reports_an_initial_mute_without_a_spurious_unmute() {
+        let mut initially_muted = DeviceMuteTracking::default();
+        assert_eq!(
+            initially_muted.marker(Some(true)),
+            Some("microphone device muted")
+        );
+        let mut resumed_live = DeviceMuteTracking::default();
+        assert_eq!(resumed_live.marker(Some(false)), None);
+        let mut reopened_muted = DeviceMuteTracking::default();
+        assert_eq!(
+            reopened_muted.marker(Some(true)),
+            Some("microphone device muted")
+        );
+    }
+
+    #[test]
+    fn pending_mute_receives_a_terminal_reply_and_later_requests_are_rejected() {
+        let (control, controls) = mpsc::channel();
+        let recording = Recording {
+            control,
+            worker: None,
+            state: Arc::new(Mutex::new(Progress {
+                phase: Phase::Recording,
+                elapsed: Duration::ZERO,
+                notice: None,
+                low_disk_space: false,
+                microphone: None,
+                microphone_fell_back: false,
+                levels: AudioLevels::default(),
+                speaker_hint: None,
+                native_speaker_problem: None,
+                remembered_voices: None,
+                microphone_muted: false,
+                microphone_device_muted: false,
+                microphone_mute_pending: false,
+                capture_health: CaptureHealthSnapshot::default(),
+                remote: RemoteAudio::default(),
+                remote_on_resume: None,
+                browser_companion: false,
+            })),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            pairing_code: String::new(),
+            captions: None,
+            show_captions: false,
+            retention: AudioRetention::Wav,
+            corrections: vocabulary::Corrections::default(),
+            title: String::new(),
+            pending_mutes: Arc::new(AtomicUsize::new(0)),
+        };
+        let reply = recording.request_microphone_mute(true).unwrap();
+        assert!(recording.progress().microphone_mute_pending);
+        update(&recording.state, |progress| {
+            progress.phase = Phase::Finalizing
+        });
+        fail_pending_requests(&controls, &recording.state, &recording.pending_mutes);
+        assert_eq!(
+            reply.recv().unwrap().unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert_eq!(
+            recording.request_microphone_mute(false).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(!recording.progress().microphone_mute_pending);
+    }
+
+    #[test]
+    fn late_microphone_callback_is_discarded_after_mute_but_remote_audio_continues() {
+        let library = tempfile::tempdir().unwrap();
+        let mut writer = SessionWriter::new(library.path(), true, Vec::new()).unwrap();
+        writer.mute_microphone(Duration::ZERO).unwrap();
+        let state = Mutex::new(Progress {
+            phase: Phase::Recording,
+            elapsed: Duration::ZERO,
+            notice: None,
+            low_disk_space: false,
+            microphone: None,
+            microphone_fell_back: false,
+            levels: AudioLevels::default(),
+            speaker_hint: None,
+            native_speaker_problem: None,
+            remembered_voices: None,
+            microphone_muted: true,
+            microphone_device_muted: false,
+            microphone_mute_pending: false,
+            capture_health: CaptureHealthSnapshot::default(),
+            remote: RemoteAudio::default(),
+            remote_on_resume: None,
+            browser_companion: false,
+        });
+        let packet = |source| {
+            CaptureEvent::Packet(sonafolio_capture::CapturePacket {
+                source,
+                elapsed: Duration::ZERO,
+                sample_rate: 16_000,
+                samples: vec![0.4; 1_600],
+            })
+        };
+
+        handle(
+            packet(AudioSource::Microphone),
+            &mut writer,
+            Duration::ZERO,
+            Duration::ZERO,
+            &state,
+        )
+        .unwrap();
+        handle(
+            packet(AudioSource::System),
+            &mut writer,
+            Duration::ZERO,
+            Duration::ZERO,
+            &state,
+        )
+        .unwrap();
+        let saved = writer
+            .finish(
+                Duration::from_millis(100),
+                None,
+                &AtomicBool::new(false),
+                || {},
+            )
+            .unwrap();
+        let samples = |name| {
+            WavReader::open(saved.path.join(name))
+                .unwrap()
+                .samples::<i16>()
+                .map(Result::unwrap)
+                .collect::<Vec<_>>()
+        };
+        assert!(samples("local.wav").iter().all(|sample| *sample == 0));
+        assert!(samples("remote.wav").iter().any(|sample| *sample != 0));
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(saved.path.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["files"][0]["name"], "local.wav");
+    }
+}

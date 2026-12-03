@@ -1,0 +1,52 @@
+[package]
+name = "sonafolio-desktop"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+gpui = { package = "gpui-pre", version = "=0.3.14" }
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["x11", "wayland"] }
+image = { version = "=0.25.10", default-features = false }
+sonafolio-app-updates = { path = "../app-updates" }
+sonafolio-assistant = { path = "../assistant" }
+sonafolio-browser-bridge = { path = "../browser-bridge" }
+sonafolio-capture = { path = "../capture" }
+sonafolio-inference = { path = "../inference" }
+sonafolio-library-sync = { path = "../library-sync" }
+sonafolio-mcp = { path = "../mcp" }
+sonafolio-notebook = { path = "../notebook" }
+sonafolio-recorder = { path = "../recorder" }
+sonafolio-slide-ocr = { path = "../slide-ocr" }
+sonafolio-speakers = { path = "../speakers" }
+sonafolio-speech = { path = "../speech" }
+percent-encoding = "2"
+rodio = { version = "=0.22.2", default-features = false, features = ["playback", "flac", "wav"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sysinfo = { version = "0.31.4", default-features = false, features = ["system"] }
+sys-locale = "0.3.2"
+tempfile = "3"
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
+unicode-segmentation = "1"
+uuid = "1"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = { version = "=0.25.1", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "=0.6.2"
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Registry", "Win32_UI_Shell"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["runtime_shaders"] }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSView", "NSWindow", "NSWorkspace", "block2", "std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSError", "NSNotification", "NSFileManager", "NSOperation", "NSString", "NSURL", "block2", "std"] }
+raw-window-handle = "=0.6.2"
+security-framework = "3.7"

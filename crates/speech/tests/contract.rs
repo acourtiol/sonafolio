@@ -1,0 +1,284 @@
+use sonafolio_speech::{Configuration, Runtime, transcribe, transcribe_wav_bytes_with_cancel};
+use std::{fs, path::PathBuf, sync::atomic::AtomicBool, time::Duration};
+
+#[cfg(unix)]
+mod synthetic {
+    use super::*;
+    use sonafolio_speech::transcribe_with_cancel;
+    use std::{io, os::unix::fs::PermissionsExt, sync::Mutex};
+
+    // Keep one fixture's fork from inheriting another fixture's open script writer.
+    static CLI_TESTS: Mutex<()> = Mutex::new(());
+
+    fn fixture(script: &str) -> (tempfile::TempDir, Configuration) {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("whisper-cli");
+        fs::write(&executable, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let config = Configuration {
+            executable,
+            model: PathBuf::from("ggml-model-q5.bin"),
+            language: Some("fr".into()),
+            prompt: None,
+            runtime: Runtime::WhisperCpp { cpu_only: true },
+            fallbacks: Vec::new(),
+            timeout: Duration::from_secs(2),
+        };
+        (dir, config)
+    }
+
+    #[test]
+    fn forwards_cli_arguments_and_reads_timed_segments() {
+        let _fixture_gate = CLI_TESTS.lock().unwrap();
+        let (_dir, config) = fixture(
+            r#"while [ "$#" -gt 0 ]; do if [ "$1" = "-of" ]; then out="$2"; shift; fi; shift; done
+printf '%s' '{"result":{"language":"fr"},"transcription":[{"offsets":{"from":12,"to":2400},"text":"Bonjour"}]}' > "$out.json""#,
+        );
+        let transcript = transcribe(&config, &PathBuf::from("recording.wav")).unwrap();
+        assert_eq!(transcript.segments[0].start_ms, 12);
+        assert_eq!(transcript.segments[0].end_ms, 2400);
+        assert_eq!(transcript.segments[0].text, "Bonjour");
+        assert_eq!(transcript.language.as_deref(), Some("fr"));
+        assert_eq!(transcript.backend, "cpu");
+        assert_eq!(transcript.weights_file, "ggml-model-q5.bin");
+    }
+
+    #[test]
+    fn timeout_and_pre_cancel_return_clear_errors() {
+        let _fixture_gate = CLI_TESTS.lock().unwrap();
+        let (_dir, mut config) = fixture("exec sleep 5");
+        config.timeout = Duration::from_millis(60);
+        assert_eq!(
+            transcribe(&config, &PathBuf::from("recording.wav"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(
+            transcribe_with_cancel(
+                &config,
+                &PathBuf::from("recording.wav"),
+                &AtomicBool::new(true)
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(
+            transcribe_wav_bytes_with_cancel(
+                &config,
+                vec![0; 1024 * 1024],
+                &AtomicBool::new(false)
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn sends_transcript_only_audio_to_the_helper_over_stdin() {
+        let _fixture_gate = CLI_TESTS.lock().unwrap();
+        let (_dir, config) = fixture(
+            r#"set -eu
+while [ "$#" -gt 0 ]; do
+    case "$1" in -f) input="$2"; shift;; -of) out="$2"; shift;; esac
+    shift
+done
+[ "$input" = - ]
+[ "$(wc -c)" -eq 100000 ]
+printf '%s' '{"transcription":[{"offsets":{"from":0,"to":100},"text":"Bonjour"}]}' > "$out.json""#,
+        );
+        let transcript =
+            transcribe_wav_bytes_with_cancel(&config, vec![1; 100_000], &AtomicBool::new(false))
+                .unwrap();
+        assert_eq!(transcript.segments[0].text, "Bonjour");
+    }
+
+    #[test]
+    fn reports_the_selected_backend_and_retries_once_on_cpu() {
+        let _fixture_gate = CLI_TESTS.lock().unwrap();
+        let (_package, mut accelerated) = fixture(
+            r#"
+        case "$*" in *-ng*) exit 7 ;; esac
+        printf '%s\n' 'whisper_backend_init_gpu: using Vulkan0 backend' >&2
+        while [ "$#" -gt 0 ]; do if [ "$1" = "-of" ]; then out="$2"; shift; fi; shift; done
+        printf '%s' '{"transcription":[]}' > "$out.json"
+    "#,
+        );
+        accelerated.runtime = Runtime::WhisperCpp { cpu_only: false };
+        let result = transcribe(&accelerated, &PathBuf::from("recording.wav")).unwrap();
+        assert_eq!(result.backend, "vulkan");
+
+        let (_failure, mut unavailable) = fixture("exit 2");
+        let (_package, cpu) = fixture(
+            r#"
+        case "$*" in *-ng*) ;; *) exit 8 ;; esac
+        while [ "$#" -gt 0 ]; do if [ "$1" = "-of" ]; then out="$2"; shift; fi; shift; done
+        printf '%s' '{"transcription":[]}' > "$out.json"
+    "#,
+        );
+        unavailable.runtime = Runtime::WhisperCpp { cpu_only: false };
+        unavailable.fallbacks = vec![sonafolio_speech::RuntimeFallback {
+            executable: cpu.executable,
+            cpu_only: true,
+        }];
+        let result = transcribe(&unavailable, &PathBuf::from("recording.wav")).unwrap();
+        assert_eq!(result.backend, "cpu");
+        unavailable.fallbacks.insert(
+            0,
+            sonafolio_speech::RuntimeFallback {
+                executable: accelerated.executable,
+                cpu_only: false,
+            },
+        );
+        let result = transcribe(&unavailable, &PathBuf::from("recording.wav")).unwrap();
+        assert_eq!(result.backend, "vulkan");
+    }
+}
+
+#[test]
+#[ignore = "requires a locally built whisper-cli and real speech fixture"]
+fn real_whisper_transcribes_wav() {
+    let backend = std::env::var("SONAFOLIO_TEST_BACKEND").unwrap_or_else(|_| "cpu".into());
+    let config = Configuration {
+        executable: std::env::var_os("SONAFOLIO_TEST_WHISPER").unwrap().into(),
+        model: std::env::var_os("SONAFOLIO_TEST_MODEL").unwrap().into(),
+        language: Some("fr".into()),
+        prompt: None,
+        runtime: Runtime::WhisperCpp {
+            cpu_only: backend == "cpu",
+        },
+        fallbacks: Vec::new(),
+        timeout: Duration::from_secs(60),
+    };
+    let wav: PathBuf = std::env::var_os("SONAFOLIO_TEST_WAV").unwrap().into();
+    let transcript = transcribe(&config, &wav).unwrap();
+    assert_eq!(transcript.backend, backend);
+    assert!(!transcript.segments.is_empty());
+    assert!(
+        transcript
+            .segments
+            .iter()
+            .any(|segment| !segment.text.trim().is_empty())
+    );
+    assert!(
+        transcript
+            .segments
+            .iter()
+            .all(|segment| segment.end_ms >= segment.start_ms)
+    );
+    let streamed =
+        transcribe_wav_bytes_with_cancel(&config, fs::read(&wav).unwrap(), &AtomicBool::new(false))
+            .unwrap();
+    assert_eq!(streamed.backend, backend);
+    assert_eq!(streamed.language, transcript.language);
+    assert_eq!(streamed.segments.len(), transcript.segments.len());
+    for (stream, file) in streamed.segments.iter().zip(&transcript.segments) {
+        assert_eq!(stream.text, file.text);
+        assert_eq!(
+            (stream.start_ms, stream.end_ms),
+            (file.start_ms, file.end_ms)
+        );
+    }
+}
+
+#[test]
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[ignore = "requires the verified Windows CPU and CUDA ZIPs and a speech fixture"]
+fn pinned_windows_packages_supply_usable_speech_engines() {
+    use sonafolio_speech::managed_runtime::{Compute, available, install, installed_executable};
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+
+    let variable = |key| PathBuf::from(std::env::var_os(key).expect(key));
+    let wav = variable("SONAFOLIO_TEST_WAV");
+    let model = variable("SONAFOLIO_TEST_MODEL");
+    let root = tempfile::tempdir().unwrap();
+    let mut cpu = None;
+    for (compute, key) in [
+        (Compute::Cpu, "SONAFOLIO_TEST_CPU_RUNTIME_ZIP"),
+        (Compute::Cuda, "SONAFOLIO_TEST_CUDA_RUNTIME_ZIP"),
+    ] {
+        let asset = available()
+            .iter()
+            .find(|asset| asset.backend == compute)
+            .unwrap();
+        let path = install(
+            root.path(),
+            asset,
+            Some(&variable(key)),
+            &AtomicBool::new(false),
+            &AtomicU64::new(0),
+        )
+        .unwrap();
+        assert_eq!(
+            installed_executable(root.path(), asset).as_ref(),
+            Some(&path)
+        );
+        let config = Configuration {
+            executable: path.clone(),
+            model: model.clone(),
+            language: Some("fr".into()),
+            prompt: None,
+            runtime: Runtime::WhisperCpp {
+                cpu_only: compute == Compute::Cpu,
+            },
+            fallbacks: cpu
+                .clone()
+                .into_iter()
+                .map(|executable| sonafolio_speech::RuntimeFallback {
+                    executable,
+                    cpu_only: true,
+                })
+                .collect(),
+            timeout: Duration::from_secs(60),
+        };
+        let transcript = transcribe(&config, &wav).unwrap();
+        assert!(!transcript.segments.is_empty());
+        assert!(if compute == Compute::Cpu {
+            transcript.backend == "cpu"
+        } else {
+            matches!(transcript.backend.as_str(), "cpu" | "cuda")
+        });
+        eprintln!(
+            "Managed {} engine transcribed with {}",
+            compute.as_str(),
+            transcript.backend
+        );
+        if compute == Compute::Cpu {
+            cpu = Some(path);
+        }
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[ignore = "requires an Apple Silicon Mac with a local MLX Whisper environment and weights"]
+fn real_mlx_transcribes_wav() {
+    let config = Configuration {
+        executable: std::env::var_os("SONAFOLIO_TEST_MLX_PYTHON")
+            .unwrap()
+            .into(),
+        model: std::env::var_os("SONAFOLIO_TEST_MLX_MODEL")
+            .unwrap()
+            .into(),
+        language: Some("fr".into()),
+        prompt: None,
+        runtime: Runtime::MlxWhisper,
+        fallbacks: Vec::new(),
+        timeout: Duration::from_secs(90),
+    };
+    let wav: PathBuf = std::env::var_os("SONAFOLIO_TEST_WAV").unwrap().into();
+    let streamed =
+        transcribe_wav_bytes_with_cancel(&config, fs::read(&wav).unwrap(), &AtomicBool::new(false));
+    for transcript in [transcribe(&config, &wav), streamed] {
+        let transcript = transcript.unwrap();
+        assert_eq!(transcript.backend, "mlx");
+        assert!(
+            transcript
+                .segments
+                .iter()
+                .any(|segment| !segment.text.trim().is_empty())
+        );
+    }
+}

@@ -1,0 +1,1107 @@
+//! Bounded, best-effort live captions over retained recording audio.
+//!
+//! Capture-side `push` only performs small-window energy checks and nonblocking job
+//! submission. A single worker owns the selected speech runtime, so the two source
+//! tracks remain separate without launching competing model processes.
+
+use hound::{SampleFormat, WavSpec, WavWriter};
+use sonafolio_speech::{Configuration, Runtime, Transcriber, Transcript, strip_duplicate_prefix};
+use std::{
+    collections::VecDeque,
+    io::{self, Cursor, Seek, Write},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+const SAMPLE_RATE: u64 = 16_000;
+const FRAME_SAMPLES: usize = 1_600; // 100 ms
+const PRE_ROLL_SAMPLES: usize = 4_000; // 250 ms
+const SILENCE_CLOSE_SAMPLES: usize = 9_600; // 600 ms
+const TAIL_SAMPLES: usize = 3_200; // 200 ms
+const MIN_VOICED_SAMPLES: usize = 3_200; // 200 ms
+const MAX_WINDOW_SAMPLES: usize = 8 * SAMPLE_RATE as usize;
+const CONTEXT_OVERLAP_SAMPLES: usize = 8_000; // 500 ms
+const VOICE_RMS_THRESHOLD: f64 = 250.0;
+const JOB_QUEUE_CAPACITY: usize = 4;
+const TRANSCRIPT_QUEUE_CAPACITY: usize = 32;
+const SNAPSHOT_CAPTIONS: usize = 32;
+const MAX_TRACK_CAPTIONS: usize = 20_000;
+const MAX_TRACK_TEXT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CAPTION_TEXT_BYTES: usize = 16 * 1024;
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(4);
+const DRAIN_POLL: Duration = Duration::from_millis(50);
+const MAX_WINDOW_TIMEOUT: Duration = Duration::from_secs(12);
+const MAX_TRANSCRIPT_WINDOW_TIMEOUT: Duration = Duration::from_secs(60);
+const TRANSCRIPT_STALL_TIMEOUT: Duration = Duration::from_secs(65);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptionSource {
+    Microphone,
+    Meeting,
+}
+
+impl CaptionSource {
+    const fn index(self) -> usize {
+        match self {
+            Self::Microphone => 0,
+            Self::Meeting => 1,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Caption {
+    pub source: CaptionSource,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+    pub language: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptionStatus {
+    Listening,
+    Paused,
+    Stopped,
+    Degraded,
+}
+
+#[derive(Clone, Debug)]
+pub struct CaptionSnapshot {
+    pub status: CaptionStatus,
+    /// A bounded tail for the live display, ordered by absolute session time.
+    pub captions: Vec<Caption>,
+    pub dropped_windows: u64,
+    pub pending_windows: usize,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CaptionTrack {
+    /// False means live transcription missed part of this source.
+    pub complete: bool,
+    pub captions: Vec<Caption>,
+    pub backend: String,
+    pub weights_file: Option<String>,
+    pub model: String,
+    pub language: Option<String>,
+}
+
+/// A producer attached to the live capture loop. Cloning the feed is safe for UI use.
+#[derive(Clone)]
+pub struct LiveFeed {
+    state: Arc<Mutex<LiveState>>,
+}
+
+impl LiveFeed {
+    pub(crate) fn status(&self) -> CaptionStatus {
+        lock(&self.state).status
+    }
+
+    pub fn snapshot(&self) -> CaptionSnapshot {
+        let state = lock(&self.state);
+        let mut captions = state.recent.iter().cloned().collect::<Vec<_>>();
+        captions.sort_by_key(caption_order);
+        CaptionSnapshot {
+            status: state.status,
+            captions,
+            dropped_windows: state.dropped_windows,
+            pending_windows: state.pending.iter().sum(),
+            last_error: state.last_error.clone(),
+        }
+    }
+
+    pub(crate) fn latest(&self) -> (CaptionStatus, Option<Caption>) {
+        let state = lock(&self.state);
+        let caption = state
+            .recent
+            .iter()
+            .max_by_key(|caption| caption_order(caption));
+        (state.status, caption.cloned())
+    }
+}
+
+fn caption_order(caption: &Caption) -> (u64, u64, usize) {
+    (caption.start_ms, caption.end_ms, caption.source.index())
+}
+
+/// Live transcription coordinator. Input windowing runs on `push`; model work is isolated
+/// to one bounded queue and worker thread.
+pub struct LiveCaptions {
+    sender: Option<SyncSender<Window>>,
+    builders: [WindowBuilder; 2],
+    worker: Option<JoinHandle<()>>,
+    done: Receiver<()>,
+    cancelled: Arc<AtomicBool>,
+    state: Arc<Mutex<LiveState>>,
+    transcript_only: bool,
+}
+
+impl LiveCaptions {
+    pub fn start(config: Configuration) -> io::Result<(Self, LiveFeed)> {
+        Self::start_mode(config, false)
+    }
+
+    pub fn start_without_audio(config: Configuration) -> io::Result<(Self, LiveFeed)> {
+        Self::start_mode(config, true)
+    }
+
+    fn start_mode(
+        mut config: Configuration,
+        transcript_only: bool,
+    ) -> io::Result<(Self, LiveFeed)> {
+        let (capacity, timeout) = if transcript_only {
+            (TRANSCRIPT_QUEUE_CAPACITY, MAX_TRANSCRIPT_WINDOW_TIMEOUT)
+        } else {
+            (JOB_QUEUE_CAPACITY, MAX_WINDOW_TIMEOUT)
+        };
+        config.timeout = config.timeout.min(timeout);
+        let state = Arc::new(Mutex::new(LiveState::new(&config)));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (sender, receiver) = mpsc::sync_channel(capacity);
+        let (done_sender, done) = mpsc::channel();
+        let worker_state = Arc::clone(&state);
+        let worker_cancelled = Arc::clone(&cancelled);
+        let worker = thread::Builder::new()
+            .name("sonafolio-live-transcription".into())
+            .spawn(move || {
+                transcription_worker(
+                    config,
+                    receiver,
+                    worker_state,
+                    worker_cancelled,
+                    transcript_only,
+                );
+                let _ = done_sender.send(());
+            })?;
+        let feed = LiveFeed {
+            state: Arc::clone(&state),
+        };
+        Ok((
+            Self {
+                sender: Some(sender),
+                builders: [
+                    WindowBuilder::new(CaptionSource::Microphone),
+                    WindowBuilder::new(CaptionSource::Meeting),
+                ],
+                worker: Some(worker),
+                done,
+                cancelled,
+                state,
+                transcript_only,
+            },
+            feed,
+        ))
+    }
+
+    /// Supply mono 16 kHz PCM at its absolute source sample offset. This does not wait
+    /// for transcription; a full inference queue drops that window and marks its track
+    /// incomplete.
+    pub fn push(&mut self, source: CaptionSource, start_sample: u64, pcm: &[i16]) {
+        if pcm.is_empty() || self.cancelled.load(Ordering::Relaxed) {
+            return;
+        }
+        {
+            let mut state = lock(&self.state);
+            if state.status != CaptionStatus::Degraded {
+                state.status = CaptionStatus::Listening;
+            }
+        }
+        // A buggy or unusually large producer call must not create an unbounded
+        // temporary vector of windows before the bounded job queue can apply pressure.
+        for (index, chunk) in pcm.chunks(MAX_WINDOW_SAMPLES).enumerate() {
+            let chunk_start = start_sample.saturating_add((index * MAX_WINDOW_SAMPLES) as u64);
+            let (windows, discontinuity) = self.builders[source.index()].push(chunk_start, chunk);
+            if discontinuity {
+                mark_incomplete(
+                    &self.state,
+                    source,
+                    "A live audio span was discontinuous.",
+                    false,
+                );
+            }
+            self.submit(windows, None);
+        }
+    }
+
+    /// End pending utterances, as on pause, and reset lead-in buffers before capture resumes.
+    pub fn flush(&mut self) {
+        let mut windows = Vec::new();
+        for builder in &mut self.builders {
+            windows.extend(builder.flush());
+        }
+        self.submit(windows, None);
+        let mut state = lock(&self.state);
+        if state.status != CaptionStatus::Degraded {
+            state.status = CaptionStatus::Paused;
+        }
+    }
+
+    /// Flush one source boundary without pausing the other caption source. Used for an explicit
+    /// microphone mute while meeting audio remains live; the next microphone packet begins a fresh
+    /// window sequence at its absolute sample offset.
+    pub fn flush_source(&mut self, source: CaptionSource) {
+        let windows = self.builders[source.index()].flush();
+        self.submit(windows, None);
+    }
+
+    pub(crate) fn checkpoint(&self, cursor: [usize; 2]) -> [CaptionTrack; 2] {
+        let state = lock(&self.state);
+        std::array::from_fn(|index| {
+            let track = &state.tracks[index];
+            CaptionTrack {
+                complete: track.complete,
+                captions: track.captions[cursor[index]..].to_vec(),
+                backend: track.backend.clone(),
+                weights_file: track.weights_file.clone(),
+                model: track.model.clone(),
+                language: track.language.clone(),
+            }
+        })
+    }
+
+    /// Flush the last utterances. Live preview drains briefly before allowing a
+    /// fallback pass. Transcript-only jobs finish the bounded queue while it makes progress.
+    pub fn finish(mut self, cancelled: &AtomicBool) -> [CaptionTrack; 2] {
+        if cancelled.load(Ordering::Relaxed) {
+            self.cancelled.store(true, Ordering::Relaxed);
+            mark_all_incomplete(&self.state, "Live transcription was cancelled.");
+        } else {
+            let mut windows = Vec::new();
+            for builder in &mut self.builders {
+                windows.extend(builder.flush());
+            }
+            self.submit(windows, self.transcript_only.then_some(cancelled));
+        }
+        self.sender.take(); // disconnect after queued windows have been enqueued
+
+        let drain_timeout = if self.transcript_only {
+            TRANSCRIPT_STALL_TIMEOUT
+        } else {
+            DRAIN_TIMEOUT
+        };
+        let mut deadline = Instant::now() + drain_timeout;
+        let mut pending = lock(&self.state).pending.iter().sum::<usize>();
+        let mut completed = false;
+        loop {
+            if cancelled.load(Ordering::Relaxed) {
+                mark_pending_incomplete(&self.state, "Live transcription was cancelled.");
+                self.cancelled.store(true, Ordering::Relaxed);
+                break;
+            }
+            match self.done.recv_timeout(DRAIN_POLL) {
+                Ok(()) | Err(RecvTimeoutError::Disconnected) => {
+                    completed = true;
+                    break;
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if self.transcript_only {
+                        let remaining = lock(&self.state).pending.iter().sum::<usize>();
+                        if remaining < pending {
+                            deadline = Instant::now() + drain_timeout;
+                        }
+                        pending = remaining;
+                    }
+                    if Instant::now() < deadline {
+                        continue;
+                    }
+                    mark_pending_incomplete(
+                        &self.state,
+                        "Live transcription did not finish in time.",
+                    );
+                    self.cancelled.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+        }
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            mark_all_incomplete(
+                &self.state,
+                "The live transcription worker stopped unexpectedly.",
+            );
+            completed = false;
+        }
+        let mut state = lock(&self.state);
+        if completed && state.status != CaptionStatus::Degraded {
+            state.status = CaptionStatus::Stopped;
+        }
+        std::mem::take(&mut state.tracks)
+    }
+
+    fn submit(&mut self, windows: Vec<Window>, wait_for_capacity: Option<&AtomicBool>) {
+        let Some(sender) = self.sender.as_ref() else {
+            return;
+        };
+        for mut window in windows {
+            let source = window.source;
+            let deadline = Instant::now() + TRANSCRIPT_STALL_TIMEOUT;
+            let queued = loop {
+                let queued = {
+                    let mut state = lock(&self.state);
+                    let queued = sender.try_send(window);
+                    if queued.is_ok() {
+                        state.pending[source.index()] += 1;
+                    }
+                    queued
+                };
+                match queued {
+                    Err(TrySendError::Full(remaining))
+                        if Instant::now() < deadline
+                            && wait_for_capacity
+                                .is_some_and(|cancelled| !cancelled.load(Ordering::Relaxed)) =>
+                    {
+                        window = remaining;
+                        thread::sleep(DRAIN_POLL);
+                    }
+                    result => break result,
+                }
+            };
+            match queued {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => {
+                    mark_incomplete(&self.state, source, "Live transcription fell behind.", true)
+                }
+                Err(TrySendError::Disconnected(_)) => mark_incomplete(
+                    &self.state,
+                    source,
+                    "The live transcription worker stopped.",
+                    true,
+                ),
+            }
+        }
+    }
+}
+
+impl Drop for LiveCaptions {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.sender.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+struct LiveState {
+    status: CaptionStatus,
+    recent: VecDeque<Caption>,
+    tracks: [CaptionTrack; 2],
+    track_text_bytes: [usize; 2],
+    pending: [usize; 2],
+    dropped_windows: u64,
+    last_error: Option<String>,
+}
+
+impl LiveState {
+    fn new(config: &Configuration) -> Self {
+        let model = config
+            .model
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Self {
+            status: CaptionStatus::Listening,
+            recent: VecDeque::new(),
+            tracks: std::array::from_fn(|_| CaptionTrack {
+                complete: true,
+                backend: String::new(),
+                model: model.clone(),
+                ..Default::default()
+            }),
+            track_text_bytes: [0; 2],
+            pending: [0; 2],
+            dropped_windows: 0,
+            last_error: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Window {
+    pub(crate) source: CaptionSource,
+    pub(crate) start_sample: u64,
+    pub(crate) emit_after_sample: u64,
+    pub(crate) samples: Vec<i16>,
+}
+
+struct ActiveWindow {
+    start_sample: u64,
+    emit_after_sample: u64,
+    samples: Vec<i16>,
+    voiced_samples: usize,
+    silence_samples: usize,
+}
+
+pub(crate) struct WindowBuilder {
+    source: CaptionSource,
+    expected_sample: Option<u64>,
+    frame_start: u64,
+    frame: Vec<i16>,
+    pre_roll: VecDeque<(u64, Vec<i16>)>,
+    pre_roll_samples: usize,
+    active: Option<ActiveWindow>,
+}
+
+impl WindowBuilder {
+    pub(crate) fn new(source: CaptionSource) -> Self {
+        Self {
+            source,
+            expected_sample: None,
+            frame_start: 0,
+            frame: Vec::with_capacity(FRAME_SAMPLES),
+            pre_roll: VecDeque::new(),
+            pre_roll_samples: 0,
+            active: None,
+        }
+    }
+
+    pub(crate) fn push(&mut self, start_sample: u64, pcm: &[i16]) -> (Vec<Window>, bool) {
+        let mut start = start_sample;
+        let mut input = pcm;
+        let mut windows = Vec::new();
+        let mut discontinuity = false;
+        if let Some(expected) = self.expected_sample {
+            if start > expected {
+                windows.extend(self.flush());
+            } else if start < expected {
+                let overlap = expected.saturating_sub(start) as usize;
+                if overlap >= input.len() {
+                    return (windows, true);
+                }
+                input = &input[overlap..];
+                start = expected;
+                discontinuity = true;
+            }
+        } else {
+            self.frame_start = start;
+        }
+        self.expected_sample = Some(start.saturating_add(input.len() as u64));
+        let mut offset = 0;
+        while offset < input.len() {
+            if self.frame.is_empty() {
+                self.frame_start = start + offset as u64;
+            }
+            let count = (FRAME_SAMPLES - self.frame.len()).min(input.len() - offset);
+            self.frame.extend_from_slice(&input[offset..offset + count]);
+            offset += count;
+            if self.frame.len() == FRAME_SAMPLES {
+                let frame = std::mem::replace(&mut self.frame, Vec::with_capacity(FRAME_SAMPLES));
+                let frame_start = self.frame_start;
+                windows.extend(self.process_frame(frame_start, frame));
+            }
+        }
+        (windows, discontinuity)
+    }
+
+    fn process_frame(&mut self, start_sample: u64, frame: Vec<i16>) -> Vec<Window> {
+        let voiced = rms(&frame) >= VOICE_RMS_THRESHOLD;
+        if self.active.is_none() && voiced {
+            let mut start = start_sample;
+            let mut samples = Vec::with_capacity(PRE_ROLL_SAMPLES + FRAME_SAMPLES);
+            for (at, prior) in &self.pre_roll {
+                if samples.is_empty() {
+                    start = *at;
+                }
+                samples.extend_from_slice(prior);
+            }
+            if samples.is_empty() {
+                start = start_sample;
+            }
+            samples.extend_from_slice(&frame);
+            self.active = Some(ActiveWindow {
+                start_sample: start,
+                emit_after_sample: start,
+                samples,
+                voiced_samples: frame.len(),
+                silence_samples: 0,
+            });
+        } else if let Some(active) = &mut self.active {
+            active.samples.extend_from_slice(&frame);
+            if voiced {
+                active.voiced_samples = active.voiced_samples.saturating_add(frame.len());
+                active.silence_samples = 0;
+            } else {
+                active.silence_samples = active.silence_samples.saturating_add(frame.len());
+            }
+        }
+
+        self.push_preroll(start_sample, frame.clone());
+
+        let mut windows = Vec::new();
+        if let Some(active) = &self.active {
+            if active.silence_samples >= SILENCE_CLOSE_SAMPLES {
+                if let Some(window) = self.close_active(true) {
+                    windows.push(window);
+                }
+            } else if active.samples.len() >= MAX_WINDOW_SAMPLES
+                && let Some(window) = self.split_active()
+            {
+                windows.push(window);
+            }
+        }
+        windows
+    }
+
+    fn push_preroll(&mut self, start_sample: u64, frame: Vec<i16>) {
+        self.pre_roll_samples += frame.len();
+        self.pre_roll.push_back((start_sample, frame));
+        while self.pre_roll_samples > PRE_ROLL_SAMPLES {
+            let Some((_, removed)) = self.pre_roll.pop_front() else {
+                break;
+            };
+            self.pre_roll_samples = self.pre_roll_samples.saturating_sub(removed.len());
+        }
+    }
+
+    fn close_active(&mut self, keep_tail: bool) -> Option<Window> {
+        let mut active = self.active.take()?;
+        if active.voiced_samples < MIN_VOICED_SAMPLES {
+            return None;
+        }
+        if keep_tail && active.silence_samples > TAIL_SAMPLES {
+            let trim = active.silence_samples - TAIL_SAMPLES;
+            active
+                .samples
+                .truncate(active.samples.len().saturating_sub(trim));
+        }
+        Some(Window {
+            source: self.source,
+            start_sample: active.start_sample,
+            emit_after_sample: active.emit_after_sample,
+            samples: active.samples,
+        })
+    }
+
+    fn split_active(&mut self) -> Option<Window> {
+        let active = self.active.take()?;
+        let boundary = active
+            .start_sample
+            .saturating_add(active.samples.len() as u64);
+        let window = Window {
+            source: self.source,
+            start_sample: active.start_sample,
+            emit_after_sample: active.emit_after_sample,
+            samples: active.samples.clone(),
+        };
+        let overlap = CONTEXT_OVERLAP_SAMPLES.min(active.samples.len());
+        let offset = active.samples.len().saturating_sub(overlap);
+        self.active = Some(ActiveWindow {
+            start_sample: active.start_sample.saturating_add(offset as u64),
+            emit_after_sample: boundary,
+            samples: active.samples[offset..].to_vec(),
+            voiced_samples: 0,
+            silence_samples: 0,
+        });
+        Some(window)
+    }
+
+    fn flush(&mut self) -> Vec<Window> {
+        let mut windows = Vec::new();
+        if !self.frame.is_empty() {
+            let frame = std::mem::take(&mut self.frame);
+            windows.extend(self.process_frame(self.frame_start, frame));
+        }
+        if let Some(window) = self.close_active(false) {
+            windows.push(window);
+        }
+        self.pre_roll.clear();
+        self.pre_roll_samples = 0;
+        self.frame = Vec::with_capacity(FRAME_SAMPLES);
+        self.expected_sample = None;
+        windows
+    }
+}
+
+fn rms(samples: &[i16]) -> f64 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let energy = samples
+        .iter()
+        .map(|sample| {
+            let value = f64::from(*sample);
+            value * value
+        })
+        .sum::<f64>();
+    (energy / samples.len() as f64).sqrt()
+}
+
+fn aggregate_label(current: &str, incoming: &str) -> String {
+    if current.is_empty() {
+        return incoming.to_owned();
+    }
+    if current == incoming || current == "mixed" {
+        return current.to_owned();
+    }
+    "mixed".to_owned()
+}
+
+fn transcription_worker(
+    config: Configuration,
+    receiver: Receiver<Window>,
+    state: Arc<Mutex<LiveState>>,
+    cancelled: Arc<AtomicBool>,
+    transcript_only: bool,
+) {
+    let mut transcriber = Transcriber::new(&config);
+    let use_pipe = transcript_only || matches!(config.runtime, Runtime::Parakeet { .. });
+    while !cancelled.load(Ordering::Relaxed) {
+        let window = match receiver.recv() {
+            Ok(window) => window,
+            Err(_) => break,
+        };
+        if cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        match transcribe_window(&mut transcriber, &window, &cancelled, use_pipe) {
+            Ok(transcript) => append_transcript(&state, &window, transcript),
+            Err(error)
+                if error.kind() == io::ErrorKind::Interrupted
+                    && cancelled.load(Ordering::Relaxed) =>
+            {
+                break;
+            }
+            Err(error) => mark_incomplete(
+                &state,
+                window.source,
+                &format!("Live transcription failed: {}", error),
+                false,
+            ),
+        }
+        lock(&state).pending[window.source.index()] -= 1;
+    }
+    lock(&state).pending = [0; 2];
+}
+
+fn transcribe_window(
+    transcriber: &mut Transcriber<'_>,
+    window: &Window,
+    cancelled: &AtomicBool,
+    use_pipe: bool,
+) -> io::Result<Transcript> {
+    if window.samples.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "empty live audio window",
+        ));
+    }
+    let spec = WavSpec {
+        channels: 1,
+        sample_rate: SAMPLE_RATE as u32,
+        bits_per_sample: 16,
+        sample_format: SampleFormat::Int,
+    };
+    if use_pipe {
+        let mut buffer = Cursor::new(Vec::with_capacity(44 + window.samples.len() * 2));
+        write_window_wav(
+            WavWriter::new(&mut buffer, spec).map_err(io::Error::other)?,
+            &window.samples,
+        )?;
+        return transcriber.transcribe_wav_bytes(buffer.into_inner(), cancelled);
+    }
+    let dir = tempfile::tempdir()?;
+    let wav_path = dir.path().join("window.wav");
+    write_window_wav(
+        WavWriter::create(&wav_path, spec).map_err(io::Error::other)?,
+        &window.samples,
+    )?;
+    transcriber.transcribe_file(&wav_path, cancelled)
+}
+
+fn write_window_wav(mut wav: WavWriter<impl Write + Seek>, samples: &[i16]) -> io::Result<()> {
+    for sample in samples {
+        wav.write_sample(*sample).map_err(io::Error::other)?;
+    }
+    wav.finalize().map_err(io::Error::other)
+}
+
+fn append_transcript(state: &Arc<Mutex<LiveState>>, window: &Window, transcript: Transcript) {
+    let source_index = window.source.index();
+    let window_end = window
+        .start_sample
+        .saturating_add(window.samples.len() as u64);
+    let duration_ms = window.samples.len() as u64 * 1_000 / SAMPLE_RATE;
+    let mut captions = Vec::new();
+    for segment in transcript.segments {
+        if segment.end_ms < segment.start_ms
+            || segment.end_ms > duration_ms.saturating_add(100)
+            || segment.text.trim().is_empty()
+            || segment.text.len() > MAX_CAPTION_TEXT_BYTES
+        {
+            mark_incomplete(
+                state,
+                window.source,
+                "The speech helper returned an invalid live caption.",
+                false,
+            );
+            continue;
+        }
+        let start_sample = window
+            .start_sample
+            .saturating_add(segment.start_ms.saturating_mul(SAMPLE_RATE) / 1_000);
+        let end_sample = window
+            .start_sample
+            .saturating_add(segment.end_ms.saturating_mul(SAMPLE_RATE) / 1_000)
+            .min(window_end);
+        if end_sample < start_sample {
+            continue;
+        }
+        let owned_start_sample = start_sample.max(window.emit_after_sample);
+        if end_sample < owned_start_sample {
+            continue;
+        }
+        let mut text = segment.text.trim().to_owned();
+        if start_sample < window.emit_after_sample {
+            let previous = lock(state).tracks[source_index]
+                .captions
+                .last()
+                .map(|caption| caption.text.clone());
+            if let Some(previous) = previous {
+                text = strip_duplicate_prefix(&previous, &text, 3);
+                if text.is_empty() {
+                    continue;
+                }
+            }
+        }
+        captions.push(Caption {
+            source: window.source,
+            start_ms: owned_start_sample.saturating_mul(1_000) / SAMPLE_RATE,
+            end_ms: end_sample.saturating_mul(1_000) / SAMPLE_RATE,
+            text,
+            language: transcript.language.clone(),
+        });
+    }
+
+    let mut state = lock(state);
+    {
+        let track = &mut state.tracks[source_index];
+        track.backend = aggregate_label(&track.backend, &transcript.backend);
+        track.weights_file = Some(transcript.weights_file);
+        track.model = transcript.model;
+        if let Some(language) = transcript.language {
+            track.language = Some(match track.language.as_deref() {
+                Some(existing) => aggregate_label(existing, &language),
+                None => language,
+            });
+        }
+    }
+    for caption in captions {
+        let next_size = state.track_text_bytes[source_index].saturating_add(caption.text.len());
+        if state.tracks[source_index].captions.len() >= MAX_TRACK_CAPTIONS
+            || next_size > MAX_TRACK_TEXT_BYTES
+        {
+            state.tracks[source_index].complete = false;
+            state.status = CaptionStatus::Degraded;
+            state.last_error = Some("The live caption history reached its size limit.".into());
+            break;
+        }
+        state.track_text_bytes[source_index] = next_size;
+        state.tracks[source_index].captions.push(caption.clone());
+        state.recent.push_back(caption);
+        while state.recent.len() > SNAPSHOT_CAPTIONS {
+            state.recent.pop_front();
+        }
+    }
+}
+
+fn mark_incomplete(
+    state: &Arc<Mutex<LiveState>>,
+    source: CaptionSource,
+    message: &str,
+    dropped: bool,
+) {
+    let mut state = lock(state);
+    state.tracks[source.index()].complete = false;
+    state.status = CaptionStatus::Degraded;
+    state.last_error = Some(message.chars().take(400).collect());
+    if dropped {
+        state.dropped_windows = state.dropped_windows.saturating_add(1);
+    }
+}
+
+fn mark_all_incomplete(state: &Arc<Mutex<LiveState>>, message: &str) {
+    let mut state = lock(state);
+    for track in &mut state.tracks {
+        track.complete = false;
+    }
+    state.status = CaptionStatus::Degraded;
+    state.last_error = Some(message.chars().take(400).collect());
+}
+
+fn mark_pending_incomplete(state: &Arc<Mutex<LiveState>>, message: &str) {
+    let mut state = lock(state);
+    if state.pending == [0; 2] {
+        return;
+    }
+    for (index, pending) in state.pending.into_iter().enumerate() {
+        if pending > 0 {
+            state.tracks[index].complete = false;
+        }
+    }
+    state.status = CaptionStatus::Degraded;
+    state.last_error = Some(message.into());
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silence_does_not_create_transcription_windows() {
+        let mut builder = WindowBuilder::new(CaptionSource::Microphone);
+        let silence = vec![0_i16; SAMPLE_RATE as usize * 3];
+        let (windows, discontinuity) = builder.push(80_000, &silence);
+        assert!(windows.is_empty());
+        assert!(!discontinuity);
+        assert!(builder.flush().is_empty());
+    }
+
+    #[test]
+    fn silence_boundary_emits_one_bounded_utterance_with_absolute_times() {
+        let mut builder = WindowBuilder::new(CaptionSource::Meeting);
+        let mut pcm = vec![0_i16; FRAME_SAMPLES * 3];
+        pcm.extend(vec![1_000_i16; FRAME_SAMPLES * 10]);
+        pcm.extend(vec![0_i16; FRAME_SAMPLES * 10]);
+        let (mut windows, discontinuity) = builder.push(160_000, &pcm);
+        windows.extend(builder.flush());
+        assert!(!discontinuity);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].source, CaptionSource::Meeting);
+        assert_eq!(windows[0].start_sample, 160_000 + FRAME_SAMPLES as u64);
+        assert!(windows[0].samples.len() <= MAX_WINDOW_SAMPLES);
+        assert!(windows[0].samples.len() >= MIN_VOICED_SAMPLES);
+    }
+
+    #[test]
+    fn continuous_speech_is_split_with_context_and_unique_emission_boundary() {
+        let mut builder = WindowBuilder::new(CaptionSource::Microphone);
+        let speech = vec![1_000_i16; MAX_WINDOW_SAMPLES + FRAME_SAMPLES * 3];
+        let (mut windows, _) = builder.push(0, &speech);
+        windows.extend(builder.flush());
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].samples.len(), MAX_WINDOW_SAMPLES);
+        assert!(windows[1].samples.len() <= CONTEXT_OVERLAP_SAMPLES + FRAME_SAMPLES * 3);
+        assert_eq!(windows[1].emit_after_sample, MAX_WINDOW_SAMPLES as u64);
+        assert!(windows[1].start_sample < windows[1].emit_after_sample);
+    }
+
+    #[test]
+    fn forward_source_clock_gap_flushes_and_resets_without_degrading() {
+        let mut builder = WindowBuilder::new(CaptionSource::Meeting);
+        let speech = vec![1_000_i16; FRAME_SAMPLES * 5];
+        assert!(!builder.push(1_000, &speech).1);
+        let (windows, discontinuity) = builder.push(11_000, &speech);
+        assert!(!discontinuity);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].start_sample, 1_000);
+        let tail = builder.flush();
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].start_sample, 11_000);
+    }
+
+    #[test]
+    fn backward_source_clock_overlap_marks_track_incomplete() {
+        let mut builder = WindowBuilder::new(CaptionSource::Microphone);
+        let speech = vec![1_000_i16; FRAME_SAMPLES * 5];
+        assert!(!builder.push(1_000, &speech).1);
+        let (windows, discontinuity) = builder.push(7_000, &speech);
+        assert!(discontinuity);
+        assert!(windows.is_empty());
+        assert_eq!(builder.expected_sample, Some(15_000));
+    }
+
+    #[test]
+    fn a_full_job_queue_drops_without_blocking_and_marks_only_the_dropped_track() {
+        let state = Arc::new(Mutex::new(LiveState {
+            status: CaptionStatus::Listening,
+            recent: VecDeque::new(),
+            tracks: [
+                CaptionTrack {
+                    complete: true,
+                    ..Default::default()
+                },
+                CaptionTrack {
+                    complete: true,
+                    ..Default::default()
+                },
+            ],
+            track_text_bytes: [0; 2],
+            pending: [0; 2],
+            dropped_windows: 0,
+            last_error: None,
+        }));
+        let (sender, _receiver) = mpsc::sync_channel(0);
+        let (done_tx, done) = mpsc::channel();
+        drop(done_tx);
+        let mut live = LiveCaptions {
+            sender: Some(sender),
+            builders: [
+                WindowBuilder::new(CaptionSource::Microphone),
+                WindowBuilder::new(CaptionSource::Meeting),
+            ],
+            worker: None,
+            done,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            state: Arc::clone(&state),
+            transcript_only: false,
+        };
+        live.submit(
+            vec![Window {
+                source: CaptionSource::Microphone,
+                start_sample: 0,
+                emit_after_sample: 0,
+                samples: vec![1; FRAME_SAMPLES],
+            }],
+            None,
+        );
+        let state = lock(&state);
+        assert_eq!(state.dropped_windows, 1);
+        assert!(!state.tracks[0].complete);
+        assert!(state.tracks[1].complete);
+    }
+
+    #[test]
+    fn transcript_segments_keep_source_identity_and_add_absolute_offsets() {
+        let state = Arc::new(Mutex::new(LiveState {
+            status: CaptionStatus::Listening,
+            recent: VecDeque::new(),
+            tracks: [
+                CaptionTrack {
+                    complete: true,
+                    ..Default::default()
+                },
+                CaptionTrack {
+                    complete: true,
+                    ..Default::default()
+                },
+            ],
+            track_text_bytes: [0; 2],
+            pending: [0; 2],
+            dropped_windows: 0,
+            last_error: None,
+        }));
+        let transcript = Transcript {
+            segments: vec![sonafolio_speech::Segment {
+                text: "hello".into(),
+                start_ms: 100,
+                end_ms: 500,
+            }],
+            language: Some("en".into()),
+            backend: "cpu".into(),
+            weights_file: "model.bin".into(),
+            model: "tiny".into(),
+        };
+        append_transcript(
+            &state,
+            &Window {
+                source: CaptionSource::Meeting,
+                start_sample: 160_000,
+                emit_after_sample: 160_000,
+                samples: vec![0; SAMPLE_RATE as usize],
+            },
+            transcript,
+        );
+        {
+            let mut session = lock(&state);
+            let caption = session.tracks[1].captions[0].clone();
+            assert_eq!(caption.source, CaptionSource::Meeting);
+            assert_eq!((caption.start_ms, caption.end_ms), (10_100, 10_500));
+            assert_eq!(caption.language.as_deref(), Some("en"));
+            assert!(session.tracks[0].captions.is_empty());
+            session.recent.push_back(Caption {
+                source: CaptionSource::Microphone,
+                start_ms: 100,
+                end_ms: 400,
+                text: "An earlier caption returned later".into(),
+                language: None,
+            });
+        }
+        let feed = LiveFeed { state };
+        let (status, latest) = feed.latest();
+        assert_eq!(status, CaptionStatus::Listening);
+        assert_eq!(latest.as_ref(), feed.snapshot().captions.last());
+        assert_eq!(latest.unwrap().source, CaptionSource::Meeting);
+    }
+
+    #[test]
+    fn straddling_context_segment_is_kept_and_clamped_to_its_owned_time() {
+        let state = Arc::new(Mutex::new(LiveState {
+            status: CaptionStatus::Listening,
+            recent: VecDeque::new(),
+            tracks: [
+                CaptionTrack {
+                    complete: true,
+                    ..Default::default()
+                },
+                CaptionTrack {
+                    complete: true,
+                    ..Default::default()
+                },
+            ],
+            track_text_bytes: [0; 2],
+            pending: [0; 2],
+            dropped_windows: 0,
+            last_error: None,
+        }));
+        lock(&state).tracks[1].captions.push(Caption {
+            source: CaptionSource::Meeting,
+            start_ms: 7_600,
+            end_ms: 8_000,
+            text: "we chose the".into(),
+            language: Some("en".into()),
+        });
+        append_transcript(
+            &state,
+            &Window {
+                source: CaptionSource::Meeting,
+                start_sample: 120_000,
+                emit_after_sample: 128_000,
+                samples: vec![0; SAMPLE_RATE as usize * 10],
+            },
+            Transcript {
+                segments: vec![sonafolio_speech::Segment {
+                    text: "the plan is ready".into(),
+                    start_ms: 300,
+                    end_ms: 1_000,
+                }],
+                language: Some("en".into()),
+                backend: "cpu".into(),
+                weights_file: "model.bin".into(),
+                model: "tiny".into(),
+            },
+        );
+        let state = lock(&state);
+        assert_eq!(state.tracks[1].captions.len(), 2);
+        assert_eq!(state.tracks[1].captions[1].start_ms, 8_000);
+        assert_eq!(state.tracks[1].captions[1].end_ms, 8_500);
+        assert_eq!(state.tracks[1].captions[1].text, "the plan is ready");
+    }
+
+    #[test]
+    fn only_clear_multiword_prefixes_are_deduplicated_and_labels_accumulate() {
+        assert_eq!(
+            strip_duplicate_prefix("we chose the plan", "the plan is ready", 3),
+            "is ready"
+        );
+        assert_eq!(
+            strip_duplicate_prefix("we chose the", "the plan is ready", 3),
+            "the plan is ready"
+        );
+        assert_eq!(aggregate_label("cpu", "cpu"), "cpu");
+        assert_eq!(aggregate_label("cpu", "mlx"), "mixed");
+        assert_eq!(aggregate_label("mixed", "vulkan"), "mixed");
+    }
+}
