@@ -65,7 +65,7 @@ async function page(mode, capability = 800, meetingLabels = [], denyMedia = fals
     setTimeout(callback, ms) { return ms === 750 ? queueMicrotask(callback) : setTimeout(callback, ms); }, clearTimeout,
     window: { localStorage: storage, addEventListener() {} }, btoa: value => Buffer.from(value, 'binary').toString('base64')
   };
-  const source = fs.readFileSync(new URL('capture.js', import.meta.url), 'utf8').replace(/^import .*;\n/, '');
+  const source = fs.readFileSync(new URL('capture.js', import.meta.url), 'utf8').replace(/^import .*;\r?\n/, '');
   new Function(...Object.keys(env), source)(...Object.values(env));
   if (selectMode) elements['capture-mode'].value = selectMode;
   await elements['capture-mode'].listeners.change();
