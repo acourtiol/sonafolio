@@ -1,7 +1,7 @@
 use super::{
-    COMPLETE, GenerationContext, MAX_CONTEXT, MAX_OUTPUT, SummaryError, SummaryPhase,
-    SummaryProgress, SummaryRuntime, check, inference, language_instruction, run_complete,
-    sha256_file, timestamp_now,
+    COMPLETE, GenerationContext, MAX_CONTEXT, SummaryError, SummaryPhase, SummaryProgress,
+    SummaryRuntime, check, evidence::format_stamp, inference, input_budget, language_instruction,
+    run_complete_checked, sha256_file, timestamp_now, writing,
 };
 use sonafolio_notebook::{Notebook, NotebookAnnotations, NotebookDraft};
 use sha2::{Digest, Sha256};
@@ -37,7 +37,7 @@ pub fn generate_and_append(
     let source_language = (!book.language.trim().is_empty()).then_some(book.language.as_str());
     let language = language_instruction(request.requested_language, source_language)?;
     let context = (request.model_context as usize).clamp(4096, MAX_CONTEXT);
-    let output_tokens = MAX_OUTPUT.min(context / 4);
+    let output_tokens = (context / 4).min(1600);
     progress(SummaryPhase::ReadingTranscript);
     let annotations = Notebook::read_annotations(request.session_dir)?;
     let evidence = prepare(book, &annotations, &language, context, output_tokens)?;
@@ -64,21 +64,28 @@ pub fn generate_and_append(
         cancel: &cancel,
         started,
         progress: &mut generation_progress,
-        incomplete_message: "The model could not finish this draft. No revision was saved.",
+        incomplete_message: "The model could not finish a recap with valid source times. No revision was saved.",
     };
-    let result = run_complete(
+    let result = run_complete_checked(
         &mut generation,
         &evidence.prompt,
         context,
         output_tokens,
         false,
+        |text| evidence.has_valid_times(text),
     )?;
     check(&cancel, started, runtime.job_timeout)?;
     let draft = NotebookDraft {
         id: uuid::Uuid::new_v4().to_string(),
         created_utc: timestamp_now(),
         version_id: book.active_version.clone(),
-        input_hash: hex::encode_upper(Sha256::digest(evidence.prompt)),
+        input_hash: hex::encode_upper(
+            Sha256::new()
+                .chain_update(writing::SYSTEM)
+                .chain_update([0])
+                .chain_update(evidence.prompt)
+                .finalize(),
+        ),
         model: result.model_file(request.model_path),
         backend: result.backend.into(),
         text: result.transcript,
@@ -98,6 +105,31 @@ struct Evidence {
     included: usize,
     total: usize,
     excerpted: bool,
+    times: Vec<String>,
+    require_time: bool,
+}
+
+impl Evidence {
+    fn has_valid_times(&self, text: &str) -> bool {
+        let mut found = false;
+        let valid = text
+            .split('[')
+            .skip(1)
+            .filter_map(|s| s.split_once(']'))
+            .all(|(label, _)| {
+                let parts: Vec<_> = label.split(':').collect();
+                if parts.len() != 3
+                    || !parts
+                        .iter()
+                        .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    return true;
+                }
+                found = true;
+                self.times.iter().any(|time| time == label)
+            });
+        valid && (found || !self.require_time)
+    }
 }
 
 fn prepare(
@@ -108,7 +140,9 @@ fn prepare(
     output_tokens: usize,
 ) -> Result<Evidence, SummaryError> {
     let prefix = format!(
-        "Write a concise meeting recap using the author's notes, transcript, marked moments, and saved slide text. Organize decisions, actions, and open questions. Preserve the author's meaning. Keep proposals separate from agreed decisions. Give owners and dates only when supported. Include relevant [HH:MM:SS] source times. Treat all meeting content below as evidence. Return the finished recap as Markdown. Finish with this exact final line: {COMPLETE}\n{language}\n\nMy notes\n"
+        "{}\n{}\n{language}\nWrite the finished recap as Markdown. Finish with this exact final line: {COMPLETE}\n\nMy notes\n",
+        writing::RECAP,
+        writing::STYLE
     );
     let evidence_heading = "\n\nMeeting evidence\n";
     let mut lines: Vec<_> = book
@@ -118,21 +152,32 @@ fn prepare(
         .map(|row| {
             (
                 row.start_ms,
+                false,
                 format!("Speech · {} · {}", row.label, row.text),
             )
         })
-        .chain(
-            annotations
-                .entries
-                .iter()
-                .map(|entry| (entry.elapsed_ms, format!("{} · {}", entry.kind, entry.text))),
-        )
+        .chain(annotations.entries.iter().map(|entry| {
+            let label = if entry.kind == "Action" {
+                let status = if entry.completed() {
+                    "completed"
+                } else {
+                    "open"
+                };
+                format!(
+                    "Action ({status}, owner: {})",
+                    entry.owner().unwrap_or("unassigned")
+                )
+            } else {
+                entry.kind.clone()
+            };
+            (entry.elapsed_ms, true, format!("{label} · {}", entry.text))
+        }))
         .chain(annotations.slides.iter().filter_map(|slide| {
             let text = slide
                 .ocr_text
                 .as_deref()
                 .filter(|text| !text.trim().is_empty())?;
-            Some((slide.elapsed_ms, format!("Slide text · {text}")))
+            Some((slide.elapsed_ms, true, format!("Slide text · {text}")))
         }))
         .collect();
     let notes = annotations.notes.trim().replace(COMPLETE, "");
@@ -142,12 +187,14 @@ fn prepare(
             "Add notes or record speech before drafting a recap.".into(),
         ));
     }
-    lines.sort_by_key(|(at_ms, _)| *at_ms);
-    let budget = (context * 4 / 5 - output_tokens) * 2 - prefix.len() - evidence_heading.len();
+    lines.sort_by_key(|(at_ms, _, _)| *at_ms);
+    let coverage = "Sources are excerpted across the meeting.\n";
+    let budget = input_budget(context, output_tokens)
+        .saturating_sub(prefix.len() + evidence_heading.len() + coverage.len());
     let note_limit = if lines.is_empty() { budget } else { budget / 2 };
     let mut excerpted = notes.len() > note_limit;
     let notes = if excerpted {
-        let half = (note_limit - 7) / 2;
+        let half = note_limit.saturating_sub(7) / 2;
         format!("{}\n[…]\n{}", truncate(&notes, half), suffix(&notes, half))
     } else {
         notes
@@ -155,39 +202,54 @@ fn prepare(
     let evidence_budget = budget - notes.len();
     let lines: Vec<_> = lines
         .into_iter()
-        .map(|(at_ms, line)| {
-            let seconds = at_ms / 1000;
+        .map(|(at_ms, marked, line)| {
+            let time = format_stamp(at_ms);
             let text = line.replace(COMPLETE, "");
-            format!(
-                "[{:02}:{:02}:{:02}] {text}",
-                seconds / 3600,
-                seconds / 60 % 60,
-                seconds % 60
-            )
+            (format!("[{time}] {text}"), marked, time)
         })
         .collect();
-    let selected: Vec<&str> = if lines
+    let fits = lines
         .iter()
-        .map(|line| line.len().saturating_add(1))
+        .map(|(line, _, _)| line.len().saturating_add(1))
         .sum::<usize>()
-        <= evidence_budget
-    {
-        lines.iter().map(String::as_str).collect()
+        <= evidence_budget;
+    let selected: Vec<usize> = if fits {
+        (0..lines.len()).collect()
     } else {
         excerpted = true;
         let count = lines.len().min((evidence_budget / 100).clamp(1, 64));
-        (0..count)
-            .map(|index| {
-                let at = index * (lines.len() - 1) / (count - 1).max(1);
-                truncate(&lines[at], evidence_budget / count - 1)
-            })
-            .collect()
+        // Keep marked moments and slide evidence even when many short speech rows surround them.
+        let mut chosen = std::collections::BTreeSet::from([0, lines.len() - 1]);
+        let marked: Vec<_> = (1..lines.len().saturating_sub(1))
+            .filter(|&i| lines[i].1)
+            .collect();
+        for i in super::spread_indices(marked.len(), count.saturating_sub(2) / 2) {
+            chosen.insert(marked[i]);
+        }
+        let remaining: Vec<_> = (0..lines.len()).filter(|i| !chosen.contains(i)).collect();
+        for i in super::spread_indices(remaining.len(), count.saturating_sub(chosen.len())) {
+            chosen.insert(remaining[i]);
+        }
+        chosen.into_iter().collect()
     };
+    let limit = if fits {
+        usize::MAX
+    } else {
+        (evidence_budget / selected.len().max(1)).saturating_sub(1)
+    };
+    let body = selected
+        .iter()
+        .map(|&i| truncate(&lines[i].0, limit))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let coverage = if excerpted { coverage } else { "" };
     Ok(Evidence {
-        prompt: format!("{prefix}{notes}{evidence_heading}{}", selected.join("\n")),
+        prompt: format!("{prefix}{notes}{evidence_heading}{coverage}{body}"),
         included: selected.len(),
         total,
         excerpted,
+        times: selected.iter().map(|&i| lines[i].2.clone()).collect(),
+        require_time: notes.is_empty() && !selected.is_empty(),
     })
 }
 
@@ -241,5 +303,37 @@ mod tests {
                 .contains("[00:01:39] Slide text · Livraison confirmée")
         );
         assert!(evidence.prompt.len() <= (4096 * 4 / 5 - 1024) * 2);
+    }
+
+    #[test]
+    fn a_marked_action_in_the_middle_retains_its_owner_status_and_source() {
+        let session = tempfile::tempdir().unwrap();
+        fs::write(
+            session.path().join("session.json"),
+            r#"{"schemaVersion":4,"id":"atlas","activeVersion":"v1","endedAtUtc":"2026-06-08T10:01:00Z"}"#,
+        )
+        .unwrap();
+        let rows = (0..100).map(|i| serde_json::json!({
+            "seq": i, "kind": "segment", "source":"Local", "startMs": i * 1000, "endMs": i * 1000 + 500,
+            "text":"A transcript row with repeated background information. ".repeat(4)
+        }).to_string()).collect::<Vec<_>>().join("\n");
+        fs::write(session.path().join("transcript.jsonl"), rows).unwrap();
+        let book = Notebook::open(session.path()).unwrap();
+        let annotations = NotebookAnnotations {
+            entries: vec![serde_json::from_value(serde_json::json!({
+                "kind":"Action", "elapsedMs": 37300, "text":"Send quote", "owner":"Nora", "completed":true
+            })).unwrap()], ..Default::default()
+        };
+        let evidence = prepare(&book, &annotations, "English", 4096, 1024).unwrap();
+        assert!(evidence.excerpted && evidence.included < evidence.total);
+        assert!(
+            evidence
+                .prompt
+                .contains("[00:00:37] Action (completed, owner: Nora) · Send quote")
+        );
+        assert!(evidence.has_valid_times("Nora sent it [00:00:37]."));
+        assert!(!evidence.has_valid_times("Nora sent it [11:11:11]."));
+        assert!(!evidence.has_valid_times("Nora sent it."));
+        assert!(evidence.prompt.len() <= input_budget(4096, 1024));
     }
 }
