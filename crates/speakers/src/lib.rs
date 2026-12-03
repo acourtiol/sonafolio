@@ -190,7 +190,16 @@ impl Runtime {
         if let Some(frameworks) = macos_bundle_frameworks(directory) {
             return frameworks.join(native_library);
         }
-        directory.join("lib").join(native_library)
+        let local = directory.join("lib").join(native_library);
+        #[cfg(target_os = "macos")]
+        if !local.exists()
+            && let Ok(exe) = env::current_exe()
+            && let Some(macos) = exe.parent().filter(|dir| dir.ends_with("Contents/MacOS"))
+            && let Some(contents) = macos.parent()
+        {
+            return contents.join("Frameworks").join(native_library);
+        }
+        local
     }
 
     pub fn from_directory(directory: &Path) -> io::Result<Self> {
@@ -215,6 +224,14 @@ impl Runtime {
     }
 }
 
+type RuntimeLocator = fn() -> Option<PathBuf>;
+static RUNTIME_LOCATOR: std::sync::OnceLock<RuntimeLocator> = std::sync::OnceLock::new();
+
+/// Allow the desktop app to resolve a newly installed runtime without restarting.
+pub fn set_runtime_locator(locator: RuntimeLocator) {
+    let _ = RUNTIME_LOCATOR.set(locator);
+}
+
 /// Locate the bundled helper and native inference library used by speakers and Parakeet.
 pub fn local_helper_paths() -> io::Result<(PathBuf, PathBuf)> {
     let app = env::current_exe()?;
@@ -226,9 +243,11 @@ pub fn local_helper_paths() -> io::Result<(PathBuf, PathBuf)> {
         .unwrap_or_else(|| beside_app.join(format!("{HELPER}{EXE_SUFFIX}")));
     let runtime = env::var_os("LOCALSCRIBE_SPEAKER_RUNTIME")
         .map(PathBuf::from)
+        .or_else(|| RUNTIME_LOCATOR.get().and_then(|locate| locate()))
         .unwrap_or_else(|| {
             #[cfg(target_os = "macos")]
             if let Some(resources) = macos_bundle_speaker_resources(beside_app)
+                && resources.is_dir()
                 && Runtime::native_library(&resources).is_file()
             {
                 return resources;
@@ -236,7 +255,7 @@ pub fn local_helper_paths() -> io::Result<(PathBuf, PathBuf)> {
             beside_app.join("runtimes/speakers")
         });
     check_helper(&helper)?;
-    if !runtime.is_absolute() || !Runtime::native_library(&runtime).is_file() {
+    if !runtime.is_absolute() || !runtime.is_dir() || !Runtime::native_library(&runtime).is_file() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "The local inference runtime is missing.",

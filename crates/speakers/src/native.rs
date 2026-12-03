@@ -2,13 +2,21 @@
 
 use libloading::Library;
 use localscribe_speakers::{Runtime, SAMPLE_RATE, SpeakerSpan, TimeRange};
+#[cfg(windows)]
+use sha2::{Digest, Sha256};
 use std::{
     ffi::{CStr, CString, c_char, c_void},
     io,
     marker::PhantomData,
+    ops::Deref,
     path::Path,
     slice,
     sync::Mutex,
+};
+#[cfg(windows)]
+use std::{
+    fs::{self, File},
+    io::Read,
 };
 
 const SHERPA_VERSION: &CStr = c"2.0.3";
@@ -82,7 +90,7 @@ impl<T> Drop for NativeHandle<'_, T> {
 }
 
 pub struct SpeakerEngine {
-    api: Library,
+    api: LoadedLibrary,
     segmentation: CString,
     embedding: CString,
 }
@@ -397,7 +405,31 @@ pub(crate) fn model_path(path: &Path) -> io::Result<CString> {
     CString::new(bytes).map_err(io::Error::other)
 }
 
-pub(crate) fn load_library(path: &Path) -> io::Result<Library> {
+pub(crate) struct LoadedLibrary {
+    // Drop the Sherpa library before its runtime dependencies.
+    api: Library,
+    #[cfg(windows)]
+    _onnxruntime: Library,
+    #[cfg(windows)]
+    _onnxruntime_providers_shared: Library,
+}
+
+impl Deref for LoadedLibrary {
+    type Target = Library;
+
+    fn deref(&self) -> &Self::Target {
+        &self.api
+    }
+}
+
+#[cfg(windows)]
+const WINDOWS_ONNXRUNTIME_SHA256: &str =
+    "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25";
+#[cfg(windows)]
+const WINDOWS_ONNXRUNTIME_PROVIDERS_SHA256: &str =
+    "551d0e1fe4c227d8542314ba718d52f4379e0c7bfe729a37c59833a884e27b4d";
+
+pub(crate) fn load_library(path: &Path) -> io::Result<LoadedLibrary> {
     // The parent provides an absolute local runtime path. Inference and native loading are
     // confined to this helper, so a failed load or model cannot terminate the desktop.
     #[cfg(windows)]
@@ -406,13 +438,142 @@ pub(crate) fn load_library(path: &Path) -> io::Result<Library> {
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
             Library as WindowsLibrary,
         };
-        WindowsLibrary::load_with_flags(
-            path,
-            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
-        )
-        .map(Library::from)
+
+        let directory = path.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The Sherpa runtime has no directory.",
+            )
+        })?;
+        let providers_path = directory.join("onnxruntime_providers_shared.dll");
+        let onnxruntime_path = directory.join("onnxruntime.dll");
+        verify_pinned_file(&providers_path, WINDOWS_ONNXRUNTIME_PROVIDERS_SHA256)?;
+        verify_pinned_file(&onnxruntime_path, WINDOWS_ONNXRUNTIME_SHA256)?;
+
+        // Windows may reuse a same-named DLL that was loaded from System32, even when
+        // Sherpa itself is loaded by absolute path. Load and retain the verified package
+        // dependencies first so Sherpa's import resolves to the adjacent pinned runtime.
+        let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+        let onnxruntime_providers_shared = WindowsLibrary::load_with_flags(&providers_path, flags)
+            .map(Library::from)
+            .map_err(io::Error::other)?;
+        let onnxruntime = WindowsLibrary::load_with_flags(&onnxruntime_path, flags)
+            .map(Library::from)
+            .map_err(io::Error::other)?;
+        let api = WindowsLibrary::load_with_flags(path, flags)
+            .map(Library::from)
+            .map_err(io::Error::other)?;
+        verify_loaded_module_path("onnxruntime.dll", &onnxruntime_path)?;
+        verify_loaded_module_path("onnxruntime_providers_shared.dll", &providers_path)?;
+        Ok(LoadedLibrary {
+            api,
+            _onnxruntime: onnxruntime,
+            _onnxruntime_providers_shared: onnxruntime_providers_shared,
+        })
     };
     #[cfg(not(windows))]
-    let result = unsafe { Library::new(path) };
-    result.map_err(io::Error::other)
+    let result = unsafe { Library::new(path) }
+        .map(|api| LoadedLibrary { api })
+        .map_err(io::Error::other);
+    result
+}
+
+#[cfg(windows)]
+fn verify_pinned_file(path: &Path, expected_sha256: &str) -> io::Result<()> {
+    if !path.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "A speaker runtime DLL path is not absolute.",
+        ));
+    }
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "A speaker runtime DLL is not a regular file.",
+        ));
+    }
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0; 128 * 1024];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    let actual = hex::encode(hasher.finalize());
+    if !actual.eq_ignore_ascii_case(expected_sha256) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "A packaged speaker runtime DLL failed its integrity check.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn verify_loaded_module_path(name: &str, expected: &Path) -> io::Result<()> {
+    use std::{ffi::c_void, os::windows::ffi::OsStringExt, path::PathBuf};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(module_name: *const u16) -> *mut c_void;
+        fn GetModuleFileNameW(module: *mut c_void, filename: *mut u16, size: u32) -> u32;
+    }
+
+    let mut wide_name: Vec<u16> = name.encode_utf16().collect();
+    wide_name.push(0);
+    let module = unsafe { GetModuleHandleW(wide_name.as_ptr()) };
+    if module.is_null() {
+        return Err(io::Error::other(
+            "A packaged speaker runtime DLL is not loaded.",
+        ));
+    }
+    let mut buffer = vec![0; 32_768];
+    let length =
+        unsafe { GetModuleFileNameW(module, buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if length == 0 || length >= buffer.len() {
+        return Err(io::Error::other(
+            "Could not identify the loaded speaker runtime DLL.",
+        ));
+    }
+    let loaded = PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length]));
+    let loaded = fs::canonicalize(loaded)?;
+    let expected = fs::canonicalize(expected)?;
+    if !loaded
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&expected.to_string_lossy())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Windows loaded a speaker runtime DLL from outside the packaged runtime.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speaker_runtime_probe_uses_its_pinned_onnxruntime() {
+        let Ok(directory) = std::env::var("LOCALSCRIBE_TEST_SPEAKERS_RUNTIME") else {
+            eprintln!("Skipping packaged Windows speaker probe; no runtime path was supplied.");
+            return;
+        };
+        let runtime = Runtime::from_directory(Path::new(&directory)).unwrap();
+        let engine = SpeakerEngine::open(&runtime).unwrap();
+        engine.probe().unwrap();
+
+        let directory = runtime.library.parent().unwrap();
+        verify_loaded_module_path("onnxruntime.dll", &directory.join("onnxruntime.dll")).unwrap();
+        verify_loaded_module_path(
+            "onnxruntime_providers_shared.dll",
+            &directory.join("onnxruntime_providers_shared.dll"),
+        )
+        .unwrap();
+    }
 }
