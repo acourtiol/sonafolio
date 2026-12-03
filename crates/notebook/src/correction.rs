@@ -1179,7 +1179,7 @@ mod tests {
         let meta = fs::read(path.join("meta.json")).unwrap();
         fs::write(path.join("manifest.json"), serde_json::to_vec(&json!({
             "schemaVersion":1,"sessionId":"meeting","versionId":"v1","files":[
-                {"name":"meta.json","sizeBytes":meta.len(),"sha256":format!("{:x}", Sha256::digest(meta))},
+                {"name":"meta.json","sizeBytes":meta.len(),"sha256":hex::encode(Sha256::digest(meta))},
                 {"name":"transcript.jsonl","sizeBytes":segment.len(),"sha256":"invalid"},
             ]
         })).unwrap()).unwrap();

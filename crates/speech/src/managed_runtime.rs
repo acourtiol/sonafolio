@@ -446,7 +446,7 @@ fn extract_payload(
         files.push(InstalledFile {
             name: leaf.to_owned(),
             bytes: copied,
-            sha256: format!("{:x}", digest.finalize()),
+            sha256: hex::encode(digest.finalize()),
         });
     }
     if !files
@@ -573,7 +573,7 @@ fn hash_file(
         }
         digest.update(&buffer[..count]);
     }
-    Ok((bytes, format!("{:x}", digest.finalize())))
+    Ok((bytes, hex::encode(digest.finalize())))
 }
 
 fn zip_error(error: zip::result::ZipError) -> io::Error {
@@ -606,7 +606,7 @@ mod tests {
             version: "test",
             bytes: contents.len() as u64,
             archive: "test.zip",
-            sha256: Box::leak(format!("{:x}", Sha256::digest(contents)).into_boxed_str()),
+            sha256: Box::leak(hex::encode(Sha256::digest(contents)).into_boxed_str()),
             url: "https://invalid.test/test.zip",
         }
     }

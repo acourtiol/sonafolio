@@ -136,7 +136,7 @@ pub fn refresh_seals(
         None
     };
     let previous =
-        previous.map(|bytes| (bytes.len() as u64, format!("{:x}", Sha256::digest(bytes))));
+        previous.map(|bytes| (bytes.len() as u64, hex::encode(Sha256::digest(bytes))));
     for version in versions {
         if !portable_component(version) {
             return Err(invalid("Invalid transcript version"));
@@ -207,7 +207,7 @@ fn file_hash(file: &mut File) -> io::Result<String> {
         }
         hasher.update(&buffer[..count]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hex::encode(hasher.finalize()))
 }
 
 #[cfg(test)]
@@ -224,7 +224,7 @@ mod tests {
         fs::write(root.join("manifest.json"), serde_json::to_vec(&serde_json::json!({
             "schemaVersion": 1, "sessionId": "meeting", "versionId": "v1",
             "files": [
-                { "name": "transcript.jsonl", "sizeBytes": 8, "sha256": format!("{:x}", Sha256::digest(b"original")) },
+                { "name": "transcript.jsonl", "sizeBytes": 8, "sha256": hex::encode(Sha256::digest(b"original")) },
                 { "name": "local.wav", "sizeBytes": 1, "sha256": "" }
             ]
         })).unwrap()).unwrap();

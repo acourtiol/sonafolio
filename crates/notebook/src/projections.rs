@@ -247,7 +247,7 @@ mod tests {
                 let bytes = fs::read(directory.join(name)).unwrap();
                 serde_json::json!({
                     "name": name,
-                    "sha256": format!("{:x}", Sha256::digest(&bytes)),
+                    "sha256": hex::encode(Sha256::digest(&bytes)),
                     "sizeBytes": bytes.len(),
                 })
             })
