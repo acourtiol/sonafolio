@@ -198,6 +198,7 @@ pub struct Recording {
     state: Arc<Mutex<Progress>>,
     cancelled: Arc<AtomicBool>,
     pairing_code: String,
+    pairing_approval: Arc<sonafolio_browser_bridge::PairingApproval>,
     captions: Option<Result<LiveFeed, String>>,
     show_captions: bool,
     retention: AudioRetention,
@@ -211,6 +212,7 @@ struct WorkerState {
     cancelled: Arc<AtomicBool>,
     pending_mutes: Arc<AtomicUsize>,
     commands: Sender<Control>,
+    pairing_approval: Arc<sonafolio_browser_bridge::PairingApproval>,
 }
 
 impl Recording {
@@ -256,6 +258,8 @@ impl Recording {
         let input_cancellation = Arc::clone(&cancelled);
         let pairing_code = browser::pairing_code();
         let worker_code = pairing_code.clone();
+        let pairing_approval = Arc::new(sonafolio_browser_bridge::PairingApproval::default());
+        let worker_approval = Arc::clone(&pairing_approval);
         let (live, captions) = if (show_captions || transcript_only)
             && let Some(config) = &options.speech
         {
@@ -288,6 +292,7 @@ impl Recording {
                         cancelled: input_cancellation,
                         pending_mutes: worker_pending_mutes,
                         commands,
+                        pairing_approval: worker_approval,
                     },
                 )
             })?;
@@ -298,6 +303,7 @@ impl Recording {
                 state,
                 cancelled,
                 pairing_code,
+                pairing_approval,
                 captions,
                 show_captions,
                 retention,
@@ -325,6 +331,19 @@ impl Recording {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .browser_companion
             .then_some(self.pairing_code.as_str())
+    }
+
+    pub fn chrome_pairing_request(&self) -> Option<sonafolio_browser_bridge::PairingRequest> {
+        if self.progress().phase != Phase::Recording {
+            return None;
+        }
+        self.pairing_approval.pending()
+    }
+
+    pub fn decide_chrome_pairing(&self, id: &str, approve: bool) {
+        if self.progress().phase == Phase::Recording {
+            self.pairing_approval.decide(id, approve);
+        }
     }
 
     pub fn audio_retention(&self) -> AudioRetention {
@@ -717,6 +736,7 @@ fn run(
             &writer,
             clock,
             worker.commands,
+            worker.pairing_approval,
         )?;
         let inputs = Inputs::start(options.microphone.as_deref(), &clock, false)?;
         Ok::<_, io::Error>((Some(inputs), meeting))
@@ -1641,6 +1661,7 @@ mod mute_boundary_tests {
             })),
             cancelled: Arc::new(AtomicBool::new(false)),
             pairing_code: String::new(),
+            pairing_approval: Arc::default(),
             captions: None,
             show_captions: false,
             retention: AudioRetention::Wav,

@@ -182,7 +182,10 @@ impl Timeline {
     }
 
     pub(crate) fn current(&self) -> Option<&str> {
-        let mut names = [&self.browser, &self.teams, &self.remembered]
+        if let Some(voice) = &self.remembered {
+            return Some(voice.name.as_str());
+        }
+        let mut names = [&self.browser, &self.teams]
             .into_iter()
             .filter_map(|hint| hint.as_ref().map(|hint| hint.name.as_str()));
         let first = names.next()?;
@@ -208,6 +211,16 @@ impl Timeline {
 
     pub(crate) fn clear_remembered(&mut self) {
         self.remembered = None;
+    }
+
+    pub(crate) fn clear_browser_observation(&mut self, boundary: u64) {
+        if self
+            .browser
+            .as_ref()
+            .is_some_and(|active| boundary >= active.end_ms)
+        {
+            self.clear_channel(Channel::Browser, boundary);
+        }
     }
 
     pub(crate) fn clear_channel(&mut self, channel: Channel, boundary: u64) {
@@ -258,6 +271,21 @@ mod tests {
     }
 
     #[test]
+    fn live_remembered_voice_precedes_shared_endpoint_until_it_expires() {
+        let mut hints = Timeline::default();
+        hints.observe(Channel::Teams, observation("Orion Room", 1000));
+        let remembered = SpeakerHint {
+            source: "Remembered voice suggestion".into(),
+            end_ms: 1300,
+            ..observation("Amal", 1000)
+        };
+        hints.observe_remembered(remembered, 1400);
+        assert_eq!(hints.current(), Some("Amal"));
+        hints.clear_remembered();
+        assert_eq!(hints.current(), Some("Orion Room"));
+    }
+
+    #[test]
     fn speaker_observations_expire_and_do_not_bridge_a_pause() {
         let stage = tempfile::tempdir().unwrap();
         let mut hints = Timeline::default();
@@ -275,6 +303,20 @@ mod tests {
         assert_eq!((saved[0].start_ms, saved[0].end_ms), (1_000, 2_000));
         assert_eq!((saved[1].start_ms, saved[1].end_ms), (10_000, 13_000));
         assert_eq!(speaker_hints::match_ranges([(4_000, 9_000)], &saved), None);
+    }
+
+    #[test]
+    fn browser_clear_ends_only_a_current_non_stale_observation() {
+        let mut hints = Timeline::default();
+        hints.observe(Channel::Browser, observation("Marie", 1000));
+        hints.observe(Channel::Browser, observation("Marie", 1700));
+        hints.observe(Channel::Teams, observation("Marie", 1600));
+        hints.clear_browser_observation(1200);
+        assert!(hints.browser.is_some());
+        hints.clear_browser_observation(1800);
+        assert!(hints.browser.is_none());
+        assert_eq!(hints.current(), Some("Marie"));
+        assert_eq!(hints.recorded[0].end_ms, 1800);
     }
 
     #[test]

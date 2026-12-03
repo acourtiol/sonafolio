@@ -5,11 +5,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as utils from './capture-utils.js';
 
-async function page(mode, capability = 800, meetingLabels = [], denyMedia = false) {
+async function page(mode, capability = 800, meetingLabels = [], denyMedia = false, language = 'en', approval = false, storage = undefined, selectMode = undefined) {
   const elements = {};
   let draws = 0, constraints, tick, node, receiver, posted = [];
   const ids = [...fs.readFileSync(new URL('capture.html', import.meta.url), 'utf8').matchAll(/id="([^"]+)"/g)].map(m => m[1]);
-  for (const id of ids) elements[id] = { id, value: id === 'capture-mode' ? mode : id === 'audio-output' ? 'default' : 'ABCD1234',
+  for (const id of ids) elements[id] = { id, value: id === 'capture-mode' ? mode : id === 'audio-output' ? 'default' : id === 'code' && approval ? '' : 'ABCD1234',
     hidden: true, checked: false, disabled: true, listeners: {},
     addEventListener(event, handler) { this.listeners[event] = handler; },
     getContext() { return { drawImage() { draws++; }, clearRect() {} }; } };
@@ -26,7 +26,7 @@ async function page(mode, capability = 800, meetingLabels = [], denyMedia = fals
     onMessage: { addListener(callback) { receiver = callback; } }, onDisconnect: { addListener() {} },
     postMessage(request) {
       posted.push(request);
-      queueMicrotask(() => receiver(request.kind === 'pair' ? { ok: true, bindingToken: 'token', sessionId: 'session' }
+      queueMicrotask(() => receiver(request.kind === 'pair-request' ? { ok: true, status: 'approval-needed', bindingToken: 'request-token' } : ['pair', 'pair-approved'].includes(request.kind) ? { ok: true, bindingToken: 'token', sessionId: 'session' }
         : { ok: true, status: 'recording', ...(request.kind === 'audio-start' ? { audioPacketSamples: capability } : {}) }));
     }
   };
@@ -54,7 +54,7 @@ async function page(mode, capability = 800, meetingLabels = [], denyMedia = fals
           `return (${func})(...args);`)(target, style, 100, 100, args);
         return [{ result }];
       } } },
-    navigator: { mediaDevices: { addEventListener() {}, async getUserMedia(value) {
+    navigator: { language, mediaDevices: { addEventListener() {}, async getUserMedia(value) {
       constraints = value;
       if (denyMedia) throw new Error('Tab capture permission was denied');
       return new Stream();
@@ -62,14 +62,63 @@ async function page(mode, capability = 800, meetingLabels = [], denyMedia = fals
     Audio: SilentAudio, MediaStream: Stream, AudioContext: SilentContext,
     AudioWorkletNode: class { constructor(_context, _name, options) { this.port = {}; this.options = options; node = this; } connect(destination) { return destination; } },
     setInterval(callback) { tick = callback; return 1; }, clearInterval() {},
-    window: { addEventListener() {} }, btoa: value => Buffer.from(value, 'binary').toString('base64')
+    setTimeout(callback, ms) { return ms === 750 ? queueMicrotask(callback) : setTimeout(callback, ms); }, clearTimeout,
+    window: { localStorage: storage, addEventListener() {} }, btoa: value => Buffer.from(value, 'binary').toString('base64')
   };
   const source = fs.readFileSync(new URL('capture.js', import.meta.url), 'utf8').replace(/^import .*;\n/, '');
   new Function(...Object.keys(env), source)(...Object.values(env));
+  if (selectMode) elements['capture-mode'].value = selectMode;
   await elements['capture-mode'].listeners.change();
   await elements['pair-form'].listeners.submit({ preventDefault() {} });
   return { elements, constraints, posted, node, tick, track, draws: () => draws };
 }
+
+test('remembers only a successfully connected allowed capture mode', async () => {
+  const values = new Map();
+  const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
+  const key = 'sonafolio.lastConnectedCaptureMode';
+  const first = await page('audio-only', 800, [], false, 'en', true, storage);
+  assert.equal(first.constraints.video, false);
+  assert.equal(values.get(key), 'audio-only');
+  const returning = await page('slides', 800, [], false, 'en', true, storage);
+  assert.equal(returning.elements['capture-mode'].value, 'audio-only');
+  assert.equal(returning.constraints.video, false);
+  await page('slides', 800, [], true, 'en', true, storage, 'slides-audio');
+  assert.equal(values.get(key), 'audio-only');
+  values.set(key, 'untrusted');
+  const fallback = await page('audio-only', 800, [], false, 'en', true, storage);
+  assert.equal(fallback.elements['capture-mode'].value, 'audio-only');
+  assert.equal(values.get(key), 'audio-only');
+  assert.deepEqual([...values.keys()], [key]);
+});
+
+test('blocked storage does not prevent capture and headset disclosure is localized', async () => {
+  const storage = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); } };
+  const p = await page('audio-only', 800, [], false, 'fr', true, storage);
+  assert.match(p.elements.status.textContent, /Audio de l’onglet uniquement actif/);
+  const html = fs.readFileSync(new URL('capture.html', import.meta.url), 'utf8');
+  assert.match(html, /<details id="audio-options" hidden>/);
+  assert.match(html, /data-fr="Options du casque">Headset options/);
+});
+
+test('desktop approval requests the selected mode and completes without a code', async () => {
+  const p = await page('audio-only', 800, [], false, 'en', true);
+  const begin = p.posted.find(m => m.kind === 'pair-request');
+  const poll = p.posted.find(m => m.kind === 'pair-approved');
+  assert.equal(begin.hint, 'audio-only');
+  assert.equal(begin.url, 'https://meet.google.com/abc-defg-hij');
+  assert.equal(poll.bindingToken, 'request-token');
+  assert.equal(p.posted.some(m => m.kind === 'pair'), false);
+  assert.equal(p.constraints.video, false);
+  assert.match(p.elements.status.textContent, /Tab audio only is active/);
+});
+
+test('French capture status and actions render in a single language', async () => {
+  const view = await page('audio-only', 800, [], false, 'fr-CA');
+  assert.match(view.elements.status.textContent, /Audio de l’onglet uniquement actif/);
+  assert.equal(view.elements.start.textContent, 'Démarrer l’audio de l’onglet');
+  assert.doesNotMatch(view.elements.status.textContent, /Tab audio only/);
+});
 
 test('audio-only executes no video/preview/crop/image path and rejects deterministic packets after Stop', async () => {
   const p = await page('audio-only');
@@ -91,6 +140,22 @@ test('audio-only executes no video/preview/crop/image path and rejects determini
   assert.match(p.elements['audio-activity'].textContent, /Tab audio stopped/);
   await p.node.port.onmessage({ data: { pcm: bytes.buffer, sequence: 1, sampleOffset: 800, endTime: 1 } });
   assert.equal(p.posted.filter(m => m.kind === 'audio').length, 1);
+});
+
+test('a fresh companion can pair and deliver PCM after the prior companion stopped', async () => {
+  const first = await page('audio-only');
+  const bytes = new Uint8Array(1600).fill(32);
+  await first.node.port.onmessage({ data: { pcm: bytes.buffer, sequence: 0, sampleOffset: 0, endTime: 1 } });
+  assert.equal(first.posted.filter(m => m.kind === 'audio').length, 1);
+  await first.elements.stop.listeners.click();
+
+  const reconnected = await page('audio-only');
+  assert.notEqual(reconnected.track, first.track);
+  assert.equal(reconnected.posted.filter(m => m.kind === 'audio-start').length, 1);
+  await reconnected.node.port.onmessage({ data: { pcm: bytes.buffer, sequence: 0, sampleOffset: 0, endTime: 1 } });
+  assert.equal(reconnected.posted.filter(m => m.kind === 'audio').length, 1);
+  assert.equal(Buffer.from(reconnected.posted.find(m => m.kind === 'audio').pcmBase64, 'base64').length, 1600);
+  await reconnected.elements.stop.listeners.click();
 });
 
 test('audio-only with an older app keeps the previous 200ms packet protocol', async () => {
@@ -124,6 +189,13 @@ test('speaker cues require an explicit choice and a single visible speaking name
   speaking.push({ label: 'Another Person is speaking' });
   await p.tick();
   assert.deepEqual(cues(), ['Marie']);
+  assert.equal(p.posted.filter(request => request.kind === 'speaker-clear').length, 1);
+  speaking.pop();
+  await p.tick();
+  p.elements['speaker-cues'].checked = false;
+  await p.elements['speaker-cues'].listeners.change();
+  await Promise.resolve();
+  assert.equal(p.posted.filter(request => request.kind === 'speaker-clear').length, 2);
   await p.elements.stop.listeners.click();
   assert.equal(p.elements['speaker-cues'].checked, false);
 });

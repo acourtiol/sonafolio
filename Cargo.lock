@@ -3282,7 +3282,7 @@ dependencies = [
 name = "sonafolio-browser-bridge"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "hex",
  "image",
  "libc",
@@ -3292,7 +3292,7 @@ dependencies = [
  "tempfile",
  "url",
  "uuid",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

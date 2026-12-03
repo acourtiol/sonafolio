@@ -24,6 +24,31 @@ use uuid::Uuid;
 
 pub const HOST_NAME: &str = "ai.sonafolio.meeting";
 pub const EXTENSION_ID: &str = "dpcehelioamjefefinbbbmmglebpobae";
+
+/// A store item gets its signing identity from the publisher dashboard.
+/// Only identities fixed in this build can connect to the native host.
+pub fn store_extension_id() -> Option<&'static str> {
+    match option_env!("SONAFOLIO_CHROME_STORE_ID") {
+        Some(id) => valid_extension_id(id).then_some(id),
+        None if option_env!("SONAFOLIO_CHROME_STORE_AVAILABLE") == Some("1") => Some(EXTENSION_ID),
+        None => None,
+    }
+}
+
+fn companion_ids(store: Option<&str>) -> impl Iterator<Item = &str> {
+    std::iter::once(EXTENSION_ID)
+        .chain(store.filter(|id| *id != EXTENSION_ID && valid_extension_id(id)))
+}
+
+pub fn companion_origins() -> Vec<String> {
+    companion_ids(store_extension_id())
+        .map(|id| format!("chrome-extension://{id}/"))
+        .collect()
+}
+
+pub fn companion_origin_allowed(origin: &str) -> bool {
+    companion_ids(store_extension_id()).any(|id| origin_allowed(origin, id))
+}
 pub const MAXIMUM_MESSAGE_BYTES: usize = 768 * 1024;
 pub const MAXIMUM_IMAGE_BYTES: usize = 512 * 1024;
 const MAXIMUM_IMAGE_BASE64_BYTES: usize = MAXIMUM_IMAGE_BYTES.div_ceil(3) * 4;
@@ -128,11 +153,55 @@ pub enum BrowserEventKind {
     Speaker {
         name: String,
     },
+    SpeakerClear,
+}
+
+/// A short-lived request that must be approved in the active desktop recording.
+#[derive(Clone, Debug)]
+pub struct PairingRequest {
+    pub id: String,
+    pub session_id: String,
+    pub url: String,
+    pub mode: String,
+    expires: Instant,
+    approved: bool,
+}
+
+#[derive(Default)]
+pub struct PairingApproval(Mutex<Option<PairingRequest>>);
+impl PairingApproval {
+    pub fn pending(&self) -> Option<PairingRequest> {
+        let mut pending = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if pending
+            .as_ref()
+            .is_some_and(|p| p.expires <= Instant::now())
+        {
+            *pending = None;
+        }
+        pending.as_ref().filter(|p| !p.approved).cloned()
+    }
+    pub fn decide(&self, id: &str, approve: bool) {
+        let mut pending = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = pending
+            .as_mut()
+            .filter(|p| p.id == id && p.expires > Instant::now())
+        {
+            if approve {
+                p.approved = true;
+            } else {
+                *pending = None;
+            }
+        }
+    }
+    fn clear(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
 
 #[derive(Clone)]
 pub struct BridgeOptions {
     pub pairing_code: String,
+    pub pairing_approval: Arc<PairingApproval>,
     pub allow_tab_audio: Arc<AtomicBool>,
     pub current_session: Arc<dyn Fn() -> Option<SessionSnapshot> + Send + Sync>,
     pub on_event: Arc<dyn Fn(BrowserEvent) -> Result<(), String> + Send + Sync>,
@@ -163,6 +232,8 @@ impl Bridge {
         }
         let inner = Arc::new(Mutex::new(Handler {
             pairing_code: options.pairing_code.to_ascii_uppercase(),
+            pairing_approval: options.pairing_approval,
+            bound_mode: None,
             allow_tab_audio: options.allow_tab_audio,
             current_session: options.current_session,
             on_event: options.on_event,
@@ -243,6 +314,11 @@ impl Bridge {
     pub fn invalidate_binding(&self) {
         self.inner
             .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pairing_approval
+            .clear();
+        self.inner
+            .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .reset_binding();
     }
@@ -298,6 +374,8 @@ impl Drop for Bridge {
 
 struct Handler {
     pairing_code: String,
+    pairing_approval: Arc<PairingApproval>,
+    bound_mode: Option<String>,
     allow_tab_audio: Arc<AtomicBool>,
     current_session: Arc<dyn Fn() -> Option<SessionSnapshot> + Send + Sync>,
     on_event: Arc<dyn Fn(BrowserEvent) -> Result<(), String> + Send + Sync>,
@@ -324,6 +402,7 @@ impl Handler {
             || request.kind != "audio-start"
             || request.version != 1
             || self.audio_switch_requires_pairing
+            || self.bound_mode.as_deref() == Some("slides")
             || self.allow_tab_audio.load(Ordering::Acquire)
         {
             return None;
@@ -348,29 +427,108 @@ impl Handler {
             return Err("unsupported");
         }
         let url = request.url.as_deref().ok_or("unsupported-page")?;
+        if url.len() > 4096 || url.chars().any(char::is_control) {
+            return Err("unsupported-page");
+        }
         let provider = provider_for(url).ok_or("unsupported-page")?;
         let context = (self.current_session)();
         let Some(context) = context else {
+            self.pairing_approval.clear();
             self.reset_binding();
             return Err("no-recording");
         };
         if context.paused {
+            self.pairing_approval.clear();
             self.reset_binding();
             return Err("paused");
         }
 
-        if request.kind == "pair" {
-            if self
-                .last_pair_attempt
-                .is_some_and(|last| last.elapsed() < Duration::from_secs(1))
+        if request.kind == "health" {
+            return Ok(Response::new_for_host(true, "recording"));
+        }
+        if request.kind == "pair-cancel" {
+            let mut pending = self
+                .pairing_approval
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if pending.as_ref().is_some_and(|p| {
+                Some(p.id.as_str()) == request.binding_token.as_deref()
+                    && p.url == url
+                    && p.session_id == context.session_id
+            }) {
+                *pending = None;
+            }
+            return Ok(Response::new_for_host(true, "cancelled"));
+        }
+        if request.kind == "pair-request" {
+            let mode = request
+                .hint
+                .as_deref()
+                .filter(|m| matches!(*m, "slides" | "audio-only" | "slides-audio"))
+                .ok_or("unsupported-mode")?;
+            let mut pending = self
+                .pairing_approval
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if pending.as_ref().is_some_and(|p| p.expires > Instant::now()) {
+                return Err("request-pending");
+            }
+            let id = random_token();
+            *pending = Some(PairingRequest {
+                id: id.clone(),
+                session_id: context.session_id,
+                url: url.to_owned(),
+                mode: mode.to_owned(),
+                expires: Instant::now() + Duration::from_secs(90),
+                approved: false,
+            });
+            let mut response = Response::new_for_host(true, "approval-needed");
+            response.binding_token = Some(id);
+            return Ok(response);
+        }
+        let mut approved_mode = None;
+        if request.kind == "pair-approved" {
+            let mut pending = self
+                .pairing_approval
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let p = pending
+                .as_ref()
+                .filter(|p| {
+                    p.expires > Instant::now()
+                        && Some(p.id.as_str()) == request.binding_token.as_deref()
+                        && p.session_id == context.session_id
+                        && p.url == url
+                })
+                .ok_or("approval-expired")?;
+            if !p.approved {
+                return Err("approval-needed");
+            }
+            approved_mode = Some(p.mode.clone());
+            *pending = None;
+        }
+        if request.kind == "pair" || approved_mode.is_some() {
+            if approved_mode.is_none()
+                && self
+                    .last_pair_attempt
+                    .is_some_and(|last| last.elapsed() < Duration::from_secs(1))
             {
                 return Err("try-again");
             }
             self.last_pair_attempt = Some(Instant::now());
-            if request.pairing_code.as_deref() != Some(&self.pairing_code) {
+            if approved_mode.is_none()
+                && request.pairing_code.as_deref() != Some(&self.pairing_code)
+            {
                 return Err("invalid-code");
             }
+            if approved_mode.is_none() {
+                self.pairing_approval.clear();
+            }
             self.reset_binding();
+            self.bound_mode = approved_mode;
             if self.image_budget_session.as_deref() != Some(&context.session_id) {
                 self.image_budget_session = Some(context.session_id.clone());
                 self.image_count = 0;
@@ -389,6 +547,12 @@ impl Handler {
         if !self.matches_binding(&request, &context, url) {
             return Err("binding-expired");
         }
+        if matches!(
+            (self.bound_mode.as_deref(), request.kind.as_str()),
+            (Some("slides"), "audio-start" | "audio") | (Some("audio-only"), "slide" | "pinned")
+        ) {
+            return Err("mode-not-authorized");
+        }
         match request.kind.as_str() {
             "status" => Ok(Response::new_for_host(true, "recording")),
             "stop" => {
@@ -406,6 +570,15 @@ impl Handler {
             "audio" => self.audio(request, &context),
             "slide" | "pinned" => self.slide(request, &context, provider),
             "speaker" => self.speaker(request, &context, provider),
+            "speaker-clear" => {
+                validate_age(request.capture_age_ms, 2000)?;
+                self.emit(
+                    &context,
+                    request.capture_age_ms,
+                    BrowserEventKind::SpeakerClear,
+                )?;
+                Ok(Response::new_for_host(true, "cleared"))
+            }
             "hint" => self.hint(request, &context, provider),
             _ => Err("unsupported-kind"),
         }
@@ -659,6 +832,7 @@ impl Handler {
             self.end_audio(&session);
         }
         self.session_id = None;
+        self.bound_mode = None;
         self.bound_url = None;
         self.token = None;
         self.previous_hash = None;
@@ -730,17 +904,20 @@ pub fn provider_for(address: &str) -> Option<&'static str> {
     }
     match url.host_str()? {
         "meet.google.com"
-            if url.path().len() == 13
-                && url.path().starts_with('/')
-                && url
+            if {
+                let code = url
                     .path()
-                    .trim_matches('/')
-                    .split('-')
-                    .collect::<Vec<_>>()
-                    .as_slice()
-                    .iter()
-                    .map(|part| part.len())
-                    .eq([3, 4, 3]) =>
+                    .strip_prefix('/')
+                    .unwrap_or("")
+                    .trim_end_matches('/');
+                let parts: Vec<_> = code.split('-').collect();
+                code.len() <= 128
+                    && parts.len() == 3
+                    && parts.iter().all(|part| {
+                        !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphabetic())
+                    })
+                    && !url.path().ends_with("//")
+            } =>
         {
             Some("Google Meet")
         }
@@ -854,7 +1031,7 @@ struct HostManifest<'a> {
     path: &'a str,
     #[serde(rename = "type")]
     host_type: &'static str,
-    allowed_origins: [String; 1],
+    allowed_origins: Vec<String>,
 }
 
 /// Write a Chrome Native Messaging host manifest at an explicitly supplied path.
@@ -869,7 +1046,7 @@ pub fn write_host_manifest(executable: &Path, destination: &Path) -> io::Result<
         description: "Sonafolio explicit meeting slide and tab audio capture",
         path,
         host_type: "stdio",
-        allowed_origins: [format!("chrome-extension://{EXTENSION_ID}/")],
+        allowed_origins: companion_origins(),
     };
     if let Some(parent) = destination
         .parent()
@@ -886,18 +1063,34 @@ pub fn write_host_manifest(executable: &Path, destination: &Path) -> io::Result<
     file.sync_all()
 }
 
+fn valid_extension_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|byte| (b'a'..=b'p').contains(&byte))
+}
+
 pub fn origin_allowed(origin: &str, extension_id: &str) -> bool {
-    extension_id.len() == 32
-        && extension_id
-            .bytes()
-            .all(|byte| (b'a'..=b'p').contains(&byte))
-        && origin == format!("chrome-extension://{extension_id}/")
+    valid_extension_id(extension_id) && origin == format!("chrome-extension://{extension_id}/")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn store_identity_is_exact_and_preserves_the_pilot_extension() {
+        assert_eq!(companion_ids(None).collect::<Vec<_>>(), [EXTENSION_ID]);
+        assert_eq!(companion_ids(Some(EXTENSION_ID)).count(), 1);
+        assert_eq!(companion_ids(Some("chrome-extension://*")).count(), 1);
+        let store_id = "abcdefghijklmnopabcdefghijklmnop";
+        assert_eq!(
+            companion_ids(Some(store_id)).collect::<Vec<_>>(),
+            [EXTENSION_ID, store_id]
+        );
+        assert!(!origin_allowed(
+            &format!("chrome-extension://{store_id}/other"),
+            store_id
+        ));
+    }
 
     fn snapshot(root: &Path, elapsed_ms: i64) -> SessionSnapshot {
         SessionSnapshot {
@@ -952,6 +1145,7 @@ mod tests {
         };
         Bridge::new(BridgeOptions {
             pairing_code: "ABCD1234".into(),
+            pairing_approval: Arc::default(),
             allow_tab_audio: Arc::new(AtomicBool::new(allow_audio)),
             current_session: Arc::new(current),
             on_event: Arc::new(on_event),
@@ -961,12 +1155,116 @@ mod tests {
     }
 
     #[test]
+    fn approval_is_scoped_to_session_url_mode_and_one_request() {
+        let root = tempfile::tempdir().unwrap();
+        let approval = Arc::new(PairingApproval::default());
+        let paused = Arc::new(AtomicBool::new(false));
+        let session = Arc::new(Mutex::new(snapshot(root.path(), 0)));
+        let session_copy = Arc::clone(&session);
+        let paused_copy = Arc::clone(&paused);
+        let bridge = Bridge::new(BridgeOptions {
+            pairing_code: "ABCD1234".into(),
+            pairing_approval: Arc::clone(&approval),
+            allow_tab_audio: Arc::new(AtomicBool::new(true)),
+            current_session: Arc::new(move || {
+                let mut s = session_copy.lock().unwrap().clone();
+                s.paused = paused_copy.load(Ordering::Acquire);
+                Some(s)
+            }),
+            on_event: Arc::new(|_| Ok(())),
+            request_tab_audio: None,
+        })
+        .unwrap();
+        let url = "https://meet.google.com/abc-defg-hij";
+        let mut start = request("pair-request", url, None, None);
+        start.hint = Some("slides".into());
+        let begun = bridge.handle(start.clone());
+        assert_eq!(begun.status, "approval-needed");
+        let id = begun.binding_token.unwrap();
+        assert_eq!(bridge.handle(start).status, "request-pending");
+        let poll = request("pair-approved", url, Some(&id), None);
+        assert_eq!(bridge.handle(poll.clone()).status, "approval-needed");
+        approval.decide(&id, true);
+        assert_eq!(
+            bridge
+                .handle(request(
+                    "pair-approved",
+                    "https://meet.google.com/xxx-yyyy-zzz",
+                    Some(&id),
+                    None
+                ))
+                .status,
+            "approval-expired"
+        );
+        let paired = bridge.handle(poll.clone());
+        assert!(paired.ok);
+        assert_eq!(bridge.handle(poll).status, "approval-expired");
+        let token = paired.binding_token.unwrap();
+        let session_id = paired.session_id.unwrap();
+        assert_eq!(
+            bridge
+                .handle(request("audio-start", url, Some(&token), Some(&session_id)))
+                .status,
+            "mode-not-authorized"
+        );
+        paused.store(true, Ordering::Release);
+        bridge.invalidate_binding();
+        assert_eq!(
+            bridge
+                .handle(request("status", url, Some(&token), Some(&session_id)))
+                .status,
+            "paused"
+        );
+        paused.store(false, Ordering::Release);
+        let mut next = request("pair-request", url, None, None);
+        next.hint = Some("audio-only".into());
+        let id = bridge.handle(next.clone()).binding_token.unwrap();
+        approval.decide(&id, false);
+        assert_eq!(
+            bridge
+                .handle(request("pair-approved", url, Some(&id), None))
+                .status,
+            "approval-expired"
+        );
+        let id = bridge.handle(next.clone()).binding_token.unwrap();
+        approval.decide(&id, true);
+        session.lock().unwrap().session_id = "new-session".into();
+        assert_eq!(
+            bridge
+                .handle(request("pair-approved", url, Some(&id), None))
+                .status,
+            "approval-expired"
+        );
+        approval.clear();
+        let id = bridge.handle(next).binding_token.unwrap();
+        approval.decide(&id, true);
+        let paired = bridge.handle(request("pair-approved", url, Some(&id), None));
+        assert!(paired.ok);
+        assert_eq!(
+            bridge
+                .handle(request(
+                    "slide",
+                    url,
+                    paired.binding_token.as_deref(),
+                    paired.session_id.as_deref()
+                ))
+                .status,
+            "mode-not-authorized"
+        );
+    }
+
+    #[test]
     fn provider_and_extension_origin_are_exact() {
         assert_eq!(
             provider_for("https://meet.google.com/abc-defg-hij"),
             Some("Google Meet")
         );
         assert!(provider_for("https://meet.google.com.evil.example/abc-defg-hij").is_none());
+        assert_eq!(
+            provider_for("https://meet.google.com/A-bC-def/"),
+            Some("Google Meet")
+        );
+        assert!(provider_for("https://meet.google.com/a1-bc-def").is_none());
         assert!(provider_for("https://alice@teams.microsoft.com/v2/").is_none());
         assert_eq!(
             provider_for("https://teams.microsoft.com/v2/?secret=1"),
@@ -1007,10 +1305,25 @@ mod tests {
         wrong_tab.url = Some("https://meet.google.com/xyz-abcd-efg".into());
         assert!(!bridge.handle(wrong_tab).ok);
         assert!(bridge.handle(speaker.clone()).ok);
+        let mut clear = request(
+            "speaker-clear",
+            url,
+            pair.binding_token.as_deref(),
+            pair.session_id.as_deref(),
+        );
+        clear.capture_age_ms = 2001;
+        assert_eq!(bridge.handle(clear.clone()).status, "stale-capture");
+        clear.capture_age_ms = 300;
+        let mut wrong = clear.clone();
+        wrong.binding_token = Some("wrong".into());
+        assert_eq!(bridge.handle(wrong).status, "binding-expired");
+        assert!(bridge.handle(clear).ok);
         paused.store(true, Ordering::Relaxed);
         assert!(!bridge.handle(speaker).ok);
         let item = events.lock().unwrap();
-        assert_eq!(item.len(), 1);
+        assert_eq!(item.len(), 2);
+        assert!(matches!(item[1].kind, BrowserEventKind::SpeakerClear));
+        assert_eq!(item[1].elapsed_ms, 3900);
         assert_eq!(item[0].elapsed_ms, 3700);
         assert!(matches!(&item[0].kind, BrowserEventKind::Speaker { name } if name == "Marie"));
     }
@@ -1046,6 +1359,7 @@ mod tests {
         };
         let bridge = Bridge::new(BridgeOptions {
             pairing_code: "A1B2C3D4".into(),
+            pairing_approval: Arc::default(),
             allow_tab_audio: Arc::new(AtomicBool::new(false)),
             current_session: Arc::new(move || Some(session.clone())),
             on_event: Arc::new(|_| Ok(())),
@@ -1219,6 +1533,7 @@ mod tests {
         let approved = Arc::clone(&enabled);
         let bridge = Bridge::new(BridgeOptions {
             pairing_code: "ABCD1234".into(),
+            pairing_approval: Arc::default(),
             allow_tab_audio: enabled,
             current_session: Arc::new(move || Some(current.clone())),
             on_event: Arc::new(|_| Ok(())),

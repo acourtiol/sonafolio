@@ -8,7 +8,7 @@ use sonafolio_capture::{
 use std::{
     io,
     sync::{
-        Mutex,
+        Arc, Mutex,
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread::{self, JoinHandle},
@@ -93,6 +93,7 @@ pub(crate) struct MeetingCapture {
     opening: Option<PendingChange>,
     pairing_code: String,
     commands: Sender<Control>,
+    pairing_approval: Arc<sonafolio_browser_bridge::PairingApproval>,
 }
 
 struct PendingChange {
@@ -116,6 +117,7 @@ impl MeetingCapture {
         writer: &SessionWriter,
         clock: Instant,
         commands: Sender<Control>,
+        pairing_approval: Arc<sonafolio_browser_bridge::PairingApproval>,
     ) -> io::Result<Self> {
         let native = Opening::open(&source, clock)?;
         let browser = (companion || source.target == RemoteTarget::Browser)
@@ -126,6 +128,7 @@ impl MeetingCapture {
                     source.target,
                     pairing_code.clone(),
                     commands.clone(),
+                    Arc::clone(&pairing_approval),
                 )
             })
             .transpose()?;
@@ -137,6 +140,7 @@ impl MeetingCapture {
             opening: None,
             pairing_code,
             commands,
+            pairing_approval,
         })
     }
 
@@ -273,6 +277,7 @@ impl MeetingCapture {
                     RemoteTarget::None,
                     self.pairing_code.clone(),
                     self.commands.clone(),
+                    Arc::clone(&self.pairing_approval),
                 )
             })
             .transpose()?;
@@ -552,6 +557,7 @@ mod tests {
             &writer,
             clock,
             control,
+            Arc::default(),
         )
         .unwrap();
         meeting.current.target = RemoteTarget::System;
@@ -624,6 +630,7 @@ mod tests {
             &writer,
             clock,
             control,
+            Arc::default(),
         )
         .unwrap();
         meeting.current.target = RemoteTarget::System;
