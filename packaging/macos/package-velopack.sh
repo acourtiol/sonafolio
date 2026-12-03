@@ -54,6 +54,13 @@ mkdir -p "$output_dir"
 output_dir=$(CDPATH='' cd -- "$output_dir" && pwd)
 repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
 cd "$repo_root"
+set --
+if [ -n "${SONAFOLIO_MAC_SIGN_IDENTITY:-}${SONAFOLIO_MAC_INSTALLER_IDENTITY:-}${SONAFOLIO_MAC_NOTARY_PROFILE:-}" ]; then
+    : "${SONAFOLIO_MAC_SIGN_IDENTITY:?Set the Developer ID Application identity}"
+    : "${SONAFOLIO_MAC_INSTALLER_IDENTITY:?Set the Developer ID Installer identity}"
+    : "${SONAFOLIO_MAC_NOTARY_PROFILE:?Set the notarytool keychain profile}"
+    set -- --signAppIdentity "$SONAFOLIO_MAC_SIGN_IDENTITY" --signInstallIdentity "$SONAFOLIO_MAC_INSTALLER_IDENTITY" --notaryProfile "$SONAFOLIO_MAC_NOTARY_PROFILE"
+fi
 dotnet tool run vpk --allow-roll-forward pack \
     --packId Sonafolio \
     --packTitle 'Sonafolio' \
@@ -64,5 +71,9 @@ dotnet tool run vpk --allow-roll-forward pack \
     --runtime "$runtime" \
     --channel "$channel" \
     --bundleId "$bundle_id" \
-    --outputDir "$output_dir"
+    --outputDir "$output_dir" "$@"
+if [ -n "${SONAFOLIO_UPDATE_SIGNING_KEY:-}" ]; then
+    python3 "$script_dir/../sign-update-feed.py" --key "$SONAFOLIO_UPDATE_SIGNING_KEY" \
+        --desktop "$app/Contents/MacOS/sonafolio-desktop" --feed "$output_dir/releases.$channel.json"
+fi
 printf '%s\n' "$output_dir"
