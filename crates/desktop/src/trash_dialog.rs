@@ -168,7 +168,7 @@ impl Reader {
                         if let Some(library) = library {
                             reader.notebook = None;
                             reader.local_path = None;
-                            reader.show(library.map(OpenedFolder::Local), cx);
+                            reader.show(library.map(OpenedFolder::from), cx);
                         } else if let Some(TrashTarget::Collection { id, .. }) = target {
                             reader.remove_trashed_collection(&id);
                         }

@@ -17,7 +17,7 @@ use super::{
 use crate::appearance::{Language, colors, language};
 use gpui::{
     AnyElement, ClipboardItem, Context, Entity, FontWeight, PathPromptOptions, Role, Task, div,
-    prelude::*, relative,
+    prelude::*,
 };
 use sonafolio_notebook::{
     MomentKind, Notebook,
@@ -154,14 +154,20 @@ pub(super) struct RecordingPanel {
     live_captions: bool,
     meeting_audio: MeetingAudio,
     default_meeting_audio: AudioPreference,
+    last_recording_audio: Option<AudioPreference>,
+    accepted_system_audio: bool,
+    quick_start: bool,
     automatic_route: Option<AutomaticRoute>,
     playback_scan: Option<Task<()>>,
+    today_scan: Option<Task<()>>,
+    today_route: Option<AutomaticRoute>,
     app_scan: Option<Task<()>>,
     show_audio_switch: bool,
     audio_change: Option<Task<()>>,
     confirm_system_audio: Option<AudioSwitch>,
     reported_remote: Option<RemoteAudio>,
     browser_companion: bool,
+    show_legacy_pairing: bool,
     process_choices: Option<AppChoices>,
     executable: Option<PathBuf>,
     other_speech: RuntimeFiles,
@@ -174,6 +180,7 @@ pub(super) struct RecordingPanel {
     pub(super) speaker_cues: crate::live_speakers::SpeakerCuePanel,
     microphone_change: Option<Task<()>>,
     moment_text: Option<Entity<MultilineTextInput>>,
+    more_markers: bool,
     notepad: Option<notepad::CapturePad>,
     setup: AudioSetup,
     import_file: Option<PathBuf>,
@@ -193,6 +200,24 @@ struct RemoteTranscriptionChoice {
 struct AudioSwitch {
     selection: MeetingAudio,
     resolved: ResolvedAudio,
+}
+
+fn quick_scope_allowed(target: RemoteTarget, accepted_system_audio: bool) -> bool {
+    target != RemoteTarget::System || accepted_system_audio
+}
+
+#[cfg(test)]
+mod quick_start_tests {
+    use super::*;
+
+    #[test]
+    fn quick_start_requires_previous_system_audio_acceptance() {
+        assert!(!quick_scope_allowed(RemoteTarget::System, false));
+        assert!(quick_scope_allowed(RemoteTarget::System, true));
+        assert!(quick_scope_allowed(RemoteTarget::Process(42), false));
+        assert!(quick_scope_allowed(RemoteTarget::Browser, false));
+        assert!(quick_scope_allowed(RemoteTarget::None, false));
+    }
 }
 
 enum TranscriptionTarget {
@@ -308,6 +333,9 @@ impl RecordingPanel {
                     AudioPreference::Automatic
                 },
             ),
+            last_recording_audio: preferences.last_recording_audio,
+            accepted_system_audio: preferences.accepted_system_audio,
+            quick_start: false,
             executable: active.executable,
             model: active.model,
             other_speech,
@@ -323,6 +351,8 @@ impl RecordingPanel {
         preferences.microphone_id = self.microphone.clone();
         preferences.live_captions = Some(self.live_captions);
         preferences.recording_audio = Some(self.default_meeting_audio);
+        preferences.last_recording_audio = self.last_recording_audio;
+        preferences.accepted_system_audio = self.accepted_system_audio;
         preferences.prefer_browser_audio = self.default_meeting_audio == AudioPreference::Browser;
         preferences.audio_retention = self.audio_retention;
         let active = RuntimeFiles {
@@ -436,7 +466,7 @@ impl RecordingPanel {
             && !self.starting
             && !self.stopping
             && self.active.is_none()
-            && !self.downloading_tools()
+            && (matches!(self.setup, AudioSetup::Record) || !self.downloading_tools())
     }
 
     pub fn downloading_tools(&self) -> bool {
@@ -655,7 +685,10 @@ impl RecordingPanel {
         panel
     }
 
-    fn speech_configuration(&self, locale: Language) -> Result<Option<Configuration>, String> {
+    pub(super) fn speech_configuration(
+        &self,
+        locale: Language,
+    ) -> Result<Option<Configuration>, String> {
         if self.model_guide.choice == ModelChoice::AudioOnly {
             return Ok(None);
         }
@@ -881,6 +914,16 @@ impl RecordingPanel {
                 Reader::find_meeting_apps,
                 cx,
             ));
+            if cfg!(any(windows, target_os = "macos")) {
+                apps = apps.child(button(
+                    "capture-apps-teams",
+                    locale
+                        .pick("Find Teams desktop audio", "Rechercher l’audio de Teams")
+                        .into(),
+                    Reader::find_teams_audio,
+                    cx,
+                ));
+            }
             if let Some(selected) = selected {
                 apps = apps.child(
                     div()
@@ -917,10 +960,13 @@ impl RecordingPanel {
                         ).into(),
                     ));
                 } else if choices.isolated.is_empty() && choices.shared.is_empty() {
-                    apps = apps.child(div().text_sm().child(locale.pick(
+                    apps = apps.child(div().text_sm().child(if choices.teams_search && cfg!(windows) { locale.pick(
+                        "No visible Teams window found. Open Teams and search again.",
+                        "Aucune fenêtre Teams visible. Ouvrez Teams et relancez la recherche.",
+                    ) } else { locale.pick(
                         "Start playing audio in the app you want to capture, then search again.",
                         "Lancez la lecture du son dans l’application à enregistrer, puis relancez la recherche.",
-                    )));
+                    ) }));
                 }
                 for choice in &choices.isolated {
                     let process = &choice.process;
@@ -928,8 +974,11 @@ impl RecordingPanel {
                     apps = apps.child(button(
                         ("capture-app", pid),
                         format!(
-                            "{} · {} {}",
+                            "{}{} · {} {}",
                             process.name,
+                            choice
+                                .window_title()
+                                .map_or_else(String::new, |title| format!(" · {title}")),
                             locale.pick("process", "processus"),
                             pid
                         ),
@@ -1061,28 +1110,15 @@ impl RecordingPanel {
             .flex()
             .flex_col()
             .gap_3()
-            .child(title);
-        if self.model_guide.downloading() {
+            .when(self.active.is_none(), |s| s.child(title));
+        if self.model_guide.downloading() && !matches!(self.setup, AudioSetup::Record) {
             return panel.child(self.model_guide.render_download(cx));
         }
-        if self.engines.installing() {
+        if self.engines.installing() && !matches!(self.setup, AudioSetup::Record) {
             return panel.child(self.engines.render_install_status(cx));
         }
-        if setup.installing() {
+        if setup.installing() && !matches!(self.setup, AudioSetup::Record) {
             return panel.child(setup.render_transfer(cx));
-        }
-        if self.live_recording() {
-            panel = panel.child(button(
-                "capture-open-notebooks",
-                if reader.notebook.is_some() {
-                    locale.pick("Back to notebook", "Retour au carnet")
-                } else {
-                    locale.pick("Browse notebooks", "Parcourir les carnets")
-                }
-                .into(),
-                Reader::browse_during_recording,
-                cx,
-            ));
         }
         if let Some(recording) = &self.active {
             let progress = recording.progress();
@@ -1107,15 +1143,298 @@ impl RecordingPanel {
                     }
                 };
             let elapsed = progress.elapsed.as_millis().min(u128::from(u64::MAX)) as u64;
-            let phase_status = format!("{phase} · {}", timestamp(elapsed));
-            panel = panel.child(
+            let palette = colors(cx);
+            let name = self
+                .title_input
+                .as_ref()
+                .map(|t| t.read(cx).value().trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| locale.pick("Meeting notebook", "Carnet de réunion"));
+            let top = div()
+                .flex()
+                .flex_wrap()
+                .justify_between()
+                .gap_2()
+                .items_center()
+                .child(
+                    crate::workspace::heading("live-meeting-title", name)
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_size(gpui::px(30.))
+                        .line_height(gpui::px(34.)),
+                )
+                .child(button(
+                    "capture-open-notebooks",
+                    if reader.notebook.is_some() {
+                        locale.pick("Back to notebook", "Retour au carnet")
+                    } else {
+                        locale.pick("Browse notebooks", "Parcourir les carnets")
+                    }
+                    .into(),
+                    Reader::browse_during_recording,
+                    cx,
+                ));
+            let mut console = div()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(palette.border)
+                .bg(palette.surface)
+                .child(top);
+            let clock = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_sm()
+                .child(div().size(gpui::px(9.)).rounded_full().bg(
+                    if progress.phase == Phase::Paused {
+                        palette.muted
+                    } else {
+                        palette.accent
+                    },
+                ))
+                .child(
+                    div()
+                        .id("capture-phase")
+                        .role(Role::Status)
+                        .aria_label(phase)
+                        .child(phase),
+                )
+                .child(
+                    div()
+                        .id("capture-elapsed")
+                        .role(Role::Timer)
+                        .child(timestamp(elapsed)),
+                );
+            let mut buttons = div().flex().flex_wrap().items_center().gap_3();
+            if !self.stopping && matches!(progress.phase, Phase::Recording | Phase::Paused) {
+                let toggle = if progress.phase == Phase::Paused {
+                    locale.pick("Resume", "Reprendre")
+                } else {
+                    locale.pick("Pause", "Pause")
+                };
+                if progress.microphone_mute_pending {
+                    let pending = if progress.microphone_muted {
+                        locale.pick("Opening microphone…", "Ouverture du microphone…")
+                    } else {
+                        locale.pick("Muting microphone…", "Coupure du microphone…")
+                    };
+                    buttons = buttons.child(
+                        div()
+                            .id("capture-mic-pending")
+                            .role(Role::Status)
+                            .aria_label(pending)
+                            .child(pending),
+                    );
+                } else {
+                    buttons = buttons.child(button(
+                        "capture-mute-mic",
+                        microphone_button(progress.microphone_muted, locale).into(),
+                        Reader::toggle_recording_microphone,
+                        cx,
+                    ));
+                }
+                buttons = buttons
+                    .child(button(
+                        "capture-pause",
+                        toggle.into(),
+                        Reader::pause_or_resume,
+                        cx,
+                    ))
+                    .child(crate::workspace::primary(
+                        "capture-stop",
+                        locale
+                            .pick("Stop and save", "Arrêter et enregistrer")
+                            .into(),
+                        Reader::stop_recording,
+                        cx,
+                    ));
+                if crate::recording_indicator::supports_compact_console() {
+                    buttons = buttons.child(button(
+                        "capture-compact-console",
+                        locale.pick("Collapse console", "Réduire la console").into(),
+                        Reader::collapse_recording_console,
+                        cx,
+                    ));
+                }
+            } else if progress.phase == Phase::Transcribing {
+                buttons = buttons.child(button(
+                    "capture-cancel-text",
+                    locale
+                        .pick("Skip remaining transcription", "Arrêter la transcription")
+                        .into(),
+                    Reader::cancel_recording_transcription,
+                    cx,
+                ));
+            }
+            console = console.child(
                 div()
-                    .id("capture-phase")
-                    .role(Role::Status)
-                    .aria_label(phase_status.clone())
-                    .text_lg()
-                    .child(phase_status),
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .child(clock)
+                    .child(buttons),
             );
+            if matches!(progress.phase, Phase::Recording | Phase::Paused) && !self.stopping {
+                let mut meters = div().flex().flex_wrap().gap_4().child(audio_meter(
+                    "mic-level",
+                    if progress.microphone_muted {
+                        locale.pick("Microphone muted", "Microphone coupé")
+                    } else {
+                        "Microphone"
+                    },
+                    if progress.phase == Phase::Paused {
+                        0
+                    } else {
+                        progress.levels.microphone
+                    },
+                    cx,
+                ));
+                if let Some(level) = progress.levels.meeting {
+                    meters = meters.child(audio_meter(
+                        "meeting-level",
+                        locale.pick("Meeting audio", "Audio de la réunion"),
+                        if progress.phase == Phase::Paused {
+                            0
+                        } else {
+                            level
+                        },
+                        cx,
+                    ));
+                }
+                console = console.child(meters);
+            }
+            if !self.stopping
+                && progress.phase == Phase::Recording
+                && let Some(code) = recording.pairing_code()
+            {
+                panel = panel.child(
+                    button(
+                        "capture-legacy-pairing",
+                        locale
+                            .pick(
+                                "Pair an older extension…",
+                                "Associer une ancienne extension…",
+                            )
+                            .into(),
+                        |reader, cx| {
+                            reader.recording.show_legacy_pairing =
+                                !reader.recording.show_legacy_pairing;
+                            cx.notify();
+                        },
+                        cx,
+                    )
+                    .aria_expanded(self.show_legacy_pairing),
+                );
+                if self.show_legacy_pairing {
+                    let pairing_label = format!(
+                        "{} · {code}",
+                        locale.pick("Chrome pairing code", "Code d’association Chrome")
+                    );
+                    panel = panel.child(
+                        div()
+                            .flex()
+                            .gap_3()
+                            .items_center()
+                            .child(
+                                div()
+                                    .id("capture-pairing-code")
+                                    .role(Role::Label)
+                                    .aria_value(pairing_label.clone())
+                                    .child(pairing_label),
+                            )
+                            .child(button(
+                                "capture-copy-code",
+                                locale.pick("Copy code", "Copier le code").into(),
+                                Reader::copy_pairing_code,
+                                cx,
+                            )),
+                    );
+                }
+            }
+            if !self.stopping
+                && matches!(progress.phase, Phase::Recording | Phase::Paused)
+                && let Some(pad) = &self.notepad
+            {
+                panel = panel.child(pad.render(cx));
+            }
+            if !self.stopping
+                && matches!(progress.phase, Phase::Recording | Phase::Paused)
+                && let Some(input) = &self.moment_text
+            {
+                let quick_marks = div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .when(
+                        self.notepad
+                            .as_ref()
+                            .is_some_and(|pad| !pad.text_to_mark(cx).is_empty()),
+                        |row| {
+                            row.child(button(
+                                "capture-mark-note",
+                                locale
+                                    .pick(
+                                        "Mark text as decision",
+                                        "Marquer le texte comme décision",
+                                    )
+                                    .into(),
+                                Reader::mark_note_decision,
+                                cx,
+                            ))
+                        },
+                    )
+                    .child(button(
+                        "capture-more-markers",
+                        if self.more_markers {
+                            locale.pick("Hide other markers", "Masquer les autres repères")
+                        } else {
+                            locale.pick("Add a moment…", "Ajouter un repère…")
+                        }
+                        .into(),
+                        |reader, cx| {
+                            reader.recording.more_markers = !reader.recording.more_markers;
+                            cx.notify();
+                        },
+                        cx,
+                    ));
+                panel = panel.child(quick_marks);
+                if self.more_markers {
+                    let mut moments = div().flex().flex_wrap().gap_2().items_center();
+                    for (index, kind) in [
+                        MomentKind::Bookmark,
+                        MomentKind::Decision,
+                        MomentKind::Action,
+                        MomentKind::Question,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        moments = moments.child(button(
+                            ("capture-mark-moment", index),
+                            moment_action(kind, locale).into(),
+                            move |reader, cx| reader.mark_recording_moment(kind, cx),
+                            cx,
+                        ));
+                    }
+                    panel = panel.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(input.clone())
+                            .child(moments),
+                    );
+                }
+            }
             if !self.stopping
                 && progress.phase == Phase::Recording
                 && sonafolio_recorder::supports_presentations()
@@ -1259,7 +1578,7 @@ impl RecordingPanel {
                         .child(muted),
                 );
             }
-            if progress.phase == Phase::Recording && !self.stopping {
+            if matches!(progress.phase, Phase::Recording | Phase::Paused) && !self.stopping {
                 if progress.microphone_device_muted && !progress.microphone_muted {
                     let notice = locale.pick(
                         "Your microphone device is muted.",
@@ -1278,25 +1597,6 @@ impl RecordingPanel {
                 {
                     panel = panel.child(banner);
                 }
-                let mut meters = div().flex().flex_wrap().gap_4().child(audio_meter(
-                    "mic-level",
-                    if progress.microphone_muted {
-                        locale.pick("Microphone muted", "Microphone coupé")
-                    } else {
-                        "Microphone"
-                    },
-                    progress.levels.microphone,
-                    cx,
-                ));
-                if let Some(level) = progress.levels.meeting {
-                    meters = meters.child(audio_meter(
-                        "meeting-level",
-                        locale.pick("Meeting audio", "Audio de la réunion"),
-                        level,
-                        cx,
-                    ));
-                }
-                panel = panel.child(meters);
             }
             if progress.microphone_fell_back
                 && let Some(actual) = progress.microphone.as_deref()
@@ -1308,96 +1608,6 @@ impl RecordingPanel {
                     ),
                 ));
             }
-            if !self.stopping
-                && progress.phase == Phase::Recording
-                && let Some(code) = recording.pairing_code()
-            {
-                let pairing_label = format!(
-                    "{} · {code}",
-                    locale.pick("Chrome pairing code", "Code d’association Chrome")
-                );
-                panel = panel.child(
-                    div()
-                        .flex()
-                        .gap_3()
-                        .items_center()
-                        .child(
-                            div()
-                                .id("capture-pairing-code")
-                                .role(Role::Label)
-                                .aria_value(pairing_label.clone())
-                                .child(pairing_label),
-                        )
-                        .child(button(
-                            "capture-copy-code",
-                            locale.pick("Copy code", "Copier le code").into(),
-                            Reader::copy_pairing_code,
-                            cx,
-                        )),
-                );
-            }
-            let mut buttons = div().flex().flex_wrap().items_center().gap_3();
-            if !self.stopping && matches!(progress.phase, Phase::Recording | Phase::Paused) {
-                let toggle = if progress.phase == Phase::Paused {
-                    locale.pick("Resume", "Reprendre")
-                } else {
-                    locale.pick("Pause", "Pause")
-                };
-                if progress.microphone_mute_pending {
-                    let pending = if progress.microphone_muted {
-                        locale.pick("Opening microphone…", "Ouverture du microphone…")
-                    } else {
-                        locale.pick("Muting microphone…", "Coupure du microphone…")
-                    };
-                    buttons = buttons.child(
-                        div()
-                            .id("capture-mic-pending")
-                            .role(Role::Status)
-                            .aria_label(pending)
-                            .child(pending),
-                    );
-                } else {
-                    buttons = buttons.child(button(
-                        "capture-mute-mic",
-                        microphone_button(progress.microphone_muted, locale).into(),
-                        Reader::toggle_recording_microphone,
-                        cx,
-                    ));
-                }
-                buttons = buttons
-                    .child(button(
-                        "capture-pause",
-                        toggle.into(),
-                        Reader::pause_or_resume,
-                        cx,
-                    ))
-                    .child(button(
-                        "capture-stop",
-                        locale
-                            .pick("Stop and save", "Arrêter et enregistrer")
-                            .into(),
-                        Reader::stop_recording,
-                        cx,
-                    ));
-                if crate::recording_indicator::supports_compact_console() {
-                    buttons = buttons.child(button(
-                        "capture-compact-console",
-                        locale.pick("Collapse console", "Réduire la console").into(),
-                        Reader::collapse_recording_console,
-                        cx,
-                    ));
-                }
-            } else if progress.phase == Phase::Transcribing {
-                buttons = buttons.child(button(
-                    "capture-cancel-text",
-                    locale
-                        .pick("Skip remaining transcription", "Arrêter la transcription")
-                        .into(),
-                    Reader::cancel_recording_transcription,
-                    cx,
-                ));
-            }
-            panel = panel.child(buttons);
             if !self.stopping
                 && progress.phase == Phase::Recording
                 && sonafolio_recorder::supports_teams_slides()
@@ -1417,41 +1627,15 @@ impl RecordingPanel {
                     cx,
                 ));
             }
-            if !self.stopping
-                && matches!(progress.phase, Phase::Recording | Phase::Paused)
-                && let Some(pad) = &self.notepad
-            {
-                panel = panel.child(pad.render(cx));
-            }
-            if !self.stopping
-                && matches!(progress.phase, Phase::Recording | Phase::Paused)
-                && let Some(input) = &self.moment_text
-            {
-                let mut moments = div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .items_center()
-                    .child(input.clone());
-                for (index, kind) in [
-                    MomentKind::Bookmark,
-                    MomentKind::Decision,
-                    MomentKind::Action,
-                    MomentKind::Question,
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    moments = moments.child(button(
-                        ("capture-mark-moment", index),
-                        moment_action(kind, locale).into(),
-                        move |reader, cx| reader.mark_recording_moment(kind, cx),
-                        cx,
-                    ));
-                }
-                panel = panel.child(moments);
-            }
-            return panel;
+            return div()
+                .id("live-recorder")
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(console)
+                .child(panel);
         }
         if self.stopping {
             return panel.child(div().id("capture-finishing").role(Role::Status).child(
@@ -1528,7 +1712,10 @@ impl RecordingPanel {
                         .filter(|_| *choice == AudioPreference::Automatic)
                         .map(|route| route.description(locale))
                         .unwrap_or_else(|| choice.label(locale).into()),
-                    MeetingAudio::Process(choice) => choice.process.name.clone(),
+                    MeetingAudio::Process(choice) => locale.pick(
+                        format!("{} audio only", choice.process.name),
+                        format!("Audio de {} uniquement", choice.process.name),
+                    ),
                 };
                 let mut summary = div()
                     .flex()
@@ -1561,34 +1748,91 @@ impl RecordingPanel {
                     summary =
                         summary.child(div().text_sm().text_color(palette.muted).child(disclosure));
                 }
+                if cfg!(any(windows, target_os = "macos")) {
+                    summary = summary.child(button(
+                        "capture-find-teams",
+                        locale
+                            .pick("Use Teams desktop audio…", "Utiliser l’audio de Teams…")
+                            .into(),
+                        Reader::find_teams_audio,
+                        cx,
+                    ));
+                    summary = summary.child(div().text_sm().text_color(palette.muted).child(if cfg!(windows) { locale.pick(
+                        "Choose a Teams window. Audio from its Teams process and child processes, including other Teams sounds, may be recorded.",
+                        "Choisissez une fenêtre Teams. L’audio de son processus et de ses processus enfants, y compris d’autres sons Teams, peut être enregistré.",
+                    ) } else { locale.pick(
+                        "Choose an active Teams audio process. Its other sounds may also be recorded.",
+                        "Choisissez un processus audio Teams actif. Ses autres sons peuvent aussi être enregistrés.",
+                    ) }));
+                    if self.app_scan.is_some() {
+                        summary = summary.child(audio_source_status(
+                            "capture-teams-searching",
+                            locale
+                                .pick("Finding Teams audio…", "Recherche de l’audio Teams…")
+                                .into(),
+                        ));
+                    } else if let Some(choices) = &self.process_choices
+                        && choices.teams_search
+                    {
+                        let teams: Vec<_> = choices
+                            .isolated
+                            .iter()
+                            .filter(|choice| choice.process.name == "Teams")
+                            .collect();
+                        if teams.is_empty() {
+                            summary = summary.child(audio_source_status("capture-teams-unavailable", if cfg!(windows) { locale.pick("No visible Teams window found. Open Teams and try again.", "Aucune fenêtre Teams visible. Ouvrez Teams et réessayez.") } else { locale.pick("No separate Teams playback found. Play audio in Teams and try again. Shared browser audio cannot be isolated here.", "Aucun son Teams distinct détecté. Lancez une lecture dans Teams et réessayez. L’audio partagé du navigateur ne peut pas être isolé ici.") }.into()));
+                        }
+                        for choice in teams {
+                            let pid = choice.process.pid;
+                            summary = summary.child(button(
+                                ("capture-teams-process", pid),
+                                choice.window_title().map_or_else(
+                                    || {
+                                        locale.pick(
+                                            format!("Use Teams audio · process {pid}"),
+                                            format!("Utiliser l’audio Teams · processus {pid}"),
+                                        )
+                                    },
+                                    |title| {
+                                        locale.pick(
+                                            format!("Use Teams · {title} · process {pid}"),
+                                            format!("Utiliser Teams · {title} · processus {pid}"),
+                                        )
+                                    },
+                                ),
+                                move |reader, cx| reader.choose_capture_app(pid, cx),
+                                cx,
+                            ));
+                        }
+                    }
+                } else {
+                    summary = summary.child(div().text_sm().text_color(palette.muted).child(locale.pick("Separate Teams desktop audio and speaker cues are unavailable on this system.", "L’audio distinct de Teams et les indices de prise de parole ne sont pas disponibles sur ce système.")));
+                }
                 if self.model_guide.choice == ModelChoice::AudioOnly {
                     summary = summary.child(div().text_sm().text_color(palette.muted).child(locale.pick(
                         "Audio only. This meeting will be saved without live captions.",
                         "Audio uniquement. Cette réunion sera enregistrée sans sous-titres en direct.")));
                 } else if self.speech_configuration(locale).is_err() {
-                    summary = summary.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .items_center()
-                            .child(div().text_sm().text_color(palette.muted).child(locale.pick(
-                                "Download a local speech model to transcribe this meeting.",
-                                "Téléchargez un modèle vocal local pour transcrire cette réunion.",
-                            )))
-                            .child(button(
-                                "capture-setup-speech",
-                                locale
-                                    .pick("Set up transcription", "Configurer la transcription")
-                                    .into(),
-                                Reader::review_device_setup,
-                                cx,
-                            )),
-                    );
+                    let message = if self.audio_retention == AudioRetention::TranscriptOnly {
+                        locale.pick(
+                            "Transcript-only storage requires a speech model.",
+                            "Le stockage de la transcription seule nécessite un modèle vocal.",
+                        )
+                    } else {
+                        locale.pick("You can record audio while setting up transcription.", "Vous pouvez enregistrer l’audio pendant la configuration de la transcription.")
+                    };
+                    summary =
+                        summary.child(div().text_sm().text_color(palette.muted).child(message));
                 }
+                let title_suggestion = self.render_title_suggestion(cx);
                 return panel
                     .when_some(self.title_input.clone(), |s, input| s.child(input))
+                    .children(title_suggestion)
                     .child(summary)
+                    .when(
+                        self.meeting_audio.preference() == Some(AudioPreference::Browser),
+                        |s| s.children(reader.render_chrome_setup(cx)),
+                    )
                     .child(self.render_retention_summary(false, cx))
                     .when(sonafolio_recorder::supports_presentations(), |s| {
                         s.child(self.teams_slides.render(cx))
@@ -1721,8 +1965,10 @@ impl RecordingPanel {
                     ),
             );
         } else if is_recording {
+            let title_suggestion = self.render_title_suggestion(cx);
             panel = panel
                 .when_some(self.title_input.clone(), |panel, input| panel.child(input))
+                .children(title_suggestion)
                 .when_some(self.notepad.as_ref(), |panel, pad| {
                     panel.child(pad.render(cx))
                 })
@@ -1742,6 +1988,9 @@ impl RecordingPanel {
         }
         if is_recording {
             panel = panel.child(self.render_meeting_audio_picker(false, cx));
+            if self.meeting_audio.preference() == Some(AudioPreference::Browser) {
+                panel = panel.children(reader.render_chrome_setup(cx));
+            }
             panel = panel.child(
                 div().flex().flex_wrap().gap_3().child(button(
                     "capture-companion",
@@ -1861,34 +2110,105 @@ impl RecordingPanel {
         panel.child(self.render_audio_setup_actions(cx))
     }
 
+    fn render_title_suggestion(&self, cx: &mut Context<Reader>) -> Option<gpui::AnyElement> {
+        let input = self.title_input.as_ref()?;
+        if !input.read(cx).value().trim().is_empty() {
+            return None;
+        }
+        let title = self.notepad.as_ref()?.suggested_title()?;
+        let shown = notepad::abbreviated_title(&title);
+        let label = language(cx).pick(
+            format!("Use ‘{shown}’ as title"),
+            format!("Utiliser « {shown} » comme titre"),
+        );
+        Some(
+            button(
+                "use-note-title",
+                label,
+                move |reader, cx| {
+                    let current = reader
+                        .recording
+                        .notepad
+                        .as_ref()
+                        .and_then(|pad| pad.suggested_title());
+                    if current.as_deref() == Some(title.as_str())
+                        && let Some(input) = &reader.recording.title_input
+                        && input.read(cx).value().trim().is_empty()
+                    {
+                        input.update(cx, |input, cx| input.set_value(&title, cx));
+                        cx.notify();
+                    }
+                },
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
     fn render_audio_setup_actions(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
         div()
             .flex()
             .gap_3()
-            .child(crate::workspace::primary(
-                "capture-start",
-                match &self.setup {
-                    AudioSetup::Record => {
-                        locale.pick("Start recording", "Démarrer l’enregistrement")
+            .flex_wrap()
+            .map(|actions| {
+                let speech_missing = matches!(self.setup, AudioSetup::Record)
+                    && self.speech_configuration(locale).is_err();
+                if speech_missing {
+                    let configure = locale
+                        .pick("Set up transcription", "Configurer la transcription")
+                        .to_owned();
+                    if self.audio_retention == AudioRetention::TranscriptOnly {
+                        actions.child(crate::workspace::primary(
+                            "capture-setup-speech",
+                            configure,
+                            Reader::review_device_setup,
+                            cx,
+                        ))
+                    } else {
+                        actions
+                            .child(crate::workspace::primary(
+                                "capture-audio-only-once",
+                                locale
+                                    .pick("Record audio now", "Enregistrer l’audio maintenant")
+                                    .into(),
+                                Reader::start_audio_only_once,
+                                cx,
+                            ))
+                            .child(button(
+                                "capture-setup-speech",
+                                configure,
+                                Reader::review_device_setup,
+                                cx,
+                            ))
                     }
-                    AudioSetup::Import => {
-                        locale.pick("Import recording", "Importer l’enregistrement")
-                    }
-                    AudioSetup::Retranscribe(_) if self.remote_transcription.is_some() => locale
-                        .pick(
-                            "Send audio and create version",
-                            "Envoyer l’audio et créer la version",
+                } else {
+                    let label = match &self.setup {
+                        AudioSetup::Record => {
+                            locale.pick("Start recording", "Démarrer l’enregistrement")
+                        }
+                        AudioSetup::Import => {
+                            locale.pick("Import recording", "Importer l’enregistrement")
+                        }
+                        AudioSetup::Retranscribe(_) if self.remote_transcription.is_some() => {
+                            locale.pick(
+                                "Send audio and create version",
+                                "Envoyer l’audio et créer la version",
+                            )
+                        }
+                        AudioSetup::Retranscribe(_) => locale.pick(
+                            "Create transcript version",
+                            "Créer une version de transcription",
                         ),
-                    AudioSetup::Retranscribe(_) => locale.pick(
-                        "Create transcript version",
-                        "Créer une version de transcription",
-                    ),
+                    };
+                    actions.child(crate::workspace::primary(
+                        "capture-start",
+                        label.into(),
+                        Reader::start_recording,
+                        cx,
+                    ))
                 }
-                .into(),
-                Reader::start_recording,
-                cx,
-            ))
+            })
             .child(button(
                 "capture-cancel",
                 locale.pick("Back", "Retour").into(),
@@ -2024,6 +2344,22 @@ fn audio_meter(
     cx: &Context<Reader>,
 ) -> impl IntoElement {
     let palette = colors(cx);
+    let mut waveform = div().flex().items_center().gap_1().h(gpui::px(26.));
+    let visual_level = if cx.reduce_motion() {
+        0
+    } else {
+        level.min(100)
+    };
+    for weight in [3_u8, 5, 8, 6, 9, 7, 10, 6, 8, 5, 3, 6, 9, 7, 8, 5] {
+        let height = 2.0 + f32::from(visual_level) * f32::from(weight) * 0.024;
+        waveform = waveform.child(
+            div()
+                .w(gpui::px(4.))
+                .h(gpui::px(height))
+                .rounded_full()
+                .bg(palette.accent),
+        );
+    }
     div()
         .id(id)
         .role(Role::Meter)
@@ -2033,20 +2369,7 @@ fn audio_meter(
         .gap_1()
         .w(gpui::px(156.0))
         .child(div().text_sm().child(label))
-        .child(
-            div()
-                .w_full()
-                .h_2()
-                .rounded_full()
-                .bg(palette.selected)
-                .child(
-                    div()
-                        .w(relative(f32::from(level) / 100.0))
-                        .h_full()
-                        .rounded_full()
-                        .bg(palette.accent),
-                ),
-        )
+        .child(waveform)
 }
 
 fn render_captions(
@@ -2131,6 +2454,156 @@ fn wav_filename(path: &std::path::Path) -> bool {
 }
 
 impl Reader {
+    pub(super) fn render_chrome_pairing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.recording.stopping {
+            return None;
+        }
+        let request = self.recording.active.as_ref()?.chrome_pairing_request()?;
+        let locale = language(cx);
+        let mode = match request.mode.as_str() {
+            "slides" => locale.pick("Presentation", "Présentation"),
+            "audio-only" => locale.pick("Tab audio", "Audio de l’onglet"),
+            _ => locale.pick(
+                "Presentation and tab audio",
+                "Présentation et audio de l’onglet",
+            ),
+        };
+        let allow = request.id.clone();
+        let deny = request.id;
+        let url = request.url;
+        let p = colors(cx);
+        Some(
+            div()
+                .id("chrome-pairing-request")
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_3()
+                .mb_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(p.accent)
+                .bg(p.surface)
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(locale.pick(
+                    format!("Connect this Chrome tab? · {mode}"),
+                    format!("Connecter cet onglet Chrome ? · {mode}"),
+                )))
+                .child(
+                    div()
+                        .id("requested-meeting-url")
+                        .role(Role::Status)
+                        .aria_label(url.clone())
+                        .text_sm()
+                        .text_color(p.muted)
+                        .truncate()
+                        .child(url.clone())
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| crate::workspace::Tooltip(url.clone())).into()
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(crate::workspace::primary(
+                            "chrome-approve",
+                            locale.pick("Allow this tab", "Autoriser cet onglet").into(),
+                            move |reader, cx| {
+                                if let Some(recording) = &reader.recording.active {
+                                    recording.decide_chrome_pairing(&allow, true);
+                                }
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                        .child(button(
+                            "chrome-deny",
+                            locale.pick("Decline", "Refuser").into(),
+                            move |reader, cx| {
+                                if let Some(recording) = &reader.recording.active {
+                                    recording.decide_chrome_pairing(&deny, false);
+                                }
+                                cx.notify();
+                            },
+                            cx,
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn render_live_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let recording = self.recording.active.as_ref()?;
+        let progress = recording.progress();
+        let locale = language(cx);
+        let paused = progress.phase == Phase::Paused;
+        let phase = match progress.phase {
+            Phase::Paused => locale.pick("Paused", "En pause"),
+            Phase::Recording => locale.pick("Recording", "Enregistrement"),
+            Phase::Finalizing => locale.pick("Saving", "Enregistrement en cours"),
+            Phase::Transcribing => locale.pick("Transcribing", "Transcription en cours"),
+        };
+        let elapsed = progress.elapsed.as_millis().min(u128::from(u64::MAX)) as u64;
+        let mut bar = div()
+            .id("live-recording-bar")
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .bg(colors(cx).surface)
+            .border_1()
+            .border_color(colors(cx).border)
+            .child(
+                div()
+                    .text_sm()
+                    .child(format!("{phase} · {}", timestamp(elapsed))),
+            )
+            .child(button(
+                "live-bar-controls",
+                locale
+                    .pick("Open recording", "Ouvrir l’enregistrement")
+                    .into(),
+                Reader::show_recording_controls,
+                cx,
+            ));
+        if matches!(progress.phase, Phase::Recording | Phase::Paused) && !self.recording.stopping {
+            bar = bar
+                .when(!progress.microphone_mute_pending, |bar| {
+                    bar.child(button(
+                        "live-bar-mute",
+                        microphone_button(progress.microphone_muted, locale).into(),
+                        Reader::toggle_recording_microphone,
+                        cx,
+                    ))
+                })
+                .child(button(
+                    "live-bar-pause",
+                    if paused {
+                        locale.pick("Resume", "Reprendre")
+                    } else {
+                        locale.pick("Pause", "Pause")
+                    }
+                    .into(),
+                    Reader::pause_or_resume,
+                    cx,
+                ))
+                .child(button(
+                    "live-bar-stop",
+                    locale
+                        .pick("Stop and save", "Arrêter et enregistrer")
+                        .into(),
+                    Reader::stop_recording,
+                    cx,
+                ));
+        }
+        Some(bar.into_any_element())
+    }
+
     fn scan_recording_collections(&mut self, cx: &mut Context<Self>) {
         self.recording.collection_choices.clear();
         self.recording.matter_ids.clear();
@@ -2238,6 +2711,76 @@ impl Reader {
         self.show_audio_setup(AudioSetup::Record, cx);
     }
 
+    pub(super) fn sync_today_source(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if !visible
+            || self.recording.default_meeting_audio != AudioPreference::Automatic
+            || self.recording.busy_with_audio()
+        {
+            self.recording.today_scan = None;
+            self.recording.today_route = None;
+            return;
+        }
+        if self.recording.today_scan.is_some() {
+            return;
+        }
+        self.recording.today_scan = Some(cx.spawn(async move |reader, cx| {
+            loop {
+                let route = cx.background_spawn(async { meeting_audio::scan() }).await;
+                if reader
+                    .update(cx, |r, c| {
+                        if r.recording.today_route.as_ref() != Some(&route) {
+                            r.recording.today_route = Some(route);
+                            c.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_secs(30))
+                    .await;
+            }
+        }));
+    }
+
+    pub(super) fn quick_record_source(&self, cx: &gpui::App) -> String {
+        let preference = self.recording.default_meeting_audio.available();
+        let l = language(cx);
+        if preference == AudioPreference::Automatic
+            && let Some(route) = &self.recording.today_route
+        {
+            let (target, app) = route.target();
+            let source = match target {
+                RemoteTarget::None => l.pick("Microphone only", "Microphone uniquement").into(),
+                RemoteTarget::System => l.pick("Computer playback", "Son de l’ordinateur").into(),
+                _ => app.unwrap_or_else(|| l.pick("Meeting audio", "Audio de la réunion").into()),
+            };
+            return format!("{} · {source}", l.pick("Automatic", "Automatique"));
+        }
+        preference.label(l).into()
+    }
+
+    pub(super) fn quick_record(&mut self, cx: &mut Context<Self>) {
+        if self.loading || self.recording.busy_with_audio() || self.editing_notebook() {
+            return;
+        }
+        self.show_recording_setup(cx);
+        self.start_prepared_quick_recording(cx);
+    }
+
+    pub(crate) fn start_prepared_quick_recording(&mut self, cx: &mut Context<Self>) {
+        let preference = self.recording.default_meeting_audio.available();
+        let ready = self.recording.last_recording_audio == Some(preference)
+            && !self.local_setup.installing()
+            && !self.recording.downloading_tools()
+            && self.recording.speech_configuration(language(cx)).is_ok();
+        if ready && self.recording.is_configuring() {
+            self.recording.quick_start = true;
+            self.start_recording(cx);
+        }
+    }
+
     pub(super) fn show_recording_from_link(&mut self, name: Option<&str>, cx: &mut Context<Self>) {
         self.show_recording_setup(cx);
         if let (Some(name), Some(input)) = (name, self.recording.title_input.as_ref()) {
@@ -2322,6 +2865,7 @@ impl Reader {
         self.recording.teams_slides.reset(cx);
         self.recording.visible = true;
         self.recording.setup_options = false;
+        self.recording.quick_start = false;
         self.recording.setup = setup;
         if matches!(self.recording.setup, AudioSetup::Record) {
             self.prepare_capture_pad(cx);
@@ -2341,6 +2885,9 @@ impl Reader {
                 )
             })
         });
+        if let Some(input) = &self.recording.title_input {
+            cx.observe(input, |_, _, cx| cx.notify()).detach();
+        }
         self.recording.import_details = matches!(self.recording.setup, AudioSetup::Import)
             .then(|| import_details::ImportDetails::new(cx));
         if matches!(&self.recording.setup, AudioSetup::Record) {
@@ -2357,7 +2904,11 @@ impl Reader {
             self.recording.model_guide.choice = ModelChoice::Automatic;
         }
         self.recording.engines.refresh(cx);
-        self.scan_models(cx);
+        if matches!(&self.recording.setup, AudioSetup::Record) {
+            self.refresh_models_for_recording(cx);
+        } else {
+            self.scan_models(cx);
+        }
         if matches!(&self.recording.setup, AudioSetup::Import) {
             self.refresh_local_setup(cx);
             if let Some(path) = self.recording.import_file.clone() {
@@ -2370,7 +2921,10 @@ impl Reader {
     }
 
     fn hide_recording_setup(&mut self, cx: &mut Context<Self>) {
-        if !self.recording.is_configuring() || self.local_setup.installing() {
+        if !self.recording.is_configuring()
+            || (self.local_setup.installing()
+                && !matches!(self.recording.setup, AudioSetup::Record))
+        {
             return;
         }
         self.recording.remote_transcription = None;
@@ -2541,6 +3095,13 @@ impl Reader {
                 if !reader.recording.has_recording_controls() {
                     return;
                 }
+                let resolved = match resolved {
+                    Ok(resolved) => resolved,
+                    Err(error) => {
+                        reader.show_audio_switch_error(error, cx);
+                        return;
+                    }
+                };
                 let current = reader.recording.active.as_ref().map(Recording::progress);
                 let change = AudioSwitch {
                     selection,
@@ -2702,6 +3263,25 @@ impl Reader {
         cx.notify();
     }
 
+    fn find_teams_audio(&mut self, cx: &mut Context<Self>) {
+        if self.recording.app_scan.is_some() {
+            return;
+        }
+        self.recording.process_choices = None;
+        self.recording.app_scan = Some(cx.spawn(async move |reader, cx| {
+            let result = cx.background_spawn(async { meeting_audio::find_teams_choices() }).await;
+            _ = reader.update(cx, |reader, cx| {
+                reader.recording.app_scan = None;
+                match result {
+                    Ok(choices) => reader.recording.process_choices = Some(choices),
+                    Err(_) => reader.status = if cfg!(windows) { language(cx).pick("Could not find Teams windows. Try again.", "Impossible de rechercher les fenêtres Teams. Réessayez.") } else { language(cx).pick("Could not check Teams playback. Check audio permissions and try again.", "Impossible de vérifier l’audio Teams. Vérifiez les autorisations audio et réessayez.") }.into(),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn choose_capture_app(&mut self, pid: u32, cx: &mut Context<Self>) {
         let Some(choices) = &self.recording.process_choices else {
             return;
@@ -2820,9 +3400,18 @@ impl Reader {
     }
 
     pub(super) fn start_recording(&mut self, cx: &mut Context<Self>) {
+        self.start_recording_with_audio_only(false, cx);
+    }
+
+    pub(super) fn start_audio_only_once(&mut self, cx: &mut Context<Self>) {
+        self.start_recording_with_audio_only(true, cx);
+    }
+
+    fn start_recording_with_audio_only(&mut self, audio_only: bool, cx: &mut Context<Self>) {
         self.recording_links.cancel_automatic_start();
         if !self.recording.is_configuring()
-            || self.local_setup.installing()
+            || (self.local_setup.installing()
+                && !matches!(self.recording.setup, AudioSetup::Record))
             || (!matches!(self.recording.setup, AudioSetup::Record)
                 && (self.assistant_testing() || self.recording.model_guide.testing_models()))
         {
@@ -2849,7 +3438,17 @@ impl Reader {
             self.start_retranscription(path.clone(), target, cx);
             return;
         }
-        let speech = match self.recording.speech_configuration(language(cx)) {
+        if audio_only
+            && (!matches!(self.recording.setup, AudioSetup::Record)
+                || self.recording.audio_retention == AudioRetention::TranscriptOnly)
+        {
+            return;
+        }
+        let speech = match if audio_only {
+            Ok(None)
+        } else {
+            self.recording.speech_configuration(language(cx))
+        } {
             Ok(speech) => speech,
             Err(error) => {
                 self.status = if self.recording.audio_retention == AudioRetention::TranscriptOnly {
@@ -2940,6 +3539,10 @@ impl Reader {
             speech,
         };
         let meeting_audio = self.recording.meeting_audio.clone();
+        let selected_preference = meeting_audio.preference();
+        let quick_start = std::mem::take(&mut self.recording.quick_start);
+        let locale = language(cx);
+        let accepted_system_audio = self.recording.accepted_system_audio;
         self.recording.playback_scan = None;
         self.recording.app_scan = None;
         let retention = self.recording.audio_retention;
@@ -2957,7 +3560,11 @@ impl Reader {
             let result = cx
                 .background_spawn(async move {
                     std::fs::create_dir_all(&options.library)?;
-                    let resolved = meeting_audio.resolve();
+                    let resolved = meeting_audio.resolve()?;
+                    if quick_start && !quick_scope_allowed(resolved.target, accepted_system_audio) {
+                        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
+                            locale.pick("The source now includes computer playback. Review the recording source before starting.", "La source inclut maintenant le son de l’ordinateur. Vérifiez la source avant de démarrer.")));
+                    }
                     let call_target = resolved.isolated_process();
                     options.remote = resolved.remote();
                     let active = Recording::start_with_retention(options, retention)?;
@@ -2968,6 +3575,9 @@ impl Reader {
                 reader.recording.starting = false;
                 match result {
                     Ok((active, call_target, automatic)) => {
+                        reader.recording.last_recording_audio = selected_preference;
+                        reader.recording.accepted_system_audio = active.progress().remote.target == RemoteTarget::System;
+                        reader.save_preferences();
                         if let Some(power) = &reader.system_power {
                             power.track(Some(&active));
                         }
@@ -2981,11 +3591,12 @@ impl Reader {
                         reader.meeting_mute.reset();
                         reader.recording_indicator.begin();
                         reader.sync_capture_notes(cx);
+                        reader.recording.more_markers = false;
                         reader.recording.moment_text = Some(cx.new(|cx| {
                             MultilineTextInput::new(
                                 cx.focus_handle(),
                                 language(cx).pick("Decision, action, question, or bookmark", "Décision, action, question ou signet"),
-                            ).with_limit(4096)
+                            ).with_height(gpui::px(42.)).with_limit(4096)
                         }));
                         reader.recording.stopping = false;
                         reader.sync_recording_indicator(cx);
@@ -3026,11 +3637,27 @@ impl Reader {
 
     fn monitor_recording(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |reader, cx| {
+            let mut last_request = None;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(150))
                     .await;
                 let Ok(poll) = reader.update(cx, |reader, cx| {
+                    if !reader.recording.stopping
+                        && let Some(request) = reader
+                            .recording
+                            .active
+                            .as_ref()
+                            .and_then(Recording::chrome_pairing_request)
+                        && last_request.as_ref() != Some(&request.id)
+                    {
+                        last_request = Some(request.id);
+                        reader.expand_recording_console(cx);
+                        let handle = reader.main_window;
+                        cx.defer(move |cx| {
+                            crate::tray_integration::activate_main_window(handle, cx)
+                        });
+                    }
                     reader.sync_reported_audio_source(cx);
                     reader.sync_recording_indicator(cx);
                     reader.recording.teams_slides.poll_preview(cx);
@@ -3088,6 +3715,12 @@ impl Reader {
                         }
                         if keep_workspace {
                             reader.recording.saved_recording = Some(path);
+                            if reader.notebook.is_none()
+                                && reader.tools.is_none()
+                                && reader.local_library.is_some()
+                            {
+                                reader.return_to_local_library(cx);
+                            }
                         } else {
                             reader.recording.saved_recording = None;
                             reader.show(Ok(OpenedFolder::Notebook(path, Box::new(notebook))), cx);
@@ -3647,23 +4280,48 @@ impl Reader {
         }
     }
 
-    fn mark_recording_moment(&mut self, kind: MomentKind, cx: &mut Context<Self>) {
-        if self.recording.stopping {
-            return;
-        }
-        let (Some(recording), Some(input)) = (&self.recording.active, &self.recording.moment_text)
-        else {
+    fn mark_note_decision(&mut self, cx: &mut Context<Self>) {
+        let Some(pad) = &self.recording.notepad else {
             return;
         };
+        let text = pad.text_to_mark(cx).to_owned();
+        if !text.is_empty() {
+            self.save_capture_moment(MomentKind::Decision, &text, cx);
+        }
+    }
+
+    fn mark_recording_moment(&mut self, kind: MomentKind, cx: &mut Context<Self>) {
+        let Some(input) = self.recording.moment_text.clone() else {
+            return;
+        };
+        let text = input.read(cx).value().to_owned();
+        if self.save_capture_moment(kind, &text, cx) {
+            input.update(cx, |input, cx| input.clear(cx));
+        }
+    }
+
+    fn save_capture_moment(
+        &mut self,
+        kind: MomentKind,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(recording) = self
+            .recording
+            .active
+            .as_ref()
+            .filter(|_| !self.recording.stopping)
+        else {
+            return false;
+        };
         let locale = language(cx);
-        self.status = match recording.mark_moment(kind, input.read(cx).value()) {
-            Ok(at) => {
-                input.update(cx, |input, cx| input.clear(cx));
-                locale.pick(
-                    format!("Moment marked at {}.", timestamp(at)),
-                    format!("Moment ajouté à {}.", timestamp(at)),
-                )
-            }
+        let marked = recording.mark_moment(kind, text);
+        let saved = marked.is_ok();
+        self.status = match marked {
+            Ok(at) => locale.pick(
+                format!("Moment marked at {}.", timestamp(at)),
+                format!("Moment ajouté à {}.", timestamp(at)),
+            ),
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => locale
                 .pick(
                     "Enter text for a decision or action, up to 4,096 characters.",
@@ -3676,6 +4334,7 @@ impl Reader {
             ),
         };
         cx.notify();
+        saved
     }
 
     fn cancel_recording_transcription(&mut self, cx: &mut Context<Self>) {

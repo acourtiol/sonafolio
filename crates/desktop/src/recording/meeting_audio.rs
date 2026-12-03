@@ -3,6 +3,8 @@ use sonafolio_recorder::{
     AudioActivity, ProcessChoice, RemoteTarget, playback_activity, running_processes,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(any(not(windows), test))]
+use std::collections::BTreeMap;
 use std::{collections::BTreeSet, io};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -76,6 +78,21 @@ pub(super) enum MeetingAudio {
 pub(super) struct ProcessAudio {
     pub process: ProcessChoice,
     playback_identity: Option<String>,
+    teams_root: Option<TeamsRoot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TeamsRoot {
+    window_id: u64,
+    pid: u32,
+    title: String,
+    image: String,
+}
+
+impl ProcessAudio {
+    pub(super) fn window_title(&self) -> Option<&str> {
+        self.teams_root.as_ref().map(|root| root.title.as_str())
+    }
 }
 
 impl From<ProcessChoice> for ProcessAudio {
@@ -83,6 +100,7 @@ impl From<ProcessChoice> for ProcessAudio {
         Self {
             process,
             playback_identity: None,
+            teams_root: None,
         }
     }
 }
@@ -108,7 +126,22 @@ impl MeetingAudio {
         }
     }
 
-    pub(super) fn resolve(self) -> ResolvedAudio {
+    pub(super) fn resolve(self) -> io::Result<ResolvedAudio> {
+        if let Self::Process(choice) = &self
+            && let Some(root) = &choice.teams_root
+        {
+            let windows = sonafolio_recorder::teams_windows()?;
+            let roots = windows
+                .iter()
+                .map(teams_root_from_window)
+                .collect::<Vec<_>>();
+            if !teams_root_still_present(root, &roots, std::process::id()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "The selected Teams window is no longer available. Choose it again.",
+                ));
+            }
+        }
         let (target, app, playback_identity, automatic) = match self {
             Self::Process(choice) => (
                 RemoteTarget::Process(choice.process.pid),
@@ -130,12 +163,12 @@ impl MeetingAudio {
                 )
             }
         };
-        ResolvedAudio {
+        Ok(ResolvedAudio {
             target,
             app,
             playback_identity,
             automatic,
-        }
+        })
     }
 }
 
@@ -202,11 +235,14 @@ pub(super) enum AutomaticRoute {
     Shared(&'static str),
     SharedBrowserProcess,
     NoMeetingPlayback,
+    #[cfg(any(not(target_os = "linux"), test))]
     PlaybackUnavailable,
+    #[cfg(target_os = "linux")]
+    LinuxPlayback(bool),
 }
 
 impl AutomaticRoute {
-    fn target(&self) -> (RemoteTarget, Option<String>) {
+    pub(super) fn target(&self) -> (RemoteTarget, Option<String>) {
         match self {
             Self::Isolated { process, .. } => (
                 RemoteTarget::Process(process.pid),
@@ -214,7 +250,18 @@ impl AutomaticRoute {
             ),
             Self::Shared(name) => (RemoteTarget::System, Some((*name).into())),
             Self::SharedBrowserProcess => (RemoteTarget::System, Some("WebView2".into())),
-            Self::NoMeetingPlayback | Self::PlaybackUnavailable => (RemoteTarget::System, None),
+            #[cfg(target_os = "linux")]
+            Self::LinuxPlayback(available) => (
+                if *available {
+                    RemoteTarget::System
+                } else {
+                    RemoteTarget::None
+                },
+                None,
+            ),
+            Self::NoMeetingPlayback => (RemoteTarget::System, None),
+            #[cfg(any(not(target_os = "linux"), test))]
+            Self::PlaybackUnavailable => (RemoteTarget::System, None),
         }
     }
 
@@ -249,6 +296,21 @@ impl AutomaticRoute {
                     "Audio système · Aucune application de réunion reconnue ne lit de son",
                 )
                 .into(),
+            #[cfg(target_os = "linux")]
+            Self::LinuxPlayback(true) => locale
+                .pick(
+                    "Computer playback · Includes audio from other apps",
+                    "Son de l’ordinateur · Inclut l’audio des autres applications",
+                )
+                .into(),
+            #[cfg(target_os = "linux")]
+            Self::LinuxPlayback(false) => locale
+                .pick(
+                    "Microphone only · No playback monitor available",
+                    "Microphone uniquement · Aucune source de son système disponible",
+                )
+                .into(),
+            #[cfg(any(not(target_os = "linux"), test))]
             Self::PlaybackUnavailable => locale
                 .pick(
                     "System audio · Playback apps could not be checked",
@@ -261,7 +323,16 @@ impl AutomaticRoute {
 
 pub(super) fn scan() -> AutomaticRoute {
     playback_activity().as_deref().map_or_else(
-        |_| AutomaticRoute::PlaybackUnavailable,
+        |_| {
+            #[cfg(target_os = "linux")]
+            {
+                AutomaticRoute::LinuxPlayback(sonafolio_recorder::playback_monitor_available())
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                AutomaticRoute::PlaybackUnavailable
+            }
+        },
         choose_automatic_route,
     )
 }
@@ -270,6 +341,7 @@ pub(super) struct AppChoices {
     pub isolated: Vec<ProcessAudio>,
     pub shared: BTreeSet<&'static str>,
     pub playback_unavailable: bool,
+    pub teams_search: bool,
 }
 
 pub(super) fn find_app_choices() -> io::Result<AppChoices> {
@@ -286,6 +358,109 @@ pub(super) fn find_app_choices() -> io::Result<AppChoices> {
             choices.playback_unavailable = active.is_err();
             Ok(choices)
         }
+    }
+}
+
+/// Only offer a process whose active playback identity belongs exclusively to Teams.
+/// WebView and unknown processes cannot safely be attributed to a Teams meeting.
+pub(super) fn find_teams_choices() -> io::Result<AppChoices> {
+    #[cfg(windows)]
+    {
+        let windows = sonafolio_recorder::teams_windows()?;
+        let roots = windows
+            .iter()
+            .map(teams_root_from_window)
+            .collect::<Vec<_>>();
+        return Ok(teams_root_choices(&roots, std::process::id()));
+    }
+    #[cfg(not(windows))]
+    {
+        let activity = playback_activity()?;
+        Ok(teams_choices(&activity, std::process::id()))
+    }
+}
+
+fn teams_root_from_window(window: &sonafolio_recorder::TeamsWindow) -> TeamsRoot {
+    TeamsRoot {
+        window_id: window.id(),
+        pid: window.process_id(),
+        title: window.title().into(),
+        image: window.application_id().into(),
+    }
+}
+
+fn valid_teams_root(root: &TeamsRoot, own_pid: u32) -> bool {
+    root.window_id != 0
+        && root.pid != 0
+        && root.pid != own_pid
+        && !root.title.trim().is_empty()
+        && (root.image.eq_ignore_ascii_case("ms-teams") || root.image.eq_ignore_ascii_case("teams"))
+}
+
+fn teams_root_still_present(selected: &TeamsRoot, current: &[TeamsRoot], own_pid: u32) -> bool {
+    valid_teams_root(selected, own_pid) && current.iter().any(|root| root == selected)
+}
+
+#[cfg(any(windows, test))]
+fn teams_root_choices(roots: &[TeamsRoot], own_pid: u32) -> AppChoices {
+    let mut listed = BTreeSet::new();
+    let isolated = roots
+        .iter()
+        .filter(|root| valid_teams_root(root, own_pid) && listed.insert(root.pid))
+        .map(|root| ProcessAudio {
+            process: ProcessChoice {
+                pid: root.pid,
+                name: "Teams".into(),
+            },
+            playback_identity: Some(root.image.clone()),
+            teams_root: Some(root.clone()),
+        })
+        .collect();
+    AppChoices {
+        isolated,
+        shared: BTreeSet::new(),
+        playback_unavailable: false,
+        teams_search: true,
+    }
+}
+
+#[cfg(any(not(windows), test))]
+fn teams_choices(activity: &[AudioActivity], own_pid: u32) -> AppChoices {
+    let mut isolated = Vec::new();
+    let mut by_pid: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
+    for session in activity {
+        if session.pid == 0 || session.pid == own_pid {
+            continue;
+        }
+        let identities = by_pid.entry(session.pid).or_default();
+        if session.app_ids.is_empty() {
+            identities.push("");
+        } else {
+            identities.extend(session.app_ids.iter().map(String::as_str));
+        }
+    }
+    for (pid, identities) in by_pid {
+        if !identities
+            .iter()
+            .all(|id| recognized_app(id) == Some(App::Teams))
+        {
+            continue;
+        }
+        isolated.push(ProcessAudio {
+            process: ProcessChoice {
+                pid,
+                name: "Teams".into(),
+            },
+            playback_identity: identities.first().map(|id| (*id).to_owned()),
+            teams_root: None,
+        });
+    }
+    isolated.sort_by_key(|choice| choice.process.pid);
+    AppChoices {
+        isolated,
+        shared: BTreeSet::new(),
+        playback_unavailable: false,
+        teams_search: true,
     }
 }
 
@@ -326,6 +501,7 @@ fn manual_choices(
                     name: label.into(),
                 },
                 playback_identity: Some(identity.clone()),
+                teams_root: None,
             });
         }
     }
@@ -341,6 +517,7 @@ fn manual_choices(
         isolated,
         shared,
         playback_unavailable: false,
+        teams_search: false,
     }
 }
 
@@ -444,11 +621,99 @@ fn recognized_app(id: &str) -> Option<App> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn teams_windows_choose_roots_without_playback_and_reject_stale_or_helpers() {
+        let root = TeamsRoot {
+            window_id: 10,
+            pid: 40,
+            title: "Meeting A".into(),
+            image: "ms-teams".into(),
+        };
+        let helper = TeamsRoot {
+            window_id: 11,
+            pid: 41,
+            title: "WebView".into(),
+            image: "msedgewebview2".into(),
+        };
+        let second = TeamsRoot {
+            window_id: 12,
+            pid: 42,
+            title: "Meeting B".into(),
+            image: "Teams".into(),
+        };
+        let duplicate = TeamsRoot {
+            window_id: 13,
+            title: "Teams main".into(),
+            ..root.clone()
+        };
+        let one = teams_root_choices(&[root.clone(), helper.clone(), duplicate], 99);
+        assert_eq!(one.isolated.len(), 1);
+        assert_eq!(one.isolated[0].process.pid, 40);
+        assert_eq!(
+            one.isolated[0].playback_identity.as_deref(),
+            Some("ms-teams")
+        );
+        assert!(teams_root_still_present(
+            &root,
+            &[root.clone(), helper.clone()],
+            99
+        ));
+        assert!(!teams_root_still_present(&root, &[helper], 99));
+        assert!(!teams_root_still_present(
+            &root,
+            &[TeamsRoot {
+                title: "Replaced".into(),
+                ..root.clone()
+            }],
+            99
+        ));
+        let two = teams_root_choices(&[root, second], 99);
+        assert_eq!(
+            two.isolated
+                .iter()
+                .map(|choice| choice.process.pid)
+                .collect::<Vec<_>>(),
+            [40, 42]
+        );
+        assert_eq!(two.isolated[1].window_title(), Some("Meeting B"));
+    }
+
     fn playing(pid: u32, id: &str) -> AudioActivity {
         AudioActivity {
             pid,
             app_ids: vec![id.to_owned()],
         }
+    }
+
+    #[test]
+    fn teams_picker_excludes_shared_unknown_and_own_processes() {
+        let mixed = AudioActivity {
+            pid: 7,
+            app_ids: vec!["ms-teams".into(), "msedgewebview2".into()],
+        };
+        let choices = teams_choices(
+            &[
+                playing(2, "ms-teams"),
+                playing(3, "msedgewebview2"),
+                playing(4, "com.microsoft.teams2.helper"),
+                playing(5, "com.microsoft.teams20"),
+                playing(9, "teams"),
+                playing(11, "ms-teams"),
+                playing(11, "msedgewebview2"),
+                mixed,
+            ],
+            9,
+        );
+        let pids: Vec<_> = choices
+            .isolated
+            .iter()
+            .map(|choice| choice.process.pid)
+            .collect();
+        assert_eq!(pids, [2, 4]);
+        assert_eq!(
+            choices.isolated[0].playback_identity.as_deref(),
+            Some("ms-teams")
+        );
     }
 
     #[test]
@@ -515,10 +780,13 @@ mod tests {
             }
             .into(),
         )
-        .resolve();
+        .resolve()
+        .unwrap();
         assert_eq!(manual.target, RemoteTarget::Process(3));
         assert!(manual.automatic.is_none());
-        let browser = MeetingAudio::Preferred(AudioPreference::Browser).resolve();
+        let browser = MeetingAudio::Preferred(AudioPreference::Browser)
+            .resolve()
+            .unwrap();
         assert_eq!(browser.target, RemoteTarget::Browser);
         assert!(browser.automatic.is_none());
     }
@@ -555,7 +823,9 @@ mod tests {
             .map(|choice| choice.process.pid)
             .collect();
         assert_eq!(isolated, [4, 9, 8]);
-        let manual = MeetingAudio::Process(choices.isolated[0].clone()).resolve();
+        let manual = MeetingAudio::Process(choices.isolated[0].clone())
+            .resolve()
+            .unwrap();
         assert_eq!(manual.target, RemoteTarget::Process(4));
         assert_eq!(manual.app.as_deref(), Some("player-fixture"));
         assert_eq!(manual.playback_identity.as_deref(), Some("player-fixture"));

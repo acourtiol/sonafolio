@@ -7,11 +7,13 @@ use serde::{Deserialize, Serialize};
 pub(super) struct AppearanceSettings {
     pub language: UiLanguage,
     pub theme: UiTheme,
+    pub reduce_motion: Option<bool>,
 }
 
 struct UiStyle {
     language: Language,
     palette: Palette,
+    reduce_motion: Option<bool>,
 }
 
 impl Global for UiStyle {}
@@ -21,8 +23,66 @@ impl AppearanceSettings {
         cx.set_global(UiStyle {
             language: self.language.resolve(),
             palette: self.theme.palette(appearance),
+            reduce_motion: self.reduce_motion,
         });
+        if let Some(reduce_motion) = self.reduce_motion {
+            cx.set_reduce_motion(reduce_motion);
+        } else {
+            let query = cx
+                .background_executor()
+                .spawn(async { system_reduce_motion() });
+            cx.to_async()
+                .spawn(async move |cx| {
+                    let reduce_motion = query.await;
+                    cx.update(|app| {
+                        if app.global::<UiStyle>().reduce_motion.is_none() {
+                            app.set_reduce_motion(reduce_motion);
+                        }
+                    });
+                })
+                .detach();
+        }
     }
+}
+
+fn system_reduce_motion() -> bool {
+    #[cfg(target_os = "linux")]
+    let output = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+        .output();
+    #[cfg(target_os = "macos")]
+    let output = std::process::Command::new("defaults")
+        .args(["read", "com.apple.universalaccess", "reduceMotion"])
+        .output();
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn SystemParametersInfoW(
+                action: u32,
+                parameter: u32,
+                value: *mut i32,
+                flags: u32,
+            ) -> i32;
+        }
+        let mut enabled = 1_i32;
+        let ok = unsafe { SystemParametersInfoW(0x1042, 0, &mut enabled, 0) };
+        return ok != 0 && enabled == 0;
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let Ok(output) = output else { return false };
+        if !output.status.success() {
+            return false;
+        }
+        let value = String::from_utf8_lossy(&output.stdout);
+        #[cfg(target_os = "linux")]
+        return value.trim() == "false";
+        #[cfg(target_os = "macos")]
+        return value.trim() == "1";
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    false
 }
 
 pub(super) fn language(cx: &App) -> Language {

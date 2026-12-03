@@ -48,6 +48,8 @@ pub(super) struct LocalSetup {
     onboarding_resources: VecDeque<Resource>,
     onboarding_speech_models: Vec<ModelCandidate>,
     onboarding_active: bool,
+    onboarding_pending: bool,
+    onboarding_failed: bool,
     calibration: calibration::State,
 }
 
@@ -296,6 +298,8 @@ impl LocalSetup {
             onboarding_resources: VecDeque::new(),
             onboarding_speech_models: Vec::new(),
             onboarding_active: false,
+            onboarding_pending: preferences.local_setup_pending,
+            onboarding_failed: preferences.local_setup_pending,
             calibration: calibration::State::default(),
         }
     }
@@ -309,6 +313,7 @@ impl LocalSetup {
         preferences.assistant_priority = self.priority;
         preferences.summary_model = self.summary_model;
         preferences.semantic_search = self.semantic;
+        preferences.local_setup_pending = self.onboarding_pending;
     }
 
     pub(super) fn health_model(&self) -> Option<(PathBuf, &'static str)> {
@@ -1509,6 +1514,84 @@ fn custom_button(
 }
 
 impl Reader {
+    pub(super) fn sample_setup_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(progress) = self.render_setup_progress(cx) {
+            return progress;
+        }
+        let l = language(cx);
+        let mut footer = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .items_center()
+            .child(button(
+                "sample-record",
+                l.pick("Record my meeting", "Enregistrer ma réunion").into(),
+                Reader::quick_record,
+                cx,
+            ));
+        if self.recording.model_guide.scan_ready()
+            && !self.local_setup.scanning()
+            && (!self.local_setup.ready(AssistantTask::Summary)
+                || !self
+                    .recording
+                    .speech_configuration(l)
+                    .is_ok_and(|s| s.is_some()))
+        {
+            footer = footer.child(button(
+                "sample-setup",
+                l.pick("Set up local features", "Configurer les fonctions locales")
+                    .into(),
+                Reader::review_device_setup,
+                cx,
+            ));
+        }
+        footer.into_any_element()
+    }
+
+    pub(super) fn render_setup_progress(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.local_setup.installing()
+            && !self.recording.model_guide.downloading()
+            && !self.local_setup.onboarding_pending
+        {
+            return None;
+        }
+        let locale = language(cx);
+        let mut ready =
+            vec![locale.pick("notes and sample playback", "notes et écoute de l’exemple")];
+        if self
+            .recording
+            .speech_configuration(locale)
+            .is_ok_and(|s| s.is_some())
+        {
+            ready.push(locale.pick("transcription", "transcription"));
+        }
+        if self.assistant.enabled && self.local_setup.ready(AssistantTask::Summary) {
+            ready.push(locale.pick("local summaries", "résumés locaux"));
+        }
+        if self.local_setup.semantic_configuration().is_some() {
+            ready.push(locale.pick("semantic search", "recherche sémantique"));
+        }
+        let readiness = format!(
+            "{} · {}",
+            locale.pick("Ready now", "Disponible"),
+            ready.join(", ")
+        );
+        Some(div().flex().flex_col().gap_2().p_3().rounded_md()
+            .bg(crate::appearance::colors(cx).surface)
+            .child(locale.pick("Setting up local features", "Configuration des fonctions locales"))
+            .child(div().text_sm().text_color(crate::appearance::colors(cx).muted).child(readiness))
+            .when(self.local_setup.installing(), |panel| panel.child(self.local_setup.render_transfer(cx)))
+            .when(self.recording.model_guide.downloading(), |panel| panel.child(self.recording.model_guide.render_download(cx)))
+            .when(self.local_setup.onboarding_active && !self.local_setup.installing(), |panel| panel
+                .child(locale.pick("Waiting for the device to finish its current task…", "Attente de la fin de la tâche en cours…"))
+                .child(button("cancel-waiting-setup", locale.pick("Cancel setup", "Annuler la configuration").into(), Reader::cancel_local_setup, cx)))
+            .when(self.local_setup.onboarding_pending && !self.local_setup.onboarding_active && !self.recording.model_guide.downloading(), |panel| panel
+                .child(locale.pick("Review the remaining downloads to resume setup.", "Vérifiez les téléchargements restants pour reprendre la configuration."))
+                .child(button("resume-local-setup", locale.pick("Resume setup", "Reprendre la configuration").into(), Reader::review_device_setup, cx)))
+            .into_any_element())
+    }
+
     pub(super) fn download_library_model(&mut self, model: CatalogModel, cx: &mut Context<Self>) {
         let resource = match model {
             CatalogModel::Speech(family) => return self.download_library_speech(family, cx),
@@ -1548,15 +1631,42 @@ impl Reader {
     ) {
         let setup = &mut self.local_setup;
         setup.onboarding_active = true;
+        setup.onboarding_pending = true;
+        setup.onboarding_failed = false;
         setup.onboarding_resources = resources.into();
+        self.save_preferences();
         self.install_next_onboarding_resource(cx);
     }
 
     fn install_next_onboarding_resource(&mut self, cx: &mut Context<Self>) {
+        if !self.local_setup.onboarding_active {
+            return;
+        }
+        if self.local_setup.onboarding_resources.is_empty() {
+            self.local_setup.onboarding_active = false;
+            self.finish_pending_setup_if_ready();
+            return;
+        }
+        if self.loading
+            || self.local_setup.installing()
+            || self.local_setup.scanning
+            || self.recording.model_guide.testing_models()
+            || self.assistant_testing()
+            || self.assistant.generating()
+            || self.notebook_drafting()
+            || self.chat_working()
+        {
+            cx.spawn(async move |reader, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                _ = reader.update(cx, |reader, cx| reader.install_next_onboarding_resource(cx));
+            })
+            .detach();
+            return;
+        }
         if let Some(resource) = self.local_setup.onboarding_resources.pop_front() {
             self.install_local(resource, cx);
-        } else {
-            self.local_setup.onboarding_active = false;
         }
     }
 
@@ -1696,6 +1806,10 @@ impl Reader {
             _ = reader.update(cx, |reader, cx| {
                 reader.local_setup.transfer = None;
                 let whisper_runtime = matches!(resource, Resource::WhisperRuntime(_));
+                let succeeded = result.is_ok();
+                if !succeeded && reader.local_setup.onboarding_active {
+                    reader.local_setup.onboarding_failed = true;
+                }
                 reader.status = match result {
                     Ok(_) => match resource {
                         Resource::Package(package) if package.tool == Tool::Media => locale
@@ -1712,10 +1826,14 @@ impl Reader {
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => locale
                         .pick("Download cancelled.", "Téléchargement annulé.")
                         .into(),
-                    Err(error) => locale.pick(
-                        format!("Could not complete the download. {error}"),
-                        format!("Impossible de terminer le téléchargement. {error}"),
-                    ),
+                    Err(error) => connection_guidance(&error, locale)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            locale.pick(
+                                format!("Could not complete the download. {error}"),
+                                format!("Impossible de terminer le téléchargement. {error}"),
+                            )
+                        }),
                 };
                 if whisper_runtime {
                     reader.recording.engines.refresh(cx);
@@ -1726,9 +1844,11 @@ impl Reader {
                     reader.scan_models(cx);
                 }
                 reader.refresh_model_library(cx);
-                if reader.local_setup.onboarding_active {
+                if reader.local_setup.onboarding_active && succeeded {
                     reader.install_next_onboarding_resource(cx);
                 } else {
+                    reader.local_setup.onboarding_active = false;
+                    reader.local_setup.onboarding_resources.clear();
                     reader.refresh_local_setup(cx);
                 }
                 cx.notify();
@@ -1758,10 +1878,57 @@ impl Reader {
     }
 
     fn cancel_local_setup(&mut self, cx: &mut Context<Self>) {
+        self.local_setup.onboarding_active = false;
+        self.local_setup.onboarding_resources.clear();
+        self.local_setup.onboarding_pending = false;
+        self.save_preferences();
         if let Some(job) = &self.local_setup.transfer {
             job.cancelled.store(true, Ordering::Relaxed);
             cx.notify();
         }
+    }
+
+    pub(super) fn finish_pending_setup_if_ready(&mut self) {
+        if self.local_setup.onboarding_pending
+            && !self.local_setup.onboarding_active
+            && !self.local_setup.onboarding_failed
+            && !self.recording.model_guide.onboarding_downloads_pending()
+        {
+            self.local_setup.onboarding_pending = false;
+            self.status = self
+                .appearance
+                .language
+                .resolve()
+                .pick(
+                    "Local setup is ready.",
+                    "La configuration locale est prête.",
+                )
+                .into();
+            self.save_preferences();
+        }
+    }
+
+    pub(super) fn cancel_pending_setup(&mut self) {
+        self.local_setup.onboarding_pending = false;
+        self.save_preferences();
+    }
+
+    pub(super) fn mark_pending_setup_failed(&mut self) {
+        self.local_setup.onboarding_failed = true;
+    }
+}
+
+pub(super) fn connection_guidance(error: &io::Error, locale: Language) -> Option<&'static str> {
+    match error.kind() {
+        io::ErrorKind::HostUnreachable | io::ErrorKind::ConnectionRefused | io::ErrorKind::NetworkUnreachable => Some(locale.pick(
+            "Couldn’t reach the download server. Check your internet connection and try again.",
+            "Serveur de téléchargement inaccessible. Vérifiez votre connexion internet et réessayez.",
+        )),
+        io::ErrorKind::TimedOut => Some(locale.pick(
+            "The download timed out. Check your connection and try again.",
+            "Le téléchargement a expiré. Vérifiez votre connexion et réessayez.",
+        )),
+        _ => None,
     }
 }
 
