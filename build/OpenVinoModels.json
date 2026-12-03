@@ -1,0 +1,172 @@
+{
+  "models": [
+    {
+      "family": "base",
+      "directory": "openvino-whisper-base-fp16",
+      "files": [
+        {
+          "file": "config.json",
+          "url": "https://huggingface.co/OpenVINO/whisper-base-fp16-ov/resolve/84fbe975a79a8c996fd32c036558f29e2db6670f/config.json",
+          "sha256": "7580357cd33e60d3c453b90b6ab4d78606cbc5de32cc2da8df873468dcfac237",
+          "bytes": 1320
+        },
+        {
+          "file": "generation_config.json",
+          "url": "https://huggingface.co/OpenVINO/whisper-base-fp16-ov/resolve/84fbe975a79a8c996fd32c036558f29e2db6670f/generation_config.json",
+          "sha256": "a24ccb25a8638fb23d3acfa0b234982497dd30bb3c577d145619525629f38e97",
+          "bytes": 3802
+        },
+        {
+          "file": "openvino_decoder_model.bin",
+          "url": "https://huggingface.co/OpenVINO/whisper-base-fp16-ov/resolve/84fbe975a79a8c996fd32c036558f29e2db6670f/openvino_decoder_model.bin",
+          "sha256": "36f67da0ba9327bf817a258855bf696ad01cbf899268bc6c06f7e10c448f0427",
+          "bytes": 104006812
+        },
+        {
+          "file": "openvino_decoder_model.xml",
+          "url": "https://huggingface.co/OpenVINO/whisper-base-fp16-ov/resolve/84fbe975a79a8c996fd32c036558f29e2db6670f/openvino_decoder_model.xml",
+          "sha256": "272e09a043e5f08bb8d9f0c93f28d3e33aa08aac065be6a4be397c9e4c8bae9d",
+          "bytes": 496004
+        },
+        {
+          "file": "openvino_detokenizer.bin",
+          "url": "https://huggingface.co/OpenVINO/whisper-base-fp16-ov/resolve/84fbe975a79a8c996fd32c036558f29e2db6670f/openvino_detokenizer.bin",
+          "sha256": "2542d1fe6c4c5d838e7b7c61b24996b94ae0cb54e64ff6dbaab2b9dd5ddd7ca0",
+          "bytes": 736181
+        },
+        {
+          "file": "openvino_detokenizer.xml",
+          "url": "https://huggingface.co/OpenVINO/whisper-base-fp16-ov/resolve/84fbe975a79a8c996fd32c036558f29e2db6670f/openvino_detokenizer.xml",
+          "sha256": "ccb191d7e6bd5d4f5f5fcf3ffac54a6c109d60280f4befc1f7996625db594ead",
+          "bytes": 9699
+        },
+        {
+          "file": "openvino_encoder_model.bin",
+          "url": "https://huggingface.co/OpenVINO/whisper-base-fp16-ov/resolve/84fbe975a79a8c996fd32c036558f29e2db6670f/openvino_encoder_model.bin",
+          "sha256": "9ee2fa771d004d1af47ffc7da0909f2025d43b7df05e5c92532d959b9c2db234",
+          "bytes": 41181290
+        },
+        {
+          "file": "openvino_encoder_model.xml",
+          "url": "https://huggingface.co/OpenVINO/whisper-base-fp16-ov/resolve/84fbe975a79a8c996fd32c036558f29e2db6670f/openvino_encoder_model.xml",
+          "sha256": "5920849e30a3af25bcb674c539862d418e1b7ba4fe666105fb66cfd97e4d450d",
+          "bytes": 241299
+        },
+        {
+          "file": "openvino_tokenizer.bin",
+          "url": "https://huggingface.co/OpenVINO/whisper-base-fp16-ov/resolve/84fbe975a79a8c996fd32c036558f29e2db6670f/openvino_tokenizer.bin",
+          "sha256": "846f3c65f7a71f120fce7aaaf41b342f0767eb13e3c4e7c2a54f1d49b5c38fda",
+          "bytes": 1898933
+        },
+        {
+          "file": "openvino_tokenizer.xml",
+          "url": "https://huggingface.co/OpenVINO/whisper-base-fp16-ov/resolve/84fbe975a79a8c996fd32c036558f29e2db6670f/openvino_tokenizer.xml",
+          "sha256": "01051cc5271b954a660dbe6a8a72c8266c65461678a62ab478fac138942bc411",
+          "bytes": 27011
+        },
+        {
+          "file": "preprocessor_config.json",
+          "url": "https://huggingface.co/OpenVINO/whisper-base-fp16-ov/resolve/84fbe975a79a8c996fd32c036558f29e2db6670f/preprocessor_config.json",
+          "sha256": "994838f1fa6462c8b9b3c90edada831f11f3dd8b4664634e18f4694d005c9dbf",
+          "bytes": 356
+        },
+        {
+          "file": "special_tokens_map.json",
+          "url": "https://huggingface.co/OpenVINO/whisper-base-fp16-ov/resolve/84fbe975a79a8c996fd32c036558f29e2db6670f/special_tokens_map.json",
+          "sha256": "e67ae3a0aaa99abcd9f187138e12db1f65c16a14761c50ef10eef2c174a7a691",
+          "bytes": 2194
+        },
+        {
+          "file": "tokenizer_config.json",
+          "url": "https://huggingface.co/OpenVINO/whisper-base-fp16-ov/resolve/84fbe975a79a8c996fd32c036558f29e2db6670f/tokenizer_config.json",
+          "sha256": "21a4fc0483c14b87f4e0bbc177a9a357479bfa7c95aaf21ad53d71e9c5afafb9",
+          "bytes": 282713
+        }
+      ]
+    },
+    {
+      "family": "small",
+      "directory": "openvino-whisper-small-fp16",
+      "files": [
+        {
+          "file": "config.json",
+          "url": "https://huggingface.co/OpenVINO/whisper-small-fp16-ov/resolve/2410d022171ca8a97343182f88eec8807a324db9/config.json",
+          "sha256": "2d1cf9f56daeb3c1afabb7fbd9df05e9d9e00d4aca728be033097cd9ab8ebf1f",
+          "bytes": 1325
+        },
+        {
+          "file": "generation_config.json",
+          "url": "https://huggingface.co/OpenVINO/whisper-small-fp16-ov/resolve/2410d022171ca8a97343182f88eec8807a324db9/generation_config.json",
+          "sha256": "bf619a40ae65e028b089124d04b294b0e8aabfbc0f9f8c5b93b584652d15ec5e",
+          "bytes": 3841
+        },
+        {
+          "file": "openvino_decoder_model.bin",
+          "url": "https://huggingface.co/OpenVINO/whisper-small-fp16-ov/resolve/2410d022171ca8a97343182f88eec8807a324db9/openvino_decoder_model.bin",
+          "sha256": "31ce50290e94bf7d59e9011514cc62fc8d24621026a1aba9982c02a8ba217e29",
+          "bytes": 307161756
+        },
+        {
+          "file": "openvino_decoder_model.xml",
+          "url": "https://huggingface.co/OpenVINO/whisper-small-fp16-ov/resolve/2410d022171ca8a97343182f88eec8807a324db9/openvino_decoder_model.xml",
+          "sha256": "703dd97dbb9a175990b0498099c2fa15a686f2442d66057266006f8e5fd02c27",
+          "bytes": 960207
+        },
+        {
+          "file": "openvino_detokenizer.bin",
+          "url": "https://huggingface.co/OpenVINO/whisper-small-fp16-ov/resolve/2410d022171ca8a97343182f88eec8807a324db9/openvino_detokenizer.bin",
+          "sha256": "2542d1fe6c4c5d838e7b7c61b24996b94ae0cb54e64ff6dbaab2b9dd5ddd7ca0",
+          "bytes": 736181
+        },
+        {
+          "file": "openvino_detokenizer.xml",
+          "url": "https://huggingface.co/OpenVINO/whisper-small-fp16-ov/resolve/2410d022171ca8a97343182f88eec8807a324db9/openvino_detokenizer.xml",
+          "sha256": "abce72395c3a9d54fba270bae4464e79b13721b051158b04010c0dc187764484",
+          "bytes": 9699
+        },
+        {
+          "file": "openvino_encoder_model.bin",
+          "url": "https://huggingface.co/OpenVINO/whisper-small-fp16-ov/resolve/2410d022171ca8a97343182f88eec8807a324db9/openvino_encoder_model.bin",
+          "sha256": "771c2f08bc68f51d19d0c1e5ce13111ed9828a7e475df98eddb4043dd756f3f2",
+          "bytes": 176308330
+        },
+        {
+          "file": "openvino_encoder_model.xml",
+          "url": "https://huggingface.co/OpenVINO/whisper-small-fp16-ov/resolve/2410d022171ca8a97343182f88eec8807a324db9/openvino_encoder_model.xml",
+          "sha256": "6be017fe6d700dbcac71dbc888068afa9dcfaf0aaac17382314f96d87f965a02",
+          "bytes": 469182
+        },
+        {
+          "file": "openvino_tokenizer.bin",
+          "url": "https://huggingface.co/OpenVINO/whisper-small-fp16-ov/resolve/2410d022171ca8a97343182f88eec8807a324db9/openvino_tokenizer.bin",
+          "sha256": "846f3c65f7a71f120fce7aaaf41b342f0767eb13e3c4e7c2a54f1d49b5c38fda",
+          "bytes": 1898933
+        },
+        {
+          "file": "openvino_tokenizer.xml",
+          "url": "https://huggingface.co/OpenVINO/whisper-small-fp16-ov/resolve/2410d022171ca8a97343182f88eec8807a324db9/openvino_tokenizer.xml",
+          "sha256": "7bc0e5c42c380282f065b53d6597860df3ac51c5becc145d48bcef9b6dd4238b",
+          "bytes": 27011
+        },
+        {
+          "file": "preprocessor_config.json",
+          "url": "https://huggingface.co/OpenVINO/whisper-small-fp16-ov/resolve/2410d022171ca8a97343182f88eec8807a324db9/preprocessor_config.json",
+          "sha256": "994838f1fa6462c8b9b3c90edada831f11f3dd8b4664634e18f4694d005c9dbf",
+          "bytes": 356
+        },
+        {
+          "file": "special_tokens_map.json",
+          "url": "https://huggingface.co/OpenVINO/whisper-small-fp16-ov/resolve/2410d022171ca8a97343182f88eec8807a324db9/special_tokens_map.json",
+          "sha256": "e67ae3a0aaa99abcd9f187138e12db1f65c16a14761c50ef10eef2c174a7a691",
+          "bytes": 2194
+        },
+        {
+          "file": "tokenizer_config.json",
+          "url": "https://huggingface.co/OpenVINO/whisper-small-fp16-ov/resolve/2410d022171ca8a97343182f88eec8807a324db9/tokenizer_config.json",
+          "sha256": "21a4fc0483c14b87f4e0bbc177a9a357479bfa7c95aaf21ad53d71e9c5afafb9",
+          "bytes": 282713
+        }
+      ]
+    }
+  ]
+}

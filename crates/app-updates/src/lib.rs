@@ -24,6 +24,9 @@ use velopack::{
     sources::NoneSource,
 };
 
+pub mod components;
+pub mod runtimes;
+
 const PACKAGE_ID: &str = "LocalScribeRust";
 const MAX_SOURCE_LENGTH: usize = 2_048;
 const MAX_FEED_BYTES: usize = 2 * 1024 * 1024;
@@ -31,6 +34,14 @@ const MAX_PACKAGE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const FEED_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const PACKAGE_DEADLINE: Duration = Duration::from_secs(2 * 60 * 60);
+#[cfg(feature = "signed-updates")]
+const UPDATE_KEY: Option<&str> = Some(env!(
+    "SONAFOLIO_UPDATE_PUBLIC_KEY",
+    "Signed releases need an Ed25519 public key (64 hex characters)."
+));
+#[cfg(not(feature = "signed-updates"))]
+const UPDATE_KEY: Option<&str> = option_env!("SONAFOLIO_UPDATE_PUBLIC_KEY");
+
 const STAGED_RECORD: &str = ".localscribe-rust-update.json";
 
 #[derive(Clone, Debug)]
@@ -55,6 +66,13 @@ impl Offer {
 pub struct Check {
     pub offer: Option<Offer>,
     pub staged: bool,
+}
+
+/// The release packager uses this to check the signing key against the compiled desktop binary.
+pub fn expects_release_key(key: &str) -> bool {
+    key.len() == 64
+        && key.bytes().all(|c| c.is_ascii_hexdigit())
+        && UPDATE_KEY.is_some_and(|pinned| pinned.eq_ignore_ascii_case(key))
 }
 
 /// Configure Velopack before the UI starts. Pending packages are never auto-applied at startup.
@@ -164,6 +182,10 @@ pub fn check(
     }
     let filename = feed_filename(channel)?;
     let feed = read_feed(source, &filename, cancelled)?;
+    if let Some(key) = UPDATE_KEY {
+        let signature = read_feed(source, &format!("{filename}.sig"), cancelled)?;
+        verify_signed_feed(key, &filename, &feed, &signature)?;
+    }
     let assets = parse_assets(&feed)?;
     let candidate = latest_upgrade(assets, &current)?;
     let Some(asset) = candidate else {
@@ -462,6 +484,27 @@ fn read_feed(source: &str, filename: &str, cancelled: &AtomicBool) -> io::Result
         }
         Ok(result)
     }
+}
+
+fn verify_signed_feed(key: &str, filename: &str, feed: &[u8], signature: &[u8]) -> io::Result<()> {
+    if key.len() != 64 || !key.bytes().all(|c| c.is_ascii_hexdigit()) || signature.len() != 64 {
+        return Err(invalid("Invalid Sonafolio update key or signature."));
+    }
+    let mut public = [0u8; 32];
+    for (index, byte) in public.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&key[index * 2..index * 2 + 2], 16)
+            .map_err(|_| invalid("Invalid update key."))?;
+    }
+    let payload = [
+        b"Sonafolio updates v1\n".as_slice(),
+        filename.as_bytes(),
+        b"\n",
+        feed,
+    ]
+    .concat();
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public)
+        .verify(&payload, signature)
+        .map_err(|_| invalid("The Sonafolio signature for this update feed did not verify."))
 }
 
 fn parse_assets(bytes: &[u8]) -> io::Result<Vec<VelopackAsset>> {
@@ -1131,5 +1174,34 @@ mod tests {
             all(target_os = "macos", target_arch = "aarch64")
         )))]
         assert!(!platform_supported());
+    }
+}
+
+#[cfg(test)]
+mod feed_signature_tests {
+    use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    #[test]
+    fn signatures_bind_the_channel_platform_and_exact_package_hash_list() {
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[17; 32]).unwrap();
+        let key = signer
+            .public_key()
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let feed = br#"{"Assets":[]}"#;
+        let name = "releases.win-x64.json";
+        let payload = [
+            b"Sonafolio updates v1\nreleases.win-x64.json\n".as_slice(),
+            feed,
+        ]
+        .concat();
+        let sig = signer.sign(&payload);
+        verify_signed_feed(&key, name, feed, sig.as_ref()).unwrap();
+        assert!(verify_signed_feed(&key, "releases.osx-arm64.json", feed, sig.as_ref()).is_err());
+        assert!(verify_signed_feed(&key, name, b"{}", sig.as_ref()).is_err());
+        assert!(verify_signed_feed(&key, name, feed, &[]).is_err());
     }
 }
