@@ -118,6 +118,7 @@ impl Reader {
             Ok(()) => {
                 self.local_identity_editor = None;
                 self.status.clear();
+                self.refresh_today_commitments(cx);
             }
             Err(error) => {
                 self.local_identity = previous;
