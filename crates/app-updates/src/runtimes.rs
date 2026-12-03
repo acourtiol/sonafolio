@@ -1,0 +1,1886 @@
+//! Transactional, per-component runtime installation from pinned upstream assets.
+//!
+//! Runtime archives are selected from fixed GitHub owners/repositories and constrained asset patterns.
+//! No catalog URL, owner, repository, redirect target, or archive digest is supplied by the UI.
+
+use super::{check_cancelled, http_client, new_runtime};
+use reqwest::StatusCode;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    path::{Component, Path, PathBuf},
+    sync::atomic::AtomicBool,
+    thread,
+    time::{Duration, Instant},
+};
+use tempfile::Builder as TempBuilder;
+use url::Url;
+
+const API_MAX: usize = 12 * 1024 * 1024;
+const ASSET_MAX: u64 = 2 * 1024 * 1024 * 1024;
+const EXTRACT_MAX: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_ENTRIES: usize = 20_000;
+const LOCK_WAIT: Duration = Duration::from_secs(30);
+const RELEASE_API: &str = "https://api.github.com/repos";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuntimePlatform {
+    WindowsX86_64,
+    MacosAarch64,
+    LinuxX86_64,
+}
+
+impl RuntimePlatform {
+    pub fn current() -> Option<Self> {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            return Some(Self::WindowsX86_64);
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            return Some(Self::MacosAarch64);
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            return Some(Self::LinuxX86_64);
+        }
+        #[allow(unreachable_code)]
+        None
+    }
+}
+
+/// Components for which this build has a fixed GitHub provider recipe. Other component IDs
+/// may use `stage_recipe` with a caller-owned official publisher recipe.
+pub fn github_supported_components(platform: RuntimePlatform) -> Vec<&'static str> {
+    [
+        "assistant-cpu",
+        "assistant-vulkan",
+        "assistant-cuda",
+        "assistant-rocm",
+        "speech-cuda",
+        "assistant-metal",
+        "speech-fastflowlm",
+        "media-ffmpeg",
+    ]
+    .into_iter()
+    .filter(|id| asset_spec(id, platform).is_some())
+    .collect()
+}
+
+/// Turn the publisher's supported release tag into the comparable revision used by discovery.
+/// This lets packaged llama.cpp builds provide their exact minimum supported b build.
+pub fn github_revision_for_version(
+    id: &str,
+    platform: RuntimePlatform,
+    version: &str,
+) -> Option<u64> {
+    asset_spec(id, platform)?.revision_for(version)
+}
+
+/// Minimum revision of the LGPL FFmpeg package already shipped by Windows builds.
+pub fn github_packaged_baseline(id: &str, platform: RuntimePlatform) -> Option<u64> {
+    match (id, platform) {
+        ("media-ffmpeg", RuntimePlatform::WindowsX86_64) => Some(827_170_404),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RuntimeUpdate {
+    id: String,
+    revision: u64,
+    version: String,
+    bytes: u64,
+    platform: RuntimePlatform,
+    owner: &'static str,
+    repo: &'static str,
+    assets: Vec<ArchivePin>,
+    entry: PathBuf,
+}
+impl RuntimeUpdate {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+    pub fn platform(&self) -> RuntimePlatform {
+        self.platform
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ArchivePin {
+    name: String,
+    id: u64,
+    url: Url,
+    sha256: [u8; 32],
+    size: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GithubRuntimeProvider;
+
+impl GithubRuntimeProvider {
+    /// Check official GitHub release metadata for a supported component. Only explicitly
+    /// supported release channels and exact platform asset names with GitHub SHA-256 digests qualify.
+    pub fn discover(
+        &self,
+        platform: RuntimePlatform,
+        id: &str,
+        current_revision: Option<u64>,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Option<RuntimeUpdate>> {
+        check_cancelled(cancelled)?;
+        let Some(spec) = asset_spec(id, platform) else {
+            return Ok(None);
+        };
+        let api = format!(
+            "{RELEASE_API}/{}/{}/releases?per_page=30",
+            spec.owner, spec.repo
+        );
+        let mut releases: Vec<Release> = get_json(&api, API_MAX, cancelled)?;
+        releases.sort_by_key(|r| std::cmp::Reverse(r.id));
+        for release in releases {
+            check_cancelled(cancelled)?;
+            let nightly_build = (spec.repo == "llama.cpp"
+                && Spec::llama_revision(&release.tag_name).is_some())
+                || (matches!(spec.assets, AssetPattern::WhisperCuda)
+                    && Spec::whisper_revision(&release.tag_name).is_some());
+            if release.draft || (release.prerelease && !nightly_build) {
+                continue;
+            }
+            let mut selected = Vec::new();
+            let expected_assets = if matches!(spec.assets, AssetPattern::FfmpegN91) {
+                release
+                    .assets
+                    .iter()
+                    .find(|asset| spec.matches_asset(&asset.name))
+                    .map(|a| vec![a.name.clone()])
+                    .unwrap_or_default()
+            } else {
+                spec.assets_for(&release.tag_name)
+            };
+            for expected in &expected_assets {
+                let Some(asset) = release.assets.iter().find(|a| a.name == *expected) else {
+                    selected.clear();
+                    break;
+                };
+                if asset.size == 0 || asset.size > ASSET_MAX {
+                    selected.clear();
+                    break;
+                }
+                let Some((scheme, digest)) = asset.digest.as_deref().and_then(parse_digest) else {
+                    selected.clear();
+                    break;
+                };
+                if scheme != "sha256" {
+                    selected.clear();
+                    break;
+                }
+                let url = Url::parse(&asset.browser_download_url)
+                    .map_err(|_| invalid("GitHub returned an invalid runtime download URL."))?;
+                if url.scheme() != "https"
+                    || url.host_str() != Some("github.com")
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || url.port().is_some()
+                {
+                    selected.clear();
+                    break;
+                }
+                selected.push(ArchivePin {
+                    name: asset.name.clone(),
+                    id: asset.id,
+                    url,
+                    sha256: digest,
+                    size: asset.size,
+                });
+            }
+            if selected.len() != expected_assets.len()
+                || (matches!(spec.assets, AssetPattern::FfmpegN91) && selected.len() != 1)
+            {
+                continue;
+            }
+            let bytes = selected.iter().map(|a| a.size).sum();
+            let version = spec
+                .version_for(&release.tag_name, &selected)
+                .ok_or_else(|| invalid("The upstream runtime version is unsupported."))?;
+            let revision = spec
+                .revision_for(&version)
+                .or_else(|| selected.first().map(|a| a.id))
+                .ok_or_else(|| invalid("The upstream runtime revision is missing."))?;
+            if current_revision.is_some_and(|r| revision <= r) {
+                continue;
+            }
+            let entry = spec
+                .entry_for(&version)
+                .ok_or_else(|| invalid("The upstream runtime entrypoint is unsupported."))?;
+            return Ok(Some(RuntimeUpdate {
+                id: id.into(),
+                revision,
+                version,
+                bytes,
+                platform,
+                owner: spec.owner,
+                repo: spec.repo,
+                assets: selected,
+                entry,
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Download, hash, unpack, health-check, then atomically activate a discovered revision.
+    pub fn install<F>(
+        &self,
+        root: &Path,
+        update: &RuntimeUpdate,
+        cancelled: &AtomicBool,
+        health: F,
+    ) -> io::Result<PathBuf>
+    where
+        F: FnOnce(&Path) -> io::Result<()>,
+    {
+        let mut health = Some(health);
+        validate_update(update)?;
+        let id = validate_id(&update.id)?;
+        let component = root.join(id);
+        fs::create_dir_all(&component)?;
+        let _lock = ComponentLock::acquire(&component, cancelled)?;
+        if let Some((revision, _)) = active_version(root, id)?
+            && update.revision <= revision
+        {
+            return Err(invalid(
+                "This runtime revision is no longer newer than the active version.",
+            ));
+        }
+        if let Some(existing) =
+            find_matching_version(&component, update.revision, &update.version, &update.entry)?
+        {
+            let executable = existing.path.join(&update.entry);
+            ensure_regular_file(&executable)?;
+            health.take().expect("health callback is used once")(&executable)?;
+            write_active(
+                &component,
+                &ActiveRecord {
+                    revision: update.revision,
+                    version: update.version.clone(),
+                    directory: existing.name,
+                    entry: update.entry.clone(),
+                },
+            )?;
+            return Ok(executable);
+        }
+        let staging = TempBuilder::new()
+            .prefix(".stage-")
+            .tempdir_in(&component)?;
+        for pin in &update.assets {
+            check_cancelled(cancelled)?;
+            let archive_path = staging.path().join(&pin.name);
+            download_asset(pin, &archive_path, cancelled)?;
+            extract_archive(&archive_path, staging.path(), &pin.name)?;
+            fs::remove_file(archive_path)?;
+        }
+        let executable = staging.path().join(&update.entry);
+        ensure_regular_file(&executable)?;
+        health.take().expect("health callback is used once")(&executable)?;
+        check_cancelled(cancelled)?;
+        write_version_metadata(
+            staging.path(),
+            &VersionMetadata {
+                revision: update.revision,
+                version: update.version.clone(),
+                entry: update.entry.clone(),
+            },
+        )?;
+        let versions = component.join("versions");
+        fs::create_dir_all(&versions)?;
+        let safe_version = safe_segment(&update.version);
+        let dirname = format!(
+            "{}-{safe_version}-{}",
+            update.revision,
+            staging_suffix(staging.path())
+        );
+        let final_dir = versions.join(&dirname);
+        fs::rename(staging.path(), &final_dir)?;
+        write_active(
+            &component,
+            &ActiveRecord {
+                revision: update.revision,
+                version: update.version.clone(),
+                directory: dirname,
+                entry: update.entry.clone(),
+            },
+        )?;
+        Ok(final_dir.join(&update.entry))
+    }
+}
+
+/// Download and validate a caller-owned multi-source recipe, then activate it transactionally.
+/// `prepare` must verify every downloaded upstream part before returning. `health` receives an
+/// absolute path to the staged executable; failed preparation/health never changes active state.
+#[allow(clippy::too_many_arguments)] // Stable shared recipe API requested by the desktop runtime providers.
+pub fn stage_recipe<P, H>(
+    root: &Path,
+    id: &str,
+    revision: u64,
+    version: &str,
+    entry: &Path,
+    cancel: &AtomicBool,
+    prepare: P,
+    health: H,
+) -> io::Result<PathBuf>
+where
+    P: FnOnce(&Path) -> io::Result<()>,
+    H: FnOnce(&Path) -> io::Result<()>,
+{
+    let id = validate_id(id)?;
+    if revision == 0
+        || version.is_empty()
+        || version.len() > 128
+        || version.chars().any(char::is_control)
+    {
+        return Err(invalid(
+            "The runtime recipe revision or version is invalid.",
+        ));
+    }
+    validate_relative(entry)?;
+    check_cancelled(cancel)?;
+    let component = root.join(id);
+    fs::create_dir_all(&component)?;
+    let _lock = ComponentLock::acquire(&component, cancel)?;
+    if active_version(root, id)?.is_some_and(|(active, _)| revision <= active) {
+        return Err(invalid(
+            "This runtime revision is no longer newer than the active version.",
+        ));
+    }
+    if let Some(existing) = find_matching_version(&component, revision, version, entry)? {
+        let executable = existing.path.join(entry);
+        ensure_regular_file(&executable)?;
+        health(&executable)?;
+        write_active(
+            &component,
+            &ActiveRecord {
+                revision,
+                version: version.into(),
+                directory: existing.name,
+                entry: entry.into(),
+            },
+        )?;
+        return Ok(executable);
+    }
+    let staging = TempBuilder::new()
+        .prefix(".stage-")
+        .tempdir_in(&component)?;
+    prepare(staging.path())?;
+    check_cancelled(cancel)?;
+    let executable = staging.path().join(entry);
+    ensure_regular_file(&executable)?;
+    health(&executable)?;
+    check_cancelled(cancel)?;
+    write_version_metadata(
+        staging.path(),
+        &VersionMetadata {
+            revision,
+            version: version.into(),
+            entry: entry.into(),
+        },
+    )?;
+    let versions = component.join("versions");
+    fs::create_dir_all(&versions)?;
+    let dirname = format!(
+        "{}-{}-{}",
+        revision,
+        safe_segment(version),
+        staging_suffix(staging.path())
+    );
+    let final_dir = versions.join(&dirname);
+    fs::rename(staging.path(), &final_dir)?;
+    write_active(
+        &component,
+        &ActiveRecord {
+            revision,
+            version: version.into(),
+            directory: dirname,
+            entry: entry.into(),
+        },
+    )?;
+    Ok(final_dir.join(entry))
+}
+
+pub fn latest_path(root: &Path, id: &str) -> io::Result<Option<PathBuf>> {
+    let id = validate_id(id)?;
+    let component = root.join(id);
+    let Some(record) = read_active(&component)? else {
+        return Ok(None);
+    };
+    let base = component.join("versions").join(record.directory);
+    if !fs::symlink_metadata(&base)?.file_type().is_dir() {
+        return Err(invalid(
+            "The active runtime directory is not a regular directory.",
+        ));
+    }
+    let path = base.join(record.entry);
+    ensure_regular_file(&path)?;
+    Ok(Some(path))
+}
+
+pub fn active_version(root: &Path, id: &str) -> io::Result<Option<(u64, String)>> {
+    let id = validate_id(id)?;
+    Ok(read_active(&root.join(id))?.map(|r| (r.revision, r.version)))
+}
+
+/// Highest installed revision below the active one, for a caller to offer an explicit rollback.
+pub fn previous_revision(root: &Path, id: &str) -> io::Result<Option<(u64, String)>> {
+    let id = validate_id(id)?;
+    let component = root.join(id);
+    let Some((active, _)) = active_version(root, id)? else {
+        return Ok(None);
+    };
+    let versions = component.join("versions");
+    let read = match fs::read_dir(versions) {
+        Ok(v) => v,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut previous: Option<(u64, String)> = None;
+    for item in read {
+        let item = item?;
+        if !item.file_type()?.is_dir() {
+            continue;
+        }
+        let Ok(meta) = read_version_metadata(&item.path()) else {
+            continue;
+        };
+        if meta.revision < active
+            && previous
+                .as_ref()
+                .is_none_or(|(revision, _)| meta.revision > *revision)
+        {
+            previous = Some((meta.revision, meta.version));
+        }
+    }
+    Ok(previous)
+}
+
+/// Best-effort cleanup of old managed revisions. Call only after the app has confirmed that no
+/// runtime jobs are using component files. Active and previous revisions are always retained;
+/// unmanaged files, stage directories, and non-directory entries are never touched.
+pub fn prune_obsolete_versions(root: &Path, id: &str, minimum_age: Duration) -> io::Result<usize> {
+    let id = validate_id(id)?;
+    let component = root.join(id);
+    let _lock = ComponentLock::acquire(&component, &AtomicBool::new(false))?;
+    let Some(active) = read_active(&component)? else {
+        return Ok(0);
+    };
+    let versions = component.join("versions");
+    let entries = match fs::read_dir(&versions) {
+        Ok(v) => v,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut managed = Vec::new();
+    for item in entries {
+        let item = item?;
+        if !item.file_type()?.is_dir() {
+            continue;
+        }
+        let path = item.path();
+        let Ok(meta) = read_version_metadata(&path) else {
+            continue;
+        };
+        let Some(modified) = fs::metadata(&path).ok().and_then(|m| m.modified().ok()) else {
+            continue;
+        };
+        managed.push((
+            path,
+            item.file_name().to_string_lossy().into_owned(),
+            meta,
+            modified,
+        ));
+    }
+    let previous = managed
+        .iter()
+        .filter(|(_, _, meta, _)| meta.revision < active.revision)
+        .map(|(_, _, meta, _)| meta.revision)
+        .max();
+    let now = std::time::SystemTime::now();
+    let mut removed = 0;
+    for (path, name, meta, modified) in managed {
+        if name == active.directory
+            || meta.revision == active.revision
+            || Some(meta.revision) == previous
+        {
+            continue;
+        }
+        if now
+            .duration_since(modified)
+            .is_ok_and(|age| age >= minimum_age)
+            && fs::remove_dir_all(path).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+/// Explicit rollback to an already installed immutable revision. The caller must health-check it.
+pub fn rollback<F>(root: &Path, id: &str, revision: u64, health: F) -> io::Result<PathBuf>
+where
+    F: FnOnce(&Path) -> io::Result<()>,
+{
+    let id = validate_id(id)?;
+    let component = root.join(id);
+    let _lock = ComponentLock::acquire(&component, &AtomicBool::new(false))?;
+    let versions = component.join("versions");
+    let mut chosen = None;
+    for item in fs::read_dir(&versions)? {
+        let item = item?;
+        if !item.file_type()?.is_dir() {
+            continue;
+        }
+        let path = item.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with(&format!("{revision}-"))
+            && read_version_metadata(&path).is_ok_and(|meta| meta.revision == revision)
+        {
+            chosen = Some((path, name));
+        }
+        if chosen.is_some() {
+            break;
+        }
+    }
+    let (dir, dirname) =
+        chosen.ok_or_else(|| invalid("The requested rollback revision is not installed."))?;
+    let meta = read_version_metadata(&dir)?;
+    let entry = dir.join(&meta.entry);
+    ensure_regular_file(&entry)?;
+    health(&entry)?;
+    write_active(
+        &component,
+        &ActiveRecord {
+            revision,
+            version: meta.version,
+            directory: dirname,
+            entry: meta.entry,
+        },
+    )?;
+    Ok(entry)
+}
+
+#[derive(Deserialize)]
+struct Release {
+    id: u64,
+    tag_name: String,
+    draft: bool,
+    prerelease: bool,
+    assets: Vec<Asset>,
+}
+#[derive(Deserialize)]
+struct Asset {
+    id: u64,
+    name: String,
+    size: u64,
+    digest: Option<String>,
+    browser_download_url: String,
+}
+struct Spec {
+    owner: &'static str,
+    repo: &'static str,
+    assets: AssetPattern,
+    entry: EntryPattern,
+}
+enum AssetPattern {
+    VersionedFastFlow,
+    FfmpegN91,
+    LlamaCpu,
+    LlamaVulkan,
+    LlamaCuda,
+    LlamaRocm,
+    LlamaMac,
+    LlamaLinux,
+    WhisperCuda,
+}
+enum EntryPattern {
+    Fixed(&'static str),
+    LlamaMacServer,
+    LlamaLinuxServer,
+    FfmpegTools,
+}
+impl Spec {
+    fn assets_for(&self, tag: &str) -> Vec<String> {
+        match self.assets {
+            AssetPattern::VersionedFastFlow => vec![format!(
+                "fastflowlm_{}_windows_amd64.zip",
+                tag.trim_start_matches('v')
+            )],
+            AssetPattern::LlamaCpu if Self::llama_revision(tag).is_some() => {
+                vec![format!("llama-{tag}-bin-win-cpu-x64.zip")]
+            }
+            AssetPattern::LlamaVulkan if Self::llama_revision(tag).is_some() => {
+                vec![format!("llama-{tag}-bin-win-vulkan-x64.zip")]
+            }
+            AssetPattern::LlamaCuda if Self::llama_revision(tag).is_some() => vec![
+                format!("llama-{tag}-bin-win-cuda-12.4-x64.zip"),
+                "cudart-llama-bin-win-cuda-12.4-x64.zip".to_owned(),
+            ],
+            AssetPattern::LlamaRocm if Self::llama_revision(tag).is_some() => {
+                vec![format!("llama-{tag}-bin-win-rocm-10.0-x64.zip")]
+            }
+            AssetPattern::LlamaMac if Self::llama_revision(tag).is_some() => {
+                vec![format!("llama-{tag}-bin-macos-arm64.tar.gz")]
+            }
+            AssetPattern::LlamaLinux if Self::llama_revision(tag).is_some() => {
+                vec![format!("llama-{tag}-bin-ubuntu-x64.tar.gz")]
+            }
+            AssetPattern::WhisperCuda if Self::whisper_revision(tag).is_some() => {
+                vec!["whisper-bin-win-cuda-12.4.0-x64.zip".to_owned()]
+            }
+            AssetPattern::WhisperCuda => Vec::new(),
+            AssetPattern::LlamaCpu
+            | AssetPattern::LlamaVulkan
+            | AssetPattern::LlamaCuda
+            | AssetPattern::LlamaRocm
+            | AssetPattern::LlamaMac
+            | AssetPattern::LlamaLinux => Vec::new(),
+            AssetPattern::FfmpegN91 => vec![format!("ffmpeg-{tag}-win64-lgpl-shared-9.1.zip")],
+        }
+    }
+    fn revision_for(&self, tag: &str) -> Option<u64> {
+        match self.assets {
+            AssetPattern::LlamaCpu
+            | AssetPattern::LlamaVulkan
+            | AssetPattern::LlamaCuda
+            | AssetPattern::LlamaRocm
+            | AssetPattern::LlamaMac
+            | AssetPattern::LlamaLinux => Self::llama_revision(tag),
+            AssetPattern::WhisperCuda => Self::whisper_revision(tag),
+            AssetPattern::VersionedFastFlow => {
+                let v = tag.strip_prefix('v').unwrap_or(tag);
+                let mut p = v.split('.');
+                let a = p.next()?.parse::<u64>().ok()?;
+                let b = p.next()?.parse::<u64>().ok()?;
+                let c = p.next()?.split('-').next()?.parse::<u64>().ok()?;
+                Some(
+                    a.checked_mul(1_000_000)?
+                        .checked_add(b.checked_mul(1_000)?)?
+                        .checked_add(c)?,
+                )
+            }
+            AssetPattern::FfmpegN91 => None,
+        }
+    }
+    fn entry_for(&self, tag: &str) -> Option<PathBuf> {
+        match self.entry {
+            EntryPattern::Fixed(path) => Some(path.into()),
+            EntryPattern::LlamaMacServer if Self::llama_revision(tag).is_some() => {
+                Some(format!("llama-{tag}/llama-server").into())
+            }
+            EntryPattern::LlamaMacServer => None,
+            EntryPattern::LlamaLinuxServer if Self::llama_revision(tag).is_some() => {
+                Some(format!("llama-{tag}/llama-server").into())
+            }
+            EntryPattern::LlamaLinuxServer => None,
+            EntryPattern::FfmpegTools if tag.starts_with("n9.1-") => {
+                Some(format!("ffmpeg-{tag}-win64-lgpl-shared-9.1/bin/ffmpeg.exe").into())
+            }
+            EntryPattern::FfmpegTools => None,
+        }
+    }
+    fn matches_asset(&self, name: &str) -> bool {
+        if !matches!(self.assets, AssetPattern::FfmpegN91) {
+            return false;
+        }
+        let Some(version) = name
+            .strip_prefix("ffmpeg-")
+            .and_then(|n| n.strip_suffix("-win64-lgpl-shared-9.1.zip"))
+        else {
+            return false;
+        };
+        let Some(rest) = version.strip_prefix("n9.1-") else {
+            return false;
+        };
+        let Some((build, commit)) = rest.split_once("-g") else {
+            return false;
+        };
+        !build.is_empty()
+            && build.bytes().all(|c| c.is_ascii_digit())
+            && commit.len() >= 7
+            && commit.len() <= 40
+            && commit.bytes().all(|c| c.is_ascii_hexdigit())
+    }
+    fn version_for(&self, release_tag: &str, assets: &[ArchivePin]) -> Option<String> {
+        match self.assets {
+            AssetPattern::FfmpegN91 => assets
+                .first()?
+                .name
+                .strip_prefix("ffmpeg-")?
+                .strip_suffix("-win64-lgpl-shared-9.1.zip")
+                .map(str::to_owned),
+            _ => Some(release_tag.to_owned()),
+        }
+    }
+    fn llama_revision(tag: &str) -> Option<u64> {
+        if let Some(build) = tag.strip_prefix('b') {
+            return build
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n >= 10221)
+                .map(|n| 1_000_000_000_000 + n);
+        }
+        let version = tag.strip_prefix('v')?;
+        let mut parts = version.split('.');
+        let major = parts.next()?.parse::<u64>().ok()?;
+        let minor = parts.next()?.parse::<u64>().ok()?;
+        let patch = parts.next()?.split('-').next()?.parse::<u64>().ok()?;
+        if parts.next().is_some() || major > 999 || minor > 999 || patch > 999 {
+            return None;
+        }
+        major
+            .checked_mul(1_000_000_000_000)?
+            .checked_add(minor.checked_mul(1_000_000_000)?)?
+            .checked_add(patch.checked_mul(1_000_000)?)
+    }
+    fn whisper_revision(tag: &str) -> Option<u64> {
+        let build = tag.strip_prefix('b')?.parse::<u64>().ok()?;
+        (build > 0).then_some(build)
+    }
+}
+fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
+    match (id, platform) {
+        ("assistant-cpu", RuntimePlatform::WindowsX86_64) => Some(Spec {
+            owner: "ggml-org",
+            repo: "llama.cpp",
+            assets: AssetPattern::LlamaCpu,
+            entry: EntryPattern::Fixed("llama-server.exe"),
+        }),
+        ("assistant-vulkan", RuntimePlatform::WindowsX86_64) => Some(Spec {
+            owner: "ggml-org",
+            repo: "llama.cpp",
+            assets: AssetPattern::LlamaVulkan,
+            entry: EntryPattern::Fixed("llama-server.exe"),
+        }),
+        ("assistant-cuda", RuntimePlatform::WindowsX86_64) => Some(Spec {
+            owner: "ggml-org",
+            repo: "llama.cpp",
+            assets: AssetPattern::LlamaCuda,
+            entry: EntryPattern::Fixed("llama-server.exe"),
+        }),
+        ("speech-cuda", RuntimePlatform::WindowsX86_64) => Some(Spec {
+            owner: "ggml-org",
+            repo: "whisper.cpp",
+            assets: AssetPattern::WhisperCuda,
+            entry: EntryPattern::Fixed("Release/whisper-cli.exe"),
+        }),
+        ("assistant-rocm", RuntimePlatform::WindowsX86_64) => Some(Spec {
+            owner: "ggml-org",
+            repo: "llama.cpp",
+            assets: AssetPattern::LlamaRocm,
+            entry: EntryPattern::Fixed("llama-server.exe"),
+        }),
+        ("assistant-cpu", RuntimePlatform::LinuxX86_64) => Some(Spec {
+            owner: "ggml-org",
+            repo: "llama.cpp",
+            assets: AssetPattern::LlamaLinux,
+            entry: EntryPattern::LlamaLinuxServer,
+        }),
+        ("assistant-metal", RuntimePlatform::MacosAarch64) => Some(Spec {
+            owner: "ggml-org",
+            repo: "llama.cpp",
+            assets: AssetPattern::LlamaMac,
+            entry: EntryPattern::LlamaMacServer,
+        }),
+        ("speech-fastflowlm", RuntimePlatform::WindowsX86_64) => Some(Spec {
+            owner: "ROCm",
+            repo: "FastFlowLM",
+            assets: AssetPattern::VersionedFastFlow,
+            entry: EntryPattern::Fixed("flm.exe"),
+        }),
+        ("media-ffmpeg", RuntimePlatform::WindowsX86_64) => Some(Spec {
+            owner: "FFmpeg-Builds",
+            repo: "FFmpeg-Builds",
+            assets: AssetPattern::FfmpegN91,
+            entry: EntryPattern::FfmpegTools,
+        }),
+        _ => None,
+    }
+}
+
+fn get_json<T: for<'de> Deserialize<'de>>(
+    url: &str,
+    max: usize,
+    cancel: &AtomicBool,
+) -> io::Result<T> {
+    let parsed =
+        Url::parse(url).map_err(|_| invalid("The upstream release API URL is invalid."))?;
+    if parsed.scheme() != "https" || parsed.host_str() != Some("api.github.com") {
+        return Err(invalid("The upstream API must use GitHub HTTPS."));
+    }
+    let client = http_client()?;
+    let rt = new_runtime()?;
+    let response = rt.block_on(async {
+        tokio::select! { _ = tokio::time::sleep(Duration::from_secs(30)) => Err(io::Error::other("GitHub release lookup timed out.")), result = client.get(parsed).header("User-Agent","Sonafolio-runtime-updater").header("Accept","application/vnd.github+json").send() => result.map_err(|_| io::Error::other("Could not check upstream GitHub releases.")) }
+    })?;
+    check_cancelled(cancel)?;
+    if response.status() == StatusCode::FORBIDDEN {
+        return Err(io::Error::other(
+            "GitHub rate limit reached. Try checking for runtime updates later.",
+        ));
+    }
+    if !response.status().is_success() {
+        return Err(io::Error::other(format!(
+            "GitHub runtime lookup failed (HTTP {}).",
+            response.status().as_u16()
+        )));
+    }
+    if response
+        .content_length()
+        .is_some_and(|size| size > max as u64)
+    {
+        return Err(invalid("GitHub release metadata exceeded its size limit."));
+    }
+    let bytes = rt.block_on(async {
+        use futures_util::StreamExt;
+        let mut stream = response.bytes_stream();
+        let mut bytes = Vec::new();
+        loop {
+            check_cancelled(cancel)?;
+            let next = tokio::time::timeout(Duration::from_secs(20), stream.next())
+                .await
+                .map_err(|_| io::Error::other("GitHub release metadata stream timed out."))?;
+            let Some(chunk) = next else { break };
+            let chunk =
+                chunk.map_err(|_| io::Error::other("Could not read GitHub release metadata."))?;
+            if bytes.len().saturating_add(chunk.len()) > max {
+                return Err(invalid("GitHub release metadata exceeded its size limit."));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok::<_, io::Error>(bytes)
+    })?;
+    serde_json::from_slice(&bytes)
+        .map_err(|_| invalid("GitHub returned malformed release metadata."))
+}
+
+fn download_asset(pin: &ArchivePin, dest: &Path, cancel: &AtomicBool) -> io::Result<()> {
+    let client = http_client()?;
+    let rt = new_runtime()?;
+    let mut current = pin.url.clone();
+    rt.block_on(async {
+        for _ in 0..6 {
+            check_cancelled(cancel)?;
+            let r = tokio::select! { _ = tokio::time::sleep(Duration::from_secs(45)) => return Err(io::Error::other("Runtime download timed out.")), result = client.get(current.clone()).header("User-Agent","Sonafolio-runtime-updater").send() => result.map_err(|_| io::Error::other("Could not download the upstream runtime archive."))? };
+            if r.status().is_redirection() {
+                let loc = r.headers().get(reqwest::header::LOCATION).and_then(|v|v.to_str().ok()).ok_or_else(||invalid("GitHub returned an invalid download redirect."))?;
+                let next = current.join(loc).map_err(|_|invalid("GitHub returned an invalid download redirect."))?;
+                if !allowed_download_url(&next) { return Err(invalid("GitHub redirected the runtime download to an untrusted host.")); }
+                current = next; continue;
+            }
+            if !r.status().is_success() { return Err(io::Error::other(format!("Runtime download failed (HTTP {}).",r.status().as_u16()))); }
+            let mut file = File::create(dest)?;
+            let mut stream = r.bytes_stream();
+            use futures_util::StreamExt;
+            let mut written=0u64; let mut hasher=Sha256::new();
+            loop { check_cancelled(cancel)?; let next=tokio::time::timeout(Duration::from_secs(30),stream.next()).await.map_err(|_|io::Error::other("Runtime download stream timed out."))?; let Some(chunk)=next else{break}; let chunk=chunk.map_err(|_|io::Error::other("Runtime download was interrupted."))?; written=written.saturating_add(chunk.len() as u64); if written>pin.size || written>ASSET_MAX { return Err(invalid("Runtime download exceeded its pinned size.")); } hasher.update(&chunk); file.write_all(&chunk)?; }
+            file.sync_all()?;
+            if !archive_digest_matches(written, pin.size, hasher.finalize().into(), pin.sha256) { let _=fs::remove_file(dest); return Err(invalid("The runtime archive did not match GitHub's published size and SHA-256 digest.")); }
+            return Ok(());
+        }
+        Err(invalid("GitHub returned too many runtime download redirects."))
+    })
+}
+
+fn archive_digest_matches(
+    written: u64,
+    expected_size: u64,
+    actual: [u8; 32],
+    expected: [u8; 32],
+) -> bool {
+    written == expected_size && actual == expected
+}
+
+fn allowed_download_url(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && matches!(
+            url.host_str(),
+            Some(
+                "github.com"
+                    | "release-assets.githubusercontent.com"
+                    | "objects.githubusercontent.com"
+                    | "github-releases.githubusercontent.com"
+            )
+        )
+}
+fn parse_digest(value: &str) -> Option<(&str, [u8; 32])> {
+    let (alg, hex) = value.split_once(':')?;
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = [0; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        let pair = &hex.as_bytes()[i * 2..i * 2 + 2];
+        *byte = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+    }
+    Some((alg, out))
+}
+fn nibble(x: u8) -> Option<u8> {
+    match x {
+        b'0'..=b'9' => Some(x - b'0'),
+        b'a'..=b'f' => Some(x - b'a' + 10),
+        b'A'..=b'F' => Some(x - b'A' + 10),
+        _ => None,
+    }
+}
+fn validate_update(u: &RuntimeUpdate) -> io::Result<()> {
+    validate_id(&u.id)?;
+    let Some(spec) = asset_spec(&u.id, u.platform) else {
+        return Err(invalid(
+            "The selected runtime component is not supported on this platform.",
+        ));
+    };
+    let expected = spec.assets_for(&u.version);
+    let expected_revision = spec.revision_for(&u.version).or_else(|| {
+        matches!(spec.assets, AssetPattern::FfmpegN91)
+            .then(|| u.assets.first().map(|a| a.id))
+            .flatten()
+    });
+    let assets_match = u.assets.len() == expected.len()
+        && u.assets.iter().zip(expected).all(|(a, name)| {
+            a.name == name
+                && (!matches!(spec.assets, AssetPattern::FfmpegN91) || spec.matches_asset(&a.name))
+        });
+    let repo_match = u.owner == spec.owner && u.repo == spec.repo;
+    if !assets_match
+        || !repo_match
+        || expected_revision != Some(u.revision)
+        || u.assets
+            .iter()
+            .any(|a| a.size == 0 || a.size > ASSET_MAX || !allowed_download_url(&a.url))
+    {
+        return Err(invalid("The selected runtime release is invalid."));
+    }
+    Ok(())
+}
+
+fn extract_archive(path: &Path, destination: &Path, name: &str) -> io::Result<()> {
+    if name.ends_with(".tar.gz") {
+        return extract_tar_gz(path, destination);
+    }
+    if !name.ends_with(".zip") {
+        return Err(invalid("The upstream archive format is not supported."));
+    }
+    let file = File::open(path)?;
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|_| invalid("The upstream runtime archive is not a valid ZIP."))?;
+    if zip.len() > MAX_ENTRIES {
+        return Err(invalid("Runtime archive contains too many files."));
+    }
+    let mut total = 0u64;
+    let mut seen = HashSet::new();
+    for i in 0..zip.len() {
+        let mut item = zip
+            .by_index(i)
+            .map_err(|_| invalid("Runtime archive contains an invalid entry."))?;
+        let enclosed = item
+            .enclosed_name()
+            .ok_or_else(|| invalid("Runtime archive contains an unsafe path."))?
+            .to_path_buf();
+        validate_relative(&enclosed)?;
+        let mode = item.unix_mode().unwrap_or(0);
+        if mode & 0o170000 == 0o120000 {
+            return Err(invalid("Runtime archive contains a symbolic link."));
+        }
+        let key = enclosed.to_string_lossy().to_lowercase();
+        if !seen.insert(key) {
+            return Err(invalid("Runtime archive contains colliding paths."));
+        }
+        total = total
+            .checked_add(item.size())
+            .ok_or_else(|| invalid("Runtime archive size overflow."))?;
+        if total > EXTRACT_MAX {
+            return Err(invalid("Runtime archive expands beyond the allowed size."));
+        }
+        let out = destination.join(&enclosed);
+        if item.is_dir() {
+            fs::create_dir_all(&out)?;
+            continue;
+        }
+        if let Some(p) = out.parent() {
+            fs::create_dir_all(p)?;
+        }
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&out)?;
+        let copied = io::copy(&mut item, &mut f)?;
+        if copied != item.size() {
+            return Err(invalid("Runtime archive entry had an unexpected size."));
+        }
+        f.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let executable = mode & 0o111 != 0;
+            fs::set_permissions(
+                &out,
+                fs::Permissions::from_mode(if executable { 0o755 } else { 0o644 }),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn extract_tar_gz(path: &Path, destination: &Path) -> io::Result<()> {
+    let file = File::open(path)?;
+    let decoder = flate2::read::GzDecoder::new(file);
+    let mut archive = tar::Archive::new(decoder);
+    let entries = archive
+        .entries()
+        .map_err(|_| invalid("The upstream runtime archive is not a valid tarball."))?;
+    let mut total = 0u64;
+    let mut count = 0usize;
+    let mut seen = HashSet::new();
+    let mut pending_links = Vec::new();
+    for entry in entries {
+        let mut entry = entry.map_err(|_| invalid("Runtime archive contains an invalid entry."))?;
+        count += 1;
+        if count > MAX_ENTRIES {
+            return Err(invalid("Runtime archive contains too many files."));
+        }
+        let kind = entry.header().entry_type();
+        let is_link = kind.is_symlink() || kind.is_hard_link();
+        if !kind.is_file() && !kind.is_dir() && !is_link {
+            return Err(invalid("Runtime archive contains a special file."));
+        }
+        let relative = entry
+            .path()
+            .map_err(|_| invalid("Runtime archive contains an unsafe path."))?
+            .into_owned();
+        validate_relative(&relative)?;
+        let key = relative.to_string_lossy().to_lowercase();
+        if !seen.insert(key) {
+            return Err(invalid("Runtime archive contains colliding paths."));
+        }
+        let out = destination.join(&relative);
+        if kind.is_dir() {
+            fs::create_dir_all(&out)?;
+            continue;
+        }
+        if is_link {
+            let link = entry
+                .header()
+                .link_name()
+                .map_err(|_| invalid("Runtime archive contains an invalid link."))?
+                .ok_or_else(|| invalid("Runtime archive contains a link without a target."))?;
+            let target = safe_tar_link_target(&relative, &link, kind.is_hard_link())?;
+            pending_links.push((out, destination.join(target)));
+            continue;
+        }
+        let size = entry.size();
+        total = total
+            .checked_add(size)
+            .ok_or_else(|| invalid("Runtime archive size overflow."))?;
+        if total > EXTRACT_MAX {
+            return Err(invalid("Runtime archive expands beyond the allowed size."));
+        }
+        if let Some(parent) = out.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut output = OpenOptions::new().write(true).create_new(true).open(&out)?;
+        let copied = io::copy(&mut entry, &mut output)?;
+        if copied != size {
+            return Err(invalid("Runtime archive entry had an unexpected size."));
+        }
+        output.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let executable = entry.header().mode().unwrap_or(0) & 0o111 != 0;
+            fs::set_permissions(
+                &out,
+                fs::Permissions::from_mode(if executable { 0o755 } else { 0o644 }),
+            )?;
+        }
+    }
+    let mut pending = pending_links;
+    while !pending.is_empty() {
+        let before = pending.len();
+        let mut next = Vec::new();
+        for (out, source) in pending {
+            let Ok(metadata) = fs::symlink_metadata(&source) else {
+                next.push((out, source));
+                continue;
+            };
+            if !metadata.file_type().is_file() {
+                return Err(invalid(
+                    "Runtime archive link target is not a regular file.",
+                ));
+            }
+            total = total
+                .checked_add(metadata.len())
+                .ok_or_else(|| invalid("Runtime archive size overflow."))?;
+            if total > EXTRACT_MAX {
+                return Err(invalid("Runtime archive expands beyond the allowed size."));
+            }
+            if let Some(parent) = out.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(source, &out)?;
+        }
+        if next.len() == before {
+            return Err(invalid("Runtime archive link target is missing or cyclic."));
+        }
+        pending = next;
+    }
+    Ok(())
+}
+
+fn safe_tar_link_target(entry: &Path, target: &Path, hard_link: bool) -> io::Result<PathBuf> {
+    if target.is_absolute() {
+        return Err(invalid("Runtime archive contains an absolute link."));
+    }
+    let mut resolved = if hard_link {
+        PathBuf::new()
+    } else {
+        entry
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .to_path_buf()
+    };
+    for component in target.components() {
+        match component {
+            Component::Normal(part) => resolved.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !resolved.pop() {
+                    return Err(invalid("Runtime archive link escapes its root."));
+                }
+            }
+            _ => return Err(invalid("Runtime archive contains an unsafe link.")),
+        }
+    }
+    validate_relative(&resolved)?;
+    Ok(resolved)
+}
+
+#[derive(serde::Serialize, Deserialize)]
+struct ActiveRecord {
+    revision: u64,
+    version: String,
+    directory: String,
+    entry: PathBuf,
+}
+fn read_active(component: &Path) -> io::Result<Option<ActiveRecord>> {
+    let path = component.join("active.json");
+    match fs::read(&path) {
+        Ok(b) => {
+            let r: ActiveRecord = serde_json::from_slice(&b)
+                .map_err(|_| invalid("The active runtime record is damaged."))?;
+            if r.directory.contains('/') || r.directory.contains('\\') {
+                return Err(invalid("The active runtime record is invalid."));
+            }
+            validate_relative(&r.entry)?;
+            Ok(Some(r))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+fn write_active(component: &Path, record: &ActiveRecord) -> io::Result<()> {
+    let bytes = serde_json::to_vec(record)
+        .map_err(|_| io::Error::other("Could not write runtime activation record."))?;
+    let mut tmp = TempBuilder::new()
+        .prefix(".active-")
+        .tempfile_in(component)?;
+    tmp.write_all(&bytes)?;
+    tmp.as_file().sync_all()?;
+    let temp_path = tmp.into_temp_path();
+    let destination = component.join("active.json");
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        };
+        let from: Vec<u16> = temp_path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let to: Vec<u16> = destination
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let ok = unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(&temp_path, &destination)?;
+    }
+    Ok(())
+}
+#[derive(serde::Serialize, Deserialize)]
+struct VersionMetadata {
+    revision: u64,
+    version: String,
+    entry: PathBuf,
+}
+fn read_version_metadata(dir: &Path) -> io::Result<VersionMetadata> {
+    serde_json::from_slice(&fs::read(dir.join(".runtime.json"))?)
+        .map_err(|_| invalid("The installed runtime metadata is damaged."))
+}
+struct VersionDirectory {
+    path: PathBuf,
+    name: String,
+}
+fn find_matching_version(
+    component: &Path,
+    revision: u64,
+    version: &str,
+    entry: &Path,
+) -> io::Result<Option<VersionDirectory>> {
+    let versions = component.join("versions");
+    let read = match fs::read_dir(versions) {
+        Ok(v) => v,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    for item in read {
+        let item = item?;
+        if !item.file_type()?.is_dir() {
+            continue;
+        }
+        let path = item.path();
+        let Ok(meta) = read_version_metadata(&path) else {
+            continue;
+        };
+        if meta.revision == revision && meta.version == version && meta.entry == entry {
+            return Ok(Some(VersionDirectory {
+                path,
+                name: item.file_name().to_string_lossy().into_owned(),
+            }));
+        }
+    }
+    Ok(None)
+}
+fn staging_suffix(path: &Path) -> String {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("candidate")
+        .trim_start_matches(".stage-")
+        .to_owned()
+}
+fn write_version_metadata(dir: &Path, meta: &VersionMetadata) -> io::Result<()> {
+    let path = dir.join(".runtime.json");
+    if path.exists() {
+        return Err(invalid(
+            "The runtime recipe reserved metadata path already exists.",
+        ));
+    }
+    validate_relative(&meta.entry)?;
+    let bytes = serde_json::to_vec(meta)
+        .map_err(|_| io::Error::other("Could not write runtime metadata."))?;
+    let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
+    f.write_all(&bytes)?;
+    f.sync_all()
+}
+
+struct ComponentLock {
+    _file: File,
+}
+impl ComponentLock {
+    fn acquire(component: &Path, cancel: &AtomicBool) -> io::Result<Self> {
+        let path = component.join(".install.lock");
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        let start = Instant::now();
+        loop {
+            check_cancelled(cancel)?;
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { _file: file }),
+                Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => {
+                    thread::sleep(Duration::from_millis(100))
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(io::Error::other(
+                        "Another runtime installation is still active.",
+                    ));
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(e),
+            }
+        }
+    }
+}
+fn validate_id(id: &str) -> io::Result<&str> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(invalid("The runtime component ID is invalid."));
+    }
+    Ok(id)
+}
+fn validate_relative(p: &Path) -> io::Result<()> {
+    if p.as_os_str().is_empty() || p.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err(invalid("The runtime entry path is unsafe."));
+    }
+    Ok(())
+}
+fn ensure_regular_file(p: &Path) -> io::Result<()> {
+    let m = fs::symlink_metadata(p).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("Runtime entrypoint is unavailable at {}: {e}", p.display()),
+        )
+    })?;
+    if !m.file_type().is_file() {
+        return Err(invalid("The runtime entrypoint is not a regular file."));
+    }
+    Ok(())
+}
+fn safe_segment(v: &str) -> String {
+    let s: String = v
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(100)
+        .collect();
+    if s.is_empty() { "version".into() } else { s }
+}
+fn invalid(s: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn recipe_activation_is_transactional_and_rollback_keeps_old_revision() {
+        let temp = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let first = stage_recipe(
+            temp.path(),
+            "speakers",
+            1,
+            "1.0",
+            Path::new("lib/helper.dll"),
+            &cancel,
+            |dir| {
+                fs::create_dir_all(dir.join("lib"))?;
+                fs::write(dir.join("lib/helper.dll"), b"known-good")
+            },
+            |exe| {
+                assert_eq!(fs::read(exe)?, b"known-good");
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(first.is_absolute());
+        assert_eq!(
+            active_version(temp.path(), "speakers").unwrap(),
+            Some((1, "1.0".into()))
+        );
+        let failed = stage_recipe(
+            temp.path(),
+            "speakers",
+            2,
+            "2.0",
+            Path::new("lib/helper.dll"),
+            &cancel,
+            |dir| {
+                fs::create_dir_all(dir.join("lib"))?;
+                fs::write(dir.join("lib/helper.dll"), b"bad")
+            },
+            |_| Err(io::Error::other("probe failed")),
+        );
+        assert!(failed.is_err());
+        assert_eq!(
+            fs::read(latest_path(temp.path(), "speakers").unwrap().unwrap()).unwrap(),
+            b"known-good"
+        );
+        stage_recipe(
+            temp.path(),
+            "speakers",
+            2,
+            "2.0",
+            Path::new("lib/helper.dll"),
+            &cancel,
+            |dir| {
+                fs::create_dir_all(dir.join("lib"))?;
+                fs::write(dir.join("lib/helper.dll"), b"new-good")
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(
+            active_version(temp.path(), "speakers").unwrap(),
+            Some((2, "2.0".into()))
+        );
+        assert_eq!(
+            previous_revision(temp.path(), "speakers").unwrap(),
+            Some((1, "1.0".into()))
+        );
+        assert!(
+            stage_recipe(
+                temp.path(),
+                "speakers",
+                1,
+                "downgrade",
+                Path::new("lib/helper.dll"),
+                &cancel,
+                |dir| {
+                    fs::create_dir_all(dir.join("lib"))?;
+                    fs::write(dir.join("lib/helper.dll"), b"old")
+                },
+                |_| Ok(())
+            )
+            .is_err()
+        );
+        rollback(temp.path(), "speakers", 1, |_| Ok(())).unwrap();
+        assert_eq!(
+            fs::read(latest_path(temp.path(), "speakers").unwrap().unwrap()).unwrap(),
+            b"known-good"
+        );
+    }
+
+    #[test]
+    fn recipe_rejects_unsafe_ids_and_entrypaths() {
+        let temp = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        assert!(
+            stage_recipe(
+                temp.path(),
+                "../escape",
+                1,
+                "x",
+                Path::new("run"),
+                &cancel,
+                |_| Ok(()),
+                |_| Ok(())
+            )
+            .is_err()
+        );
+        assert!(
+            stage_recipe(
+                temp.path(),
+                "speakers",
+                1,
+                "x",
+                Path::new("../escape"),
+                &cancel,
+                |_| Ok(()),
+                |_| Ok(())
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn publisher_selection_is_backend_specific_and_revision_gated() {
+        let platform = RuntimePlatform::WindowsX86_64;
+        assert_eq!(
+            github_revision_for_version("assistant-vulkan", platform, "b10220"),
+            None
+        );
+        assert!(github_revision_for_version("assistant-vulkan", platform, "b10221").is_some());
+        let spec = asset_spec("media-ffmpeg", platform).unwrap();
+        assert!(spec.matches_asset("ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-shared-9.1.zip"));
+        assert!(!spec.matches_asset("ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip"));
+        assert!(!spec.matches_asset("ffmpeg-n9.1-7-gb19b76de55-win64-gpl-shared-9.1.zip"));
+        assert_eq!(
+            github_packaged_baseline("media-ffmpeg", platform),
+            Some(827_170_404)
+        );
+    }
+
+    #[test]
+    fn assistant_cuda_updates_stay_on_the_qualified_cuda_124_family() {
+        let platform = RuntimePlatform::WindowsX86_64;
+        let spec = asset_spec("assistant-cuda", platform).unwrap();
+        for tag in ["b12963", "b12966"] {
+            let assets = spec.assets_for(tag);
+            assert_eq!(
+                assets,
+                [
+                    format!("llama-{tag}-bin-win-cuda-12.4-x64.zip"),
+                    "cudart-llama-bin-win-cuda-12.4-x64.zip".to_owned(),
+                ]
+            );
+            assert!(assets.iter().all(|asset| !asset.contains("13.5")));
+        }
+        assert_eq!(
+            spec.assets_for("b12963")[0],
+            "llama-b12963-bin-win-cuda-12.4-x64.zip"
+        );
+        assert_eq!(
+            github_revision_for_version("assistant-cuda", platform, "b12963"),
+            Some(1_000_000_012_963)
+        );
+    }
+
+    #[test]
+    fn assistant_cuda_baseline_archives_match_the_qualified_legacy_pins() {
+        // GitHub release API values for the already-qualified b12963 Windows CUDA 12.4 pair.
+        // The runtime's first-install package pins these same archive sizes and hashes.
+        let official = [
+            (
+                "llama-b12963-bin-win-cuda-12.4-x64.zip",
+                375_547_382,
+                "sha256:b7e719aa92a68fd79910b9f4b5b2bf5950e6337a3fb8b8235ed80875a2a57b93",
+            ),
+            (
+                "cudart-llama-bin-win-cuda-12.4-x64.zip",
+                391_443_627,
+                "sha256:8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
+            ),
+        ];
+        let spec = asset_spec("assistant-cuda", RuntimePlatform::WindowsX86_64).unwrap();
+        assert_eq!(
+            spec.assets_for("b12963"),
+            official.map(|(name, _, _)| name.to_owned())
+        );
+        for (_, size, digest) in official {
+            assert!(size > 0 && size <= ASSET_MAX);
+            assert!(parse_digest(digest).is_some());
+        }
+    }
+
+    #[test]
+    fn speech_cuda_recipe_is_windows_only_and_never_uses_a_legacy_build() {
+        let windows = RuntimePlatform::WindowsX86_64;
+        assert!(github_supported_components(windows).contains(&"speech-cuda"));
+        assert!(
+            !github_supported_components(RuntimePlatform::LinuxX86_64).contains(&"speech-cuda")
+        );
+        assert_eq!(
+            github_revision_for_version("speech-cuda", windows, "b5907"),
+            Some(5907)
+        );
+        assert_eq!(
+            github_revision_for_version("speech-cuda", windows, "v1.9.6"),
+            None
+        );
+        assert_eq!(
+            github_revision_for_version("speech-cuda", windows, "b0"),
+            None
+        );
+        let spec = asset_spec("speech-cuda", windows).unwrap();
+        assert_eq!(
+            spec.assets_for("b5907"),
+            ["whisper-bin-win-cuda-12.4.0-x64.zip"]
+        );
+        assert_eq!(
+            spec.entry_for("b5907").unwrap(),
+            PathBuf::from("Release/whisper-cli.exe")
+        );
+    }
+
+    #[test]
+    fn retry_recovers_verified_orphan_without_replacing_its_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let component = temp.path().join("speakers");
+        let orphan = component.join("versions/3-3.0-interrupted");
+        fs::create_dir_all(&orphan).unwrap();
+        fs::write(orphan.join("helper"), b"healthy staged image").unwrap();
+        write_version_metadata(
+            &orphan,
+            &VersionMetadata {
+                revision: 3,
+                version: "3.0".into(),
+                entry: PathBuf::from("helper"),
+            },
+        )
+        .unwrap();
+        let cancel = AtomicBool::new(false);
+        let path = stage_recipe(
+            temp.path(),
+            "speakers",
+            3,
+            "3.0",
+            Path::new("helper"),
+            &cancel,
+            |_| panic!("a verified orphan should be reused"),
+            |exe| {
+                assert_eq!(fs::read(exe)?, b"healthy staged image");
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(path, orphan.join("helper"));
+        assert_eq!(
+            active_version(temp.path(), "speakers").unwrap(),
+            Some((3, "3.0".into()))
+        );
+    }
+
+    #[test]
+    fn pruning_keeps_active_and_previous_managed_revision_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        for revision in 1..=3 {
+            let version = format!("{revision}.0");
+            stage_recipe(
+                temp.path(),
+                "media-ffmpeg",
+                revision,
+                &version,
+                Path::new("bin/ffmpeg.exe"),
+                &cancel,
+                |dir| {
+                    fs::create_dir_all(dir.join("bin"))?;
+                    fs::write(dir.join("bin/ffmpeg.exe"), b"MZ")
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            prune_obsolete_versions(temp.path(), "media-ffmpeg", Duration::ZERO).unwrap(),
+            1
+        );
+        assert_eq!(
+            active_version(temp.path(), "media-ffmpeg").unwrap(),
+            Some((3, "3.0".into()))
+        );
+        assert_eq!(
+            previous_revision(temp.path(), "media-ffmpeg").unwrap(),
+            Some((2, "2.0".into()))
+        );
+        assert_eq!(
+            fs::read_dir(temp.path().join("media-ffmpeg/versions"))
+                .unwrap()
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn archive_validation_rejects_digest_mismatch_and_zip_traversal() {
+        assert!(archive_digest_matches(
+            3,
+            3,
+            Sha256::digest(b"zip").into(),
+            Sha256::digest(b"zip").into()
+        ));
+        assert!(!archive_digest_matches(
+            3,
+            4,
+            Sha256::digest(b"bad").into(),
+            Sha256::digest(b"zip").into()
+        ));
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("unsafe.zip");
+        let file = File::create(&archive).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        writer
+            .start_file("../escape.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"escape").unwrap();
+        writer.finish().unwrap();
+        assert!(extract_archive(&archive, temp.path(), "unsafe.zip").is_err());
+        assert!(!temp.path().parent().unwrap().join("escape.txt").exists());
+    }
+
+    /// Full anonymous GitHub API and release-asset qualification. This uses no account data;
+    /// run explicitly with `cargo test -p sonafolio-app-updates -- --ignored`.
+    #[test]
+    #[ignore = "downloads a public upstream Windows runtime archive"]
+    fn online_llama_vulkan_windows_asset_qualification() {
+        let temp = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let baseline = github_revision_for_version(
+            "assistant-vulkan",
+            RuntimePlatform::WindowsX86_64,
+            "b10221",
+        )
+        .unwrap();
+        let update = GithubRuntimeProvider
+            .discover(
+                RuntimePlatform::WindowsX86_64,
+                "assistant-vulkan",
+                Some(baseline),
+                &cancel,
+            )
+            .unwrap()
+            .expect("supported llama.cpp b-build with a digest-pinned Vulkan archive");
+        assert_eq!(update.owner, "ggml-org");
+        assert_eq!(update.repo, "llama.cpp");
+        assert!(update.revision() > baseline);
+        assert!(
+            update
+                .version()
+                .strip_prefix('b')
+                .and_then(|v| v.parse::<u64>().ok())
+                .is_some_and(|v| v >= 10221)
+        );
+        let entry = GithubRuntimeProvider
+            .install(temp.path(), &update, &cancel, |exe| {
+                assert!(exe.file_name().unwrap() == "llama-server.exe");
+                assert!(fs::metadata(exe)?.len() > 4 * 1024);
+                assert!(
+                    exe.parent()
+                        .unwrap()
+                        .join("llama-server-impl.dll")
+                        .is_file()
+                );
+                assert!(exe.parent().unwrap().join("ggml-vulkan.dll").is_file());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            latest_path(temp.path(), "assistant-vulkan")
+                .unwrap()
+                .unwrap(),
+            entry
+        );
+        assert_eq!(
+            active_version(temp.path(), "assistant-vulkan").unwrap(),
+            Some((update.revision, update.version().to_owned()))
+        );
+    }
+
+    #[test]
+    #[ignore = "downloads a public upstream macOS runtime archive"]
+    fn online_llama_metal_macos_asset_qualification() {
+        let temp = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let baseline =
+            github_revision_for_version("assistant-metal", RuntimePlatform::MacosAarch64, "b10221")
+                .unwrap();
+        let update = GithubRuntimeProvider
+            .discover(
+                RuntimePlatform::MacosAarch64,
+                "assistant-metal",
+                Some(baseline),
+                &cancel,
+            )
+            .unwrap()
+            .expect("supported llama.cpp macOS arm64 archive");
+        assert!(update.revision() > baseline);
+        let entry = GithubRuntimeProvider
+            .install(temp.path(), &update, &cancel, |exe| {
+                assert_eq!(exe.file_name().unwrap(), "llama-server");
+                assert!(fs::metadata(exe)?.len() > 4 * 1024);
+                assert!(
+                    exe.parent()
+                        .unwrap()
+                        .join("libllama-server-impl.dylib")
+                        .is_file()
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            latest_path(temp.path(), "assistant-metal")
+                .unwrap()
+                .unwrap(),
+            entry
+        );
+    }
+
+    #[test]
+    #[ignore = "downloads a public upstream Windows LGPL FFmpeg archive"]
+    fn online_ffmpeg_lgpl_asset_qualification() {
+        let temp = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let baseline =
+            github_packaged_baseline("media-ffmpeg", RuntimePlatform::WindowsX86_64).unwrap();
+        let update = GithubRuntimeProvider
+            .discover(
+                RuntimePlatform::WindowsX86_64,
+                "media-ffmpeg",
+                Some(baseline),
+                &cancel,
+            )
+            .unwrap()
+            .expect("newer BtbN n9.1 LGPL shared Windows release with publisher digest");
+        assert!(update.revision() > baseline);
+        assert!(update.version().starts_with("n9.1-"));
+        let entry = GithubRuntimeProvider
+            .install(temp.path(), &update, &cancel, |ffmpeg| {
+                let ffprobe = ffmpeg.parent().unwrap().join("ffprobe.exe");
+                for path in [ffmpeg, &ffprobe] {
+                    assert!(path.is_file());
+                    let mut file = File::open(path)?;
+                    let mut header = [0; 2];
+                    file.read_exact(&mut header)?;
+                    assert_eq!(&header, b"MZ");
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert!(entry.parent().unwrap().join("ffprobe.exe").is_file());
+        assert_eq!(
+            latest_path(temp.path(), "media-ffmpeg").unwrap().unwrap(),
+            entry
+        );
+    }
+
+    #[test]
+    #[ignore = "downloads a public upstream FastFlowLM Windows runtime archive"]
+    fn online_fastflowlm_windows_asset_qualification() {
+        let temp = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let update = GithubRuntimeProvider
+            .discover(
+                RuntimePlatform::WindowsX86_64,
+                "speech-fastflowlm",
+                None,
+                &cancel,
+            )
+            .unwrap()
+            .expect("stable FastFlowLM Windows release with publisher digest");
+        let entry = GithubRuntimeProvider
+            .install(temp.path(), &update, &cancel, |exe| {
+                assert_eq!(exe.file_name().unwrap(), "flm.exe");
+                assert!(fs::metadata(exe)?.len() > 128 * 1024);
+                let mut file = File::open(exe)?;
+                let mut header = [0; 2];
+                file.read_exact(&mut header)?;
+                assert_eq!(&header, b"MZ");
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            latest_path(temp.path(), "speech-fastflowlm")
+                .unwrap()
+                .unwrap(),
+            entry
+        );
+        assert_eq!(
+            active_version(temp.path(), "speech-fastflowlm").unwrap(),
+            Some((update.revision, update.version().to_owned()))
+        );
+    }
+}

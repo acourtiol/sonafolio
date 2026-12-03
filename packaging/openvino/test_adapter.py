@@ -1,0 +1,42 @@
+"""Contract checks for the packaged helper that do not need an Intel accelerator."""
+import io
+import struct
+import unittest
+from types import SimpleNamespace
+import wave
+
+from sonafolio_openvino import ForwardReader, supported_devices, transcribe
+
+
+class AdapterTests(unittest.TestCase):
+    def test_selects_the_specific_intel_device_on_mixed_gpu_machines(self):
+        names = {"CPU": "AMD Ryzen", "GPU.0": "gfx1201 (dGPU)", "GPU.1": "Intel(R) Graphics", "NPU": "Intel(R) AI Boost"}
+        core = SimpleNamespace(available_devices=names, get_property=lambda identifier, _: names[identifier])
+        devices, details = supported_devices(core)
+        self.assertEqual(devices, {"CPU": "CPU", "GPU": "GPU.1", "NPU": "NPU"})
+        self.assertEqual([entry["id"] for entry in details], ["GPU.1", "NPU"])
+
+    def test_streamed_wav_skips_metadata_without_seeking_the_input(self):
+        audio = io.BytesIO()
+        with wave.open(audio, "wb") as writer:
+            writer.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            writer.writeframes(b"\x34\x12")
+        raw = audio.getvalue()
+        ancillary = b"JUNK" + struct.pack("<I", 3) + b"abc\x00"
+        data = b"RIFF" + struct.pack("<I", len(raw) - 8 + len(ancillary)) + raw[8:12] + ancillary + raw[12:]
+        pipe = SimpleNamespace(read=io.BytesIO(data).read)
+        with wave.open(ForwardReader(pipe), "rb") as wav:
+            self.assertEqual(wav.readframes(1), b"\x34\x12")
+
+    def test_wrong_input_format_is_rejected_before_inference(self):
+        input_wav = io.BytesIO()
+        with wave.open(input_wav, "wb") as writer:
+            writer.setparams((2, 2, 44100, 0, "NONE", "not compressed"))
+            writer.writeframes(bytes(8))
+        input_wav.seek(0)
+        with self.assertRaisesRegex(ValueError, "16 kHz"):
+            transcribe(input_wav, None, None, "auto", "")
+
+
+if __name__ == "__main__":
+    unittest.main()
