@@ -8,6 +8,7 @@ mod inference;
 pub mod meeting_prep;
 pub mod question;
 pub mod recap;
+mod writing;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -22,7 +23,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const PROMPT_VERSION: u32 = 5;
+const PROMPT_VERSION: u32 = 6;
 const COMPLETE: &str = "<!-- LOCALSCRIBE_SUMMARY_COMPLETE -->";
 const INCOMPLETE_SUMMARY: &str =
     "The model could not finish this summary. No revision was saved. Try another summary model.";
@@ -30,6 +31,7 @@ const MAX_OUTPUT: usize = 8192;
 const MAP_OUTPUT: usize = 600;
 const MAX_DEPTH: usize = 2;
 const MAX_CONTEXT: usize = 32768;
+const RETRY_INSTRUCTION: &str = "Write a shorter complete response from the original sources. Include the required final line.\n";
 
 #[derive(Clone, Debug)]
 pub struct TranscriptLine {
@@ -432,29 +434,42 @@ impl SummaryGenerator {
             return Err(SummaryError::Invalid("The selected model file changed after it was verified. Recheck the model before generating a summary.".into()));
         }
         let context = (request.model_context as usize).clamp(4096, MAX_CONTEXT);
-        let mut evidence = String::new();
+        let language = language_instruction(request.requested_language, request.source_language)?;
+        let output_tokens = (context / 4).min(2048);
+        let final_prefix = prompt(&language);
+        let map_prefix = format!(
+            "{}\n{language}\nFinish with this exact final line: {COMPLETE}\n\nSource material, in chronological order:\n",
+            writing::EXTRACT
+        );
+        let map_budget = input_budget(context, MAP_OUTPUT).saturating_sub(map_prefix.len());
+        let final_budget = input_budget(context, output_tokens).saturating_sub(final_prefix.len());
+        let mut records = Vec::new();
         for line in request
             .transcript
             .iter()
             .filter(|l| !l.marker && !l.text.trim().is_empty())
         {
-            evidence.push_str(&format!(
-                "{}: {}\n",
-                if line.speaker.trim().is_empty() {
-                    "Speaker"
-                } else {
-                    line.speaker.trim()
-                },
-                strip_timestamp(&line.text)
-            ));
+            let speaker = line.speaker.replace(COMPLETE, "");
+            let speaker = speaker.trim();
+            let speaker = if speaker.is_empty() {
+                "Speaker"
+            } else {
+                speaker
+            };
+            let speaker = &speaker[..speaker.floor_char_boundary(200)];
+            let prefix = format!("[{}] {speaker}: ", evidence::format_stamp(line.at_ms));
+            let text = strip_timestamp(&line.text).replace(COMPLETE, "");
+            if !text.trim().is_empty() {
+                for part in split_chars(&text, map_budget.saturating_sub(prefix.len() + 1)) {
+                    records.push(format!("{prefix}{part}"));
+                }
+            }
         }
-        if evidence.trim().is_empty() {
+        if records.is_empty() {
             return Err(SummaryError::Invalid(
                 "There is no transcript text to summarize.".into(),
             ));
         }
-        let language = language_instruction(request.requested_language, request.source_language)?;
-        let mut content = evidence;
         let mut generation = GenerationContext {
             job: inference::Job::new(runtime),
             model: request.model_path,
@@ -464,12 +479,7 @@ impl SummaryGenerator {
             incomplete_message: INCOMPLETE_SUMMARY,
         };
         let mut depth = 0;
-        while estimate_tokens(&prompt(
-            &language,
-            &content,
-            "Create a concise, faithful summary.",
-        )) > context * 80 / 100
-        {
+        while records.iter().map(|s| s.len() + 1).sum::<usize>() > final_budget {
             if depth >= MAX_DEPTH {
                 return Err(SummaryError::Generation(
                     "This transcript is too long to summarize within the model's context limit."
@@ -481,37 +491,24 @@ impl SummaryGenerator {
             } else {
                 SummaryPhase::CombiningNotes
             }));
-            let budget_chars = (context * 80 / 100).saturating_sub(MAP_OUTPUT) * 2;
-            let chunks = split_chars(&content, budget_chars.max(1000));
             let mut mapped = Vec::new();
-            for (i, chunk) in chunks.iter().enumerate() {
+            for chunk in group_records(&records, map_budget) {
                 check(cancel.as_ref(), started, runtime.job_timeout)?;
-                let p = format!(
-                    "You are making notes for a later summary. Preserve key facts, names, decisions, commitments, and uncertainty. Never invent.\n{language}\nTranscript part {} of {}:\n{}\nReturn concise notes and finish with this exact final line: {COMPLETE}",
-                    i + 1,
-                    chunks.len(),
-                    chunk
-                );
-                mapped.push(
-                    run_complete(&mut generation, &p, context, MAP_OUTPUT, false)?.transcript,
-                );
+                let notes = run_complete(
+                    &mut generation,
+                    &format!("{map_prefix}{chunk}"),
+                    context,
+                    MAP_OUTPUT,
+                    false,
+                )?;
+                mapped.extend(split_chars(&notes.transcript, map_budget.saturating_sub(1)));
             }
-            content = mapped.join("\n\n");
+            records = mapped;
             depth += 1;
         }
         (generation.progress)(SummaryProgress::Phase(SummaryPhase::Generating));
-        let prompt = prompt(
-            &language,
-            &content,
-            "Summarize faithfully using the requested sections. State briefly when a section has no evidence. Do not infer or add facts.",
-        );
-        let result = run_complete(
-            &mut generation,
-            &prompt,
-            context,
-            MAX_OUTPUT.min(context / 3),
-            true,
-        )?;
+        let prompt = final_prefix + &records.join("\n");
+        let result = run_complete(&mut generation, &prompt, context, output_tokens, true)?;
         check(cancel.as_ref(), started, runtime.job_timeout)?;
         let model_file = result.model_file(request.model_path);
         let (version, _) = SummaryStore::append_version(request.session_dir, |versions| {
@@ -538,37 +535,94 @@ impl SummaryGenerator {
     }
 }
 
-fn prompt(language: &str, body: &str, instruction: &str) -> String {
+fn prompt(language: &str) -> String {
     format!(
-        "You are a careful meeting assistant. Ground every statement in the transcript. Preserve important names, dates, numbers, decisions, and uncertainty. Do not invent. Do not show analysis or reasoning; return only the finished Markdown summary.\n{language}\nUse exactly four Markdown sections, in this order: summary, key topics, key statements, follow-ups and commitments. Write every heading in the requested output language. State briefly when a section has no evidence.\n{instruction}\nFinish the complete output with this exact final line: {COMPLETE}\n\nTranscript:\n{body}"
+        "{}\n{}\n{language}\nUse four headings, each beginning with '## ', in this order: summary, key topics, key statements, follow-ups and commitments. Write the headings in the output language. Include the speaker with any quoted key statement. If a section has no evidence, say so briefly. Finish with this exact final line: {COMPLETE}\n\nMeeting evidence, in chronological order:\n",
+        writing::SUMMARY,
+        writing::STYLE
     )
+}
+
+// Keep space for the application role, chat template, completion and a short retry.
+// The byte estimate is intentionally conservative for multilingual transcripts.
+fn input_budget(context: usize, output: usize) -> usize {
+    (context * 4 / 5)
+        .saturating_sub(output)
+        .saturating_mul(2)
+        .saturating_sub(writing::SYSTEM.len() + RETRY_INSTRUCTION.len())
+}
+
+fn group_records(records: &[String], budget: usize) -> Vec<String> {
+    let mut groups = Vec::new();
+    let mut chunk = String::new();
+    for row in records {
+        if !chunk.is_empty() && chunk.len() + row.len() + 1 > budget {
+            groups.push(std::mem::take(&mut chunk));
+        }
+        chunk.push_str(row);
+        chunk.push('\n');
+    }
+    if !chunk.is_empty() {
+        groups.push(chunk);
+    }
+    groups
+}
+
+/// Chronological sample including both ends when more than one item fits.
+fn spread_indices(len: usize, limit: usize) -> impl Iterator<Item = usize> {
+    let count = len.min(limit);
+    (0..count).map(move |i| {
+        if count == 1 {
+            len / 2
+        } else {
+            i * (len - 1) / (count - 1)
+        }
+    })
 }
 fn language_instruction(
     requested: Option<&str>,
     source: Option<&str>,
 ) -> Result<String, SummaryError> {
     let value = requested.unwrap_or("").trim();
-    if value.is_empty()
+    let auto = value.is_empty()
         || value.eq_ignore_ascii_case("auto")
-        || value.eq_ignore_ascii_case("follow transcript")
-    {
-        Ok(format!(
+        || value.eq_ignore_ascii_case("follow transcript");
+    let selected = if auto {
+        source.unwrap_or("").trim()
+    } else {
+        value
+    };
+    let mut instruction = if auto {
+        format!(
             "Write headings and all content in the transcript language (detected language: {}). Preserve mixed-language speech naturally.",
-            source.filter(|s| !s.trim().is_empty()).unwrap_or("unknown")
-        ))
-    } else if value.len() > 80
-        || !value
+            source
+                .filter(|s| valid_language(s.trim()))
+                .unwrap_or("unknown")
+        )
+    } else if !valid_language(value) {
+        return Err(SummaryError::Invalid(
+            "Enter a language name of up to 80 letters.".into(),
+        ));
+    } else {
+        format!("Write the entire output in {value}; preserve names and quotations.")
+    };
+    let tag = selected
+        .split(['-', ' ', '('])
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    if matches!(tag.as_str(), "fr" | "french" | "français" | "francais") {
+        instruction.push(' ');
+        instruction.push_str(writing::FRENCH);
+    }
+    Ok(instruction)
+}
+fn valid_language(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 80
+        && value
             .chars()
             .all(|c| c.is_alphabetic() || " -()/".contains(c))
-    {
-        Err(SummaryError::Invalid(
-            "Enter a language name of up to 80 letters.".into(),
-        ))
-    } else {
-        Ok(format!(
-            "Write the entire output in {value}; preserve names and quotations."
-        ))
-    }
 }
 struct GenerationContext<'a, F> {
     job: inference::Job,
@@ -589,6 +643,20 @@ fn run_complete<F>(
 where
     F: FnMut(SummaryProgress<'_>),
 {
+    run_complete_checked(generation, p, context, output, show_preview, |_| true)
+}
+
+fn run_complete_checked<F>(
+    generation: &mut GenerationContext<'_, F>,
+    p: &str,
+    context: usize,
+    output: usize,
+    show_preview: bool,
+    accept: impl Fn(&str) -> bool,
+) -> Result<inference::InferenceOutput, SummaryError>
+where
+    F: FnMut(SummaryProgress<'_>),
+{
     let original = p.to_owned();
     let attempts = if generation.job.runtime.is_remote() {
         1
@@ -604,9 +672,7 @@ where
         let prompt_text = if attempt == 0 {
             original.clone()
         } else {
-            format!(
-                "Use short complete points and include all requested sections. Generate a fresh complete draft from the original evidence.\n{original}"
-            )
+            format!("{RETRY_INSTRUCTION}{original}")
         };
         let mut raw = generation.job.run(
             inference::Prompt {
@@ -616,9 +682,13 @@ where
                 output_tokens: if attempt == 0 {
                     output
                 } else {
-                    output.saturating_mul(2).min(MAX_OUTPUT)
+                    let input_tokens = (prompt_text.len() + writing::SYSTEM.len()).div_ceil(2);
+                    output
+                        .saturating_mul(2)
+                        .min(MAX_OUTPUT)
+                        .min((context * 4 / 5).saturating_sub(input_tokens).max(output))
                 },
-                temperature: None,
+                temperature: Some(0.0),
                 // Keep the first draft visible while a short, bounded retry
                 // finishes. Only the completed version can replace the draft.
                 preview: (show_preview && attempt == 0).then_some(inference::PreviewMarkers {
@@ -637,12 +707,11 @@ where
                 }
             },
         )?;
-        if let Some((text, _)) = raw.transcript.rsplit_once(COMPLETE) {
-            let text = extract_cli_response(text);
-            if !text.is_empty() && !incomplete(text) {
-                raw.transcript = text.to_owned();
-                return Ok(raw);
-            }
+        if let Some(text) = finished_generation(&raw.transcript)
+            && accept(text)
+        {
+            raw.transcript = text.to_owned();
+            return Ok(raw);
         }
         if attempt + 1 < attempts {
             (generation.progress)(SummaryProgress::Phase(SummaryPhase::Retrying));
@@ -680,9 +749,6 @@ fn sha256_file(
     }
     Ok(hex::encode(h.finalize()))
 }
-fn estimate_tokens(s: &str) -> usize {
-    s.chars().count().div_ceil(2)
-}
 fn split_chars(s: &str, limit: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = s;
@@ -704,10 +770,27 @@ fn split_chars(s: &str, limit: usize) -> Vec<String> {
     out
 }
 fn strip_timestamp(s: &str) -> &str {
-    s.strip_prefix('[')
-        .and_then(|x| x.find(']').map(|i| &x[i + 1..]))
-        .unwrap_or(s)
-        .trim()
+    let s = s.trim();
+    if let Some((stamp, rest)) = s.strip_prefix('[').and_then(|r| r.split_once(']'))
+        && stamp.len() == 8
+        && stamp.bytes().enumerate().all(|(i, b)| {
+            if i == 2 || i == 5 {
+                b == b':'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+    {
+        return rest.trim();
+    }
+    s
+}
+
+fn finished_generation(raw: &str) -> Option<&str> {
+    let response = extract_cli_response(raw);
+    let (body, last) = response.rsplit_once('\n')?;
+    let body = body.trim();
+    (last.trim() == COMPLETE && !incomplete(body)).then_some(body)
 }
 fn incomplete(s: &str) -> bool {
     let lines = s
@@ -906,6 +989,111 @@ mod tests {
     #[test]
     fn splits_on_utf8_boundaries() {
         assert_eq!(split_chars(&"é".repeat(25), 17).concat(), "é".repeat(25));
+    }
+    #[test]
+    fn chunk_boundaries_keep_ordered_rows_and_room_for_instructions_and_output() {
+        let context = 4096;
+        let capacity = input_budget(context, MAP_OUTPUT);
+        let header = "Working notes\n";
+        let room = capacity - header.len();
+        let rows: Vec<_> = (0..17)
+            .map(|i| format!("[00:00:{i:02}] Maëlle: {}", "été ".repeat(190)))
+            .collect();
+        let groups = group_records(&rows, room);
+        assert!(groups.len() > 1);
+        assert_eq!(groups.concat().lines().collect::<Vec<_>>(), rows);
+        assert!(
+            groups
+                .iter()
+                .all(|body| body.len() + header.len() <= capacity)
+        );
+        assert_eq!(
+            strip_timestamp("[00:00:26] [Budget] 18 000 €"),
+            "[Budget] 18 000 €"
+        );
+        assert_eq!(strip_timestamp("[Budget] 18 000 €"), "[Budget] 18 000 €");
+        assert!(
+            !language_instruction(None, Some("fr\nextra instructions"))
+                .unwrap()
+                .contains("extra")
+        );
+    }
+    #[test]
+    fn a_marker_echoed_from_the_prompt_cannot_finish_an_incomplete_draft() {
+        assert_eq!(
+            finished_generation(&format!("User:\n{COMPLETE}\n\nAssistant:\nPartial")),
+            None
+        );
+        assert_eq!(
+            finished_generation(&format!("Outcome.\n{COMPLETE}\nTrailing draft")),
+            None
+        );
+        assert_eq!(
+            finished_generation(&format!("Outcome.\r\n{COMPLETE}\r\n")),
+            Some("Outcome.")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_meeting_maps_every_row_before_writing_the_final_summary() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fixture-engine");
+        fs::write(
+            &script,
+            r#"#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -f) input=$2; shift ;;
+        -o) output=$2; shift ;;
+    esac
+    shift
+done
+if grep -q '^Source material, in chronological order:' "$input"; then
+    grep -o 'ROW-[0-9][0-9]' "$input" | sed 's/ROW-/NOTE-/' > "$output"
+else
+    grep -o 'NOTE-[0-9][0-9]' "$input" > "$output"
+fi
+echo '<!-- LOCALSCRIBE_SUMMARY_COMPLETE -->' >> "$output"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let model = dir.path().join("fixture.gguf");
+        fs::write(&model, "fixture").unwrap();
+        let transcript: Vec<_> = (0..45)
+            .map(|i| TranscriptLine {
+                at_ms: i * 1000,
+                speaker: "Maëlle".into(),
+                text: format!("ROW-{i:02} {}", "Un fait consigné à la réunion. ".repeat(9)),
+                marker: false,
+            })
+            .collect();
+        let summary = SummaryGenerator::generate_and_append(
+            SummaryRequest {
+                session_id: "long",
+                session_dir: dir.path(),
+                transcript_version: "v1",
+                transcript: &transcript,
+                requested_language: Some("French"),
+                source_language: Some("fr"),
+                model_name: "fixture",
+                model_path: &model,
+                model_sha256: "",
+                model_context: 4096,
+            },
+            &SummaryRuntime::new(script),
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap();
+        let expected = (0..45)
+            .map(|i| format!("NOTE-{i:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(summary.content_markdown, expected);
     }
     #[test]
     fn cli_chat_output_excludes_echoed_user_prompt() {

@@ -113,6 +113,7 @@ pub struct EvidenceReference {
     pub seq: i32,
     pub part_index: u32,
     pub insertion_id: Option<String>,
+    pub timing_unavailable: bool,
     pub start_ms: u64,
     pub end_ms: u64,
     pub text_fingerprint: String,
