@@ -1,0 +1,409 @@
+//! Intel OpenVINO Whisper runtime discovery and pinned model provisioning.
+use crate::{
+    catalog::{self, Family},
+    download,
+};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::{self, Read},
+    path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+const MODELS: &str = include_str!("../../../build/OpenVinoModels.json");
+const MAX_PROBE_OUTPUT: usize = 64 * 1024;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OpenVinoDevice {
+    Npu,
+    Gpu,
+}
+
+impl OpenVinoDevice {
+    pub const fn argument(self) -> &'static str {
+        match self {
+            Self::Npu => "NPU",
+            Self::Gpu => "GPU",
+        }
+    }
+
+    pub const fn backend(self) -> &'static str {
+        match self {
+            Self::Npu => "npu",
+            Self::Gpu => "openvino-gpu",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeResult {
+    pub devices: Vec<String>,
+    #[serde(default)]
+    pub runtime: String,
+}
+
+#[derive(Deserialize)]
+struct Manifest {
+    models: Vec<ModelEntry>,
+}
+
+#[derive(Deserialize)]
+struct ModelEntry {
+    family: String,
+    directory: String,
+    files: Vec<ModelFile>,
+}
+
+#[derive(Deserialize)]
+struct ModelFile {
+    file: String,
+    url: String,
+    sha256: String,
+    bytes: u64,
+}
+
+fn manifest() -> &'static Manifest {
+    static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+    MANIFEST.get_or_init(|| serde_json::from_str(MODELS).expect("OpenVINO model manifest is valid"))
+}
+
+/// Pick the matching OpenVINO export beside the ordinary Whisper weights.
+pub fn model_directory(weights: &Path) -> io::Result<PathBuf> {
+    let family = catalog::model_family(weights).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "OpenVINO supports Whisper Base and Small models.",
+        )
+    })?;
+    let manifest_family = match family {
+        Family::Base | Family::BaseEnglish => "base",
+        Family::Small | Family::SmallEnglish => "small",
+        _ => return Err(unsupported_family()),
+    };
+    let parent = weights
+        .parent()
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Choose an absolute Whisper model path first.",
+            )
+        })?;
+    let entry = entry(manifest_family)?;
+    validate_component(&entry.directory)?;
+    Ok(parent.join(&entry.directory))
+}
+
+pub fn model_name(weights: &Path) -> io::Result<&'static str> {
+    match catalog::model_family(weights).ok_or_else(unsupported_family)? {
+        Family::Base | Family::BaseEnglish => Ok("base"),
+        Family::Small | Family::SmallEnglish => Ok("small"),
+        _ => Err(unsupported_family()),
+    }
+}
+
+pub fn model_download_bytes(weights: &Path) -> io::Result<u64> {
+    let family = entry_for_path(&model_directory(weights)?)?;
+    let mut total = 0u64;
+    for file in &family.files {
+        validate_file(file)?;
+        total = total.saturating_add(file.bytes);
+    }
+    Ok(total)
+}
+
+pub fn model_is_installed(weights: &Path) -> bool {
+    let Ok(directory) = model_directory(weights) else {
+        return false;
+    };
+    let Ok(entry) = entry_for_path(&directory) else {
+        return false;
+    };
+    entry
+        .files
+        .iter()
+        .all(|file| valid_file_size(&directory.join(&file.file), file.bytes))
+}
+
+/// Download only missing exports. Existing files are verified and never overwritten.
+pub fn download_model(
+    weights: &Path,
+    initial_completed: u64,
+    cancelled: &AtomicBool,
+    received: &AtomicU64,
+) -> io::Result<PathBuf> {
+    let directory = model_directory(weights)?;
+    let entry = entry_for_path(&directory)?;
+    fs::create_dir_all(&directory)?;
+    let mut completed = initial_completed;
+    for artifact in &entry.files {
+        check_cancelled(cancelled)?;
+        validate_file(artifact)?;
+        let path = directory.join(&artifact.file);
+        if path.exists() {
+            verify_file(&path, artifact, cancelled)?;
+            completed = completed.saturating_add(artifact.bytes);
+            received.store(completed, Ordering::Relaxed);
+            continue;
+        }
+        let parent = path
+            .parent()
+            .ok_or_else(|| invalid_manifest("Invalid OpenVINO model path."))?;
+        let staged = download::download_to_temp_with_offset(
+            &artifact.url,
+            artifact.bytes,
+            &artifact.sha256,
+            parent,
+            completed,
+            cancelled,
+            received,
+        )?;
+        check_cancelled(cancelled)?;
+        match staged.persist_noclobber(&path) {
+            Ok(_) => {}
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                verify_file(&path, artifact, cancelled)?;
+            }
+            Err(error) => return Err(error.error),
+        }
+        completed = completed.saturating_add(artifact.bytes);
+        received.store(completed, Ordering::Relaxed);
+    }
+    Ok(directory)
+}
+
+pub fn probe(python: &Path) -> io::Result<ProbeResult> {
+    let script = python
+        .parent()
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "OpenVINO Python path must be absolute.",
+            )
+        })?
+        .join("sonafolio_openvino.py");
+    if !python.is_file() || !script.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "The bundled Intel OpenVINO runtime is unavailable.",
+        ));
+    }
+    let mut command = Command::new(python);
+    command
+        .args(["-I", "-B"])
+        .arg(script)
+        .arg("--probe")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command.spawn()?;
+    let started = Instant::now();
+    loop {
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        if started.elapsed() >= PROBE_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "OpenVINO device probe timed out.",
+            ));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let output = child.wait_with_output()?;
+    if output.stdout.len() > MAX_PROBE_OUTPUT || output.stderr.len() > MAX_PROBE_OUTPUT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "OpenVINO probe returned too much data.",
+        ));
+    }
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "OpenVINO device probe failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    parse_probe(&output.stdout)
+}
+
+fn parse_probe(bytes: &[u8]) -> io::Result<ProbeResult> {
+    let result: ProbeResult = serde_json::from_slice(bytes).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("OpenVINO probe returned invalid JSON: {error}"),
+        )
+    })?;
+    if result.runtime != "openvino"
+        || result
+            .devices
+            .iter()
+            .any(|device| !matches!(device.as_str(), "GPU" | "NPU"))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "OpenVINO probe returned an unsupported device list.",
+        ));
+    }
+    Ok(result)
+}
+
+fn entry(family: &str) -> io::Result<&'static ModelEntry> {
+    manifest()
+        .models
+        .iter()
+        .find(|model| model.family == family)
+        .ok_or_else(unsupported_family)
+}
+
+fn entry_for_path(directory: &Path) -> io::Result<&'static ModelEntry> {
+    let name = directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(unsupported_family)?;
+    manifest()
+        .models
+        .iter()
+        .find(|model| model.directory == name)
+        .ok_or_else(unsupported_family)
+}
+
+fn validate_file(file: &ModelFile) -> io::Result<()> {
+    validate_component(&file.file)?;
+    if !file.url.starts_with("https://")
+        || file.bytes == 0
+        || file.sha256.len() != 64
+        || !file.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(invalid_manifest(
+            "OpenVINO model manifest contains an invalid artifact.",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_component(name: &str) -> io::Result<()> {
+    let mut components = Path::new(name).components();
+    if name.is_empty()
+        || !matches!(components.next(), Some(Component::Normal(_)))
+        || components.next().is_some()
+    {
+        return Err(invalid_manifest(
+            "OpenVINO model manifest contains an unsafe path.",
+        ));
+    }
+    Ok(())
+}
+
+fn valid_file_size(path: &Path, bytes: u64) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() == bytes)
+}
+
+fn verify_file(path: &Path, artifact: &ModelFile, cancelled: &AtomicBool) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.len() != artifact.bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "OpenVINO model file {} has an unexpected size.",
+                artifact.file
+            ),
+        ));
+    }
+    let mut file = File::open(path)?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0u8; 128 * 1024];
+    loop {
+        check_cancelled(cancelled)?;
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    if hex::encode(digest.finalize()) != artifact.sha256 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "OpenVINO model file {} failed integrity verification.",
+                artifact.file
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
+    if cancelled.load(Ordering::Relaxed) {
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "OpenVINO model download was cancelled.",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn unsupported_family() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "OpenVINO supports Whisper Base and Small models.",
+    )
+}
+
+fn invalid_manifest(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probes_only_accept_explicit_openvino_devices() {
+        let probe =
+            parse_probe(br#"{"runtime":"openvino","devices":["NPU","GPU"],"deviceDetails":[]}"#)
+                .unwrap();
+        assert_eq!(probe.devices, ["NPU", "GPU"]);
+        assert_eq!(probe.runtime, "openvino");
+        assert!(parse_probe(br#"{"runtime":"openvino","devices":["CPU"]}"#).is_err());
+        assert!(parse_probe(br#"{"runtime":"other","devices":["GPU"]}"#).is_err());
+    }
+
+    #[test]
+    fn model_directory_resolves_only_the_pinned_base_and_small_families() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().join("ggml-base-q8_0.bin");
+        let small = directory.path().join("ggml-small-q8_0.bin");
+        let turbo = directory.path().join("ggml-large-v3-turbo.bin");
+        assert_eq!(model_name(&base).unwrap(), "base");
+        assert_eq!(
+            model_directory(&base).unwrap(),
+            directory.path().join("openvino-whisper-base-fp16")
+        );
+        assert_eq!(model_name(&small).unwrap(), "small");
+        assert_eq!(
+            model_directory(&small).unwrap(),
+            directory.path().join("openvino-whisper-small-fp16")
+        );
+        assert_eq!(
+            model_directory(&turbo).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert!(model_download_bytes(&base).unwrap() > 0);
+    }
+}

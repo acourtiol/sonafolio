@@ -6,16 +6,19 @@ pub mod catalog;
 mod download;
 pub mod managed_runtime;
 pub mod model_storage;
+pub mod openvino;
 mod parakeet;
 mod parakeet_audio;
 pub mod runtime_tools;
 pub use download::{
-    download_assistant_model, download_catalog_component, download_model, verify_embedding_model,
+    SpeechAccelerator, accelerator_download_bytes, download_assistant_model,
+    download_catalog_component, download_model, download_model_with_accelerator,
+    verify_embedding_model, verify_speech_model,
 };
 
 use serde::Deserialize;
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{self, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -61,12 +64,47 @@ pub const fn supports_mlx() -> bool {
 
 /// A VitisAI build looks for an encoder cache beside the exact Whisper weights file.
 pub fn has_vitisai_encoder(weights: &Path) -> bool {
-    let Some(stem) = weights.file_stem() else {
+    let Some(stem) = normalized_whisper_stem(weights) else {
         return false;
     };
     let mut name = stem.to_os_string();
     name.push("-encoder-vitisai.rai");
-    weights.with_file_name(name).is_file()
+    let path = weights.with_file_name(&name);
+    let Some(expected_bytes) = catalog::artifacts()
+        .iter()
+        .find(|artifact| artifact.file == name.to_string_lossy())
+        .map(|artifact| artifact.bytes)
+    else {
+        return false;
+    };
+    fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.file_type().is_file() && metadata.len() == expected_bytes)
+}
+
+/// A Core ML bundle is associated by its canonical model name, independent of
+/// whether the selected ggml weights are quantized.
+pub fn has_coreml_encoder(weights: &Path) -> bool {
+    let Some(stem) = normalized_whisper_stem(weights) else {
+        return false;
+    };
+    let mut name = stem;
+    name.push("-encoder.mlmodelc");
+    let directory = weights.with_file_name(name);
+    let regular_file = |path: PathBuf| {
+        fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
+    };
+    fs::symlink_metadata(&directory).is_ok_and(|metadata| metadata.file_type().is_dir())
+        && regular_file(directory.join("model.mil"))
+        && regular_file(directory.join("coremldata.bin"))
+}
+
+fn normalized_whisper_stem(weights: &Path) -> Option<std::ffi::OsString> {
+    let stem = weights.file_stem()?.to_str()?;
+    let stem = ["-q8_0", "-q5_1", "-q5_0", "-q4_1", "-q4_0"]
+        .iter()
+        .find_map(|suffix| stem.strip_suffix(suffix))
+        .unwrap_or(stem);
+    Some(stem.into())
 }
 
 #[derive(Debug)]

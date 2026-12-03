@@ -50,11 +50,32 @@ impl CatalogModel {
     fn artifacts(self) -> Vec<(&'static str, u64)> {
         let files = match self {
             Self::Speech(Family::Parakeet) => parakeet_artifacts().collect(),
-            Self::Speech(family) => family
-                .artifact_ids()
-                .iter()
-                .filter_map(|id| artifacts().iter().find(|artifact| artifact.id == *id))
-                .collect(),
+            Self::Speech(family) => {
+                let mut files: Vec<_> = family
+                    .artifact_ids()
+                    .iter()
+                    .filter_map(|id| artifacts().iter().find(|artifact| artifact.id == *id))
+                    .collect();
+                let accelerator_ids: &[&str] = match family {
+                    Family::TinyEnglish => &["whisper-coreml-tiny.en"],
+                    Family::Base => &["whisper-coreml-base", "whisper-vitisai-base"],
+                    Family::BaseEnglish => &["whisper-coreml-base.en"],
+                    Family::Small => &["whisper-coreml-small", "whisper-vitisai-small"],
+                    Family::SmallEnglish => &["whisper-coreml-small.en"],
+                    Family::MediumEnglish => &["whisper-coreml-medium.en"],
+                    Family::Turbo => &[
+                        "whisper-coreml-large-v3-turbo",
+                        "whisper-vitisai-large-v3-turbo",
+                    ],
+                    _ => &[],
+                };
+                files.extend(
+                    accelerator_ids
+                        .iter()
+                        .filter_map(|id| artifacts().iter().find(|artifact| artifact.id == *id)),
+                );
+                files
+            }
             Self::Assistant(model) => vec![model.artifact()],
             Self::Search(model) => vec![model.artifact()],
             Self::SlideText(model) => vec![
@@ -90,7 +111,11 @@ impl CatalogModel {
     }
 
     pub fn download_bytes(self) -> u64 {
-        let files = self.artifacts().into_iter().map(|(_, size)| size);
+        let files = self
+            .artifacts()
+            .into_iter()
+            .filter(|(filename, _)| !filename.contains("-encoder"))
+            .map(|(_, size)| size);
         if self == Self::Speech(Family::Parakeet) {
             files.sum()
         } else {
@@ -267,6 +292,30 @@ fn protected_path() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::catalog_models;
+
+    #[test]
+    fn speech_model_inventory_includes_downloaded_accelerator_sidecars() {
+        let model = CatalogModel::Speech(Family::Base);
+        let files = model.artifacts();
+        assert!(
+            files
+                .iter()
+                .any(|(filename, _)| *filename == "ggml-base-encoder.mlmodelc.zip")
+        );
+        assert!(
+            files
+                .iter()
+                .any(|(filename, _)| *filename == "ggml-base-encoder-vitisai.rai")
+        );
+        let model_bytes = catalog_models(Path::new("/models"))
+            .into_iter()
+            .find(|candidate| candidate.family == Family::Base)
+            .unwrap()
+            .download_bytes()
+            .unwrap();
+        assert_eq!(model.download_bytes(), model_bytes);
+    }
 
     #[test]
     fn reviewed_removal_keeps_unknown_files_and_declines_changed_downloads() {
