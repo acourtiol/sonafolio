@@ -31,7 +31,12 @@ impl SpeakerCuePanel {
         cx: &mut Context<Reader>,
     ) -> impl IntoElement {
         let locale = language(cx);
-        let mut panel = div().flex().flex_col().gap_2();
+        let mut panel = div().flex().flex_col().gap_2().child(
+            div().text_sm().child(locale.pick(
+                "Optional: choose a Teams window for speaking suggestions. Review names after the meeting.",
+                "Facultatif : choisissez une fenêtre Teams pour suggérer qui parle. Vérifiez les noms après la réunion.",
+            )),
+        );
         if let Some(selected) = &self.selected {
             let label = locale.pick(
                 format!("Teams speaker cues · {selected}"),
@@ -72,8 +77,8 @@ impl SpeakerCuePanel {
             }
             panel = panel
                 .child(locale.pick(
-                    "Choose the Teams window whose visible speaking labels you want to use as suggestions.",
-                    "Choisissez la fenêtre Teams dont les indications visibles de prise de parole serviront de suggestions.",
+                    "Choose a Teams meeting window. Suggestions depend on the speaking labels Teams exposes and may be unavailable.",
+                    "Choisissez une fenêtre de réunion Teams. Les suggestions dépendent des indications de prise de parole fournies par Teams et peuvent être indisponibles.",
                 ))
                 .child(list)
                 .child(button(

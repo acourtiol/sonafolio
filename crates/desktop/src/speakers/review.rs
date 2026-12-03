@@ -1,9 +1,6 @@
 mod backfill;
 
-use super::{
-    SpeakerNotebook, add_warning, anonymous_speaker, displayed_speakers, meeting_speaker_cue,
-    update_summary,
-};
+use super::{SpeakerNotebook, add_warning, anonymous_speaker, displayed_speakers, update_summary};
 use crate::{
     Reader,
     appearance::{Language, colors, language},
@@ -16,7 +13,7 @@ use localscribe_notebook::{
     Notebook, SpeakerAnalysis, TextChange, TranscriptRow,
     matters::MatterRosterMember,
     rename_speaker_cluster,
-    speaker_hints::match_ranges,
+    speaker_hints::{self, TileCue, TileKind},
     vocabulary::{collections, session_library},
 };
 use localscribe_speakers::{
@@ -52,15 +49,53 @@ pub(super) struct VoiceReview {
 }
 
 struct VoiceEditor {
+    needs_focus: bool,
     row: TranscriptRow,
     input: Entity<TextEntry>,
     person: Option<(String, String)>,
     remember: bool,
 }
 
+#[derive(Clone)]
 enum NameSuggestion {
     VoiceProfile(String, String),
+    Remembered(String),
     MeetingCue(String),
+}
+
+impl NameSuggestion {
+    fn name(&self) -> &str {
+        match self {
+            Self::VoiceProfile(_, name) | Self::Remembered(name) | Self::MeetingCue(name) => name,
+        }
+    }
+
+    fn source(&self, locale: Language) -> &'static str {
+        match self {
+            Self::VoiceProfile(..) | Self::Remembered(_) => {
+                locale.pick("Saved voice", "Voix mémorisée")
+            }
+            Self::MeetingCue(_) => locale.pick("Meeting tile", "Vignette de réunion"),
+        }
+    }
+}
+
+fn suggested_name(
+    profile: Option<&VoiceSuggestion>,
+    remembered: Option<&str>,
+    tile: Option<TileCue<'_>>,
+) -> Option<NameSuggestion> {
+    if let Some(person) = profile {
+        return Some(NameSuggestion::VoiceProfile(
+            person.person_id.clone(),
+            person.person_name.clone(),
+        ));
+    }
+    if let Some(name) = remembered {
+        return Some(NameSuggestion::Remembered(name.to_owned()));
+    }
+    tile.filter(|cue| cue.kind == TileKind::Individual)
+        .map(|cue| NameSuggestion::MeetingCue(cue.name.to_owned()))
 }
 
 #[derive(Clone)]
@@ -180,23 +215,39 @@ impl Drop for VoiceReview {
 }
 
 impl Reader {
-    pub(super) fn toggle_speaker_panel(&mut self, cx: &mut Context<Self>) {
-        if self.speakers.review.enrollment.is_some() {
-            return;
+    pub(crate) fn focus_voice_editor(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.speakers.review.editor
+            && std::mem::take(&mut editor.needs_focus)
+        {
+            use gpui::Focusable;
+            window.focus(&editor.input.focus_handle(cx), cx);
         }
-        self.speakers.open = !self.speakers.open;
-        if self.speakers.open {
-            self.find_saved_voices(cx);
-            self.check_voice_evaluation(cx);
-        } else {
-            if let Some(playback) = &mut self.playback {
-                playback.stop_speaker_sample();
-            }
-            self.speakers.review.cancel_suggestions();
+    }
+
+    pub(super) fn editing_voice(&self, key: &str) -> bool {
+        self.speakers
+            .review
+            .editor
+            .as_ref()
+            .and_then(|e| e.row.cluster_key.as_deref())
+            == Some(key)
+    }
+
+    pub(crate) fn enter_people(&mut self, cx: &mut Context<Self>) {
+        self.speakers.open = true;
+        self.find_saved_voices(cx);
+        self.check_voice_evaluation(cx);
+    }
+
+    pub(crate) fn leave_people(&mut self) {
+        self.speakers.open = false;
+        if let Some(playback) = &mut self.playback {
+            playback.stop_speaker_sample();
+        }
+        self.speakers.review.cancel_suggestions();
+        if self.speakers.review.enrollment.is_none() {
             self.speakers.review.editor = None;
-            self.speakers.qualification.reset_review();
         }
-        cx.notify();
     }
 
     pub(super) fn render_voice_review_action(
@@ -207,77 +258,136 @@ impl Reader {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let locale = language(cx);
-        let selected = row.clone();
-        let visible_hint = self.notebook.as_ref().and_then(|book| {
-            let ranges = book
-                .transcript
-                .iter()
-                .filter(|line| {
-                    !line.marker
-                        && line.source == "Remote"
-                        && line.cluster_key.as_deref() == Some(key)
-                })
-                .map(|line| (line.start_ms, line.end_ms));
-            match_ranges(ranges, &book.speaker_hints)
-        });
-        div()
-            .flex()
-            .flex_col()
-            .items_end()
-            .gap_1()
-            .child(button(
-                ("speaker-review-name", index),
-                if anonymous_speaker(row).is_some() {
-                    locale.pick("Name speaker", "Nommer l’intervenant")
-                } else {
-                    locale.pick("Edit speaker name", "Modifier le nom")
-                }
-                .into(),
-                move |reader, cx| reader.edit_detected_voice(selected.clone(), None, cx),
-                cx,
-            ))
-            .when_some(visible_hint, |actions, name| {
-                let name = name.to_owned();
-                let selected = row.clone();
-                actions.child(button(
-                    ("speaker-review-meeting-cue", index),
-                    meeting_speaker_cue(&name, locale),
-                    move |reader, cx| {
-                        reader.edit_detected_voice(
-                            selected.clone(),
-                            Some(NameSuggestion::MeetingCue(name.clone())),
-                            cx,
-                        )
-                    },
-                    cx,
-                ))
-            })
-            .when_some(
+        let mut actions = div().flex().flex_wrap().items_center().gap_2();
+        let anonymous = anonymous_speaker(row).is_some() && row.speaker_participant_id.is_none();
+        let cues = self.notebook.as_ref().map(|book| &book.meeting_cues);
+        let tile = cues.and_then(|cues| cues.tile(key));
+        let proposal = if anonymous && self.speakers.review.matching.is_none() {
+            suggested_name(
                 self.speakers.review.suggestions.get(key),
-                |actions, match_| {
-                    let person = (match_.person_id.clone(), match_.person_name.clone());
-                    let label = locale.pick(
-                        format!("Possible voice match · {}", person.1),
-                        format!("Voix possible · {}", person.1),
-                    );
-                    let selected = row.clone();
-                    actions.child(button(
-                        ("speaker-review-suggestion", index),
-                        label,
-                        move |reader, cx| {
-                            reader.edit_detected_voice(
-                                selected.clone(),
-                                Some(NameSuggestion::VoiceProfile(
-                                    person.0.clone(),
-                                    person.1.clone(),
-                                )),
-                                cx,
-                            )
-                        },
-                        cx,
-                    ))
-                },
+                cues.and_then(|c| c.remembered(key)),
+                tile,
             )
+        } else {
+            None
+        };
+        if let Some(suggestion) = &proposal {
+            let name = suggestion.name().to_owned();
+            let selected = row.clone();
+            let source = suggestion.source(locale);
+            let label = locale.pick(
+                format!("Use {name} · {source}"),
+                format!("Utiliser {name} · {source}"),
+            );
+            actions = actions.child(crate::workspace::primary(
+                ("speaker-review-suggestion", index),
+                label,
+                move |reader, cx| {
+                    reader.persist_voice_name(selected.clone(), name.clone(), None, false, cx)
+                },
+                cx,
+            ));
+        }
+        let selected = row.clone();
+        let edit_label = if anonymous && proposal.is_none() {
+            locale.pick("Name speaker", "Nommer l’intervenant")
+        } else {
+            locale.pick("Edit name", "Modifier le nom")
+        };
+        actions = actions.child(button(
+            ("speaker-review-name", index),
+            edit_label.into(),
+            move |reader, cx| reader.edit_detected_voice(selected.clone(), proposal.clone(), cx),
+            cx,
+        ));
+        if let Some(tile) = tile.filter(|_| anonymous) {
+            let shared = tile.kind != TileKind::Individual;
+            if shared {
+                let explanation = locale.pick(
+                    format!(
+                        "Shared device · {}. Listen to identify this voice.",
+                        tile.name
+                    ),
+                    format!(
+                        "Appareil partagé · {}. Écoutez pour identifier cette voix.",
+                        tile.name
+                    ),
+                );
+                actions = actions.child(
+                    div()
+                        .text_sm()
+                        .text_color(colors(cx).muted)
+                        .child(explanation),
+                );
+            }
+            if matches!(tile.kind, TileKind::Individual | TileKind::MarkedShared) {
+                let name = tile.name.to_owned();
+                let label = if shared {
+                    locale.pick("Undo shared device", "Annuler l’appareil partagé")
+                } else {
+                    locale.pick("Shared room or account", "Salle ou compte partagé")
+                };
+                actions = actions.child(crate::secondary_button(
+                    ("speaker-review-shared", index),
+                    label.into(),
+                    move |reader, cx| reader.mark_shared_tile(name.clone(), !shared, cx),
+                    cx,
+                ));
+            }
+        }
+        actions
+    }
+
+    fn mark_shared_tile(&mut self, name: String, shared: bool, cx: &mut Context<Self>) {
+        if self.loading || self.editing_notebook() {
+            return;
+        }
+        let Some(notebook) = self.speaker_notebook() else {
+            return;
+        };
+        let visible = notebook.clone();
+        let locale = language(cx);
+        self.loading = true;
+        cx.notify();
+        cx.spawn(async move |reader, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    speaker_hints::set_shared_tile(&notebook.path, &name, shared)?;
+                    Notebook::open_version(&notebook.path, &notebook.version)
+                })
+                .await;
+            _ = reader.update(cx, |reader, cx| {
+                reader.loading = false;
+                if reader.speaker_notebook().as_ref() == Some(&visible) {
+                    match result {
+                        Ok(book) => {
+                            reader.notebook = Some(book);
+                            reader.speakers.review.editor = None;
+                            reader.status = if shared {
+                                locale.pick(
+                                    "Marked as shared for this meeting.",
+                                    "Appareil marqué comme partagé pour cette réunion.",
+                                )
+                            } else {
+                                locale.pick(
+                                    "Shared-device preference removed.",
+                                    "Marquage d’appareil partagé retiré.",
+                                )
+                            }
+                            .into();
+                        }
+                        Err(error) => {
+                            reader.status = locale.pick(
+                                format!("Could not update the meeting tile. {error}"),
+                                format!("Impossible de mettre à jour la vignette. {error}"),
+                            )
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn render_voice_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -384,7 +494,9 @@ impl Reader {
         }
         let (initial, person) = match suggestion {
             Some(NameSuggestion::VoiceProfile(id, name)) => (name.clone(), Some((id, name))),
-            Some(NameSuggestion::MeetingCue(name)) => (name, None),
+            Some(NameSuggestion::MeetingCue(name) | NameSuggestion::Remembered(name)) => {
+                (name, None)
+            }
             None if anonymous_speaker(&row).is_some() => (String::new(), None),
             None => (row.label.clone(), None),
         };
@@ -396,6 +508,7 @@ impl Reader {
             )
         });
         self.speakers.review.editor = Some(VoiceEditor {
+            needs_focus: true,
             row,
             input,
             person,
@@ -405,17 +518,36 @@ impl Reader {
     }
 
     fn save_detected_voice(&mut self, cx: &mut Context<Self>) {
-        if self.loading || self.editing_notebook() || self.speakers.review.deletion.is_some() {
-            return;
-        }
-        let (Some(notebook), Some(editor)) =
-            (self.speaker_notebook(), &self.speakers.review.editor)
-        else {
+        let Some(editor) = &self.speakers.review.editor else {
             return;
         };
         let name = editor.input.read(cx).value().trim().to_owned();
+        let person = editor
+            .person
+            .as_ref()
+            .and_then(|(id, suggested)| (*suggested == name).then(|| id.clone()));
+        self.persist_voice_name(editor.row.clone(), name, person, editor.remember, cx);
+    }
+
+    fn persist_voice_name(
+        &mut self,
+        row: TranscriptRow,
+        name: String,
+        person: Option<String>,
+        remember: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.loading || self.editing_notebook() || self.speakers.review.deletion.is_some() {
+            return;
+        }
+        let Some(notebook) = self.speaker_notebook() else {
+            return;
+        };
         let locale = language(cx);
-        if name.is_empty() || name.encode_utf16().count() > 200 {
+        if name.trim().is_empty()
+            || name.encode_utf16().count() > 200
+            || name.chars().any(char::is_control)
+        {
             self.status = locale
                 .pick(
                     "Enter a speaker name of 1 to 200 characters.",
@@ -425,12 +557,6 @@ impl Reader {
             cx.notify();
             return;
         }
-        let row = editor.row.clone();
-        let person = editor
-            .person
-            .as_ref()
-            .and_then(|(id, suggested)| (*suggested == name).then(|| id.clone()));
-        let remember = editor.remember;
         let cancelled = Arc::new(AtomicBool::new(false));
         self.speakers.review.enrollment = Some(Arc::clone(&cancelled));
         self.loading = true;
@@ -532,7 +658,10 @@ impl Reader {
                     },
                     cx,
                 ));
-        } else if !self.recording.busy_with_audio() && !self.speaker_detection_running() {
+        } else if self.speakers.options
+            && !self.recording.busy_with_audio()
+            && !self.speaker_detection_running()
+        {
             row = row.child(button(
                 "search-all-voices",
                 locale
@@ -1177,6 +1306,42 @@ pub(crate) fn profile_path() -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn personal_voice_evidence_has_priority_and_shared_accounts_have_no_personal_proposal() {
+        let saved = VoiceSuggestion {
+            person_id: "voice".into(),
+            person_name: "Amal".into(),
+            score: 0.91,
+        };
+        for kind in [
+            TileKind::Room,
+            TileKind::MarkedShared,
+            TileKind::SeveralVoices,
+            TileKind::Individual,
+        ] {
+            let tile = Some(TileCue {
+                name: "Clara",
+                kind,
+            });
+            assert_eq!(
+                suggested_name(Some(&saved), Some("Iris"), tile)
+                    .unwrap()
+                    .name(),
+                "Amal"
+            );
+            assert_eq!(
+                suggested_name(None, Some("Iris"), tile).unwrap().name(),
+                "Iris"
+            );
+            assert_eq!(
+                suggested_name(None, None, tile)
+                    .as_ref()
+                    .map(NameSuggestion::name),
+                (kind == TileKind::Individual).then_some("Clara")
+            );
+        }
+    }
 
     #[test]
     fn default_voice_pool_respects_person_links_and_rejects_ambiguous_names() {
