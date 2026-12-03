@@ -79,6 +79,7 @@ impl ExportDialog {
         let mut formats = div().flex().flex_wrap().gap_2();
         for (index, kind) in [
             ExportKind::Word,
+            ExportKind::Pdf,
             ExportKind::Markdown,
             ExportKind::Text,
             ExportKind::SessionArchive,
@@ -91,6 +92,7 @@ impl ExportDialog {
                 format!(
                     "{} · .{}",
                     match kind {
+                        ExportKind::Pdf => "PDF",
                         ExportKind::Word => locale.pick("Word", "Word"),
                         ExportKind::Markdown => locale.pick("Markdown", "Markdown"),
                         ExportKind::Text => locale.pick("Plain text", "Texte brut"),
@@ -198,7 +200,7 @@ impl ExportDialog {
             options = options.child(cadence);
         }
 
-        if self.options.kind == ExportKind::Word {
+        if matches!(self.options.kind, ExportKind::Word | ExportKind::Pdf) {
             let mut paper = div()
                 .flex()
                 .flex_wrap()

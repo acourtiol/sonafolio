@@ -271,7 +271,7 @@ fn validate_slide_filename(slide: &NotebookSlide) -> io::Result<&str> {
     Ok(&slide.file_name)
 }
 
-fn validate_optional_file(root: &Path, path: &Path, max_bytes: u64) -> io::Result<()> {
+pub(crate) fn validate_optional_file(root: &Path, path: &Path, max_bytes: u64) -> io::Result<()> {
     let relative = path
         .strip_prefix(root)
         .map_err(|_| invalid("Notebook file escaped its folder."))?;
