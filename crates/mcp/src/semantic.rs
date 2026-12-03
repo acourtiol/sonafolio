@@ -295,7 +295,7 @@ mod tests {
                     seq: 4,
                     part_index: 0,
                     insertion_id: None,
-                    start_ms: 1250,
+                    start_ms: Some(1250),
                     text: "A cached passage".into(),
                     original_text: None,
                     speaker: "Alex".into(),

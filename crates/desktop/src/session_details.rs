@@ -292,6 +292,7 @@ impl Reader {
             },
             medium: editor.medium.clone(),
             archived: expected.archived,
+            tags: expected.tags.clone(),
             speakers: editor.speakers.as_mut().map_or_else(
                 || expected.speakers.clone(),
                 |speakers| speakers.pending(&expected.speakers, cx),

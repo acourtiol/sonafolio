@@ -590,6 +590,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(index, (text, start_ms))| TranscriptRow {
+                    timing_unavailable: false,
                     seq: index as u64 + 1,
                     part_index: 0,
                     insertion_id: None,
@@ -609,6 +610,7 @@ mod tests {
                 .collect(),
             audio: Vec::<PathBuf>::new(),
             voice_ranges: Default::default(),
+            meeting_cues: Default::default(),
             speaker_hints: Vec::new(),
             slides: Vec::new(),
         }

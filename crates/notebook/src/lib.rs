@@ -40,6 +40,17 @@ use std::{
 };
 pub use trash::trash_session;
 
+/// Keep an existing preview library discoverable when the first branded build is installed.
+pub fn default_library(home: &Path) -> PathBuf {
+    let current = home.join("Sonafolio");
+    let preview = home.join("LocalScribe Preview");
+    if !current.exists() && preview.join("sessions").is_dir() {
+        preview
+    } else {
+        current
+    }
+}
+
 #[derive(Clone)]
 pub struct Notebook {
     pub id: String,
@@ -63,6 +74,7 @@ pub struct Notebook {
     /// Segmented speech by cluster. These are elapsed time ranges, with no voice embeddings.
     pub voice_ranges: BTreeMap<String, Vec<[u64; 2]>>,
     pub speaker_hints: Vec<speaker_hints::SpeakerHint>,
+    pub meeting_cues: speaker_hints::MeetingCues,
     pub slides: Vec<Slide>,
 }
 
@@ -81,6 +93,7 @@ pub struct Slide {
 
 #[derive(Clone)]
 pub struct TranscriptRow {
+    pub timing_unavailable: bool,
     pub seq: u64,
     pub part_index: u32,
     pub insertion_id: Option<String>,
@@ -99,6 +112,14 @@ pub struct TranscriptRow {
     pub split: bool,
 }
 
+impl TranscriptRow {
+    pub fn anonymous_speaker(&self) -> Option<(&str, u64)> {
+        let (source, order) = self.cluster_key.as_deref()?.split_once(':')?;
+        let number = order.parse::<u64>().ok()?.checked_add(1)?;
+        (self.label == format!("{source} Speaker {number}")).then_some((source, number))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NotebookListing {
     pub id: String,
@@ -111,6 +132,10 @@ pub struct NotebookListing {
     pub imported_format: Option<String>,
     pub system_audio: bool,
     pub matter_ids: Vec<String>,
+    /// Explicit local labels; these do not affect collections or MCP scope.
+    pub tags: Vec<String>,
+    /// Machine speaker clusters that still have no human name.
+    pub unassigned_speakers: usize,
     pub archived: bool,
     pub recovered: bool,
     pub edited: bool,
@@ -197,6 +222,7 @@ struct Metadata {
     edited: bool,
     participants: Vec<Participant>,
     matter_ids: Vec<String>,
+    tags: Vec<String>,
     local_count: Option<u32>,
     remote_count: Option<u32>,
 }
@@ -232,6 +258,8 @@ impl Participant {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Segment {
+    #[serde(default)]
+    timing_unavailable: bool,
     seq: u64,
     kind: Option<String>,
     source: String,
@@ -369,6 +397,14 @@ impl Notebook {
                     .and_then(|devices| devices.remote)
                     .is_some_and(|remote| remote.system_audio()),
                 matter_ids: metadata.matter_ids,
+                tags: metadata.tags,
+                unassigned_speakers: metadata
+                    .participants
+                    .iter()
+                    .filter(|person| {
+                        person.name.trim().is_empty() && person.assigned_voice_cluster().is_some()
+                    })
+                    .count(),
                 archived: metadata.archived,
                 recovered: session.recovered,
                 edited: metadata.edited,
@@ -610,6 +646,17 @@ impl Notebook {
                     .find(|file| file.is_file())
             })
             .collect();
+        let (speaker_hints, shared_tiles) = if overrides.transcript_only {
+            Default::default()
+        } else {
+            speaker_hints::load_evidence(path).unwrap_or_default()
+        };
+        let meeting_cues = speaker_hints::MeetingCues::build(
+            &transcript,
+            &speakers.voice_ranges,
+            &speaker_hints,
+            shared_tiles,
+        );
         Ok(Self {
             id: session.id.clone(),
             title: if metadata.title.trim().is_empty() {
@@ -636,11 +683,8 @@ impl Notebook {
             transcript,
             audio,
             voice_ranges: speakers.voice_ranges,
-            speaker_hints: if overrides.transcript_only {
-                Vec::new()
-            } else {
-                speaker_hints::load(path).unwrap_or_default()
-            },
+            speaker_hints,
+            meeting_cues,
             slides,
         })
     }
@@ -771,6 +815,10 @@ impl Notebook {
             )?,
         }
         for row in &self.transcript {
+            if row.timing_unavailable {
+                writeln!(output, "{}: {}", row.label, row.text)?;
+                continue;
+            }
             let seconds = row.start_ms / 1000;
             writeln!(
                 output,
@@ -877,6 +925,7 @@ fn project(
                         source: segment.source.clone(),
                         label,
                         text: part.text.clone(),
+                        timing_unavailable: segment.timing_unavailable,
                         marker: false,
                         split: true,
                     },
@@ -913,6 +962,7 @@ fn project(
                     source: segment.source,
                     label,
                     text,
+                    timing_unavailable: segment.timing_unavailable,
                     marker,
                     split: false,
                 },
@@ -940,12 +990,17 @@ fn project(
                     .unwrap_or("Unattributed")
                     .to_owned(),
                 text: line.text,
+                timing_unavailable: false,
                 marker: false,
                 split: false,
             },
         ));
     }
-    rows.sort_by_key(|(rank, seq, part, row)| (row.start_ms, *rank, *seq, *part));
+    if rows.iter().all(|(_, _, _, row)| row.source == "Imported") {
+        rows.sort_by_key(|(_, seq, part, _)| (*seq, *part));
+    } else {
+        rows.sort_by_key(|(rank, seq, part, row)| (row.start_ms, *rank, *seq, *part));
+    }
     Ok(rows.into_iter().map(|(_, _, _, row)| row).collect())
 }
 
@@ -1102,6 +1157,18 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn new_library_is_local_and_existing_preview_is_kept_discoverable() {
+        let home = tempfile::tempdir().unwrap();
+        let branded = home.path().join("Sonafolio");
+        assert_eq!(super::default_library(home.path()), branded);
+        let preview = home.path().join("LocalScribe Preview");
+        std::fs::create_dir_all(preview.join("sessions")).unwrap();
+        assert_eq!(super::default_library(home.path()), preview);
+        std::fs::create_dir(&branded).unwrap();
+        assert_eq!(super::default_library(home.path()), branded);
+    }
+
+    #[test]
     fn unnamed_clusters_keep_their_track_and_existing_names_win() {
         let metadata = Metadata::default();
         let mut speakers = Speakers::default();
@@ -1198,7 +1265,7 @@ mod tests {
             (
                 "newer",
                 r#"{"schemaVersion":4,"id":"new","startedAtUtc":"2026-12-01T10:00:00Z","endedAtUtc":"2026-12-01T11:00:00Z"}"#,
-                r#"{"title":"Later"}"#,
+                r#"{"title":"Later","tags":["planning"],"participants":[{"id":"p1","name":"","side":"Remote","clusterKey":"Remote:0"}]}"#,
             ),
             ("unfinished", r#"{"schemaVersion":4,"id":"running"}"#, "{}"),
             (
@@ -1223,6 +1290,8 @@ mod tests {
         assert_eq!(books[0].title, "Later");
         assert_eq!(books[1].title, "Earlier");
         assert!(books[1].archived);
+        assert_eq!(books[0].tags, ["planning"]);
+        assert_eq!(books[0].unassigned_speakers, 1);
         assert_eq!(books[0].path, sessions.join("newer"));
         assert_eq!(
             books[0].started_at_utc.as_deref(),

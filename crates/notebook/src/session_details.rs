@@ -23,6 +23,8 @@ pub struct SessionDetails {
     pub description: String,
     pub medium: String,
     pub archived: bool,
+    /// Short, user-defined labels used only by the local notebook library.
+    pub tags: Vec<String>,
     pub speakers: SessionSpeakers,
 }
 
@@ -56,6 +58,9 @@ pub fn save_session_details(
         meta["description"] = json!(updated.description);
         meta["medium"] = json!(updated.medium);
         meta["archived"] = json!(updated.archived);
+        if current.tags != updated.tags {
+            meta["tags"] = json!(updated.tags);
+        }
         if current.speakers != updated.speakers {
             updated.speakers.write_to(meta)?;
         }
@@ -321,11 +326,25 @@ fn details_from_bytes(bytes: Option<&[u8]>) -> io::Result<SessionDetails> {
         Some(Value::Bool(value)) => *value,
         _ => return Err(invalid("Invalid session metadata field")),
     };
+    let tags = match object.get("tags") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(values)) => values
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| invalid("Invalid session metadata field"))
+            })
+            .collect::<io::Result<Vec<_>>>()?,
+        _ => return Err(invalid("Invalid session metadata field")),
+    };
     Ok(SessionDetails {
         title: string("title", "")?,
         description: string("description", "")?,
         medium,
         archived,
+        tags,
         speakers: serde_json::from_value(value).map_err(io::Error::other)?,
     })
 }
@@ -334,6 +353,22 @@ fn validate_details(details: &SessionDetails) -> io::Result<()> {
     validate_medium(&details.medium)?;
     if details.title.chars().count() > 500 || details.description.chars().count() > 20_000 {
         return Err(invalid("Session title or description is too long"));
+    }
+    if details.tags.len() > 12 {
+        return Err(invalid("Use at most 12 notebook tags."));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for tag in &details.tags {
+        let trimmed = tag.trim();
+        if trimmed.is_empty()
+            || trimmed.chars().count() > 32
+            || trimmed.chars().any(char::is_control)
+            || !seen.insert(trimmed.to_lowercase())
+        {
+            return Err(invalid(
+                "Notebook tags must be unique labels of 1–32 characters.",
+            ));
+        }
     }
     Ok(())
 }
@@ -483,6 +518,7 @@ mod tests {
             title: "New title".into(),
             description: "Updated note".into(),
             medium: "In-person".into(),
+            tags: vec!["follow-up".into(), "Q4".into()],
             ..original.clone()
         };
         let saved = save_session_details(path, "v1", &original, &renamed).unwrap();
@@ -508,6 +544,33 @@ mod tests {
         assert_eq!(meta["externalField"]["kept"], true);
         assert_eq!(meta["participantIds"][0], "p1");
         assert_eq!(meta["schemaVersion"], 2);
+    }
+
+    #[test]
+    fn tags_are_short_unique_labels_and_unknown_fields_survive() {
+        let dir = fixture();
+        let path = dir.path();
+        let original = session_details(path).unwrap();
+        let updated = SessionDetails {
+            tags: vec!["Planning".into(), "planning".into()],
+            ..original.clone()
+        };
+        assert_eq!(
+            save_session_details(path, "v1", &original, &updated)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        let updated = SessionDetails {
+            tags: vec!["Planning".into()],
+            ..original.clone()
+        };
+        save_session_details(path, "v1", &original, &updated).unwrap();
+        let meta: Value =
+            serde_json::from_slice(&fs::read(path.join("meta.json")).unwrap()).unwrap();
+        assert_eq!(meta["externalField"]["kept"], true);
+        assert_eq!(session_details(path).unwrap().tags, ["Planning"]);
     }
 
     #[test]

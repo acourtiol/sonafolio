@@ -200,7 +200,11 @@ impl Reader {
                     .child(format!("{} · {count} {unit}", result.session.title,)),
             );
             for (hit_index, hit) in result.hits.iter().enumerate() {
-                let timestamp = timestamp(hit.start_ms);
+                let timestamp = hit.start_ms.map(timestamp).unwrap_or_else(|| {
+                    language(cx)
+                        .pick("Time unavailable", "Sans horodatage")
+                        .into()
+                });
                 let label = if hit.slide_id.is_some() {
                     format!(
                         "{timestamp} · {}\n{}",
@@ -332,7 +336,9 @@ impl Reader {
                 for (offset, hit) in result.hits.iter().enumerate() {
                     let label = format!(
                         "{} · {}\n{}",
-                        timestamp(hit.start_ms),
+                        hit.start_ms.map(timestamp).unwrap_or_else(|| language(cx)
+                            .pick("Time unavailable", "Sans horodatage")
+                            .into()),
                         hit.speaker,
                         hit.snippet
                     );
@@ -765,6 +771,7 @@ mod tests {
                     source: "Local".into(),
                     label: "Speaker 1".into(),
                     text: "first".into(),
+                    timing_unavailable: false,
                     marker: false,
                     split: true,
                 },
@@ -782,6 +789,7 @@ mod tests {
                     source: "Local".into(),
                     label: "Speaker 1".into(),
                     text: "split".into(),
+                    timing_unavailable: false,
                     marker: false,
                     split: true,
                 },
@@ -799,6 +807,7 @@ mod tests {
                     source: "System".into(),
                     label: "Speaker 2".into(),
                     text: "inserted".into(),
+                    timing_unavailable: false,
                     marker: false,
                     split: false,
                 },
@@ -806,6 +815,7 @@ mod tests {
             audio: Vec::new(),
             voice_ranges: Default::default(),
             speaker_hints: Vec::new(),
+            meeting_cues: Default::default(),
             slides: Vec::new(),
         }
     }
@@ -817,7 +827,7 @@ mod tests {
             seq: 4,
             part_index: 1,
             insertion_id: None,
-            start_ms: 100,
+            start_ms: Some(100),
             speaker: "Speaker 1".into(),
             snippet: String::new(),
             matched_term: "split".into(),
@@ -830,7 +840,7 @@ mod tests {
             seq: 0,
             part_index: 0,
             insertion_id: Some("human-line".into()),
-            start_ms: 200,
+            start_ms: Some(200),
             speaker: "Speaker 2".into(),
             snippet: String::new(),
             matched_term: "inserted".into(),
@@ -850,7 +860,7 @@ mod tests {
             seq: -1,
             part_index: 0,
             insertion_id: None,
-            start_ms: 100,
+            start_ms: Some(100),
             speaker: String::new(),
             snippet: "Réunion".into(),
             matched_term: "réunion".into(),
