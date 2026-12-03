@@ -9,7 +9,7 @@ pub mod protocol;
 mod semantic;
 mod tools;
 
-pub use consent::Consent;
+pub use consent::{Client, Consent};
 pub use corpus::Corpus;
 pub use semantic::SemanticConfig;
 
