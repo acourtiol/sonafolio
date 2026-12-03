@@ -238,6 +238,7 @@ pub(crate) struct SessionWriter {
     matter_ids: Vec<String>,
     identity: LocalIdentity,
     slides: Vec<Value>,
+    pub(crate) notes: String,
     moments: Vec<NotebookMoment>,
     pub(crate) live: Option<LiveCaptions>,
     pub(crate) live_voice: Option<crate::live_voice::LiveVoiceSuggestions>,
@@ -495,6 +496,7 @@ impl SessionWriter {
             matter_ids,
             identity,
             slides: Vec::new(),
+            notes: String::new(),
             moments: Vec::new(),
             live: None,
             live_voice: None,
@@ -938,8 +940,8 @@ impl SessionWriter {
         } else {
             self.marker(elapsed, "Recording stopped.");
         }
-        if !self.slides.is_empty() || !self.moments.is_empty() {
-            write_notebook(&self.stage, &self.moments, &self.slides)?;
+        if !self.notes.is_empty() || !self.slides.is_empty() || !self.moments.is_empty() {
+            write_notebook(&self.stage, &self.notes, &self.moments, &self.slides)?;
         }
         if !self.local.captured {
             self.marker(elapsed, "No microphone frames were received.");
@@ -1353,11 +1355,16 @@ fn recorded_app(mode: &str, remote_app: Option<&str>, auto_fallback: bool) -> &'
     }
 }
 
-fn write_notebook(stage: &Path, moments: &[NotebookMoment], slides: &[Value]) -> io::Result<()> {
+fn write_notebook(
+    stage: &Path,
+    notes: &str,
+    moments: &[NotebookMoment],
+    slides: &[Value],
+) -> io::Result<()> {
     fs::create_dir_all(stage.join("notebook"))?;
     write_json(
         &stage.join("notebook/notebook.json"),
-        &json!({"schemaVersion":1,"notes":"","entries":moments,"slides":slides,"drafts":[]}),
+        &json!({"schemaVersion":1,"notes":notes,"entries":moments,"slides":slides,"drafts":[]}),
     )
 }
 

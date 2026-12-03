@@ -176,6 +176,7 @@ enum Control {
         ack: remote::Reply,
     },
     Moment(NotebookMoment),
+    Notes(String),
     BeginTeamsSlides(StartSlides),
     SaveTeamsSlide(SaveSlide),
     TeamsSpeakerWindow(Option<TeamsWindow>),
@@ -479,6 +480,16 @@ impl Recording {
         &self.title
     }
 
+    pub fn set_private_notes(&self, notes: &str) -> io::Result<()> {
+        if notes.encode_utf16().count() > 100_000 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Notes exceed 100,000 UTF-16 code units.",
+            ));
+        }
+        self.send(Control::Notes(notes.to_owned()))
+    }
+
     pub fn mark_moment(&self, kind: MomentKind, text: &str) -> io::Result<u64> {
         let progress = self.progress();
         if !matches!(progress.phase, Phase::Recording | Phase::Paused) {
@@ -775,6 +786,9 @@ fn run(
                     );
                     saved_for_shutdown = Some(saved);
                     break;
+                }
+                Ok(Control::Notes(notes)) => {
+                    writer.notes = notes;
                 }
                 Ok(Control::Moment(moment)) => {
                     writer.mark_moment(moment);
