@@ -1,6 +1,6 @@
 use crate::{Reader, appearance::language, button};
 use gpui::{AnyElement, ClipboardItem, Context, Role, div, prelude::*};
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 use std::{
     fs,
     io::{Read, Write},
@@ -13,20 +13,28 @@ impl Reader {
         packaged_paths()?;
         let locale = language(cx);
         let title = locale.pick("Chrome meeting companion", "Compagnon de réunion Chrome");
+        let published = option_env!("SONAFOLIO_CHROME_STORE_AVAILABLE") == Some("1");
         Some(div().flex().flex_col().gap_2()
             .child(div().id("chrome-companion-heading").role(Role::Heading).aria_level(3).aria_label(title).child(title))
-            .child(div().text_sm().child(locale.pick(
-                "Connect Chrome to this copy of LocalScribe. In chrome://extensions, turn on Developer mode, choose Load unpacked, and paste the extension folder path.",
-                "Connectez Chrome à cette copie de LocalScribe. Dans chrome://extensions, activez le mode développeur, choisissez Charger l’extension non empaquetée et collez le chemin du dossier.",
-            )))
+            .when(published, |panel| panel.child(div().text_sm().child(locale.pick(
+                "Set up Chrome, then add the Sonafolio companion from the Chrome Web Store.",
+                "Configurez Chrome puis ajoutez le compagnon Sonafolio depuis le Chrome Web Store.",
+            ))))
+            .when(!published, |panel| panel.child(div().text_sm().child(locale.pick(
+                "Connect Chrome to this copy of Sonafolio. In chrome://extensions, turn on Developer mode, choose Load unpacked, and paste the extension folder path.",
+                "Connectez Chrome à cette copie de Sonafolio. Dans chrome://extensions, activez le mode développeur, choisissez Charger l’extension non empaquetée et collez le chemin du dossier.",
+            ))))
             .child(div().flex().flex_wrap().gap_2()
                 .child(button("setup-chrome-companion", locale.pick("Set up Chrome", "Configurer Chrome").into(), Reader::setup_chrome_companion, cx))
-                .child(button("copy-chrome-extension", locale.pick("Copy extension folder path", "Copier le chemin de l’extension").into(), Reader::copy_chrome_extension, cx)))
+                .when(published, |actions| actions.child(button(
+                    "open-chrome-store", locale.pick("Add to Chrome", "Ajouter à Chrome").into(),
+                    |_, cx| cx.open_url(&format!("https://chromewebstore.google.com/detail/{}", localscribe_browser_bridge::EXTENSION_ID)), cx)))
+                .when(!published, |actions| actions.child(button("copy-chrome-extension", locale.pick("Copy extension folder path", "Copier le chemin de l’extension").into(), Reader::copy_chrome_extension, cx))))
             .into_any_element())
     }
 
     fn setup_chrome_companion(&mut self, cx: &mut Context<Self>) {
-        if self.loading || !self.settings_open {
+        if self.loading {
             return;
         }
         let Some((host, _)) = packaged_paths() else {
@@ -44,8 +52,8 @@ impl Reader {
                 reader.status = match result {
                     Ok(()) => locale
                         .pick(
-                            "Chrome is connected to this copy of LocalScribe.",
-                            "Chrome est connecté à cette copie de LocalScribe.",
+                            "Chrome setup is ready. Pair the extension during a recording.",
+                            "Chrome est prêt. Associez l’extension pendant un enregistrement.",
                         )
                         .into(),
                     Err(error) => locale.pick(
@@ -87,12 +95,16 @@ fn packaged_paths() -> Option<(PathBuf, PathBuf)> {
             directory.join("localscribe-browser-host"),
             directory.parent()?.join("Resources/browser/chrome"),
         ),
+        "linux" => (
+            directory.join("localscribe-browser-host"),
+            directory.join("browser/chrome"),
+        ),
         _ => return None,
     };
     (host.is_file() && extension.join("manifest.json").is_file()).then_some((host, extension))
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn register_host(host: PathBuf) -> io::Result<()> {
     #[cfg(windows)]
     let directory = localscribe_notebook::vocabulary::store::user_settings_dir()
@@ -103,6 +115,11 @@ fn register_host(host: PathBuf) -> io::Result<()> {
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::other("The user home directory is unavailable."))?
         .join("Library/Application Support/Google/Chrome/NativeMessagingHosts");
+    #[cfg(target_os = "linux")]
+    let directory = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("The user home directory is unavailable."))?
+        .join(".config/google-chrome/NativeMessagingHosts");
     let manifest = directory.join("ai.localscribe.meeting.json");
     install_host_manifest(&host, &manifest)?;
     #[cfg(windows)]
@@ -110,7 +127,7 @@ fn register_host(host: PathBuf) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn register_host(_host: PathBuf) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -118,7 +135,7 @@ fn register_host(_host: PathBuf) -> io::Result<()> {
     ))
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 fn install_host_manifest(host: &Path, destination: &Path) -> io::Result<()> {
     use localscribe_browser_bridge::{EXTENSION_ID, HOST_NAME, write_host_manifest};
     use serde_json::Value;

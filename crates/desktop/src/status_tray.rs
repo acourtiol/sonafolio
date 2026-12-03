@@ -49,19 +49,15 @@ mod native {
 
     impl StatusTray {
         pub fn new() -> Result<Self, String> {
-            let status = MenuItem::with_id(
-                "localscribe.tray.status",
-                "LocalScribe · Ready",
-                false,
-                None,
-            );
-            let open = MenuItem::with_id(OPEN, "Open LocalScribe", true, None);
+            let status =
+                MenuItem::with_id("localscribe.tray.status", "Sonafolio · Ready", false, None);
+            let open = MenuItem::with_id(OPEN, "Open Sonafolio", true, None);
             let start = MenuItem::with_id(START, "Start recording", true, None);
             let pause_resume = MenuItem::with_id(PAUSE_RESUME, "Pause recording", false, None);
             let stop = MenuItem::with_id(STOP, "Stop recording", false, None);
             let open_library =
                 MenuItem::with_id(OPEN_LIBRARY, "Open recordings library", true, None);
-            let quit = MenuItem::with_id(QUIT, "Quit LocalScribe", true, None);
+            let quit = MenuItem::with_id(QUIT, "Quit Sonafolio", true, None);
             let separator_one = PredefinedMenuItem::separator();
             let separator_two = PredefinedMenuItem::separator();
             let menu = Menu::with_items(&[
@@ -78,11 +74,14 @@ mod native {
             .map_err(|error| format!("Could not create the status menu: {error}"))?;
             let icon = create_icon(None)
                 .map_err(|error| format!("Could not create the status icon: {error}"))?;
-            let tray = TrayIconBuilder::new()
+            let builder = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
-                .with_tooltip("LocalScribe · Ready")
-                .with_icon(icon)
-                .with_icon_as_template(cfg!(target_os = "macos"))
+                .with_tooltip("Sonafolio · Ready");
+            #[cfg(target_os = "macos")]
+            let builder = builder.with_icon_templated(icon);
+            #[cfg(not(target_os = "macos"))]
+            let builder = builder.with_icon(icon);
+            let tray = builder
                 .build()
                 .map_err(|error| format!("Could not create the system status icon: {error}"))?;
 
@@ -108,10 +107,10 @@ mod native {
             let previous_phase = self.state.map(|(phase, _)| phase);
             self.state = Some((phase, locale));
             self.status
-                .set_text(format!("LocalScribe · {}", phase_label(phase, locale)));
+                .set_text(format!("Sonafolio · {}", phase_label(phase, locale)));
             self.open.set_text(match locale {
-                Language::English => "Open LocalScribe",
-                Language::French => "Ouvrir LocalScribe",
+                Language::English => "Open Sonafolio",
+                Language::French => "Ouvrir Sonafolio",
             });
             self.start.set_text(match locale {
                 Language::English => "Start recording",
@@ -132,8 +131,8 @@ mod native {
                 Language::French => "Ouvrir la bibliothèque des enregistrements",
             });
             self.quit.set_text(match locale {
-                Language::English => "Quit LocalScribe",
-                Language::French => "Quitter LocalScribe",
+                Language::English => "Quit Sonafolio",
+                Language::French => "Quitter Sonafolio",
             });
 
             self.start
@@ -143,14 +142,16 @@ mod native {
             self.stop
                 .set_enabled(action_allowed(TrayAction::Stop, phase));
 
-            let tooltip = format!("LocalScribe · {}", phase_label(phase, locale));
+            let tooltip = format!("Sonafolio · {}", phase_label(phase, locale));
             let _ = self._icon.set_tooltip(Some(tooltip));
             if previous_phase != Some(phase)
                 && let Ok(icon) = create_icon(phase)
             {
-                let _ = self
-                    ._icon
-                    .set_icon_with_as_template(Some(icon), cfg!(target_os = "macos"));
+                #[cfg(target_os = "macos")]
+                let result = self._icon.set_icon_templated(Some(icon));
+                #[cfg(not(target_os = "macos"))]
+                let result = self._icon.set_icon(Some(icon));
+                let _ = result;
             }
         }
 
@@ -176,58 +177,24 @@ mod native {
     }
 
     fn create_icon(phase: Option<Phase>) -> Result<Icon, tray_icon::BadIcon> {
-        let size = 22usize;
-        let mut pixels = vec![0u8; size * size * 4];
+        const MASK: &[u8; 22 * 22] = include_bytes!("../../../assets/brand/tray-22.alpha");
         #[cfg(target_os = "windows")]
         let color = match phase {
-            Some(Phase::Recording) => [204, 55, 55, 255],
-            Some(Phase::Paused) => [214, 149, 45, 255],
-            Some(Phase::Finalizing | Phase::Transcribing) => [105, 118, 128, 255],
-            None => [50, 126, 75, 255],
+            Some(Phase::Recording) => [245, 162, 127],
+            Some(Phase::Paused) => [228, 185, 105],
+            Some(Phase::Finalizing | Phase::Transcribing) => [150, 178, 210],
+            None => [168, 180, 203],
         };
         #[cfg(target_os = "macos")]
-        let color = [0, 0, 0, 255];
-        #[cfg(target_os = "macos")]
-        let _ = phase;
-
-        // A compact microphone silhouette, kept crisp at native status-item dimensions.
-        for y in 3..13 {
-            for x in 8..14 {
-                let rounded_top = y < 5 && !(9..=12).contains(&x);
-                let rounded_bottom = y > 10 && !(9..=12).contains(&x);
-                if !rounded_top && !rounded_bottom {
-                    put_pixel(&mut pixels, size, x, y, color);
-                }
-            }
+        let color = {
+            let _ = phase;
+            [0, 0, 0]
+        };
+        let mut pixels = Vec::with_capacity(MASK.len() * 4);
+        for alpha in MASK {
+            pixels.extend_from_slice(&[color[0], color[1], color[2], *alpha]);
         }
-        for &(x, y) in &[
-            (6, 8),
-            (7, 8),
-            (14, 8),
-            (15, 8),
-            (6, 9),
-            (15, 9),
-            (7, 10),
-            (14, 10),
-            (8, 11),
-            (13, 11),
-        ] {
-            put_pixel(&mut pixels, size, x, y, color);
-        }
-        for y in 12..17 {
-            put_pixel(&mut pixels, size, 10, y, color);
-            put_pixel(&mut pixels, size, 11, y, color);
-        }
-        for x in 7..15 {
-            put_pixel(&mut pixels, size, x, 17, color);
-            put_pixel(&mut pixels, size, x, 18, color);
-        }
-        Icon::from_rgba(pixels, size as u32, size as u32)
-    }
-
-    fn put_pixel(pixels: &mut [u8], size: usize, x: usize, y: usize, color: [u8; 4]) {
-        let index = (y * size + x) * 4;
-        pixels[index..index + 4].copy_from_slice(&color);
+        Icon::from_rgba(pixels, 22, 22)
     }
 }
 

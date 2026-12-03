@@ -142,7 +142,7 @@ fn credential_name(path: &Path, work: Work, base: &str, id: Uuid) -> String {
     hash.update([0]);
     hash.update(base.as_bytes());
     hash.update(id.as_bytes());
-    format!("{:x}", hash.finalize())
+    hex::encode(hash.finalize())
 }
 
 fn validate_route(address: &str, model: &str, locale: UiLanguage) -> Result<Endpoint, String> {

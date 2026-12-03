@@ -57,8 +57,8 @@ impl Reader {
                     matches!(self.login_item, LoginItem::PendingApproval),
                     |section| {
                         let message = locale.pick(
-                            "Approve LocalScribe in System Settings under General → Login Items.",
-                            "Autorisez LocalScribe dans Réglages Système → Général → Ouverture.",
+                            "Approve Sonafolio in System Settings under General → Login Items.",
+                            "Autorisez Sonafolio dans Réglages Système → Général → Ouverture.",
                         );
                         section.child(
                             div()
@@ -196,7 +196,7 @@ mod native {
     fn main_app() -> io::Result<Retained<AnyObject>> {
         let app: Option<Retained<AnyObject>> =
             unsafe { msg_send![&SM_APP_SERVICE, mainAppService] };
-        app.ok_or_else(|| io::Error::other("Could not locate the LocalScribe login item."))
+        app.ok_or_else(|| io::Error::other("Could not locate the Sonafolio login item."))
     }
 
     pub(super) fn status() -> io::Result<LoginItem> {

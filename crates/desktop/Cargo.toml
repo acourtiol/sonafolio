@@ -5,15 +5,23 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+signed-updates = ["localscribe-app-updates/signed-updates"]
+
+[build-dependencies]
+embed-resource = "=3.0.12"
+
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-gpui = { package = "gpui-pre", version = "=0.3.14" }
-gpui-platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["x11", "wayland"] }
+chrono-tz = "0.10"
+gpui = { package = "gpui-pre", version = "0.3.15" }
+gpui-platform = { package = "gpui-pre-platform", version = "0.3.15", features = ["x11", "wayland"] }
 image = { version = "=0.25.10", default-features = false }
 localscribe-app-updates = { path = "../app-updates" }
 localscribe-assistant = { path = "../assistant" }
 localscribe-browser-bridge = { path = "../browser-bridge" }
 localscribe-capture = { path = "../capture" }
+localscribe-google = { path = "../google" }
 localscribe-inference = { path = "../inference" }
 localscribe-library-sync = { path = "../library-sync" }
 localscribe-mcp = { path = "../mcp" }
@@ -23,27 +31,31 @@ localscribe-slide-ocr = { path = "../slide-ocr" }
 localscribe-speakers = { path = "../speakers" }
 localscribe-speech = { path = "../speech" }
 percent-encoding = "2"
-rodio = { version = "=0.22.2", default-features = false, features = ["playback", "flac", "wav"] }
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "flac", "wav"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
-sysinfo = { version = "0.31.4", default-features = false, features = ["system"] }
+sha2 = "0.11.3"
+hex = "0.4.3"
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 sys-locale = "0.3.2"
 tempfile = "3"
+time = { version = "0.3", features = ["formatting", "parsing"] }
 unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
 unicode-segmentation = "1"
-uuid = "1"
+uuid = { version = "1", features = ["serde", "v4"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-tray-icon = { version = "=0.25.1", default-features = false }
+arboard = { version = "3.7", default-features = false }
+tray-icon = { version = "0.28.0", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+libloading = "0.9.1"
 raw-window-handle = "=0.6.2"
-windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Registry", "Win32_UI_Shell"] }
+windows = { version = "0.101.0", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Graphics_Dxgi", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Registry", "Win32_UI_Shell"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui-platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["runtime_shaders"] }
+gpui-platform = { package = "gpui-pre-platform", version = "0.3.15", features = ["runtime_shaders"] }
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSView", "NSWindow", "NSWorkspace", "block2", "std"] }

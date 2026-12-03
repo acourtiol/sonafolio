@@ -41,8 +41,8 @@ impl SpeakerCuePanel {
         }
         let problem = problem.map(|problem| match problem {
             NativeCueProblem::AccessibilityPermission => locale.pick(
-                "Allow LocalScribe in system Accessibility settings to read speaker cues from this Teams window.",
-                "Autorisez LocalScribe dans les réglages d’accessibilité du système pour lire les indices de prise de parole de cette fenêtre Teams.",
+                "Allow Sonafolio in system Accessibility settings to read speaker cues from this Teams window.",
+                "Autorisez Sonafolio dans les réglages d’accessibilité du système pour lire les indices de prise de parole de cette fenêtre Teams.",
             ),
             NativeCueProblem::WindowUnavailable => locale.pick(
                 "Speaker cues are unavailable from this Teams window. Choose another window or bring it back into view.",

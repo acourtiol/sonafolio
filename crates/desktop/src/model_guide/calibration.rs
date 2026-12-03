@@ -16,13 +16,13 @@ use localscribe_speech::{
         Family, HardwareBudget, LanguagePreference, ModelCandidate, ModelChoice, ModelPreferences,
         Priority, choose_model, recommendation_rank,
     },
-    has_vitisai_encoder,
+    has_coreml_encoder, has_vitisai_encoder,
     managed_runtime::Compute,
 };
 use std::{
     cmp::Ordering,
-    collections::BTreeMap,
-    io,
+    collections::{BTreeMap, BTreeSet},
+    io::{self, Cursor},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -59,7 +59,7 @@ pub(in crate::model_guide) fn device_identity(
     threads: usize,
     drivers: &str,
 ) -> String {
-    system.refresh_cpu_list(sysinfo::CpuRefreshKind::new());
+    system.refresh_cpu_list(sysinfo::CpuRefreshKind::everything());
     let cpu = system.cpus().first().map_or("", |cpu| cpu.brand());
     format!(
         "{}-{}|{}|{}|{}|{}|{drivers}",
@@ -123,7 +123,13 @@ impl Benchmarks {
                 targets.push(target);
             }
         };
-        for engine in &inputs.engines {
+        // FastFlowLM exposes a private HTTP transcription service; the current
+        // benchmark runner measures one-shot whisper.cpp processes only.
+        for engine in inputs
+            .engines
+            .iter()
+            .filter(|engine| engine.backend != Compute::FastFlowLmNpu)
+        {
             let hardware = HardwareBudget {
                 gpu_budget: graphics_memory(hardware.available_ram, engine.backend),
                 ..hardware
@@ -132,7 +138,9 @@ impl Benchmarks {
                 .iter()
                 .filter(|model| model.family != Family::Parakeet)
             {
-                if engine.backend == Compute::Npu && !has_vitisai_encoder(&model.path) {
+                if engine.backend == Compute::Npu && !has_vitisai_encoder(&model.path)
+                    || engine.backend == Compute::CoreMl && !has_coreml_encoder(&model.path)
+                {
                     continue;
                 }
                 register(
@@ -227,6 +235,24 @@ impl Benchmarks {
             .map(|(target, _, _, _)| target)
     }
 
+    pub fn target_for_model(&self, model: &ModelCandidate, live: bool) -> Option<&Target> {
+        let measured = self
+            .targets
+            .iter()
+            .filter(|target| target.model.path == model.path)
+            .filter_map(|target| {
+                let factor = target.eligible_factor(target.profile.as_ref()?, live)?;
+                Some((target, factor))
+            })
+            .min_by(|left, right| left.1.total_cmp(&right.1))
+            .map(|(target, _)| target);
+        measured.or_else(|| {
+            self.targets
+                .iter()
+                .find(|target| target.model.path == model.path)
+        })
+    }
+
     fn for_choice(&self, choice: ModelChoice) -> impl Iterator<Item = &Target> {
         self.targets.iter().filter(move |target| {
             !matches!(choice, ModelChoice::Family(family) if family != target.model.family)
@@ -263,7 +289,8 @@ impl Target {
                 backend,
                 "cpu" | "vulkan" | "cuda" | "rocm" | "metal" | "coreml" | "npu"
             ),
-            Compute::Metal => matches!(backend, "metal" | "coreml"),
+            Compute::Metal => backend == "metal",
+            Compute::CoreMl => backend == "coreml",
             backend_choice => backend == backend_choice.as_str(),
         }
     }
@@ -311,6 +338,20 @@ pub(crate) fn whisper_configuration(
         prompt: None,
         runtime: if mlx {
             Runtime::MlxWhisper
+        } else if engine.backend == Compute::CoreMl {
+            Runtime::WhisperCppCoreMl
+        } else if engine.backend == Compute::Npu {
+            Runtime::WhisperCppVitisAi
+        } else if engine.backend == Compute::FastFlowLmNpu {
+            Runtime::FastFlowLmWhisper
+        } else if engine.backend == Compute::OpenVinoNpu {
+            Runtime::WhisperOpenVino {
+                device: localscribe_speech::OpenVinoDevice::Npu,
+            }
+        } else if engine.backend == Compute::OpenVinoGpu {
+            Runtime::WhisperOpenVino {
+                device: localscribe_speech::OpenVinoDevice::Gpu,
+            }
         } else {
             Runtime::WhisperCpp {
                 cpu_only: engine.backend == Compute::Cpu,
@@ -349,7 +390,12 @@ pub(super) struct CalibrationUi {
     run: Option<Arc<CalibrationRun>>,
     message: String,
     details: bool,
+    automatic_attempts: BTreeMap<String, u8>,
+    automatic_session_attempts: usize,
 }
+
+const AUTOMATIC_CALIBRATION_SESSION_LIMIT: usize = 4;
+const AUTOMATIC_CALIBRATION_RETRY_LIMIT: u8 = 2;
 
 impl Drop for CalibrationUi {
     fn drop(&mut self) {
@@ -528,6 +574,111 @@ fn status(label: String) -> impl IntoElement {
 }
 
 impl Reader {
+    pub(crate) fn calibrate_speech_if_idle(&mut self, cx: &mut Context<Self>) {
+        if self.loading
+            || self.recording.model_guide.choice != ModelChoice::Automatic
+            || self.recording.busy_with_audio()
+            || self.recording.downloading_tools()
+            || self.local_setup.installing()
+            || self.assistant_testing()
+            || self.assistant.generating()
+            || self.chat_working()
+            || self.notebook_drafting()
+        {
+            return;
+        }
+        {
+            let calibration = &self.recording.model_guide.calibration;
+            if calibration.picking.is_some()
+                || calibration.run.is_some()
+                || calibration.automatic_session_attempts >= AUTOMATIC_CALIBRATION_SESSION_LIMIT
+            {
+                return;
+            }
+        }
+        let Some(scan) = self.recording.model_guide.scan.as_ref() else {
+            return;
+        };
+        let guide = &self.recording.model_guide;
+        let preferences = ModelPreferences {
+            language: guide.language,
+            priority: guide.priority,
+        };
+        let measured = profile_path().map_or_else(BTreeSet::new, |path| {
+            calibration::load(&path)
+                .into_iter()
+                .map(|profile| profile.signature)
+                .collect()
+        });
+        let target = scan
+            .benchmarks
+            .targets
+            .iter()
+            .filter(|target| target.profile.is_none())
+            .filter(|target| !measured.contains(&target.signature))
+            .filter(|target| {
+                self.recording
+                    .model_guide
+                    .calibration
+                    .automatic_attempts
+                    .get(&target.signature)
+                    .copied()
+                    .unwrap_or_default()
+                    < AUTOMATIC_CALIBRATION_RETRY_LIMIT
+            })
+            .filter(|target| {
+                choose_model(
+                    std::slice::from_ref(&target.model),
+                    None,
+                    preferences,
+                    target.hardware,
+                )
+                .is_some()
+            })
+            .find(|target| target.is_current(guide.language, &scan.benchmarks.device))
+            .cloned();
+        let (Some(target), Some(path)) = (target, profile_path()) else {
+            return;
+        };
+        let device = scan.benchmarks.device.clone();
+        let speech_language = guide.language;
+        let calibration = &mut self.recording.model_guide.calibration;
+        let attempts = calibration
+            .automatic_attempts
+            .entry(target.signature.clone())
+            .or_default();
+        *attempts = attempts.saturating_add(1);
+        calibration.automatic_session_attempts += 1;
+        let run = Arc::new(CalibrationRun {
+            cancelled: AtomicBool::new(false),
+            tested: AtomicUsize::new(0),
+            total: 1,
+        });
+        self.recording.model_guide.calibration.run = Some(Arc::clone(&run));
+        cx.notify();
+        cx.spawn(async move |reader, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let sample = bundled_pilot_sample(&run.cancelled)?;
+                    run_targets(&sample, vec![target], &device, speech_language, &path, &run)
+                })
+                .await;
+            _ = reader.update(cx, |reader, cx| {
+                let calibration = &mut reader.recording.model_guide.calibration;
+                calibration.run = None;
+                if let Err(error) = result
+                    && error.kind() != io::ErrorKind::Interrupted
+                    && calibration.message.is_empty()
+                {
+                    calibration.message = format!("Automatic speech calibration failed: {error}");
+                }
+                reader.scan_models(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn may_test_speech(&self) -> bool {
         self.settings_open
             && !self.loading
@@ -731,6 +882,17 @@ fn run_tests(
     run: &CalibrationRun,
 ) -> io::Result<Outcome> {
     let sample = Sample::from_wav(audio, &run.cancelled)?;
+    run_targets(&sample, targets, device, language, path, run)
+}
+
+fn run_targets(
+    sample: &Sample,
+    targets: Vec<Target>,
+    device: &str,
+    language: LanguagePreference,
+    path: &Path,
+    run: &CalibrationRun,
+) -> io::Result<Outcome> {
     let mut profiles = Vec::new();
     let mut first_failure = None;
     for (index, target) in targets.into_iter().enumerate() {
@@ -742,7 +904,7 @@ fn run_tests(
             if current() {
                 calibration::measure(
                     &target.configuration,
-                    &sample,
+                    sample,
                     target.signature.clone(),
                     &run.cancelled,
                 )
@@ -788,6 +950,24 @@ fn run_tests(
     })
 }
 
+pub(crate) fn bundled_pilot_sample(cancelled: &AtomicBool) -> io::Result<Sample> {
+    use rodio::Source;
+
+    let decoder = rodio::Decoder::new(Cursor::new(
+        include_bytes!("../../../../assets/sample/pilot.flac").as_slice(),
+    ))
+    .map_err(|error| {
+        io::Error::other(format!(
+            "Could not decode bundled calibration audio: {error}"
+        ))
+    })?;
+    let sample_rate = decoder.sample_rate().get();
+    let channels = decoder.channels().get();
+    let limit = sample_rate as usize * 10 * usize::from(channels);
+    let samples = decoder.take(limit).collect::<Vec<_>>();
+    Sample::from_pcm(&samples, sample_rate, channels, cancelled)
+}
+
 fn cancelled() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "Model test cancelled.")
 }
@@ -802,6 +982,12 @@ mod tests {
         gpu_budget: None,
         cpu_threads: 8,
     };
+
+    #[test]
+    fn bundled_bilingual_pilot_decodes_to_bounded_local_sample() {
+        let sample = bundled_pilot_sample(&AtomicBool::new(false)).unwrap();
+        assert!((9.0..=10.0).contains(&sample.seconds()));
+    }
 
     fn target(family: Family, final_seconds: f64, live_seconds: f64) -> Target {
         let model = catalog_models(Path::new("models"))

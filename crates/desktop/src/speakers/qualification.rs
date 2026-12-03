@@ -621,7 +621,7 @@ impl Reader {
                                 .iter()
                                 .position(|row| row.seq == seq && row.part_index == part)
                         }) {
-                            reader.select(row, cx);
+                            reader.focus_transcript_row(row, cx);
                         }
                     },
                     cx,

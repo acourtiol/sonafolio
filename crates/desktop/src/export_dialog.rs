@@ -1,4 +1,5 @@
 use super::{Reader, button, text_entry::TextEntry};
+mod review;
 use crate::appearance::{colors, language};
 use chrono::{DateTime, FixedOffset};
 use gpui::{Context, Entity, Role, div, prelude::*};
@@ -17,6 +18,7 @@ use std::{
 };
 
 pub(super) struct ExportDialog {
+    minutes: Option<review::MinutesReview>,
     options: ExportOptions,
     excerpt: Option<(Entity<TextEntry>, Entity<TextEntry>)>,
     notebook_share: Option<NotebookShare>,
@@ -36,7 +38,9 @@ impl ExportDialog {
 
     pub fn render(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
-        let title = if self.notebook_share.is_some() {
+        let title = if self.minutes.is_some() {
+            locale.pick("Review meeting minutes", "Relire le compte rendu")
+        } else if self.notebook_share.is_some() {
             locale.pick("Share notebook", "Partager le carnet")
         } else {
             locale.pick("Export transcript", "Exporter la transcription")
@@ -72,9 +76,23 @@ impl ExportDialog {
                 ));
         }
 
+        if let Some(review) = &self.minutes {
+            return panel.child(review.render(self.options.kind, cx));
+        }
         if let Some(share) = &self.notebook_share {
             return panel.child(share.render(cx));
         }
+        panel = panel.child(button(
+            "review-minutes",
+            locale
+                .pick(
+                    "Review minutes for sharing…",
+                    "Relire le compte rendu à partager…",
+                )
+                .into(),
+            Reader::review_minutes,
+            cx,
+        ));
 
         let mut formats = div().flex().flex_wrap().gap_2();
         for (index, kind) in [
@@ -92,8 +110,8 @@ impl ExportDialog {
                 format!(
                     "{} · .{}",
                     match kind {
-                        ExportKind::Pdf => "PDF",
                         ExportKind::Word => locale.pick("Word", "Word"),
+                        ExportKind::Pdf => "PDF",
                         ExportKind::Markdown => locale.pick("Markdown", "Markdown"),
                         ExportKind::Text => locale.pick("Plain text", "Texte brut"),
                         ExportKind::SessionArchive =>
@@ -112,6 +130,10 @@ impl ExportDialog {
         } else {
             panel = panel.child(self.document_options(cx));
         }
+        panel = panel.child(div().text_sm().child(locale.pick(
+            "A full notebook backup includes private notes, every transcript version, original and retained audio, and meeting details. The archive is unencrypted; store it somewhere you control.",
+            "Une sauvegarde complète inclut les notes privées, toutes les versions de transcription, les médias d’origine et conservés, ainsi que les détails de réunion. L’archive n’est pas chiffrée ; conservez-la dans un emplacement que vous contrôlez.",
+        )));
         panel.child(
             div()
                 .flex()
@@ -123,6 +145,22 @@ impl ExportDialog {
                         .pick("Choose where to save", "Choisir où enregistrer")
                         .into(),
                     Reader::save_export,
+                    cx,
+                ))
+                .child(button(
+                    "export-full-backup",
+                    locale
+                        .pick("Full notebook backup…", "Sauvegarde complète du carnet…")
+                        .into(),
+                    Reader::save_notebook_backup,
+                    cx,
+                ))
+                .child(button(
+                    "export-drive-backup",
+                    locale
+                        .pick("Back up to Google Drive…", "Sauvegarder sur Google Drive…")
+                        .into(),
+                    Reader::drive_export,
                     cx,
                 ))
                 .child(button(
@@ -399,19 +437,14 @@ fn option_button(
     activate: impl Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
     cx: &mut Context<Reader>,
 ) -> impl IntoElement {
-    let choice = div().flex().items_center();
-    if selected {
-        choice.child(
-            div()
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .bg(colors(cx).selected)
-                .child(label),
-        )
-    } else {
-        choice.child(button(id, label, activate, cx))
-    }
+    let selected_color = colors(cx).selected;
+    button(id, label, activate, cx)
+        .aria_toggled(if selected {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .when(selected, |choice| choice.bg(selected_color))
 }
 
 impl Reader {
@@ -465,6 +498,78 @@ impl Reader {
         }
     }
 
+    pub(super) fn save_notebook_backup(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        let Some(book) = &self.notebook else { return };
+        let Some(session) = self.local_path.clone().or_else(|| {
+            self.snapshot
+                .as_ref()
+                .map(|directory| directory.path().join("notebook"))
+        }) else {
+            return;
+        };
+        let locale = language(cx);
+        let filename = export_filename(
+            &book.title,
+            locale.pick("full backup", "sauvegarde complète"),
+            "",
+            "zip",
+        );
+        let directory = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let picked = cx.prompt_for_new_path(&directory, Some(&filename));
+        self.loading = true;
+        self.status.clear();
+        cx.notify();
+        cx.spawn(async move |reader, cx| {
+            let result = match picked.await {
+                Ok(Ok(Some(path))) => {
+                    cx.background_spawn(async move {
+                        localscribe_notebook::backup::export_backup(&session, &path)?;
+                        Ok::<_, io::Error>(Some(path))
+                    })
+                    .await
+                }
+                Ok(Ok(None)) => Ok(None),
+                _ => Err(io::Error::other(locale.pick(
+                    "The system save dialog could not be opened.",
+                    "Impossible d’ouvrir la boîte de dialogue d’enregistrement.",
+                ))),
+            };
+            _ = reader.update(cx, |reader, cx| {
+                reader.loading = false;
+                match result {
+                    Ok(Some(path)) => {
+                        reader.export_dialog = None;
+                        reader.status = format!(
+                            "{} {}",
+                            language(cx).pick(
+                                "Full notebook backup saved to",
+                                "Sauvegarde complète enregistrée dans"
+                            ),
+                            path.display()
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        reader.status = format!(
+                            "{} {error}",
+                            language(cx).pick(
+                                "Could not create notebook backup:",
+                                "Impossible de créer la sauvegarde du carnet :"
+                            )
+                        )
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn save_export_filename(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = &self.export_filename_editor else {
             return;
@@ -502,6 +607,7 @@ impl Reader {
             return;
         }
         self.export_dialog = Some(ExportDialog {
+            minutes: None,
             options: self.export_options,
             excerpt: None,
             notebook_share: None,
@@ -518,6 +624,7 @@ impl Reader {
             return;
         }
         self.export_dialog = Some(ExportDialog {
+            minutes: None,
             options: self.export_options,
             excerpt: None,
             notebook_share: Some(NotebookShare {
@@ -646,6 +753,7 @@ impl Reader {
         });
         let Some(session) = session else { return };
         let options = dialog.options;
+        let minutes = dialog.minutes.as_ref().map(|review| review.preview.clone());
         let share = dialog.notebook_share.as_ref().map(|share| share.options);
         let version = book.active_version.clone();
         let locale = language(cx);
@@ -666,7 +774,14 @@ impl Reader {
             }
             _ => None,
         };
-        let filename = if share.is_some() {
+        let filename = if minutes.is_some() {
+            export_filename(
+                &book.title,
+                locale.pick("minutes", "compte rendu"),
+                "",
+                options.kind.extension(),
+            )
+        } else if share.is_some() {
             export_filename(&book.title, locale.pick("notebook", "carnet"), "", "zip")
         } else {
             let first_collection = book
@@ -709,7 +824,17 @@ impl Reader {
             let result = match picked.await {
                 Ok(Ok(Some(path))) => {
                     cx.background_spawn(async move {
-                        if let Some(share) = share {
+                        if let Some(minutes) = minutes {
+                            localscribe_notebook::exports::export_minutes(
+                                &session,
+                                &minutes,
+                                &path,
+                                options.kind,
+                                options.paper,
+                                locale.pick(false, true),
+                                &cancelled,
+                            )?;
+                        } else if let Some(share) = share {
                             share_notebook(&session, &path, share, &cancelled)?;
                         } else {
                             export_session(

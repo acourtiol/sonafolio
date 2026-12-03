@@ -100,12 +100,9 @@ impl MeetingMuteReminder {
         let desired = app_muted(&reading);
         let message = mute_message(&reading, locale);
         let action = if desired {
-            locale.pick("Mute in LocalScribe", "Couper le micro dans LocalScribe")
+            locale.pick("Mute in Sonafolio", "Couper le micro dans Sonafolio")
         } else {
-            locale.pick(
-                "Unmute in LocalScribe",
-                "Réactiver le micro dans LocalScribe",
-            )
+            locale.pick("Unmute in Sonafolio", "Réactiver le micro dans Sonafolio")
         };
         let revision = self.revision;
         Some(
@@ -157,10 +154,10 @@ fn mute_message(reading: &MeetingAppMute, locale: crate::appearance::Language) -
     if app_muted(reading) {
         locale.pick(
             format!(
-                "Your mic appears muted in {app}. LocalScribe is still recording your microphone."
+                "Your mic appears muted in {app}. Sonafolio is still recording your microphone."
             ),
             format!(
-                "Votre micro semble coupé dans {app}. LocalScribe enregistre toujours votre micro."
+                "Votre micro semble coupé dans {app}. Sonafolio enregistre toujours votre micro."
             ),
         )
     } else {
@@ -274,8 +271,8 @@ impl Reader {
         {
             settings = settings
                 .child(div().text_sm().child(locale.pick(
-                    "Allow LocalScribe to read supported meeting controls in System Settings → Privacy & Security → Accessibility.",
-                    "Autorisez LocalScribe à lire les commandes de réunion compatibles dans Réglages Système → Confidentialité et sécurité → Accessibilité.",
+                    "Allow Sonafolio to read supported meeting controls in System Settings → Privacy & Security → Accessibility.",
+                    "Autorisez Sonafolio à lire les commandes de réunion compatibles dans Réglages Système → Confidentialité et sécurité → Accessibilité.",
                 )))
                 .child(div().flex().child(button(
                     "meeting-mute-access",

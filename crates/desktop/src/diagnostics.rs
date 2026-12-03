@@ -72,7 +72,7 @@ impl Incident {
             .map(|date| date.to_rfc3339())
             .unwrap_or_default();
         let mut text = format!(
-            "LocalScribe {version}\n{} {}\n{timestamp}\nOperation: {:?}\nError: {:?}",
+            "Sonafolio {version}\n{} {}\n{timestamp}\nOperation: {:?}\nError: {:?}",
             std::env::consts::OS,
             std::env::consts::ARCH,
             self.operation,

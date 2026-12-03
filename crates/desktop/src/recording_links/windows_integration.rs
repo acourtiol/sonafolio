@@ -26,7 +26,7 @@ pub(super) fn register() -> io::Result<()> {
 }
 
 fn register_scheme(key: &str, command: &[u16], profile: &[u16]) -> io::Result<()> {
-    let label = registry_string("URL:LocalScribe recording shortcut");
+    let label = registry_string("URL:Sonafolio recording shortcut");
     set_value(key, ptr::null(), &label)?;
     set_value(&format!(r"{key}\shell\open\command"), ptr::null(), command)?;
     set_value(key, registry_string("URL Protocol").as_ptr(), &[0])?;

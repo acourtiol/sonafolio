@@ -97,6 +97,7 @@ impl Drop for AppUpdates {
 
 impl Reader {
     pub(super) fn check_for_updates_at_startup(&mut self, cx: &mut Context<Self>) {
+        self.start_runtime_updates(cx);
         if self.app_updates.settings.check_at_startup
             && !self.app_updates.settings.source.is_empty()
             && localscribe_app_updates::platform_supported()
@@ -142,7 +143,7 @@ impl Reader {
         if let Some(editor) = &updates.editor {
             return Some(section
                 .child(div().text_sm().child(t(
-                    "Choose a release folder or HTTPS address you trust to supply LocalScribe updates.",
+                    "Choose a release folder or HTTPS address you trust to supply Sonafolio updates.",
                     "Choisissez un dossier ou une adresse HTTPS de confiance pour les mises à jour de LocalScribe.",
                 )))
                 .child(editor.source.clone())
@@ -322,28 +323,28 @@ impl Reader {
                 Some(offer) if result.staged => {
                     let version = offer.version();
                     locale.pick(
-                        format!("LocalScribe {version} is ready to install."),
-                        format!("LocalScribe {version} est prêt à être installé."),
+                        format!("Sonafolio {version} is ready to install."),
+                        format!("Sonafolio {version} est prêt à être installé."),
                     )
                 }
                 Some(offer) if updates.installed.is_some() => {
                     let version = offer.version();
                     locale.pick(
-                        format!("LocalScribe {version} is available."),
-                        format!("LocalScribe {version} est disponible."),
+                        format!("Sonafolio {version} is available."),
+                        format!("Sonafolio {version} est disponible."),
                     )
                 }
                 Some(offer) => {
                     let version = offer.version();
                     locale.pick(
-                        format!("LocalScribe {version} is available. Use the installer from this release source to update this copy."),
-                        format!("LocalScribe {version} est disponible. Utilisez le programme d’installation de cette source pour mettre à jour cette copie."),
+                        format!("Sonafolio {version} is available. Use the installer from this release source to update this copy."),
+                        format!("Sonafolio {version} est disponible. Utilisez le programme d’installation de cette source pour mettre à jour cette copie."),
                     )
                 }
                 None => locale
                     .pick(
-                        "LocalScribe is up to date on this channel.",
-                        "LocalScribe est à jour sur ce canal.",
+                        "Sonafolio is up to date on this channel.",
+                        "Sonafolio est à jour sur ce canal.",
                     )
                     .to_owned(),
             }
@@ -519,6 +520,9 @@ impl Reader {
             || self.recording.busy_with_audio()
             || self.recording.model_guide.testing_models()
             || self.recording.downloading_tools()
+            || self.editing_notebook()
+            || self.collection_export_running()
+            || self.agenda.drive_busy()
             || self.editing_collection()
             || self.global_vocabulary_editor.is_some()
             || self.remote_editor.is_some()

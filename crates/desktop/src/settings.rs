@@ -8,6 +8,15 @@ use gpui::{AnyElement, Context, Role, div, prelude::*};
 use localscribe_notebook::exports::TimestampStyle;
 use localscribe_recorder::AudioRetention;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Section {
+    General,
+    Capture,
+    Models,
+    Library,
+    Connections,
+}
+
 impl Reader {
     pub(super) fn show_settings(&mut self, cx: &mut Context<Self>) {
         if !self.loading
@@ -19,7 +28,7 @@ impl Reader {
             self.recording_links.cancel_automatic_start();
             self.playback = None;
             self.stop_related_search(cx);
-            self.recording.engines.refresh();
+            self.recording.engines.refresh(cx);
             self.scan_models(cx);
             self.refresh_microphones(cx);
             self.refresh_local_setup(cx);
@@ -32,7 +41,7 @@ impl Reader {
         }
     }
 
-    fn close_settings(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
         if self.recording.downloading_tools() || self.local_setup.installing() || self.loading {
             return;
         }
@@ -256,7 +265,38 @@ impl Reader {
                 cx,
             ));
         }
-        div()
+        let mut sections = div().flex().flex_wrap().gap_1();
+        for (i, (section, label)) in [
+            (Section::General, t("General", "Général")),
+            (
+                Section::Capture,
+                t("Recording & presentations", "Capture et présentations"),
+            ),
+            (
+                Section::Models,
+                t("Models & hardware", "Modèles et matériel"),
+            ),
+            (
+                Section::Library,
+                t("Library & privacy", "Bibliothèque et confidentialité"),
+            ),
+            (Section::Connections, t("Connections", "Connexions")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            sections = sections.child(option(
+                ("settings-section", i),
+                label,
+                self.settings_section == section,
+                move |r, c| {
+                    r.settings_section = section;
+                    c.notify();
+                },
+                cx,
+            ));
+        }
+        let panel = div()
             .id("settings-panel")
             .flex()
             .flex_col()
@@ -267,187 +307,202 @@ impl Reader {
             .child(
                 div()
                     .flex()
-                    .gap_3()
                     .items_center()
-                    .child(
-                        div()
-                            .id("settings-heading")
-                            .role(Role::Heading)
-                            .aria_level(2)
-                            .aria_label(title)
-                            .text_2xl()
-                            .child(title),
-                    )
+                    .justify_between()
+                    .child(crate::workspace::heading("settings-heading", title))
                     .child(button("close-settings", back, Reader::close_settings, cx)),
             )
-            .child(div().flex().child(button(
-                "open-model-library",
-                t("Open model library…", "Ouvrir la bibliothèque de modèles…").into(),
-                Reader::open_model_library,
-                cx,
-            )))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("language-heading")
-                            .role(Role::Heading)
-                            .aria_level(3)
-                            .aria_label(language_title)
-                            .child(language_title),
-                    )
-                    .child(languages),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("appearance-heading")
-                            .role(Role::Heading)
-                            .aria_level(3)
-                            .aria_label(appearance_title)
-                            .child(appearance_title),
-                    )
-                    .child(themes),
-            )
-            .child(self.render_shared_folder_settings(cx))
-            .child(self.render_local_identity(cx))
-            .child(self.render_transcript_timestamps(cx))
-            .when_some(self.render_login_item(cx), |panel, login| {
-                panel.child(login)
-            })
-            .when_some(self.render_app_updates(cx), |panel, updates| {
-                panel.child(updates)
-            })
-            .child(
-                self.recording
-                    .engines
-                    .render_settings(self.recording.custom_whisper(), cx),
-            )
-            .child(self.recording.model_guide.render_calibration(cx))
-            .child(self.local_setup.render_semantic_search(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("recording-settings-heading")
-                            .role(Role::Heading)
-                            .aria_level(3)
-                            .child(language(cx).pick("Recording", "Enregistrement")),
-                    )
-                    .child(self.recording.render_microphone(cx))
-                    .child(self.render_microphone_test(cx))
-                    .child(crate::recording::render_audio_preference(
-                        "default-meeting-audio",
-                        self.recording.default_meeting_audio(),
-                        |reader, choice, cx| {
-                            reader.recording.set_default_meeting_audio(choice);
-                            reader.save_preferences();
-                            cx.notify();
-                        },
-                        cx,
-                    ))
-                    .child(self.recording.live_caption_option(cx))
-                    .child(
-                        div().flex().child(button(
-                            "toggle-automatic-speakers",
-                            if self.speakers.automatic {
-                                t(
-                                    "Automatic speaker detection · On",
-                                    "Détection automatique des intervenants · Activée",
-                                )
-                            } else {
-                                t(
-                                    "Automatic speaker detection · Off",
-                                    "Détection automatique des intervenants · Désactivée",
-                                )
-                            }
-                            .into(),
-                            Reader::toggle_automatic_speakers,
+            .child(sections);
+        match self.settings_section {
+            Section::General => panel
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("language-heading")
+                                .role(Role::Heading)
+                                .aria_level(3)
+                                .aria_label(language_title)
+                                .child(language_title),
+                        )
+                        .child(languages),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("appearance-heading")
+                                .role(Role::Heading)
+                                .aria_level(3)
+                                .aria_label(appearance_title)
+                                .child(appearance_title),
+                        )
+                        .child(themes),
+                )
+                .child(self.render_local_identity(cx))
+                .when_some(self.render_login_item(cx), |panel, login| {
+                    panel.child(login)
+                })
+                .when_some(self.render_app_updates(cx), |panel, updates| {
+                    panel.child(updates)
+                }),
+            Section::Capture => panel
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("recording-settings-heading")
+                                .role(Role::Heading)
+                                .aria_level(3)
+                                .child(language(cx).pick("Recording", "Enregistrement")),
+                        )
+                        .child(self.recording.render_microphone(cx))
+                        .child(self.render_microphone_test(cx))
+                        .child(crate::recording::render_audio_preference(
+                            "default-meeting-audio",
+                            self.recording.default_meeting_audio(),
+                            |reader, choice, cx| {
+                                reader.recording.set_default_meeting_audio(choice);
+                                reader.save_preferences();
+                                cx.notify();
+                            },
                             cx,
-                        )),
-                    ),
-            )
-            .child(self.render_audio_retention(cx))
-            .when_some(self.render_chrome_setup(cx), |panel, chrome| {
-                panel.child(chrome)
-            })
-            .when_some(self.render_capture_privacy(cx), |panel, privacy| {
-                panel.child(privacy)
-            })
-            .when_some(self.render_recording_link_settings(cx), |panel, links| {
-                panel.child(links)
-            })
-            .child(self.render_indicator_settings(cx))
-            .when_some(
-                self.render_meeting_advisory_settings(cx),
-                |panel, settings| panel.child(settings),
-            )
-            .when_some(self.render_meeting_mute_settings(cx), |panel, settings| {
-                panel.child(settings)
-            })
-            .child(self.render_slide_text_settings(cx))
-            .child(self.render_global_vocabulary(cx))
-            .child(self.render_export_filename_settings(cx))
-            .child(self.render_projection_maintenance(cx))
-            .child(self.render_diagnostics(cx))
-            .child(
-                div().flex().child(button(
-                    "toggle-assistant",
-                    if self.assistant.enabled {
-                        t("Assistant · On", "Assistant · Activé")
-                    } else {
-                        t("Assistant · Off", "Assistant · Désactivé")
-                    }
-                    .into(),
-                    Reader::toggle_assistant,
-                    cx,
-                )),
-            )
-            .child(self.render_remote_settings(cx))
-            .when(self.local_setup.installing(), |panel| {
-                panel.child(self.local_setup.render_transfer(cx))
-            })
-            .when(!self.local_setup.installing(), |panel| {
-                panel
-                    .child(self.local_setup.render_assistant(
-                        AssistantTask::Question,
-                        true,
-                        self.assistant.generating()
-                            || self.chat_working()
-                            || self.notebook_drafting()
-                            || self.assistant_testing(),
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("media-settings-heading")
-                                    .role(Role::Heading)
-                                    .aria_level(3)
-                                    .child(
-                                        language(cx).pick("Media imports", "Imports multimédias"),
-                                    ),
-                            )
-                            .child(self.local_setup.render_media(cx)),
+                        ))
+                        .child(self.recording.live_caption_option(cx))
+                        .child(
+                            div().flex().child(button(
+                                "toggle-automatic-speakers",
+                                if self.speakers.automatic {
+                                    t(
+                                        "Automatic speaker detection · On",
+                                        "Détection automatique des intervenants · Activée",
+                                    )
+                                } else {
+                                    t(
+                                        "Automatic speaker detection · Off",
+                                        "Détection automatique des intervenants · Désactivée",
+                                    )
+                                }
+                                .into(),
+                                Reader::toggle_automatic_speakers,
+                                cx,
+                            )),
+                        ),
+                )
+                .child(self.render_audio_retention(cx))
+                .when_some(self.render_capture_privacy(cx), |panel, privacy| {
+                    panel.child(privacy)
+                })
+                .child(self.render_indicator_settings(cx))
+                .when_some(
+                    self.render_meeting_advisory_settings(cx),
+                    |panel, settings| panel.child(settings),
+                )
+                .when_some(self.render_meeting_mute_settings(cx), |panel, settings| {
+                    panel.child(settings)
+                })
+                .child(self.render_slide_text_settings(cx))
+                .child(self.render_voice_settings(cx)),
+            Section::Models => panel
+                .when_some(self.render_runtime_updates(cx), |panel, updates| {
+                    panel.child(updates)
+                })
+                .child(button(
+                    "settings-recommended-setup",
+                    t(
+                        "Review recommended setup",
+                        "Voir la configuration recommandée",
                     )
-            })
-            .child(self.render_assistant_calibration(cx))
-            .child(self.render_voice_settings(cx))
-            .child(self.render_mcp_settings(cx))
+                    .into(),
+                    Reader::review_device_setup,
+                    cx,
+                ))
+                .child(div().flex().child(button(
+                    "open-model-library",
+                    t("Open model library…", "Ouvrir la bibliothèque de modèles…").into(),
+                    Reader::open_model_library,
+                    cx,
+                )))
+                .child(
+                    self.recording
+                        .engines
+                        .render_settings(self.recording.custom_whisper(), cx),
+                )
+                .child(self.recording.model_guide.render_calibration(cx))
+                .child(
+                    div().flex().child(button(
+                        "toggle-assistant",
+                        if self.assistant.enabled {
+                            t("Assistant · On", "Assistant · Activé")
+                        } else {
+                            t("Assistant · Off", "Assistant · Désactivé")
+                        }
+                        .into(),
+                        Reader::toggle_assistant,
+                        cx,
+                    )),
+                )
+                .when(self.local_setup.installing(), |panel| {
+                    panel.child(self.local_setup.render_transfer(cx))
+                })
+                .when(!self.local_setup.installing(), |panel| {
+                    panel
+                        .child(self.local_setup.render_assistant(
+                            AssistantTask::Question,
+                            true,
+                            self.assistant.generating()
+                                || self.chat_working()
+                                || self.notebook_drafting()
+                                || self.assistant_testing(),
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("media-settings-heading")
+                                        .role(Role::Heading)
+                                        .aria_level(3)
+                                        .child(
+                                            language(cx)
+                                                .pick("Media imports", "Imports multimédias"),
+                                        ),
+                                )
+                                .child(self.local_setup.render_media(cx)),
+                        )
+                })
+                .child(self.render_assistant_calibration(cx))
+                .child(self.local_setup.render_semantic_search(cx)),
+            Section::Library => panel
+                .child(self.render_transcript_timestamps(cx))
+                .child(self.render_global_vocabulary(cx))
+                .child(self.render_export_filename_settings(cx))
+                .child(self.render_projection_maintenance(cx))
+                .child(self.render_diagnostics(cx)),
+            Section::Connections => panel
+                .child(self.google_connections(cx))
+                .when_some(self.render_chrome_setup(cx), |panel, chrome| {
+                    panel.child(chrome)
+                })
+                .when_some(self.render_recording_link_settings(cx), |panel, links| {
+                    panel.child(links)
+                })
+                .child(self.render_remote_settings(cx))
+                .child(self.render_mcp_settings(cx))
+                .child(self.render_shared_folder_settings(cx)),
+        }
     }
 
     fn save_appearance(&mut self, cx: &mut Context<Self>) {
@@ -537,12 +592,12 @@ impl Reader {
         } else {
             section = section
                 .child(div().text_sm().child(locale.pick(
-                    "Sharing your entire screen can show your notebook. Hide LocalScribe before sharing. You can still control recording from the menu bar.",
-                    "Le partage de tout l’écran peut afficher votre carnet. Masquez LocalScribe avant de partager. L’enregistrement reste accessible depuis la barre des menus.",
+                    "Sharing your entire screen can show your notebook. Hide Sonafolio before sharing. You can still control recording from the menu bar.",
+                    "Le partage de tout l’écran peut afficher votre carnet. Masquez Sonafolio avant de partager. L’enregistrement reste accessible depuis la barre des menus.",
                 )))
                 .child(button(
                     "hide-localscribe",
-                    locale.pick("Hide LocalScribe (⌘H)", "Masquer LocalScribe (⌘H)").into(),
+                    locale.pick("Hide Sonafolio (⌘H)", "Masquer Sonafolio (⌘H)").into(),
                     |_, cx| cx.defer(|cx| cx.hide()),
                     cx,
                 ));

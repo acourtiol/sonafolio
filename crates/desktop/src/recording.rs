@@ -11,7 +11,7 @@ use super::{
     remote_inference::{self, Work},
     settings::option,
     speech_engines::{Engine, SpeechEngines, describe_backend},
-    text_entry::TextEntry,
+    text_entry::{TextEntry, multiline::MultilineTextInput},
     timestamp,
 };
 use crate::appearance::{Language, colors, language};
@@ -31,7 +31,7 @@ use localscribe_recorder::{
 use localscribe_speech::{
     Configuration,
     catalog::{Family, LanguagePreference, ModelChoice, model_family},
-    has_vitisai_encoder,
+    has_coreml_encoder, has_vitisai_encoder,
     managed_runtime::Compute,
     supports_mlx,
 };
@@ -46,6 +46,7 @@ use std::{
 
 mod import_details;
 mod meeting_audio;
+mod notepad;
 pub(crate) use meeting_audio::AudioPreference;
 use meeting_audio::{AppChoices, AutomaticRoute, MeetingAudio, ResolvedAudio};
 
@@ -59,19 +60,26 @@ pub(super) fn fallback_library(opened: Option<PathBuf>) -> Option<PathBuf> {
             } else {
                 "HOME"
             })
-            .map(|home| PathBuf::from(home).join("LocalScribe Preview"))
+            .map(|home| localscribe_notebook::default_library(&PathBuf::from(home)))
         })
 }
 
 fn synchronized_folder_provider(path: &std::path::Path) -> Option<&'static str> {
     let mut file_provider = false;
+    let mut mobile_documents = false;
     for part in path.iter() {
         let name = part.to_string_lossy().to_ascii_lowercase();
+        if mobile_documents && name == "com~apple~clouddocs" {
+            return Some("iCloud Drive");
+        }
+        mobile_documents = name == "mobile documents";
         for (prefix, provider) in [
             ("onedrive", "OneDrive"),
             ("dropbox", "Dropbox"),
             ("google drive", "Google Drive"),
             ("googledrive", "Google Drive"),
+            ("icloud drive", "iCloud Drive"),
+            ("icloud", "iCloud Drive"),
         ] {
             if name.strip_prefix(prefix).is_some_and(|suffix| {
                 suffix.is_empty()
@@ -106,6 +114,12 @@ fn warns_for_known_windows_and_macos_synchronized_paths() {
         synchronized_folder_provider(Path::new("/Archives/GoogleDrive-old")),
         None
     );
+    assert_eq!(
+        synchronized_folder_provider(Path::new(
+            "/Users/A/Library/Mobile Documents/com~apple~CloudDocs/Notes"
+        )),
+        Some("iCloud Drive")
+    );
 }
 
 pub(super) fn recording_folder_warning(
@@ -125,6 +139,7 @@ pub(super) struct RecordingPanel {
     starting: bool,
     stopping: bool,
     keep_workspace: bool,
+    setup_options: bool,
     saved_recording: Option<PathBuf>,
     pub(super) library: Option<PathBuf>,
     title_input: Option<Entity<TextEntry>>,
@@ -158,7 +173,8 @@ pub(super) struct RecordingPanel {
     pub(super) teams_slides: crate::teams_slides::TeamsSlidesPanel,
     pub(super) speaker_cues: crate::live_speakers::SpeakerCuePanel,
     microphone_change: Option<Task<()>>,
-    moment_text: Option<Entity<TextEntry>>,
+    moment_text: Option<Entity<MultilineTextInput>>,
+    notepad: Option<notepad::CapturePad>,
     setup: AudioSetup,
     import_file: Option<PathBuf>,
     import_details: Option<import_details::ImportDetails>,
@@ -166,6 +182,7 @@ pub(super) struct RecordingPanel {
     audio_retention: AudioRetention,
     job_cancel: Option<Arc<AtomicBool>>,
     remote_transcription: Option<RemoteTranscriptionChoice>,
+    automatic_refinement: Option<PathBuf>,
 }
 
 struct RemoteTranscriptionChoice {
@@ -288,7 +305,7 @@ impl RecordingPanel {
                 if preferences.prefer_browser_audio {
                     AudioPreference::Browser
                 } else {
-                    AudioPreference::Microphone
+                    AudioPreference::Automatic
                 },
             ),
             executable: active.executable,
@@ -642,9 +659,15 @@ impl RecordingPanel {
         if self.model_guide.choice == ModelChoice::AudioOnly {
             return Ok(None);
         }
-        if let Some((mut configuration, engine)) = self
-            .model_guide
-            .calibrated_configuration(self.needs_live_transcription())
+        let live = self.needs_live_transcription();
+        let dual_stage_live = matches!(&self.setup, AudioSetup::Record)
+            && self.audio_retention != AudioRetention::TranscriptOnly;
+        let automatic = self.model_guide.choice == ModelChoice::Automatic;
+        if let Some((mut configuration, engine)) = (if automatic && dual_stage_live {
+            self.model_guide.automatic_configuration(true)
+        } else {
+            self.model_guide.calibrated_configuration(live)
+        }) && self.configuration_available(&configuration, engine.as_ref())
         {
             if let Some(engine) = engine.as_ref().filter(|_| !self.mlx) {
                 configuration.fallbacks = self.engines.fallbacks(engine);
@@ -665,7 +688,13 @@ impl RecordingPanel {
             })?;
             return Ok(Some(parakeet_configuration(helper, directory, model)));
         }
-        let engine = self.resolve_whisper().ok_or_else(|| {
+        let engine = (if self.mlx {
+            self.resolve_whisper()
+        } else {
+            self.engines
+                .resolve_for_model(self.custom_whisper(), &model)
+        })
+        .ok_or_else(|| {
             locale
                 .pick(
                     "Choose a transcription engine before proceeding.",
@@ -679,12 +708,84 @@ impl RecordingPanel {
                 "Choisissez des poids Whisper accompagnés du fichier d’encodeur Ryzen AI correspondant.",
             ).into());
         }
+        if engine.backend == Compute::CoreMl && !has_coreml_encoder(&model) {
+            return Err(locale.pick(
+                "Download the matching Core ML encoder for these Whisper weights, or choose another transcription engine.",
+                "Téléchargez l’encodeur Core ML correspondant à ces poids Whisper, ou choisissez un autre moteur de transcription.",
+            ).into());
+        }
+        if matches!(engine.backend, Compute::OpenVinoNpu | Compute::OpenVinoGpu)
+            && !localscribe_speech::openvino::model_is_installed(&model)
+        {
+            return Err(locale.pick(
+                "Download the matching OpenVINO Base or Small model from Transcription models.",
+                "Téléchargez le modèle OpenVINO Base ou Small correspondant dans les modèles de transcription.",
+            ).into());
+        }
+        let model = if engine.backend == Compute::FastFlowLmNpu {
+            self.engines.fastflowlm_model_directory().unwrap_or(model)
+        } else {
+            model
+        };
         let mut configuration =
             whisper_configuration(&engine, model, self.mlx, self.model_guide.language_code());
         if !self.mlx {
             configuration.fallbacks = self.engines.fallbacks(&engine);
         }
         Ok(Some(configuration))
+    }
+
+    fn configuration_available(
+        &self,
+        configuration: &Configuration,
+        engine: Option<&Engine>,
+    ) -> bool {
+        if !configuration.executable.is_file() {
+            return false;
+        }
+        if engine.is_some_and(|engine| {
+            configuration.executable != engine.path || !self.engines.engine_is_active(engine)
+        }) {
+            return false;
+        }
+        let required_backend = match &configuration.runtime {
+            localscribe_speech::Runtime::WhisperCppCoreMl => Some(Compute::CoreMl),
+            localscribe_speech::Runtime::WhisperCppVitisAi => Some(Compute::Npu),
+            localscribe_speech::Runtime::FastFlowLmWhisper => Some(Compute::FastFlowLmNpu),
+            localscribe_speech::Runtime::WhisperOpenVino { device } => Some(match device {
+                localscribe_speech::openvino::OpenVinoDevice::Npu => Compute::OpenVinoNpu,
+                localscribe_speech::openvino::OpenVinoDevice::Gpu => Compute::OpenVinoGpu,
+            }),
+            _ => None,
+        };
+        if required_backend.is_some_and(|backend| {
+            !engine.is_some_and(|engine| {
+                engine.backend == backend && self.engines.engine_is_active(engine)
+            })
+        }) {
+            return false;
+        }
+        let model_available = match &configuration.runtime {
+            localscribe_speech::Runtime::Parakeet { directory } => directory.is_dir(),
+            localscribe_speech::Runtime::MlxWhisper => configuration.model.is_dir(),
+            localscribe_speech::Runtime::FastFlowLmWhisper => true,
+            _ => configuration.model.is_file(),
+        };
+        if !model_available {
+            return false;
+        }
+        match &configuration.runtime {
+            localscribe_speech::Runtime::WhisperCppVitisAi => {
+                localscribe_speech::has_vitisai_encoder(&configuration.model)
+            }
+            localscribe_speech::Runtime::WhisperCppCoreMl => {
+                localscribe_speech::has_coreml_encoder(&configuration.model)
+            }
+            localscribe_speech::Runtime::WhisperOpenVino { .. } => {
+                localscribe_speech::openvino::model_is_installed(&configuration.model)
+            }
+            _ => true,
+        }
     }
 
     pub(super) fn selected_microphone_id(&self) -> Option<String> {
@@ -951,13 +1052,7 @@ impl RecordingPanel {
                 "Retranscrire l’enregistrement audio",
             ),
         };
-        let title = div()
-            .id("capture-title")
-            .role(Role::Heading)
-            .aria_level(2)
-            .aria_label(heading)
-            .text_2xl()
-            .child(heading);
+        let title = crate::workspace::heading("capture-title", heading);
         let mut panel = div()
             .id("recording-panel")
             .min_h_0()
@@ -1021,6 +1116,12 @@ impl RecordingPanel {
                     .text_lg()
                     .child(phase_status),
             );
+            if !self.stopping
+                && progress.phase == Phase::Recording
+                && localscribe_recorder::supports_presentations()
+            {
+                panel = panel.child(self.teams_slides.render(cx));
+            }
             if matches!(progress.phase, Phase::Recording | Phase::Paused) {
                 let source = meeting_audio::source_name(
                     &progress.remote,
@@ -1132,8 +1233,8 @@ impl RecordingPanel {
             }
             if recording.transcript_only_is_incomplete() {
                 let notice = locale.pick(
-                    "Transcription missed some speech. LocalScribe will save the text it captured.",
-                    "Des paroles n’ont pas pu être transcrites. LocalScribe enregistrera le texte disponible.",
+                    "Transcription missed some speech. Sonafolio will save the text it captured.",
+                    "Des paroles n’ont pas pu être transcrites. Sonafolio enregistrera le texte disponible.",
                 );
                 panel = panel.child(
                     div()
@@ -1301,14 +1402,12 @@ impl RecordingPanel {
                 && progress.phase == Phase::Recording
                 && localscribe_recorder::supports_teams_slides()
             {
-                panel = panel
-                    .child(self.teams_slides.render(cx))
-                    .child(self.speaker_cues.render(
-                        progress.native_speaker_problem,
-                        progress.levels.meeting.is_some(),
-                        progress.remembered_voices,
-                        cx,
-                    ));
+                panel = panel.child(self.speaker_cues.render(
+                    progress.native_speaker_problem,
+                    progress.levels.meeting.is_some(),
+                    progress.remembered_voices,
+                    cx,
+                ));
             }
             if let Some(captions) = recording.captions() {
                 panel = panel.child(render_captions(
@@ -1317,6 +1416,12 @@ impl RecordingPanel {
                     transcript_only,
                     cx,
                 ));
+            }
+            if !self.stopping
+                && matches!(progress.phase, Phase::Recording | Phase::Paused)
+                && let Some(pad) = &self.notepad
+            {
+                panel = panel.child(pad.render(cx));
             }
             if !self.stopping
                 && matches!(progress.phase, Phase::Recording | Phase::Paused)
@@ -1332,6 +1437,7 @@ impl RecordingPanel {
                     MomentKind::Bookmark,
                     MomentKind::Decision,
                     MomentKind::Action,
+                    MomentKind::Question,
                 ]
                 .into_iter()
                 .enumerate()
@@ -1404,6 +1510,116 @@ impl RecordingPanel {
         }
         let is_recording = matches!(&self.setup, AudioSetup::Record);
         let is_import = matches!(&self.setup, AudioSetup::Import);
+        if is_recording {
+            let options = if self.setup_options {
+                locale.pick(
+                    "Hide recording options",
+                    "Masquer les options d’enregistrement",
+                )
+            } else {
+                locale.pick("Recording options", "Options d’enregistrement")
+            };
+            if !self.setup_options {
+                let palette = colors(cx);
+                let source = match &self.meeting_audio {
+                    MeetingAudio::Preferred(choice) => self
+                        .automatic_route
+                        .as_ref()
+                        .filter(|_| *choice == AudioPreference::Automatic)
+                        .map(|route| route.description(locale))
+                        .unwrap_or_else(|| choice.label(locale).into()),
+                    MeetingAudio::Process(choice) => choice.process.name.clone(),
+                };
+                let mut summary = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(palette.border)
+                    .bg(palette.surface)
+                    .p_4()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(crate::workspace::glyph(
+                                crate::workspace::icon!("mic"),
+                                18.,
+                                palette.accent,
+                            ))
+                            .child(locale.pick("Recording sources", "Sources de l’enregistrement")),
+                    )
+                    .child(div().text_sm().child(source));
+                if let Some(disclosure) = self
+                    .meeting_audio
+                    .preference()
+                    .and_then(|choice| choice.disclosure(locale))
+                {
+                    summary =
+                        summary.child(div().text_sm().text_color(palette.muted).child(disclosure));
+                }
+                if self.model_guide.choice == ModelChoice::AudioOnly {
+                    summary = summary.child(div().text_sm().text_color(palette.muted).child(locale.pick(
+                        "Audio only. This meeting will be saved without live captions.",
+                        "Audio uniquement. Cette réunion sera enregistrée sans sous-titres en direct.")));
+                } else if self.speech_configuration(locale).is_err() {
+                    summary = summary.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .items_center()
+                            .child(div().text_sm().text_color(palette.muted).child(locale.pick(
+                                "Download a local speech model to transcribe this meeting.",
+                                "Téléchargez un modèle vocal local pour transcrire cette réunion.",
+                            )))
+                            .child(button(
+                                "capture-setup-speech",
+                                locale
+                                    .pick("Set up transcription", "Configurer la transcription")
+                                    .into(),
+                                Reader::review_device_setup,
+                                cx,
+                            )),
+                    );
+                }
+                return panel
+                    .when_some(self.title_input.clone(), |s, input| s.child(input))
+                    .child(summary)
+                    .child(self.render_retention_summary(false, cx))
+                    .when(localscribe_recorder::supports_presentations(), |s| {
+                        s.child(self.teams_slides.render(cx))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .items_center()
+                            .child(self.render_audio_setup_actions(cx))
+                            .child(button(
+                                "capture-options",
+                                options.into(),
+                                Reader::toggle_capture_options,
+                                cx,
+                            )),
+                    )
+                    .when_some(self.notepad.as_ref(), |s, pad| s.child(pad.render(cx)));
+            }
+            panel = panel
+                .when(localscribe_recorder::supports_presentations(), |s| {
+                    s.child(self.teams_slides.render(cx))
+                })
+                .child(div().flex().child(button(
+                    "capture-options",
+                    options.into(),
+                    Reader::toggle_capture_options,
+                    cx,
+                )));
+        }
         let library = self.library.as_ref().map_or_else(
             || {
                 locale
@@ -1507,6 +1723,9 @@ impl RecordingPanel {
         } else if is_recording {
             panel = panel
                 .when_some(self.title_input.clone(), |panel, input| panel.child(input))
+                .when_some(self.notepad.as_ref(), |panel, pad| {
+                    panel.child(pad.render(cx))
+                })
                 .child(self.render_microphone(cx))
                 .child(reader.render_microphone_test(cx));
         } else {
@@ -1647,7 +1866,7 @@ impl RecordingPanel {
         div()
             .flex()
             .gap_3()
-            .child(button(
+            .child(crate::workspace::primary(
                 "capture-start",
                 match &self.setup {
                     AudioSetup::Record => {
@@ -1861,12 +2080,12 @@ fn render_captions(
         CaptionStatus::Stopped => Some(locale.pick("Saving the transcript…", "Enregistrement de la transcription…")),
         CaptionStatus::Degraded if transcript_only => None,
         CaptionStatus::Degraded if snapshot.dropped_windows > 0 => Some(locale.pick(
-            "Captions are behind. LocalScribe will transcribe the saved audio after recording.",
-            "Les sous-titres ont du retard. LocalScribe transcrira l’audio enregistré à la fin.",
+            "Captions are behind. Sonafolio will transcribe the saved audio after recording.",
+            "Les sous-titres ont du retard. Sonafolio transcrira l’audio enregistré à la fin.",
         )),
         CaptionStatus::Degraded => Some(locale.pick(
-            "Captions missed some audio. LocalScribe will transcribe the saved audio after recording.",
-            "Les sous-titres ont manqué une partie de l’audio. LocalScribe transcrira l’audio enregistré à la fin.",
+            "Captions missed some audio. Sonafolio will transcribe the saved audio after recording.",
+            "Les sous-titres ont manqué une partie de l’audio. Sonafolio transcrira l’audio enregistré à la fin.",
         )),
         CaptionStatus::Listening if snapshot.pending_windows > 0 => Some(locale.pick("Transcribing live audio…", "Transcription de l’audio en direct…")),
         CaptionStatus::Listening if snapshot.captions.is_empty() => Some(locale.pick("Waiting for speech…", "En attente de paroles…")),
@@ -2010,6 +2229,11 @@ impl Reader {
             cx.notify();
         }
     }
+    fn toggle_capture_options(&mut self, cx: &mut Context<Self>) {
+        self.recording.setup_options = !self.recording.setup_options;
+        cx.notify();
+    }
+
     pub(super) fn show_recording_setup(&mut self, cx: &mut Context<Self>) {
         self.show_audio_setup(AudioSetup::Record, cx);
     }
@@ -2085,6 +2309,7 @@ impl Reader {
             return;
         }
         self.clear_meeting_notice(cx);
+        self.pause_runtime_install();
         self.cancel_speech_calibration(cx);
         self.cancel_assistant_calibration(cx);
         self.stop_related_search(cx);
@@ -2094,8 +2319,13 @@ impl Reader {
         if self.recording.library.is_none() {
             self.recording.library = fallback_library(self.local_recordings_path());
         }
+        self.recording.teams_slides.reset(cx);
         self.recording.visible = true;
+        self.recording.setup_options = false;
         self.recording.setup = setup;
+        if matches!(self.recording.setup, AudioSetup::Record) {
+            self.prepare_capture_pad(cx);
+        }
         self.recording.playback_scan = None;
         self.recording.app_scan = None;
         self.recording.title_input = matches!(
@@ -2126,7 +2356,7 @@ impl Reader {
         {
             self.recording.model_guide.choice = ModelChoice::Automatic;
         }
-        self.recording.engines.refresh();
+        self.recording.engines.refresh(cx);
         self.scan_models(cx);
         if matches!(&self.recording.setup, AudioSetup::Import) {
             self.refresh_local_setup(cx);
@@ -2719,6 +2949,7 @@ impl Reader {
         self.recording.starting = true;
         self.assistant_queue.interrupt_for_recording();
         self.cancel_assistant_calibration(cx);
+        self.pause_runtime_install();
         self.cancel_speech_calibration(cx);
         self.preempt_speaker_detection();
         cx.notify();
@@ -2744,16 +2975,17 @@ impl Reader {
                         reader.diagnostics.recording_changed(&progress);
                         reader.recording.reported_remote = Some(progress.remote);
                         reader.recording.active = Some(active);
+                        reader.start_preselected_presentation(cx);
                         reader.recording.automatic_route = automatic;
                         reader.begin_meeting_watch(call_target.as_ref(), cx);
                         reader.meeting_mute.reset();
                         reader.recording_indicator.begin();
+                        reader.sync_capture_notes(cx);
                         reader.recording.moment_text = Some(cx.new(|cx| {
-                            TextEntry::localized(
+                            MultilineTextInput::new(
                                 cx.focus_handle(),
-                                "Decision, action, or bookmark label",
-                                "Décision, action ou nom du signet",
-                            )
+                                language(cx).pick("Decision, action, question, or bookmark", "Décision, action, question ou signet"),
+                            ).with_limit(4096)
                         }));
                         reader.recording.stopping = false;
                         reader.sync_recording_indicator(cx);
@@ -2770,8 +3002,8 @@ impl Reader {
                         reader.status = if error.kind() == std::io::ErrorKind::StorageFull {
                             language(cx)
                                 .pick(
-                                    "Not enough free disk space. Free at least 2 GB on the drive that holds your LocalScribe folder, then try again.",
-                                    "Espace disque insuffisant. Libérez au moins 2 Go sur le disque contenant votre dossier LocalScribe, puis réessayez.",
+                                    "Not enough free disk space. Free at least 2 GB on the drive that holds your Sonafolio folder, then try again.",
+                                    "Espace disque insuffisant. Libérez au moins 2 Go sur le disque contenant votre dossier Sonafolio, puis réessayez.",
                                 )
                                 .to_owned()
                         } else {
@@ -2847,10 +3079,13 @@ impl Reader {
                 let keep_workspace = std::mem::take(&mut reader.recording.keep_workspace);
                 match result {
                     Ok((path, notebook, notice)) => {
+                        reader.finish_capture_notes(&notebook.notes, cx);
                         reader.diagnostics.recording_ended(Some(notice.is_some()));
                         reader.recording.visible = false;
-                        reader.queue_new_slide_recognition(&path, &notebook, cx);
-                        reader.queue_recording_speakers(&path, &notebook, cx);
+                        if !reader.queue_automatic_refinement(&path, &notebook, cx) {
+                            reader.queue_new_slide_recognition(&path, &notebook, cx);
+                            reader.queue_recording_speakers(&path, &notebook, cx);
+                        }
                         if keep_workspace {
                             reader.recording.saved_recording = Some(path);
                         } else {
@@ -2973,6 +3208,132 @@ impl Reader {
                     }
                 }
                 reader.continue_speaker_detection(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn queue_automatic_refinement(
+        &mut self,
+        path: &Path,
+        notebook: &Notebook,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.recording.audio_retention == AudioRetention::TranscriptOnly {
+            return false;
+        }
+        let Some(config) = self.recording.model_guide.refinement_configuration() else {
+            return false;
+        };
+        let needed = localscribe_recorder::retranscribe::automatic_refinement_needed(path, &config)
+            .unwrap_or(false);
+        if !needed
+            || localscribe_recorder::retranscribe::mark_automatic_refinement_pending(path).is_err()
+        {
+            return false;
+        }
+        self.start_automatic_refinement(path.to_owned(), notebook.clone(), config, cx);
+        true
+    }
+
+    pub(super) fn resume_automatic_refinement(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.local_path.clone() else {
+            return;
+        };
+        if !localscribe_recorder::retranscribe::automatic_refinement_pending(&path) {
+            return;
+        }
+        if self.recording.automatic_refinement.as_deref() == Some(path.as_path()) {
+            return;
+        }
+        if !self.recording.model_guide.scan_ready() {
+            self.scan_models(cx);
+            return;
+        }
+        let Some(notebook) = self.notebook.clone() else {
+            return;
+        };
+        let Some(config) = self.recording.model_guide.refinement_configuration() else {
+            return;
+        };
+        match localscribe_recorder::retranscribe::automatic_refinement_needed(&path, &config) {
+            Ok(true) => self.start_automatic_refinement(path, notebook, config, cx),
+            Ok(false) => {
+                let _ =
+                    localscribe_recorder::retranscribe::clear_automatic_refinement_pending(&path);
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn start_automatic_refinement(
+        &mut self,
+        path: PathBuf,
+        original: Notebook,
+        config: Configuration,
+        cx: &mut Context<Self>,
+    ) {
+        if self.recording.automatic_refinement.as_deref() == Some(path.as_path()) {
+            return;
+        }
+        self.recording.automatic_refinement = Some(path.clone());
+        let (handle, ticket) = self.assistant_queue.request_front();
+        let _handle = handle;
+        let locale = language(cx);
+        cx.spawn(async move |reader, cx| {
+            let _keep_alive = _handle;
+            let work_path = path.clone();
+            let result = ticket
+                .run(
+                    &reader,
+                    cx,
+                    |_| {},
+                    move |cancelled| {
+                        localscribe_recorder::retranscribe::retranscribe_automatically(
+                            &work_path, &config, &cancelled,
+                        )
+                        .map_err(Into::into)
+                    },
+                )
+                .await;
+            _ = reader.update(cx, move |reader, cx| {
+                if reader.recording.automatic_refinement.as_deref() == Some(path.as_path()) {
+                    reader.recording.automatic_refinement = None;
+                }
+                let (notebook, clear_pending, error) = match result {
+                    Ok(Some(result)) => {
+                        let notebook = Notebook::open_version(&path, &result.version).ok();
+                        (notebook, true, None)
+                    }
+                    Ok(None) => (None, true, None),
+                    Err(localscribe_assistant::SummaryError::Cancelled) => (None, false, None),
+                    Err(localscribe_assistant::SummaryError::Io(error))
+                        if error.kind() == std::io::ErrorKind::WouldBlock =>
+                    {
+                        (None, true, None)
+                    }
+                    Err(error) => (None, false, Some(error.to_string())),
+                };
+                if clear_pending {
+                    let _ = localscribe_recorder::retranscribe::clear_automatic_refinement_pending(
+                        &path,
+                    );
+                }
+                let selected = notebook.as_ref().unwrap_or(&original);
+                reader.queue_new_slide_recognition(&path, selected, cx);
+                reader.queue_recording_speakers(&path, selected, cx);
+                if let Some(notebook) = notebook
+                    && reader.local_path.as_deref() == Some(path.as_path())
+                {
+                    reader.show_notebook(notebook);
+                }
+                if let Some(error) = error {
+                    reader.status = locale.pick(
+                        format!("Automatic transcript refinement failed. {error}"),
+                        format!("La transcription finale a échoué. {error}"),
+                    );
+                }
                 cx.notify();
             });
         })
@@ -3273,6 +3634,7 @@ impl Reader {
         if self.recording.stopping {
             return;
         }
+        self.sync_capture_notes(cx);
         if let Some(recording) = &self.recording.active {
             self.recording.teams_slides.reset(cx);
             if let Err(error) = recording.stop() {

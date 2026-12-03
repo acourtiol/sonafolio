@@ -612,7 +612,7 @@ impl Reader {
             labels.push(locale.pick("Incomplete download", "Téléchargement incomplet"));
         }
         if row.bundled {
-            labels.push(locale.pick("Included with LocalScribe", "Fourni avec LocalScribe"));
+            labels.push(locale.pick("Included with Sonafolio", "Fourni avec Sonafolio"));
         }
         if labels.is_empty() {
             labels.push(if row.installed {

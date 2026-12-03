@@ -23,6 +23,7 @@ use std::{
 pub(super) struct Preferences {
     pub appearance: AppearanceSettings,
     pub app_updates: super::app_updates::Settings,
+    pub runtime_updates: super::runtime_updates::Settings,
     pub consent_notice: Option<super::onboarding::ConsentNotice>,
     pub exclude_app_windows_from_capture: Option<bool>,
     pub recording_library: Option<PathBuf>,
@@ -136,6 +137,7 @@ impl Reader {
         let mut current = Preferences {
             appearance: self.appearance,
             app_updates: self.app_updates.settings.clone(),
+            runtime_updates: self.runtime_updates.settings.clone(),
             consent_notice: self.consent_notice.clone(),
             exclude_app_windows_from_capture: Some(self.exclude_app_windows_from_capture),
             recording_indicator: self.recording_indicator.settings,
@@ -196,7 +198,7 @@ mod tests {
     #[test]
     fn meeting_audio_defaults_preserve_existing_capture_choices() {
         for (input, outcome) in [
-            ("{}", AudioPreference::Microphone),
+            ("{}", AudioPreference::Automatic),
             (r#"{"preferBrowserAudio":true}"#, AudioPreference::Browser),
             (
                 r#"{"preferBrowserAudio":true,"recordingAudio":"automatic"}"#,

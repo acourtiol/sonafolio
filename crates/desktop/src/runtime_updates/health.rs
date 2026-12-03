@@ -1,0 +1,374 @@
+use localscribe_assistant::{SummaryRuntime, calibration};
+use std::{
+    fs,
+    io::{self, Read},
+    path::Path,
+    process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+
+fn failure(message: &str) -> io::Error {
+    io::Error::other(message)
+}
+
+pub(super) fn verify(
+    id: &str,
+    path: &Path,
+    model: Option<&(std::path::PathBuf, &'static str)>,
+    legacy_root: Option<&Path>,
+    cancel: &AtomicBool,
+) -> io::Result<()> {
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let _ = legacy_root;
+    match id {
+        "speakers" => {
+            let helper = std::env::current_exe()?.with_file_name(format!(
+                "localscribe-speaker-helper{}",
+                std::env::consts::EXE_SUFFIX
+            ));
+            let root = path
+                .parent()
+                .and_then(Path::parent)
+                .ok_or_else(|| failure("Missing speaker runtime directory"))?;
+            run(Command::new(helper).arg("--probe").arg(root), cancel)?;
+        }
+        "speech-openvino" => {
+            let probe = localscribe_speech::openvino::probe(path)?;
+            if !probe.devices.iter().any(|d| d == "NPU" || d == "GPU") {
+                return Err(failure(
+                    "Intel OpenVINO reported no usable GPU or NPU on this device",
+                ));
+            }
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        "speech-cuda" => {
+            let model = local_whisper_model(cancel)?.ok_or_else(|| {
+                failure("No compatible local Whisper model is available to qualify CUDA")
+            })?;
+            let sample_dir = tempfile::tempdir()?;
+            let sample_path = sample_dir.path().join("runtime-health.wav");
+            let sample = crate::model_guide::calibration::bundled_pilot_sample(cancel)?;
+            fs::write(&sample_path, sample.full_wav_bytes())?;
+            let help = run(Command::new(path).arg("--help"), cancel)?;
+            if !valid_whisper_cli_help(&help) {
+                return Err(failure(
+                    "The updated CUDA transcription runtime failed its command-line health check",
+                ));
+            }
+            let transcript = sample_dir.path().join("transcript");
+            let inference = run(
+                Command::new(path)
+                    .arg("-m")
+                    .arg(model)
+                    .arg("-f")
+                    .arg(sample_path)
+                    // Keep engine diagnostics enabled so a CPU fallback is distinguishable.
+                    .args(["-nt", "-otxt", "-of"])
+                    .arg(&transcript),
+                cancel,
+            )?;
+            verify_cuda_inference(
+                &inference,
+                &fs::read_to_string(transcript.with_extension("txt"))?,
+            )?;
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        "speech-fastflowlm" => {
+            let root = legacy_root.ok_or_else(|| failure("Missing AMD NPU model location"))?;
+            localscribe_speech::managed_runtime::fastflowlm::qualify_updated_runtime(
+                path, root, cancel,
+            )?;
+        }
+        "media-ffmpeg" => {
+            let ffprobe = path.with_file_name(format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
+            run(Command::new(ffprobe).arg("-version"), cancel)?;
+            run(
+                Command::new(path).args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc=r=16000:cl=mono",
+                    "-t",
+                    "0.1",
+                    "-f",
+                    "null",
+                    "-",
+                ]),
+                cancel,
+            )?;
+        }
+        component if component.starts_with("assistant-") => {
+            let help = run(Command::new(path).arg("--help"), cancel)?;
+            for flag in [
+                "--api-key-file",
+                "--offline",
+                "--parallel",
+                "--cors-origins",
+                "--cors-methods",
+                "--reasoning",
+            ] {
+                if !help.contains(flag) {
+                    return Err(failure(&format!(
+                        "This llama-server does not support {flag}"
+                    )));
+                }
+            }
+            if component != "assistant-cpu" {
+                let devices = run(Command::new(path).arg("--list-devices"), cancel)?.to_lowercase();
+                let backend = match component {
+                    "assistant-metal" => "metal",
+                    "assistant-vulkan" => "vulkan",
+                    "assistant-cuda" => "cuda",
+                    "assistant-rocm" => "rocm",
+                    _ => return Err(failure("Unknown assistant backend")),
+                };
+                if !has_backend(&devices, backend) {
+                    return Err(failure("The updated assistant cannot use the selected GPU"));
+                }
+            }
+            if let Some((model, expected_hash)) = model {
+                let mut runtime = SummaryRuntime::new(path);
+                runtime.gpu_layers = (component == "assistant-cpu").then_some(0);
+                runtime.attempt_timeout = Duration::from_secs(90);
+                runtime.job_timeout = Duration::from_secs(180);
+                calibration::verify_model(&runtime, model, expected_hash, cancel)
+                    .map_err(io::Error::other)?;
+                calibration::measure(&runtime, model, calibration::Task::Question, cancel)
+                    .map_err(io::Error::other)?;
+            }
+        }
+        _ => return Err(failure("Unknown runtime health check")),
+    }
+    Ok(())
+}
+
+fn run(command: &mut Command, cancel: &AtomicBool) -> io::Result<String> {
+    let dir = tempfile::tempdir()?;
+    let log_path = dir.path().join("probe.log");
+    let log = fs::File::create_new(&log_path)?;
+    let stderr = log.try_clone()?;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(stderr));
+    if let Some(parent) = Path::new(command.get_program())
+        .parent()
+        .map(Path::to_path_buf)
+    {
+        command.current_dir(parent);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command.spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if cancel.load(Ordering::Acquire)
+            || Instant::now() >= deadline
+            || log.metadata()?.len() > 2 * 1024 * 1024
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(failure("Runtime test interrupted or timed out"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    if !status.success() {
+        return Err(failure(&format!("Runtime test exited with {status}")));
+    }
+    // Reopen for reading: the inherited writers were opened write-only.
+    let mut text = Vec::new();
+    fs::File::open(log_path)?
+        .take(2 * 1024 * 1024)
+        .read_to_end(&mut text)?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
+fn has_backend(output: &str, backend: &str) -> bool {
+    let prefixes: &[&str] = match backend {
+        "metal" => &["mtl", "metal"],
+        "rocm" => &["rocm", "hip"],
+        "vulkan" => &["vulkan"],
+        "cuda" => &["cuda"],
+        _ => return false,
+    };
+    output
+        .lines()
+        .filter_map(|line| line.trim().split_once(':'))
+        .any(|(id, _)| {
+            let id = id.to_ascii_lowercase();
+            prefixes.iter().any(|prefix| {
+                id.strip_prefix(prefix).is_some_and(|suffix| {
+                    !suffix.is_empty() && suffix.bytes().all(|c| c.is_ascii_digit())
+                })
+            })
+        })
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn valid_whisper_cli_help(help: &str) -> bool {
+    help.contains("whisper-cli") && help.contains("-m") && help.contains("-f")
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn verify_cuda_inference(output: &str, transcript: &str) -> io::Result<()> {
+    let active = output.lines().any(|line| {
+        let Some((_, diagnostic)) = line.rsplit_once(':') else {
+            return false;
+        };
+        let diagnostic = diagnostic.trim().to_ascii_lowercase();
+        diagnostic
+            .strip_prefix("using cuda")
+            .and_then(|device| device.strip_suffix(" backend"))
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
+    });
+    if !active || !transcript.chars().any(char::is_alphanumeric) {
+        return Err(failure(
+            "The updated engine could not transcribe the sample with CUDA; keeping the current runtime",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn local_whisper_model(cancel: &AtomicBool) -> io::Result<Option<std::path::PathBuf>> {
+    let preferences = crate::preferences::Preferences::load()?;
+    let mut directories = Vec::new();
+    if let Some(model) = preferences.speech.model.as_deref()
+        && let Some(directory) = model.parent()
+    {
+        directories.push(directory.to_path_buf());
+    }
+    if let Some(directory) = preferences.speech_models_dir {
+        directories.push(directory);
+    }
+    if let Some(directory) = crate::model_guide::default_models() {
+        directories.push(directory);
+    }
+    let mut candidates: Vec<_> = directories
+        .iter()
+        .flat_map(|directory| localscribe_speech::catalog::installed_models(directory, false))
+        .filter(|model| model.path.extension().is_some_and(|ext| ext == "bin"))
+        .collect();
+    candidates.sort_by(|left, right| {
+        (left.file_bytes(), &left.path).cmp(&(right.file_bytes(), &right.path))
+    });
+    candidates.dedup_by(|left, right| left.path == right.path);
+    for model in candidates {
+        match localscribe_speech::verify_speech_model(&model, cancel) {
+            Ok(()) => return Ok(Some(model.path)),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::NotFound
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn publisher_device_aliases_require_an_enumerated_adapter() {
+        for (backend, line) in [
+            ("metal", "  MTL0: Apple M4"),
+            ("rocm", "ROCm0: Radeon"),
+            ("vulkan", " Vulkan0: Radeon"),
+        ] {
+            assert!(super::has_backend(line, backend));
+        }
+        assert!(!super::has_backend(
+            "ggml_vulkan: no devices found",
+            "vulkan"
+        ));
+        assert!(!super::has_backend("CUDA error: driver missing", "cuda"));
+    }
+
+    #[test]
+    fn speech_cuda_health_requires_a_real_cuda_inference() {
+        let valid_help = "usage: whisper-cli [options] file0\n  -m FNAME model\n  -f FNAME audio\n";
+        assert!(super::valid_whisper_cli_help(valid_help));
+        assert!(!super::valid_whisper_cli_help("usage: whisper-cli"));
+        let diagnostic = "whisper_backend_init_gpu: using CUDA0 backend\r\n";
+        assert!(super::verify_cuda_inference(diagnostic, "hello").is_ok());
+        assert!(super::verify_cuda_inference(diagnostic, "\n").is_err());
+        assert!(super::verify_cuda_inference("whisper: using CPU backend", "hello").is_err());
+        assert!(super::verify_cuda_inference("whisper: not using CUDA0 backend", "hello").is_err());
+        assert!(super::verify_cuda_inference("transcription succeeded", "hello").is_err());
+    }
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires a Windows NVIDIA device and completed local CUDA/model setup"]
+fn native_installed_cuda_transcription() {
+    use localscribe_speech::managed_runtime::{self, Compute};
+    let path = super::active_path("speech-cuda")
+        .or_else(|| {
+            let root = crate::speech_engines::runtime_root()?;
+            let asset = managed_runtime::available()
+                .iter()
+                .find(|asset| asset.backend == Compute::Cuda)?;
+            managed_runtime::installed_executable(&root, asset)
+        })
+        .expect("Run recommended CUDA setup and download a local Whisper model first");
+    verify("speech-cuda", &path, None, None, &AtomicBool::new(false)).unwrap();
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+#[ignore = "downloads the official Vulkan runtime and runs it against the local device"]
+fn native_upstream_vulkan_activation() {
+    use localscribe_app_updates::runtimes::{self, GithubRuntimeProvider, RuntimePlatform};
+    use localscribe_speech::catalog::AssistantModel;
+    let cancel = AtomicBool::new(false);
+    let root = tempfile::tempdir().unwrap();
+    let upstream = GithubRuntimeProvider
+        .discover(
+            RuntimePlatform::WindowsX86_64,
+            "assistant-vulkan",
+            None,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
+    let local = std::env::var_os("SONAFOLIO_TEST_GEMMA_12B").map(|p| {
+        (
+            std::path::PathBuf::from(p),
+            AssistantModel::Gemma12B.sha256(),
+        )
+    });
+    let activated = GithubRuntimeProvider
+        .install(root.path(), &upstream, &cancel, |entry| {
+            verify(upstream.id(), entry, local.as_ref(), None, &cancel)
+        })
+        .unwrap();
+    assert_eq!(
+        runtimes::latest_path(root.path(), upstream.id()).unwrap(),
+        Some(activated)
+    );
+    println!(
+        "Verified {} {} with local GPU{}",
+        upstream.id(),
+        upstream.version(),
+        if local.is_some() {
+            " and synthetic model inference"
+        } else {
+            ""
+        }
+    );
+}

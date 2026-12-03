@@ -1,4 +1,4 @@
-mod calibration;
+pub(crate) mod calibration;
 
 pub(super) use calibration::{parakeet_configuration, whisper_configuration};
 
@@ -10,16 +10,17 @@ use super::{
 use crate::appearance::{Language, colors, language};
 use gpui::{Context, PathPromptOptions, Role, div, prelude::*};
 use localscribe_speech::{
-    Configuration,
+    Configuration, SpeechAccelerator, accelerator_download_bytes,
     catalog::{
         Family, HardwareBudget, LanguagePreference, ModelCandidate, ModelChoice, ModelPreferences,
         Priority, catalog_models, choose_model, installed_models, model_family,
         recommendation_rank,
     },
-    download_model, has_vitisai_encoder,
+    download_model_with_accelerator, has_vitisai_encoder,
     managed_runtime::Compute,
 };
 use std::{
+    collections::VecDeque,
     io,
     path::{Path, PathBuf},
     sync::{
@@ -31,6 +32,7 @@ use std::{
 
 struct Scan {
     hardware: HardwareBudget,
+    device_label: String,
     models: Vec<ModelCandidate>,
     downloads: Vec<ModelCandidate>,
     parakeet_runtime: Option<(PathBuf, PathBuf)>,
@@ -55,6 +57,8 @@ pub(super) struct ModelGuide {
     manual: bool,
     download: Option<Arc<Download>>,
     calibration: calibration::CalibrationUi,
+    onboarding_downloads: VecDeque<ModelCandidate>,
+    onboarding_npu: bool,
 }
 
 impl Scan {
@@ -66,12 +70,21 @@ impl Scan {
         language: LanguagePreference,
     ) -> Self {
         let mlx = calibration_inputs.mlx;
-        let mut system = sysinfo::System::new();
+        let mut system = sysinfo::System::new_all()
+            .unwrap_or_else(|error| panic!("Could not inspect local hardware: {error}"));
         system.refresh_memory();
         let available_ram = system.available_memory();
         let mut models = directory.map_or_else(Vec::new, |path| installed_models(path, mlx));
         if compute == Compute::Npu {
             models.retain(|model| has_vitisai_encoder(&model.path));
+        }
+        if matches!(compute, Compute::OpenVinoNpu | Compute::OpenVinoGpu) {
+            models.retain(|model| {
+                matches!(
+                    model.family,
+                    Family::Base | Family::BaseEnglish | Family::Small | Family::SmallEnglish
+                ) && localscribe_speech::openvino::model_is_installed(&model.path)
+            });
         }
         let parakeet_runtime = if allow_parakeet {
             localscribe_speakers::local_helper_paths().ok()
@@ -79,11 +92,40 @@ impl Scan {
             None
         };
         let mut downloads = directory
-            .filter(|path| !mlx && compute != Compute::Npu && path.is_absolute())
+            .filter(|path| !mlx && path.is_absolute())
             .map_or_else(Vec::new, catalog_models);
+        if matches!(compute, Compute::OpenVinoNpu | Compute::OpenVinoGpu) {
+            downloads.retain(|model| {
+                matches!(
+                    model.family,
+                    Family::Base | Family::BaseEnglish | Family::Small | Family::SmallEnglish
+                )
+            });
+        }
         if parakeet_runtime.is_none() {
             models.retain(|model| model.family != Family::Parakeet);
             downloads.retain(|model| model.family != Family::Parakeet);
+        }
+        if matches!(compute, Compute::OpenVinoNpu | Compute::OpenVinoGpu) {
+            downloads
+                .retain(|model| !localscribe_speech::openvino::model_is_installed(&model.path));
+        } else if compute == Compute::Npu || compute == Compute::CoreMl {
+            let accelerator = if compute == Compute::Npu {
+                localscribe_speech::SpeechAccelerator::VitisAi
+            } else {
+                localscribe_speech::SpeechAccelerator::CoreMl
+            };
+            downloads.retain(|model| {
+                localscribe_speech::accelerator_download_bytes(model, accelerator)
+                    > model.download_bytes().unwrap_or_default()
+                    && match accelerator {
+                        SpeechAccelerator::VitisAi => !has_vitisai_encoder(&model.path),
+                        SpeechAccelerator::CoreMl => {
+                            !localscribe_speech::has_coreml_encoder(&model.path)
+                        }
+                        SpeechAccelerator::OpenVino => true,
+                    }
+            });
         }
         let hardware = HardwareBudget {
             available_ram,
@@ -95,6 +137,14 @@ impl Scan {
             hardware.cpu_threads,
             &calibration_inputs.drivers,
         );
+        let device_label = format!(
+            "{} · {} GB RAM",
+            system
+                .cpus()
+                .first()
+                .map_or(std::env::consts::ARCH, |cpu| cpu.brand()),
+            system.total_memory() / (1024 * 1024 * 1024),
+        );
         let benchmarks = calibration::Benchmarks::discover(
             &models,
             calibration_inputs,
@@ -105,6 +155,7 @@ impl Scan {
         );
         Self {
             hardware,
+            device_label,
             models,
             downloads,
             parakeet_runtime,
@@ -160,9 +211,11 @@ impl ModelGuide {
         &mut self,
         language: LanguagePreference,
         priority: Priority,
+        onboarding_npu: bool,
     ) {
         self.language = language;
         self.priority = priority;
+        self.onboarding_npu = onboarding_npu;
     }
 
     fn selected_by_estimate(&self, family: Option<Family>) -> Option<&ModelCandidate> {
@@ -182,6 +235,22 @@ impl ModelGuide {
     }
 
     fn selected(&self, family: Option<Family>, live: bool) -> Option<&ModelCandidate> {
+        if family.is_none() && self.choice == ModelChoice::Automatic {
+            let scan = self.scan.as_ref()?;
+            if let Some(target) = self
+                .measured_choice(live)
+                .filter(|target| target.is_current(self.language, &scan.benchmarks.device))
+            {
+                return Some(&target.model);
+            }
+            return estimated_candidate(
+                &scan.models,
+                &[],
+                self.model_preferences(),
+                scan.hardware,
+                live,
+            );
+        }
         self.measured(family, live)
             .map(|target| &target.model)
             .or_else(|| self.selected_by_estimate(family))
@@ -204,6 +273,55 @@ impl ModelGuide {
             .then(|| (target.configuration.clone(), target.engine.clone()))
     }
 
+    /// Returns the measured final-recording target when it differs from the live target.
+    pub fn refinement_configuration(&self) -> Option<Configuration> {
+        if self.choice != ModelChoice::Automatic {
+            return None;
+        }
+        let (live, _) = self.automatic_configuration(true)?;
+        let (final_target, _) = self.automatic_configuration(false)?;
+        distinct_configuration(&live, &final_target).then_some(final_target)
+    }
+
+    pub fn automatic_configuration(&self, live: bool) -> Option<(Configuration, Option<Engine>)> {
+        if let Some(configuration) = self.calibrated_configuration(live) {
+            return Some(configuration);
+        }
+        if self.choice != ModelChoice::Automatic {
+            return None;
+        }
+        let model = self.automatic_candidate(live, false)?;
+        let target = self
+            .scan
+            .as_ref()?
+            .benchmarks
+            .target_for_model(&model, live)?;
+        Some((target.configuration.clone(), target.engine.clone()))
+    }
+
+    fn automatic_candidate(&self, live: bool, include_downloads: bool) -> Option<ModelCandidate> {
+        let scan = self.scan.as_ref()?;
+        if !self.onboarding_npu
+            && let Some(target) = self
+                .measured_choice(live)
+                .filter(|target| target.is_current(self.language, &scan.benchmarks.device))
+        {
+            return Some(target.model.clone());
+        }
+        estimated_candidate(
+            &scan.models,
+            if include_downloads {
+                &scan.downloads
+            } else {
+                &[]
+            },
+            self.model_preferences(),
+            scan.hardware,
+            live,
+        )
+        .cloned()
+    }
+
     pub fn calibrated_backend(&self, live: bool) -> Option<&str> {
         self.measured_choice(live)?.measured_backend()
     }
@@ -221,6 +339,55 @@ impl ModelGuide {
             .iter()
             .any(|existing| existing.path == model.path))
         .then_some(model)
+    }
+
+    pub(super) fn scan_ready(&self) -> bool {
+        self.scan.is_some()
+    }
+
+    pub(super) fn onboarding_device_label(&self) -> Option<&str> {
+        self.scan.as_ref().map(|scan| scan.device_label.as_str())
+    }
+
+    pub(super) fn onboarding_stages(&self) -> [Option<ModelCandidate>; 2] {
+        [
+            self.automatic_candidate(true, true),
+            self.automatic_candidate(false, true),
+        ]
+    }
+
+    pub(super) fn onboarding_download_models(
+        &self,
+        stages: &[Option<ModelCandidate>; 2],
+        accelerator: Option<SpeechAccelerator>,
+    ) -> Vec<ModelCandidate> {
+        if self.choice != ModelChoice::Automatic {
+            return Vec::new();
+        }
+        let Some(scan) = &self.scan else {
+            return Vec::new();
+        };
+        if accelerator == Some(SpeechAccelerator::OpenVino) {
+            let candidates = scan
+                .downloads
+                .iter()
+                .filter(|model| {
+                    matches!(
+                        model.family,
+                        Family::Base | Family::BaseEnglish | Family::Small | Family::SmallEnglish
+                    )
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            let selected = choose_model(&candidates, None, self.model_preferences(), scan.hardware);
+            return planned_speech_downloads(selected.into_iter().cloned().collect(), accelerator);
+        }
+        let candidates = if accelerator.is_some() {
+            stages.iter().flatten().cloned().collect()
+        } else {
+            missing_stage_downloads(&scan.models, [stages[0].as_ref(), stages[1].as_ref()])
+        };
+        planned_speech_downloads(candidates, accelerator)
     }
 
     fn model_preferences(&self) -> ModelPreferences {
@@ -690,6 +857,98 @@ impl ModelGuide {
     }
 }
 
+fn estimated_candidate<'a>(
+    installed: &'a [ModelCandidate],
+    downloads: &'a [ModelCandidate],
+    mut preference: ModelPreferences,
+    hardware: HardwareBudget,
+    live: bool,
+) -> Option<&'a ModelCandidate> {
+    preference.priority = match (preference.priority, live) {
+        (Priority::Speed, _) | (Priority::Balanced, true) => Priority::Speed,
+        (Priority::Detail, true) => Priority::Balanced,
+        (_, false) => Priority::Detail,
+    };
+    choose_model(
+        installed.iter().chain(downloads),
+        None,
+        preference,
+        hardware,
+    )
+}
+
+fn distinct_configuration(live: &Configuration, final_target: &Configuration) -> bool {
+    live.executable != final_target.executable
+        || live.model != final_target.model
+        || live.language != final_target.language
+        || live.runtime != final_target.runtime
+}
+
+pub(super) fn speech_model_download_bytes(
+    model: &ModelCandidate,
+    accelerator: Option<SpeechAccelerator>,
+) -> u64 {
+    let total = accelerator.map_or_else(
+        || model.download_bytes().unwrap_or_default(),
+        |accelerator| accelerator_download_bytes(model, accelerator),
+    );
+    let base = model.download_bytes().unwrap_or_default();
+    let base_present = model
+        .path
+        .metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() == model.file_bytes());
+    let auxiliary_present = match accelerator {
+        Some(SpeechAccelerator::CoreMl) => localscribe_speech::has_coreml_encoder(&model.path),
+        Some(SpeechAccelerator::VitisAi) => has_vitisai_encoder(&model.path),
+        Some(SpeechAccelerator::OpenVino) => {
+            localscribe_speech::openvino::model_is_installed(&model.path)
+        }
+        None => true,
+    };
+    total
+        .saturating_sub(if base_present { base } else { 0 })
+        .saturating_sub(if auxiliary_present {
+            total.saturating_sub(base)
+        } else {
+            0
+        })
+}
+
+fn planned_speech_downloads(
+    candidates: Vec<ModelCandidate>,
+    accelerator: Option<SpeechAccelerator>,
+) -> Vec<ModelCandidate> {
+    let mut downloads = Vec::new();
+    for candidate in candidates {
+        if speech_model_download_bytes(&candidate, accelerator) > 0
+            && !downloads
+                .iter()
+                .any(|model: &ModelCandidate| model.path == candidate.path)
+        {
+            downloads.push(candidate);
+        }
+    }
+    downloads
+}
+
+fn missing_stage_downloads(
+    installed: &[ModelCandidate],
+    stages: [Option<&ModelCandidate>; 2],
+) -> Vec<ModelCandidate> {
+    let mut downloads = Vec::new();
+    for candidate in stages.into_iter().flatten() {
+        if candidate.download_bytes().is_some()
+            && !installed.iter().any(|model| model.path == candidate.path)
+            && !downloads
+                .iter()
+                .any(|model: &ModelCandidate| model.path == candidate.path)
+        {
+            downloads.push(candidate.clone());
+        }
+    }
+    downloads
+}
+
 pub(super) fn family_label(family: Family, locale: Language) -> &'static str {
     match family {
         Family::TinyEnglish => locale.pick("Whisper Tiny English", "Whisper Tiny anglais"),
@@ -799,13 +1058,37 @@ impl Reader {
         self.download_speech_model(
             model,
             Some(family.map_or(ModelChoice::Automatic, ModelChoice::Family)),
+            false,
             cx,
         );
     }
 
+    pub(super) fn start_onboarding_model_downloads(
+        &mut self,
+        models: Vec<ModelCandidate>,
+        cx: &mut Context<Reader>,
+    ) {
+        self.recording.model_guide.onboarding_downloads = models.into();
+        self.start_next_onboarding_model_download(cx);
+    }
+
+    fn start_next_onboarding_model_download(&mut self, cx: &mut Context<Reader>) {
+        if self.recording.model_guide.downloading() {
+            return;
+        }
+        let Some(model) = self.recording.model_guide.onboarding_downloads.pop_front() else {
+            if self.recording.model_guide.onboarding_npu {
+                self.recording.model_guide.onboarding_npu = false;
+                self.scan_models(cx);
+            }
+            return;
+        };
+        self.download_speech_model(model, Some(ModelChoice::Automatic), true, cx);
+    }
+
     pub(super) fn download_library_speech(&mut self, family: Family, cx: &mut Context<Self>) {
         if let Some(model) = self.recording.model_guide.library_offer(family).cloned() {
-            self.download_speech_model(model, None, cx);
+            self.download_speech_model(model, None, false, cx);
         }
     }
 
@@ -813,11 +1096,27 @@ impl Reader {
         &mut self,
         model: ModelCandidate,
         select: Option<ModelChoice>,
+        onboarding: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(bytes) = model.download_bytes() else {
-            return;
+        let accelerator = match self
+            .recording
+            .engines
+            .resolve(self.recording.custom_whisper())
+            .map(|engine| engine.backend)
+        {
+            Some(Compute::CoreMl) => Some(SpeechAccelerator::CoreMl),
+            Some(Compute::Npu) => Some(SpeechAccelerator::VitisAi),
+            Some(Compute::OpenVinoNpu | Compute::OpenVinoGpu) => Some(SpeechAccelerator::OpenVino),
+            _ => None,
         };
+        let model_bytes = model.download_bytes().unwrap_or_default();
+        if model_bytes == 0 && accelerator.is_none() {
+            return;
+        }
+        let bytes = accelerator.map_or(model_bytes, |accelerator| {
+            accelerator_download_bytes(&model, accelerator)
+        });
         let download = Arc::new(Download {
             family: model.family,
             bytes,
@@ -830,7 +1129,12 @@ impl Reader {
         cx.spawn(async move |reader, cx| {
             let result = cx
                 .background_spawn(async move {
-                    download_model(&model, &download.cancelled, &download.received)
+                    download_model_with_accelerator(
+                        &model,
+                        accelerator,
+                        &download.cancelled,
+                        &download.received,
+                    )
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
@@ -848,8 +1152,16 @@ impl Reader {
                                 .into();
                         }
                         reader.scan_models(cx);
+                        if onboarding {
+                            reader.start_next_onboarding_model_download(cx);
+                        }
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                        if onboarding {
+                            reader.recording.model_guide.onboarding_downloads.clear();
+                            reader.recording.model_guide.onboarding_npu = false;
+                            reader.scan_models(cx);
+                        }
                         reader.status = language(cx)
                             .pick(
                                 "Model download cancelled.",
@@ -858,6 +1170,11 @@ impl Reader {
                             .into();
                     }
                     Err(error) => {
+                        if onboarding {
+                            reader.recording.model_guide.onboarding_downloads.clear();
+                            reader.recording.model_guide.onboarding_npu = false;
+                            reader.scan_models(cx);
+                        }
                         reader.status = format!(
                             "{} {error}",
                             language(cx).pick(
@@ -993,7 +1310,10 @@ impl Reader {
     }
 
     pub(super) fn scan_models(&mut self, cx: &mut Context<Self>) {
-        let (mlx, compute) = self.recording.model_runtime();
+        let (mlx, mut compute) = self.recording.model_runtime();
+        if !mlx && self.recording.model_guide.onboarding_npu {
+            compute = Compute::Npu;
+        }
         let allow_parakeet = !mlx
             && matches!(
                 self.recording.engines.preference,
@@ -1028,6 +1348,8 @@ impl Reader {
                 if guide.scan_id == scan_id {
                     guide.scan = Some(scan);
                     reader.start_prepared_recording_link(cx);
+                    reader.continue_onboarding_setup(cx);
+                    reader.resume_automatic_refinement(cx);
                     cx.notify();
                 }
             });
@@ -1040,6 +1362,58 @@ impl Reader {
 mod tests {
     use super::*;
 
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn npu_setup_estimate_counts_only_missing_weights_and_encoder_and_deduplicates() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut candidate = catalog_models(directory.path())
+            .into_iter()
+            .find(|model| model.family == Family::Base)
+            .unwrap();
+        candidate.path = directory.path().join("ggml-base.bin");
+        let total = accelerator_download_bytes(&candidate, SpeechAccelerator::VitisAi);
+        let base = candidate.download_bytes().unwrap();
+        let encoder_bytes = total - base;
+        assert!(encoder_bytes > 0);
+        assert_eq!(
+            speech_model_download_bytes(&candidate, Some(SpeechAccelerator::VitisAi)),
+            total
+        );
+        assert_eq!(
+            planned_speech_downloads(
+                vec![candidate.clone(), candidate.clone()],
+                Some(SpeechAccelerator::VitisAi),
+            )
+            .len(),
+            1
+        );
+
+        std::fs::File::create(&candidate.path)
+            .unwrap()
+            .set_len(candidate.file_bytes())
+            .unwrap();
+        assert_eq!(
+            speech_model_download_bytes(&candidate, Some(SpeechAccelerator::VitisAi)),
+            encoder_bytes
+        );
+        let encoder = candidate
+            .path
+            .with_file_name("ggml-base-encoder-vitisai.rai");
+        std::fs::File::create(encoder)
+            .unwrap()
+            .set_len(encoder_bytes)
+            .unwrap();
+        assert_eq!(
+            speech_model_download_bytes(&candidate, Some(SpeechAccelerator::VitisAi)),
+            0
+        );
+        assert!(
+            planned_speech_downloads(vec![candidate.clone()], Some(SpeechAccelerator::VitisAi))
+                .is_empty()
+        );
+    }
+
     #[test]
     fn migrates_known_english_weights_and_keeps_custom_models() {
         let legacy = Preferences::default();
@@ -1049,5 +1423,110 @@ mod tests {
         assert_eq!(guide.language_code().as_deref(), Some("en"));
         let custom = ModelGuide::from_preferences(&legacy, Some(Path::new("other-model.bin")));
         assert_eq!(custom.choice, ModelChoice::Custom);
+    }
+
+    #[test]
+    fn automatic_stages_choose_fitting_speed_and_detail_models() {
+        let models = catalog_models(Path::new("/models"));
+        let stages = |available_ram, gpu_budget, cpu_threads, language| {
+            let hardware = HardwareBudget {
+                available_ram,
+                gpu_budget,
+                cpu_threads,
+            };
+            let preference = ModelPreferences {
+                language,
+                priority: Priority::Balanced,
+            };
+            let live = estimated_candidate(&[], &models, preference, hardware, true).unwrap();
+            let final_target =
+                estimated_candidate(&[], &models, preference, hardware, false).unwrap();
+            (live, final_target)
+        };
+
+        // Constrained 8 GiB Apple Silicon class: stay within the catalog's RAM budget.
+        let (live, final_target) = stages(8 * GIB, Some(4 * GIB), 8, LanguagePreference::Detect);
+        assert_ne!(live.path, final_target.path);
+        assert!(live.family.supports(LanguagePreference::Detect));
+        assert!(final_target.family.supports(LanguagePreference::Detect));
+
+        // CPU laptop and accelerated desktop/Mac budgets use the same language-aware ranking.
+        for (ram, gpu, threads, language) in [
+            (16 * GIB, None, 4, LanguagePreference::French),
+            (32 * GIB, Some(16 * GIB), 24, LanguagePreference::English),
+            (16 * GIB, Some(8 * GIB), 10, LanguagePreference::Detect),
+        ] {
+            let (live, final_target) = stages(ram, gpu, threads, language);
+            assert_ne!(live.path, final_target.path);
+            assert!(live.family.supports(language));
+            assert!(final_target.family.supports(language));
+        }
+    }
+
+    #[test]
+    fn onboarding_download_plan_deduplicates_shared_and_installed_models() {
+        let models = catalog_models(Path::new("/models"));
+        let preferences = ModelPreferences {
+            language: LanguagePreference::Detect,
+            priority: Priority::Balanced,
+        };
+        let hardware = HardwareBudget {
+            available_ram: 8 * GIB,
+            gpu_budget: Some(4 * GIB),
+            cpu_threads: 8,
+        };
+        let live = estimated_candidate(&[], &models, preferences, hardware, true).unwrap();
+        let final_target = estimated_candidate(&[], &models, preferences, hardware, false).unwrap();
+        assert_ne!(live.path, final_target.path);
+        // A resumed setup with the live model already present should still offer the better final pass.
+        let installed = std::slice::from_ref(live);
+        assert_eq!(
+            estimated_candidate(installed, &models, preferences, hardware, false)
+                .unwrap()
+                .path,
+            final_target.path
+        );
+        let downloads = missing_stage_downloads(&[], [Some(live), Some(final_target)]);
+        assert_eq!(downloads.len(), 2);
+        assert_eq!(
+            downloads
+                .iter()
+                .filter_map(ModelCandidate::download_bytes)
+                .sum::<u64>(),
+            live.download_bytes().unwrap() + final_target.download_bytes().unwrap()
+        );
+        let single = missing_stage_downloads(&[], [Some(live), Some(live)]);
+        assert_eq!(single.len(), 1);
+        assert_eq!(
+            single[0].download_bytes(),
+            live.download_bytes(),
+            "the quote must use the same catalog byte count as the downloader"
+        );
+        assert!(
+            missing_stage_downloads(std::slice::from_ref(live), [Some(live), Some(live)])
+                .is_empty()
+        );
+        let remaining =
+            missing_stage_downloads(std::slice::from_ref(live), [Some(live), Some(final_target)]);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].path, final_target.path);
+    }
+
+    #[test]
+    fn same_automatic_model_skips_refinement() {
+        let live = whisper_configuration(
+            &Engine {
+                path: PathBuf::from("whisper"),
+                backend: Compute::Cpu,
+            },
+            PathBuf::from("/models/ggml-base.bin"),
+            false,
+            Some("en".to_owned()),
+        );
+        let same = live.clone();
+        let mut distinct = live.clone();
+        distinct.model = PathBuf::from("/models/ggml-large.bin");
+        assert!(!distinct_configuration(&live, &same));
+        assert!(distinct_configuration(&live, &distinct));
     }
 }

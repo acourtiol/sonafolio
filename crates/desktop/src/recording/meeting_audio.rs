@@ -8,8 +8,8 @@ use std::{collections::BTreeSet, io};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum AudioPreference {
-    #[default]
     Microphone,
+    #[default]
     Automatic,
     System,
     Browser,
@@ -89,7 +89,7 @@ impl From<ProcessChoice> for ProcessAudio {
 
 impl Default for MeetingAudio {
     fn default() -> Self {
-        Self::Preferred(AudioPreference::Microphone)
+        Self::Preferred(AudioPreference::Automatic)
     }
 }
 

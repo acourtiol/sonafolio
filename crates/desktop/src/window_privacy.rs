@@ -1,4 +1,4 @@
-//! Platform support for excluding LocalScribe windows from OS screen capture.
+//! Platform support for excluding Sonafolio windows from OS screen capture.
 //!
 //! Windows implements this with `SetWindowDisplayAffinity` on the top-level window.
 //! macOS intentionally reports no support: Apple's current AppKit documentation says
@@ -64,7 +64,7 @@ mod windows {
         } else {
             WDA_NONE
         };
-        // Windows documents this for top-level windows owned by this process. LocalScribe
+        // Windows documents this for top-level windows owned by this process. Sonafolio
         // applies it after GPUI creates each app window. Windows 11 supports the exclusion
         // value; errors are propagated so callers can report when the OS rejects a handle.
         unsafe { SetWindowDisplayAffinity(hwnd(window)?, affinity) }.map_err(io::Error::other)

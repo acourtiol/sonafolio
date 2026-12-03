@@ -1,0 +1,725 @@
+use std::path::PathBuf;
+
+pub(crate) fn cache_root() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("SONAFOLIO_RUNTIME_DIR").map(PathBuf::from) {
+        return path.is_absolute().then_some(path);
+    }
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Library/Application Support"));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
+    Some(base?.join("Sonafolio").join("runtimes"))
+}
+
+pub(crate) fn active_path(id: &str) -> Option<PathBuf> {
+    localscribe_app_updates::runtimes::latest_path(&cache_root()?, id)
+        .ok()
+        .flatten()
+}
+
+mod health;
+mod view;
+
+use crate::Reader;
+use gpui::{Context, prelude::*};
+use localscribe_app_updates::{
+    components,
+    runtimes::{self, GithubRuntimeProvider, RuntimePlatform, RuntimeUpdate},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Mode {
+    #[default]
+    Automatic,
+    Notify,
+    Manual,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Settings {
+    mode: Mode,
+    recommended: bool,
+    last_checked: u64,
+    pending: bool,
+    held_revisions: BTreeMap<String, u64>,
+}
+
+#[derive(Clone)]
+enum Offer {
+    Component(components::Component),
+    Github(RuntimeUpdate),
+}
+impl Offer {
+    fn id(&self) -> &str {
+        match self {
+            Self::Component(c) => c.id(),
+            Self::Github(c) => c.id(),
+        }
+    }
+    fn version(&self) -> &str {
+        match self {
+            Self::Component(c) => c.version(),
+            Self::Github(c) => c.version(),
+        }
+    }
+    fn bytes(&self) -> u64 {
+        match self {
+            Self::Component(c) => c.bytes(),
+            Self::Github(c) => c.bytes(),
+        }
+    }
+    fn install(
+        &self,
+        root: &Path,
+        model: Option<&(PathBuf, &'static str)>,
+        legacy_root: Option<&Path>,
+        cancel: &AtomicBool,
+    ) -> io::Result<PathBuf> {
+        let health = |path: &Path| health::verify(self.id(), path, model, legacy_root, cancel);
+        match self {
+            Self::Component(c) => c.install(root, cancel, health),
+            Self::Github(c) => GithubRuntimeProvider.install(root, c, cancel, health),
+        }
+    }
+}
+
+pub(super) fn speaker_root() -> Option<PathBuf> {
+    Some(active_path("speakers")?.parent()?.parent()?.to_path_buf())
+}
+
+#[derive(Clone)]
+struct Installed {
+    id: String,
+    version: String,
+    previous: Option<(u64, String)>,
+}
+
+struct Job {
+    cancel: Arc<AtomicBool>,
+    installing: bool,
+}
+pub(super) struct Manager {
+    pub settings: Settings,
+    started: bool,
+    job: Option<Job>,
+    offers: Vec<Offer>,
+    errors: Vec<String>,
+    installed: Vec<Installed>,
+    scan_requested: bool,
+    install_requested: bool,
+    retry_after: u64,
+    next_discovery: u64,
+}
+#[derive(Debug, PartialEq, Eq)]
+enum Work {
+    Scan,
+    Install,
+}
+
+impl Manager {
+    fn next_work(&self, time: u64, offers: bool) -> Option<Work> {
+        if self.scan_requested {
+            return Some(Work::Scan);
+        }
+        if self.retry_after > time {
+            return None;
+        }
+        if offers && (self.install_requested || self.settings.mode == Mode::Automatic) {
+            return Some(Work::Install);
+        }
+        let due = self.settings.mode != Mode::Manual
+            && time >= self.next_discovery
+            && (self.settings.last_checked > time
+                || time.saturating_sub(self.settings.last_checked) >= DAY);
+        due.then_some(Work::Scan)
+    }
+
+    pub fn new(settings: Settings) -> Self {
+        let scan_requested = settings.pending && settings.mode != Mode::Manual;
+        Self {
+            settings,
+            started: false,
+            job: None,
+            offers: Vec::new(),
+            errors: Vec::new(),
+            installed: Vec::new(),
+            scan_requested,
+            install_requested: false,
+            retry_after: 0,
+            next_discovery: 0,
+        }
+    }
+}
+impl Drop for Manager {
+    fn drop(&mut self) {
+        if let Some(job) = &self.job {
+            job.cancel.store(true, Ordering::Release);
+        }
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+const DAY: u64 = 24 * 60 * 60;
+const COMPONENTS: &[&str] = &[
+    "speakers",
+    "speech-openvino",
+    "speech-fastflowlm",
+    "assistant-metal",
+    "assistant-cpu",
+    "assistant-vulkan",
+    "assistant-cuda",
+    "speech-cuda",
+    "assistant-rocm",
+    "media-ffmpeg",
+];
+
+struct Inventory {
+    offers: Vec<Offer>,
+    installed: Vec<Installed>,
+    errors: Vec<String>,
+}
+
+fn installed(root: &Path, id: &str) -> io::Result<Option<(u64, Installed)>> {
+    let Some((revision, version)) = runtimes::active_version(root, id)? else {
+        return Ok(None);
+    };
+    Ok(Some((
+        revision,
+        Installed {
+            id: id.to_owned(),
+            version,
+            previous: runtimes::previous_revision(root, id)?,
+        },
+    )))
+}
+
+fn legacy_revision(platform: RuntimePlatform, id: &str) -> Option<u64> {
+    use localscribe_speech::{
+        managed_runtime::fastflowlm,
+        runtime_tools::{self, Tool},
+    };
+    if id == "speech-fastflowlm" {
+        return runtimes::github_revision_for_version(id, platform, fastflowlm::VERSION);
+    }
+    let tool = if id == "media-ffmpeg" {
+        Tool::Media
+    } else {
+        Tool::Assistant
+    };
+    let package = runtime_tools::available(tool)
+        .find(|pack| tool == Tool::Media || id == format!("assistant-{}", pack.backend.as_str()));
+    let root = crate::preferences::preference_file()
+        .and_then(|path| path.parent().map(|dir| dir.join("runtimes")));
+    let installed = package.map(|pack| {
+        root.as_deref()
+            .map_or(pack, |root| runtime_tools::installed_pin(root, pack))
+    });
+    if id == "media-ffmpeg" {
+        if installed.is_some_and(|p| p.id == "ffmpeg-lgpl-9.1") {
+            return Some(812_654_893);
+        }
+        return runtimes::github_packaged_baseline(id, platform);
+    }
+    installed.and_then(|pack| runtimes::github_revision_for_version(id, platform, pack.version))
+}
+
+fn include_managed_cuda(
+    ids: &mut BTreeSet<String>,
+    platform: RuntimePlatform,
+    pinned_root: Option<&Path>,
+) -> Option<u64> {
+    if platform != RuntimePlatform::WindowsX86_64 {
+        return None;
+    }
+    let version = localscribe_speech::managed_runtime::installed_cuda_version(pinned_root?)?;
+    let revision = runtimes::github_revision_for_version("speech-cuda", platform, version)?;
+    ids.insert("speech-cuda".into());
+    Some(revision)
+}
+
+fn discover(
+    root: &Path,
+    platform: RuntimePlatform,
+    mut ids: BTreeSet<String>,
+    held: &BTreeMap<String, u64>,
+    cancel: &AtomicBool,
+) -> Inventory {
+    let mut result = Inventory {
+        offers: Vec::new(),
+        installed: Vec::new(),
+        errors: Vec::new(),
+    };
+    // Onboarding and offline installs predate the versioned background-update store.
+    let cuda_revision = include_managed_cuda(
+        &mut ids,
+        platform,
+        crate::speech_engines::runtime_root().as_deref(),
+    );
+    for id in ids {
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
+        let offer = (|| {
+            let active = installed(root, &id)?;
+            if id == "speech-cuda" && active.is_none() && cuda_revision.is_none() {
+                return Ok(None);
+            }
+            let revision = active
+                .map(|(revision, item)| {
+                    result.installed.push(item);
+                    revision
+                })
+                .or_else(|| {
+                    if id == "speech-cuda" {
+                        cuda_revision
+                    } else {
+                        legacy_revision(platform, &id)
+                    }
+                });
+            let revision = revision.max(held.get(&id).copied());
+            match id.as_str() {
+                "speakers" | "speech-openvino" => {
+                    components::discover(platform, &id, revision, cancel)
+                        .map(|p| p.map(Offer::Component))
+                }
+                _ => GithubRuntimeProvider
+                    .discover(platform, &id, revision, cancel)
+                    .map(|p| p.map(Offer::Github)),
+            }
+        })();
+        match offer {
+            Ok(Some(offer)) => result.offers.push(offer),
+            Ok(None) => (),
+            Err(e) => result.errors.push(format!("{id} · {e}")),
+        }
+    }
+    result
+}
+
+impl Reader {
+    pub(super) fn recommended_component_bytes(&self) -> u64 {
+        let Some(platform) = RuntimePlatform::current() else {
+            return 0;
+        };
+        self.recommended_components()
+            .iter()
+            .filter_map(|id| components::baseline_bytes(platform, id))
+            .sum()
+    }
+    fn recommended_components(&self) -> Vec<&'static str> {
+        let mut ids = Vec::new();
+        if self.speakers.automatic && speaker_root().is_none() {
+            ids.push("speakers");
+        }
+        if self
+            .recording
+            .engines
+            .suggested_runtime_pack_ids()
+            .iter()
+            .any(|id| id == "speech-openvino")
+        {
+            ids.push("speech-openvino");
+        }
+        ids
+    }
+
+    pub(super) fn request_recommended_runtime_packs(&mut self, cx: &mut Context<Self>) {
+        self.runtime_updates.settings.recommended = true;
+        self.runtime_updates.retry_after = 0;
+        self.runtime_updates.scan_requested = true;
+        self.runtime_updates.install_requested = true;
+        self.save_preferences();
+        self.start_runtime_updates(cx);
+        self.runtime_tick(cx);
+    }
+
+    pub(super) fn start_runtime_updates(&mut self, cx: &mut Context<Self>) {
+        if self.runtime_updates.started || RuntimePlatform::current().is_none() {
+            return;
+        }
+        self.runtime_updates.started = true;
+        if let Some(root) = cache_root() {
+            cx.spawn(async move |reader, cx| {
+                let versions = cx
+                    .background_spawn(async move {
+                        COMPONENTS
+                            .iter()
+                            .filter_map(|id| installed(&root, id).ok().flatten().map(|(_, i)| i))
+                            .collect()
+                    })
+                    .await;
+                _ = reader.update(cx, |reader, cx| {
+                    if reader.runtime_updates.installed.is_empty() {
+                        reader.runtime_updates.installed = versions;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        self.recording.engines.refresh(cx);
+        self.refresh_local_setup(cx);
+        cx.spawn(async move |reader, cx| {
+            let mut delay = Duration::from_secs(2);
+            loop {
+                cx.background_executor().timer(delay).await;
+                let Ok(next) = reader.update(cx, |reader, cx| {
+                    reader.runtime_tick(cx);
+                    let manager = &reader.runtime_updates;
+                    if manager.job.as_ref().is_some_and(|job| job.installing) {
+                        Duration::from_millis(350)
+                    } else if manager.job.is_some()
+                        || manager.scan_requested
+                        || manager.install_requested
+                        || (manager.settings.mode == Mode::Automatic && !manager.offers.is_empty())
+                    {
+                        Duration::from_secs(2)
+                    } else {
+                        Duration::from_secs(60)
+                    }
+                }) else {
+                    break;
+                };
+                delay = next;
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn pause_runtime_install(&self) {
+        if let Some(job) = self
+            .runtime_updates
+            .job
+            .as_ref()
+            .filter(|job| job.installing)
+        {
+            job.cancel.store(true, Ordering::Release);
+        }
+    }
+
+    fn restore_runtime(&mut self, id: String, revision: u64, cx: &mut Context<Self>) {
+        if self.runtime_updates.job.is_some() || !self.runtime_idle() {
+            return;
+        }
+        let Some(root) = cache_root() else {
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let model = self.local_setup.health_model();
+        let legacy_root = self.recording.engines.fastflowlm_legacy_root();
+        self.runtime_updates.job = Some(Job {
+            cancel: cancel.clone(),
+            installing: true,
+        });
+        cx.notify();
+        cx.spawn(async move |reader, cx| {
+            let result = cx
+                .background_spawn({
+                    let id = id.clone();
+                    async move {
+                        let held = runtimes::active_version(&root, &id)?
+                            .ok_or_else(|| io::Error::other("Missing active runtime"))?
+                            .0;
+                        runtimes::rollback(&root, &id, revision, |p| {
+                            health::verify(&id, p, model.as_ref(), legacy_root.as_deref(), &cancel)
+                        })?;
+                        Ok::<_, io::Error>(held)
+                    }
+                })
+                .await;
+            _ = reader.update(cx, |reader, cx| {
+                reader.runtime_updates.job = None;
+                match result {
+                    Ok(held) => {
+                        reader
+                            .runtime_updates
+                            .settings
+                            .held_revisions
+                            .insert(id.clone(), held);
+                        reader.runtime_updates.scan_requested = true;
+                        reader.runtime_updates.offers.retain(|o| o.id() != id);
+                        reader.recording.engines.refresh(cx);
+                        reader.refresh_local_setup(cx);
+                        reader.scan_models(cx);
+                        reader.save_preferences();
+                    }
+                    Err(e) => reader.runtime_updates.errors.push(format!("{id} · {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn runtime_idle(&self) -> bool {
+        !self.recording.busy_with_audio()
+            && !self.assistant.generating()
+            && !self.chat_working()
+            && !self.related_search_working()
+            && !self.speaker_detection_running()
+            && !self.app_updates.applying()
+            && !self.local_setup.installing()
+            && !self.recording.downloading_tools()
+            && !self.assistant_testing()
+            && !self.recording.model_guide.testing_models()
+            && !self.notebook_drafting()
+    }
+
+    fn runtime_tick(&mut self, cx: &mut Context<Self>) {
+        if let Some(job) = &self.runtime_updates.job {
+            if job.installing && !self.runtime_idle() {
+                job.cancel.store(true, Ordering::Release);
+            }
+            return;
+        }
+        let s = &self.runtime_updates;
+        if !self.runtime_idle() || self.local_setup.scanning() {
+            return;
+        }
+        match s.next_work(now(), !s.offers.is_empty()) {
+            Some(Work::Scan) => self.scan_runtime_updates(cx),
+            Some(Work::Install) => self.install_runtime_update(cx),
+            None if s.settings.recommended
+                && s.settings.mode == Mode::Automatic
+                && s.retry_after <= now() =>
+            {
+                self.calibrate_speech_if_idle(cx);
+                if !self.recording.model_guide.testing_models() {
+                    self.calibrate_assistant_if_idle(cx);
+                }
+            }
+            None => (),
+        }
+    }
+
+    fn scan_runtime_updates(&mut self, cx: &mut Context<Self>) {
+        let Some((root, platform)) = cache_root().zip(RuntimePlatform::current()) else {
+            return;
+        };
+        let mut ids: BTreeSet<_> = self.local_setup.updatable_packages().into_iter().collect();
+        if self.runtime_updates.settings.recommended {
+            ids.extend(self.recommended_components().into_iter().map(str::to_owned));
+        }
+        for &id in COMPONENTS {
+            if root.join(id).is_dir() {
+                ids.insert(id.into());
+            }
+        }
+        // FLM uses a separate verified model store. Only update users who have provisioned it.
+        if self
+            .recording
+            .engines
+            .calibration_engines(None)
+            .iter()
+            .any(|e| e.backend == localscribe_speech::managed_runtime::Compute::FastFlowLmNpu)
+        {
+            ids.insert("speech-fastflowlm".into());
+        }
+        let held = self.runtime_updates.settings.held_revisions.clone();
+        self.runtime_updates.scan_requested = false;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.runtime_updates.job = Some(Job {
+            cancel: cancel.clone(),
+            installing: false,
+        });
+        cx.notify();
+        cx.spawn(async move |reader, cx| {
+            let result = cx
+                .background_spawn({
+                    let cancel = cancel.clone();
+                    async move { discover(&root, platform, ids, &held, &cancel) }
+                })
+                .await;
+            _ = reader.update(cx, |reader, cx| {
+                let updates = &mut reader.runtime_updates;
+                updates.job = None;
+                if !cancel.load(Ordering::Acquire) {
+                    updates.settings.pending = !result.offers.is_empty();
+                    updates.offers = result.offers;
+                    updates.installed = result.installed;
+                    updates.errors = result.errors;
+                    if updates.errors.is_empty() {
+                        updates.settings.last_checked = now();
+                        updates.next_discovery = 0;
+                    } else {
+                        updates.next_discovery = now() + 3600;
+                    }
+                    if updates.offers.is_empty() {
+                        updates.install_requested = false;
+                    }
+                    reader.save_preferences();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn install_runtime_update(&mut self, cx: &mut Context<Self>) {
+        let Some(offer) = self.runtime_updates.offers.first().cloned() else {
+            return;
+        };
+        let Some(root) = cache_root() else {
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let model = self.local_setup.health_model();
+        let legacy_root = self.recording.engines.fastflowlm_legacy_root();
+        self.runtime_updates.job = Some(Job {
+            cancel: cancel.clone(),
+            installing: true,
+        });
+        cx.notify();
+        cx.spawn(async move |reader, cx| {
+            let (result, previous) = cx
+                .background_spawn({
+                    let offer = offer.clone();
+                    let cancel = cancel.clone();
+                    async move {
+                        let result =
+                            offer.install(&root, model.as_ref(), legacy_root.as_deref(), &cancel);
+                        if result.is_ok() && !cancel.load(Ordering::Acquire) {
+                            let _ = runtimes::prune_obsolete_versions(
+                                &root,
+                                offer.id(),
+                                Duration::from_secs(DAY * 7),
+                            );
+                        }
+                        let previous = runtimes::previous_revision(&root, offer.id())
+                            .ok()
+                            .flatten();
+                        (result, previous)
+                    }
+                })
+                .await;
+            _ = reader.update(cx, |reader, cx| {
+                let updates = &mut reader.runtime_updates;
+                updates.job = None;
+                match result {
+                    Ok(_) => {
+                        updates.offers.retain(|p| p.id() != offer.id());
+                        if updates.offers.is_empty() {
+                            updates.install_requested = false;
+                        }
+                        updates
+                            .installed
+                            .retain(|installed| installed.id != offer.id());
+                        updates.settings.held_revisions.remove(offer.id());
+                        updates.installed.push(Installed {
+                            id: offer.id().into(),
+                            version: offer.version().into(),
+                            previous,
+                        });
+                        updates.settings.pending = !updates.offers.is_empty();
+                        reader.save_preferences();
+                        reader.recording.engines.refresh(cx);
+                        reader.refresh_local_setup(cx);
+                        reader.scan_models(cx);
+                    }
+                    Err(e)
+                        if e.kind() == io::ErrorKind::Interrupted
+                            || cancel.load(Ordering::Acquire) => {}
+                    Err(e) => {
+                        updates.errors.push(format!("{} · {e}", offer.id()));
+                        updates.offers.retain(|p| p.id() != offer.id());
+                        updates.retry_after = now() + 300;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn first_background_check_finds_cuda_in_the_onboarding_store() {
+        use localscribe_speech::managed_runtime::{self, Compute};
+        use sha2::{Digest, Sha256};
+        let win = RuntimePlatform::WindowsX86_64;
+        let root = tempfile::tempdir().unwrap();
+        let mut ids = BTreeSet::new();
+        assert_eq!(include_managed_cuda(&mut ids, win, Some(root.path())), None);
+        assert!(ids.is_empty());
+        let asset = managed_runtime::available()
+            .iter()
+            .find(|asset| asset.backend == Compute::Cuda)
+            .unwrap();
+        let directory = root
+            .path()
+            .join("whisper.cpp")
+            .join(format!("cuda-{}", asset.version));
+        std::fs::create_dir_all(&directory).unwrap();
+        let bytes = b"fixture";
+        std::fs::write(directory.join("whisper-cli.exe"), bytes).unwrap();
+        let manifest = serde_json::json!({
+            "backend": "cuda", "version": asset.version, "archive_sha256": asset.sha256,
+            "files": [{"name": "whisper-cli.exe", "bytes": bytes.len(), "sha256": hex::encode(Sha256::digest(bytes))}]
+        });
+        std::fs::write(
+            directory.join("localscribe-runtime.json"),
+            manifest.to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            include_managed_cuda(&mut ids, win, Some(root.path())),
+            runtimes::github_revision_for_version("speech-cuda", win, asset.version)
+        );
+        assert!(ids.contains("speech-cuda"));
+    }
+
+    #[test]
+    fn legacy_media_and_npu_packs_already_have_a_publisher_revision() {
+        let win = RuntimePlatform::WindowsX86_64;
+        assert_eq!(
+            legacy_revision(win, "media-ffmpeg"),
+            runtimes::github_packaged_baseline("media-ffmpeg", win)
+        );
+        assert!(legacy_revision(win, "speech-fastflowlm").is_some());
+        assert_eq!(legacy_revision(win, "speakers"), None);
+    }
+
+    #[test]
+    fn one_offline_publisher_does_not_block_known_updates_or_spin() {
+        let mut manager = Manager::new(Settings::default());
+        let today = DAY * 10;
+        manager.next_discovery = today + 3600;
+        assert_eq!(manager.next_work(today, true), Some(Work::Install));
+        manager.settings.mode = Mode::Notify;
+        assert_eq!(manager.next_work(today, true), None);
+        manager.install_requested = true;
+        assert_eq!(manager.next_work(today, true), Some(Work::Install));
+        assert_eq!(manager.next_work(today, false), None);
+        manager.settings.mode = Mode::Manual;
+        assert_eq!(manager.next_work(today + DAY, false), None);
+        manager.scan_requested = true;
+        assert_eq!(manager.next_work(today, false), Some(Work::Scan));
+    }
+}

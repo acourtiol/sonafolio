@@ -1,6 +1,6 @@
 use super::{
     AssistantTask, LocalSetup, assistant_memory, assistant_runtime, backend_label,
-    managed_embedding_engine, preference_file, size_label,
+    managed_embedding_engine, preference_file, size_label, valid,
 };
 use crate::{
     Reader,
@@ -22,6 +22,7 @@ use localscribe_speech::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -34,6 +35,7 @@ use std::{
 
 const MAX_PROFILES: usize = 96;
 const MAX_BYTES: u64 = 128 * 1024;
+const MAX_AUTOMATIC_TRIALS: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Benchmarks {
@@ -93,7 +95,7 @@ impl Benchmarks {
         if engines.is_empty() || (models.is_empty() && search_models.is_empty()) {
             return benchmarks;
         }
-        system.refresh_cpu_list(sysinfo::CpuRefreshKind::new());
+        system.refresh_cpu_list(sysinfo::CpuRefreshKind::everything());
         let cpu = system.cpus().first().map_or("", |cpu| cpu.brand());
         let kernel = sysinfo::System::kernel_version().unwrap_or_default();
         let hardware = format!(
@@ -151,6 +153,13 @@ impl Benchmarks {
             .rev()
             .find(|profile| profile.signature == signature && profile.measurement.task == task)
             .map(|profile| &profile.measurement)
+    }
+
+    fn generation_complete(&self, engine: Compute, model: AssistantModel, signature: &str) -> bool {
+        Task::GENERATION.iter().all(|task| {
+            self.measurement(signature, *task)
+                .is_some_and(|result| result.backend == engine.as_str())
+        }) && self.signature(engine, BenchmarkModel::Generation(model)) == Some(signature)
     }
 
     pub(super) fn generation_ms(
@@ -276,6 +285,42 @@ fn save(path: &Path, signature: &str, measurement: &Measurement) -> io::Result<(
 pub(super) struct State {
     run: Option<Arc<Run>>,
     message: String,
+    automatic_attempts: HashSet<String>,
+}
+
+impl State {
+    fn reserve_automatic_signature(&mut self, signature: &str) -> bool {
+        if self.automatic_attempts.len() >= MAX_AUTOMATIC_TRIALS
+            || self.automatic_attempts.contains(signature)
+        {
+            return false;
+        }
+        self.automatic_attempts.insert(signature.to_owned());
+        true
+    }
+}
+
+struct AutomaticCandidate {
+    engine: Compute,
+    executable: PathBuf,
+    model: PathBuf,
+    signature: String,
+}
+
+fn automatic_calibration_model(setup: &LocalSetup) -> Option<AssistantModel> {
+    setup
+        .model
+        .or(match setup.summary_model {
+            super::SummaryModel::Model(model) => Some(model),
+            _ => None,
+        })
+        .or_else(|| setup.model_order(AssistantTask::Question).first().copied())
+}
+
+fn automatic_backend_calibration_allowed(setup: &LocalSetup) -> bool {
+    setup.compute == Compute::Automatic
+        && !setup.custom.executable.as_deref().is_some_and(valid)
+        && !setup.onboarding_active
 }
 
 impl Drop for State {
@@ -336,6 +381,176 @@ impl Reader {
             && !self.chat_working()
             && !self.notebook_drafting()
             && !self.assistant_testing()
+    }
+
+    fn automatic_calibration_environment_idle(&self) -> bool {
+        !self.loading
+            && !self.recording.busy_with_audio()
+            && !self.recording.downloading_tools()
+            && !self.recording.model_guide.testing_models()
+            && !self.local_setup.installing()
+            && !self.local_setup.scanning()
+            && !self.assistant.generating()
+            && !self.chat_working()
+            && !self.notebook_drafting()
+    }
+
+    /// Run once from the idle recommended-setup scheduler after setup and runtime updates.
+    /// Only Automatic backend selection is eligible; an explicitly selected model is retained.
+    pub(crate) fn calibrate_assistant_if_idle(&mut self, cx: &mut Context<Self>) {
+        if !self.assistant.enabled
+            || !self.automatic_calibration_environment_idle()
+            || self.assistant_testing()
+            || !automatic_backend_calibration_allowed(&self.local_setup)
+        {
+            return;
+        }
+        let setup = &self.local_setup;
+        let model = automatic_calibration_model(setup);
+        let Some(model) = model else { return };
+        let Some((_, model_path)) = setup
+            .inventory
+            .models
+            .iter()
+            .find(|(installed, path)| *installed == model && path.is_file())
+        else {
+            return;
+        };
+        let model_path = model_path.clone();
+        let required = assistant_memory(model.bytes());
+        let mut candidates = Vec::new();
+        for (engine, executable) in setup.automatic_engines() {
+            if required > setup.engine_budget(engine) {
+                continue;
+            }
+            let benchmark_model = BenchmarkModel::Generation(model);
+            let Some(signature) = setup
+                .inventory
+                .benchmarks
+                .signature(engine, benchmark_model)
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            if setup
+                .inventory
+                .benchmarks
+                .generation_complete(engine, model, &signature)
+            {
+                continue;
+            }
+            candidates.push(AutomaticCandidate {
+                engine,
+                executable: executable.to_owned(),
+                model: model_path.clone(),
+                signature,
+            });
+        }
+        if candidates.is_empty() {
+            return;
+        }
+        let Some(store) = profile_path() else { return };
+        candidates.retain(|candidate| {
+            self.local_setup
+                .calibration
+                .reserve_automatic_signature(&candidate.signature)
+        });
+        if candidates.is_empty() {
+            return;
+        }
+        let total = candidates.len() * Task::GENERATION.len();
+        let run = Arc::new(Run {
+            model: BenchmarkModel::Generation(model),
+            cancelled: AtomicBool::new(false),
+            phase: AtomicUsize::new(0),
+        });
+        self.local_setup.calibration.run = Some(Arc::clone(&run));
+        self.local_setup.calibration.message.clear();
+        cx.notify();
+        let monitor_run = Arc::clone(&run);
+        cx.spawn(async move |reader, cx| {
+            let worker_run = Arc::clone(&run);
+            let result = cx
+                .background_spawn(async move {
+                    let mut tested = 0;
+                    let mut failure = None;
+                    for candidate in candidates {
+                        if worker_run.cancelled.load(Relaxed) {
+                            return Err(SummaryError::Cancelled);
+                        }
+                        let runtime = assistant_runtime(candidate.engine, &candidate.executable);
+                        match test_model(
+                            &runtime,
+                            &candidate.model,
+                            &store,
+                            &candidate.signature,
+                            &worker_run,
+                        ) {
+                            Ok((count, error)) => {
+                                tested += count;
+                                if failure.is_none() {
+                                    failure = error;
+                                }
+                            }
+                            Err(SummaryError::Cancelled) => return Err(SummaryError::Cancelled),
+                            Err(error) => {
+                                failure.get_or_insert(error);
+                            }
+                        }
+                    }
+                    Ok((tested, failure))
+                })
+                .await;
+            _ = reader.update(cx, |reader, cx| {
+                let locale = language(cx);
+                reader.local_setup.calibration.run = None;
+                reader.local_setup.calibration.message = match result {
+                    Ok((tested, failure)) => {
+                        let summary = locale.pick(
+                            format!("Saved {tested} of {total} automatic assistant measurements."),
+                            format!("{tested} mesures automatiques de l’assistant enregistrées sur {total}."),
+                        );
+                        match failure {
+                            Some(error) => format!("{summary} {}", assistant_error(&error, locale)),
+                            None => summary,
+                        }
+                    }
+                    Err(SummaryError::Cancelled) => locale
+                        .pick("Automatic assistant calibration paused.", "Calibration automatique de l’assistant suspendue.")
+                        .into(),
+                    Err(error) => assistant_error(&error, locale),
+                };
+                reader.refresh_local_setup(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.spawn(async move |reader, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                let running = reader
+                    .update(cx, |reader, cx| {
+                        if let Some(active) = &reader.local_setup.calibration.run
+                            && Arc::ptr_eq(active, &monitor_run)
+                        {
+                            if !reader.automatic_calibration_environment_idle() {
+                                monitor_run.cancelled.store(true, Relaxed);
+                            }
+                            cx.notify();
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !running {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn render_assistant_calibration(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -678,7 +893,10 @@ fn describe(result: &Measurement, locale: Language) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{preferences::Preferences, runtime_setup::GIB};
+    use crate::{
+        preferences::Preferences,
+        runtime_setup::{GIB, SummaryModel},
+    };
 
     #[test]
     fn measured_order_uses_the_matching_workload_and_engine() {
@@ -717,6 +935,81 @@ mod tests {
             tests.generation_ms(Compute::Vulkan, model, AssistantTask::Question, u64::MAX)
         });
         assert_eq!(order, [GemmaE4B, Qwen35, Qwen4B, Gemma12B]);
+    }
+
+    #[test]
+    fn automatic_guard_skips_retries_and_stops_after_a_bounded_session_budget() {
+        let mut state = State::default();
+        for index in 0..MAX_AUTOMATIC_TRIALS {
+            let signature = format!("signature-{index}");
+            assert!(state.reserve_automatic_signature(&signature));
+            assert!(!state.reserve_automatic_signature(&signature));
+        }
+        assert_eq!(state.automatic_attempts.len(), MAX_AUTOMATIC_TRIALS);
+        assert!(!state.reserve_automatic_signature("another-signature"));
+    }
+
+    #[test]
+    fn known_measurements_are_skipped_only_for_the_exact_signature_and_backend() {
+        let mut tests = Benchmarks::default();
+        let model = AssistantModel::GemmaE4B;
+        tests.targets.push(Target {
+            engine: Compute::Vulkan,
+            model: BenchmarkModel::Generation(model),
+            signature: "current".into(),
+        });
+        for task in Task::GENERATION {
+            tests.profiles.push(Profile {
+                signature: "current".into(),
+                measurement: Measurement {
+                    backend: "vulkan".into(),
+                    task,
+                    load_ms: None,
+                    inference_ms: 1,
+                    peak_process_bytes: None,
+                    peak_gpu_bytes: None,
+                    gpu_buffer_bytes: None,
+                },
+            });
+        }
+        assert!(tests.generation_complete(Compute::Vulkan, model, "current"));
+        assert!(!tests.generation_complete(Compute::Vulkan, model, "changed-driver"));
+        tests.profiles[0].measurement.backend = "cpu".into();
+        assert!(!tests.generation_complete(Compute::Vulkan, model, "current"));
+    }
+
+    #[test]
+    fn automatic_calibration_uses_explicit_model_before_recommendations() {
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.model = Some(AssistantModel::Gemma12B);
+        setup.summary_model = SummaryModel::Automatic;
+        assert_eq!(
+            automatic_calibration_model(&setup),
+            Some(AssistantModel::Gemma12B)
+        );
+        setup.model = None;
+        setup.summary_model = SummaryModel::Model(AssistantModel::Qwen35);
+        assert_eq!(
+            automatic_calibration_model(&setup),
+            Some(AssistantModel::Qwen35)
+        );
+    }
+
+    #[test]
+    fn automatic_calibration_does_not_override_manual_or_incomplete_setup() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        assert!(automatic_backend_calibration_allowed(&setup));
+        setup.compute = Compute::Vulkan;
+        assert!(!automatic_backend_calibration_allowed(&setup));
+        setup.compute = Compute::Automatic;
+        let custom = fixture.path().join("custom-engine");
+        fs::write(&custom, b"fixture").unwrap();
+        setup.custom.executable = Some(custom);
+        assert!(!automatic_backend_calibration_allowed(&setup));
+        setup.custom.executable = None;
+        setup.onboarding_active = true;
+        assert!(!automatic_backend_calibration_allowed(&setup));
     }
 
     #[test]
