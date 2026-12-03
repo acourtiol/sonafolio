@@ -1,4 +1,4 @@
-use sonafolio_mcp::{Corpus, SemanticConfig, protocol};
+use sonafolio_mcp::{Client, Corpus, SemanticConfig, protocol};
 use sonafolio_notebook::vocabulary::store::user_settings_dir;
 use sonafolio_speech::catalog::EmbeddingModel;
 use serde::Deserialize;
@@ -9,7 +9,7 @@ use std::{
     process::ExitCode,
 };
 
-const HELP: &str = "sonafolio-mcp [--storage-root FOLDER] [--embedding-server EXE --embedding-weights MODEL --embedding-model ID --cache-directory FOLDER]";
+const HELP: &str = "sonafolio-mcp [--client custom|claude-desktop|gemini-cli] [--storage-root FOLDER] [--embedding-server EXE --embedding-weights MODEL --embedding-model ID --cache-directory FOLDER]";
 
 fn main() -> ExitCode {
     match run() {
@@ -23,6 +23,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let mut args = env::args_os().skip(1);
+    let mut profile = None;
     let (mut root, mut server, mut weights, mut model, mut cache) = (None, None, None, None, None);
     while let Some(flag) = args.next() {
         let destination = match flag.to_str() {
@@ -31,6 +32,7 @@ fn run() -> Result<(), String> {
                 return Ok(());
             }
             Some("--storage-root") => &mut root,
+            Some("--client") => &mut profile,
             Some("--embedding-server") => &mut server,
             Some("--embedding-weights") => &mut weights,
             Some("--embedding-model") => &mut model,
@@ -66,7 +68,14 @@ fn run() -> Result<(), String> {
         }
         _ => return Err("Pass all four options for local semantic search.".into()),
     };
-    let corpus = Corpus::new(root, semantic);
+    let client = match profile {
+        None => Client::Custom,
+        Some(profile) => profile
+            .to_str()
+            .and_then(Client::parse)
+            .ok_or("Unknown MCP client profile.")?,
+    };
+    let corpus = Corpus::new(root, semantic).with_client(client);
     protocol::serve(io::stdin().lock(), io::stdout(), &corpus).map_err(|error| error.to_string())
 }
 
@@ -82,7 +91,7 @@ fn default_root() -> Option<PathBuf> {
         .or_else(|| env::var_os("SONAFOLIO_RECORDINGS").map(PathBuf::from))
         .or_else(|| {
             env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-                .map(|home| PathBuf::from(home).join("Sonafolio Preview"))
+                .map(|home| sonafolio_notebook::default_library(&PathBuf::from(home)))
         })
 }
 

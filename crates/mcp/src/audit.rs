@@ -1,9 +1,7 @@
-//! Append-only monthly MCP audit log. Entries contain bounded caller arguments and result counts,
-//! never response or transcript text.
+//! Content-free monthly audit log of client profiles, tool names, outcomes and counts.
 
 use serde::Serialize;
 use std::{
-    collections::HashSet,
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -11,9 +9,6 @@ use std::{
 use time::OffsetDateTime;
 
 const MAX_TOOL_BYTES: usize = 128;
-const MAX_ARGS_BYTES: usize = 64 * 1024;
-const MAX_IDS: usize = 2_000;
-const MAX_ID_BYTES: usize = 512;
 const MAX_LINE_BYTES: usize = 128 * 1024;
 const MAX_RESULT_COUNT: usize = i32::MAX as usize;
 
@@ -21,9 +16,7 @@ const MAX_RESULT_COUNT: usize = i32::MAX as usize;
 #[derive(Clone, Debug)]
 pub struct AuditEntry {
     pub tool: String,
-    pub args_json: String,
-    pub session_ids: Vec<String>,
-    pub matter_ids: Vec<String>,
+    pub client: crate::Client,
     pub result_count: usize,
     pub result_chars: usize,
     pub outcome: String,
@@ -34,9 +27,7 @@ pub struct AuditEntry {
 struct AuditLine<'a> {
     ts_utc: String,
     tool: &'a str,
-    args_json: &'a str,
-    session_ids: Vec<&'a str>,
-    matter_ids: Vec<&'a str>,
+    client: &'a str,
     result_count: usize,
     result_chars: usize,
     outcome: &'a str,
@@ -73,13 +64,7 @@ pub fn append(root: &Path, entry: &AuditEntry) -> io::Result<()> {
     let line = AuditLine {
         ts_utc: timestamp,
         tool: &entry.tool,
-        args_json: &entry.args_json,
-        session_ids: if successful {
-            unique_strings(&entry.session_ids)
-        } else {
-            Vec::new()
-        },
-        matter_ids: unique_strings(&entry.matter_ids),
+        client: entry.client.id(),
         result_count: if successful { entry.result_count } else { 0 },
         result_chars: if successful { entry.result_chars } else { 0 },
         outcome: &entry.outcome,
@@ -118,14 +103,6 @@ fn validate_entry(entry: &AuditEntry) -> io::Result<()> {
             "The MCP audit tool name is invalid.",
         ));
     }
-    if entry.args_json.len() > MAX_ARGS_BYTES
-        || serde_json::from_str::<serde_json::Value>(&entry.args_json).is_err()
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "MCP audit arguments must be bounded valid JSON.",
-        ));
-    }
     if !matches!(
         entry.outcome.as_str(),
         "ok" | "denied" | "error" | "cancelled"
@@ -135,8 +112,6 @@ fn validate_entry(entry: &AuditEntry) -> io::Result<()> {
             "The MCP audit outcome is invalid.",
         ));
     }
-    validate_ids(&entry.session_ids)?;
-    validate_ids(&entry.matter_ids)?;
     if entry.result_count > MAX_RESULT_COUNT || entry.result_chars > MAX_RESULT_COUNT {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -144,28 +119,6 @@ fn validate_entry(entry: &AuditEntry) -> io::Result<()> {
         ));
     }
     Ok(())
-}
-
-fn validate_ids(ids: &[String]) -> io::Result<()> {
-    if ids.len() > MAX_IDS
-        || ids
-            .iter()
-            .any(|id| id.is_empty() || id.len() > MAX_ID_BYTES || id.chars().any(char::is_control))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "MCP audit identifiers exceed the supported format.",
-        ));
-    }
-    Ok(())
-}
-
-fn unique_strings(ids: &[String]) -> Vec<&str> {
-    let mut seen = HashSet::with_capacity(ids.len());
-    ids.iter()
-        .map(String::as_str)
-        .filter(|id| seen.insert(*id))
-        .collect()
 }
 
 #[cfg(test)]
@@ -176,9 +129,7 @@ mod tests {
     fn entry(outcome: &str) -> AuditEntry {
         AuditEntry {
             tool: "search_transcripts".into(),
-            args_json: r#"{"query":"settlement"}"#.into(),
-            session_ids: vec!["s1".into(), "s1".into()],
-            matter_ids: vec!["m-1".into()],
+            client: crate::Client::Custom,
             result_count: 2,
             result_chars: 480,
             outcome: outcome.into(),
@@ -200,10 +151,10 @@ mod tests {
         let lines = text.lines().collect::<Vec<_>>();
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("\"ts_utc\":"));
-        assert!(lines[0].contains("\"args_json\":\"{\\\"query\\\":\\\"settlement\\\"}\""));
-        assert!(lines[0].contains("\"session_ids\":[\"s1\"]"));
+        assert!(!text.contains("args_json"));
+        assert!(!text.contains("session_ids"));
         assert!(lines[0].contains("\"result_chars\":480"));
-        assert!(lines[1].contains("\"session_ids\":[]"));
+        assert!(lines[1].contains("\"client\":\"custom\""));
         assert!(lines[1].contains("\"result_count\":0"));
         assert!(lines[1].contains("\"result_chars\":0"));
         assert!(!text.contains("returned transcript"));
@@ -239,10 +190,10 @@ mod tests {
     }
 
     #[test]
-    fn bounds_arguments_and_rejects_linked_audit_paths() {
+    fn bounds_counters_and_rejects_linked_audit_paths() {
         let root = tempfile::tempdir().unwrap();
         let mut too_big = entry("ok");
-        too_big.args_json = format!(r#"{{"query":"{}"}}"#, "x".repeat(MAX_ARGS_BYTES));
+        too_big.result_count = usize::MAX;
         assert_eq!(
             append(root.path(), &too_big).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
