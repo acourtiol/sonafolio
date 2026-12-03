@@ -345,7 +345,13 @@ fn document_body(document: &ExportDocument, cancelled: &AtomicBool) -> io::Resul
             body.push_str(&paragraph(line, "Summary", false));
         }
     }
-    body.push_str(&paragraph(&document.disclaimer, "Notice", false));
+    if !document.disclaimer.is_empty() {
+        body.push_str(&paragraph(&document.disclaimer, "Notice", false));
+    }
+    for text in &document.paragraphs {
+        super::check_cancelled(cancelled)?;
+        body.push_str(&paragraph(text, "Normal", false));
+    }
     for line in &document.lines {
         super::check_cancelled(cancelled)?;
         let stamp = line
@@ -460,6 +466,7 @@ fn validate_document(document: &ExportDocument) -> io::Result<()> {
         .chain(document.metadata.iter())
         .chain(document.banner.iter())
         .chain(document.summary.iter())
+        .chain(document.paragraphs.iter())
         .chain(std::iter::once(&document.disclaimer))
         .chain(document.lines.iter().flat_map(|line| {
             [line.speaker.as_ref(), line.stamp.as_ref(), Some(&line.text)]
@@ -574,6 +581,7 @@ mod tests {
         let path = temp.path().join("transcript.docx");
         let mut file = File::create(&path).unwrap();
         let document = ExportDocument {
+            paragraphs: Vec::new(),
             title: "A < title & review".into(),
             running_head: "Matter & date".into(),
             metadata: vec!["Matter(s): Review".into()],

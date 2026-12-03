@@ -6,6 +6,7 @@ pub mod exports;
 pub mod granola_import;
 mod integrity;
 pub mod matters;
+pub mod minutes;
 mod projections;
 pub mod search;
 pub mod semantic_search;
