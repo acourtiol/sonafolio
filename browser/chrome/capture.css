@@ -1,20 +1,47 @@
-:root { color-scheme: light dark; font-family: "Segoe UI", system-ui, sans-serif; }
-body { max-width: 1000px; margin: auto; padding: 24px; line-height: 1.5; }
-header, .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-header { justify-content: space-between; }
-h1 { font-size: 22px; margin: 0; }
-h1 span { font-size: 17px; font-weight: normal; }
-p { max-width: 80ch; }
-button, input { font: inherit; padding: 9px 14px; border: 1px solid ButtonBorder; border-radius: 6px; }
-button { cursor: pointer; }
-button:disabled { cursor: default; }
-button:focus-visible, input:focus-visible, canvas:focus-visible { outline: 3px solid Highlight; outline-offset: 3px; }
-input#code { width: 160px; text-transform: uppercase; }
-label { display: block; }
-.option { margin: 14px 0; }
-.option input { margin-right: 10px; }
-canvas { width: 100%; background: black; display: block; cursor: crosshair; touch-action: none; }
-#status { padding: 10px 12px; border: 1px solid ButtonBorder; border-radius: 6px; }
+@font-face { font-family: "Instrument Sans"; src: url("fonts/InstrumentSans.woff2") format("woff2"); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: "Instrument Serif"; src: url("fonts/InstrumentSerif-Regular.woff2") format("woff2"); font-display: swap; }
+:root {
+  color-scheme: light dark;
+  --canvas: #f8f6f1; --surface: #fffdfa; --ink: #202d45; --muted: #546273;
+  --line: #c9c5be; --action: #9c432e; --on-action: white;
+  font: 16px/1.5 "Instrument Sans", "Segoe UI", -apple-system, system-ui, sans-serif;
+  color: var(--ink); background: var(--canvas);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.masthead { color: #fff7e9; background: #202d45; }
+.masthead-inner, main { width: min(100% - 40px, 760px); margin-inline: auto; }
+.masthead-inner, .row, .wordmark { display: flex; align-items: center; gap: .75rem; }
+.masthead-inner { min-height: 74px; justify-content: space-between; }
+.wordmark, h1, h2 { font-family: "Instrument Serif", Georgia, "Times New Roman", serif; font-weight: 400; }
+.wordmark { font-size: 1.65rem; letter-spacing: -.05em; }
+main { padding-block: clamp(24px, 5vw, 56px); }
+h1 { margin: 0; font-size: clamp(2.4rem, 6vw, 3.75rem); line-height: 1.06; letter-spacing: -.055em; }
+h2 { font-size: 2rem; line-height: 1.2; margin: 0; }
+p { color: var(--muted); margin: .55rem 0 1rem; }
+.intro { max-width: 62ch; font-size: 1.05rem; margin: .9rem 0 1.6rem; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: clamp(18px, 4vw, 32px); }
+label { display: block; font-weight: 600; }
+label[for="code"], #audio-options { margin-top: 1.35rem; }
+.hint { margin: .25rem 0 .65rem; }
+button, input, select { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: .55rem .85rem; }
+button { cursor: pointer; font-weight: 600; }
+.primary { background: var(--action); color: var(--on-action); border-color: var(--action); }
+button:not(:disabled):hover { filter: brightness(.92); }
+button:disabled { opacity: .55; cursor: default; }
+.masthead button { background: transparent; color: #fff7e9; border-color: #9faab8; }
+.masthead button:disabled { visibility: hidden; }
+:focus-visible { outline: 3px solid var(--action); outline-offset: 3px; }
+.masthead :focus-visible { outline-color: #f5a27f; }
+select { max-width: 100%; margin-top: .3rem; }
+#code { width: 10.1em; max-width: 100%; text-transform: uppercase; letter-spacing: .14em; }
+.row { flex-wrap: wrap; }
+.option { display: flex; align-items: baseline; gap: .6rem; font-weight: 400; margin-block: 1rem; }
+input[type=checkbox] { accent-color: var(--action); }
+canvas { width: 100%; display: block; background: #172030; border-radius: 6px; cursor: crosshair; touch-action: none; }
+#status:not(:empty), #audio-activity { border-inline-start: 3px solid var(--action); padding-inline-start: .7rem; margin-block: 1.2rem; }
 [hidden] { display: none !important; }
-@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto; } }
+@media (prefers-color-scheme: dark) {
+  :root { --canvas: #171f2d; --surface: #222c3c; --ink: #fff7e9; --muted: #bdc8d6; --line: #516074; --action: #f5a27f; --on-action: #202d45; }
+}
 @media (forced-colors: active) { canvas { outline: 2px solid CanvasText; } }

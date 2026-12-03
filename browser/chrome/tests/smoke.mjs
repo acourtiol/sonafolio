@@ -14,6 +14,11 @@ if (!process.argv.includes("--allow-audio")) {
   console.error("Not started. This test generates synthetic meeting tones that may be audible. Run silent unit tests instead, or explicitly pass --allow-audio when playback is authorized.");
   process.exit(2);
 }
+const privatePulse = process.argv.includes("--private-pulse");
+if (privatePulse && !process.env.PULSE_SERVER?.startsWith("unix:")) {
+  console.error("--private-pulse requires an explicitly configured private Unix PULSE_SERVER.");
+  process.exit(2);
+}
 
 const run = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
@@ -158,15 +163,12 @@ function toneAmplitude(pcm, hz) {
 }
 
 async function playbackState(sessionId) {
-  const prototype = await cdp.call("Runtime.evaluate", { expression: "HTMLAudioElement.prototype" }, sessionId);
-  const objects = await cdp.call("Runtime.queryObjects", { prototypeObjectId: prototype.result.objectId }, sessionId);
-  const state = await cdp.call("Runtime.callFunctionOn", {
-    objectId: objects.objects.objectId,
-    functionDeclaration: "function(){return this.filter(a=>a.srcObject).map(a=>({paused:a.paused,currentTime:a.currentTime,sinkId:a.sinkId,active:a.srcObject.active,tracks:a.srcObject.getAudioTracks().length}))}",
-    returnByValue: true
-  }, sessionId);
-  await cdp.call("Runtime.releaseObject", { objectId: objects.objects.objectId }, sessionId);
-  return state.result.value;
+  return evaluate(sessionId, `(()=>{
+    const audio = window.__capturePlaybackElement;
+    if (!audio?.srcObject) return [];
+    return [{paused:audio.paused,currentTime:audio.currentTime,sinkId:audio.sinkId,active:audio.srcObject.active,
+      tracks:audio.srcObject.getAudioTracks().map(track=>({readyState:track.readyState,muted:track.muted,enabled:track.enabled}))}];
+  })()`);
 }
 
 async function exercise(name, url, mode, termination, legacyPackets = false) {
@@ -188,6 +190,12 @@ async function exercise(name, url, mode, termination, legacyPackets = false) {
       const stream = await gum(constraints);
       window.captureRequest = { videoRequested: constraints.video !== false, tracks: stream.getTracks().map(t => t.kind) };
       return stream;
+    };
+    const play = HTMLMediaElement.prototype.play;
+    window.__capturePlaybackElement = null;
+    HTMLMediaElement.prototype.play = function(...args) {
+      if (this instanceof HTMLAudioElement && this.srcObject) window.__capturePlaybackElement = this;
+      return play.apply(this, args);
     };
   })()`);
   await click(capture.sessionId, "#start");
@@ -223,6 +231,9 @@ async function exercise(name, url, mode, termination, legacyPackets = false) {
   }
   const measured = { name, url, mode, crop: crop ?? null, slides: slides.length, manualPins: log.filter(event => event.kind === "pinned").length,
     automaticCaptureAgesMs: slides.map(event => event.captureAgeMs), audio };
+  // Keep partial measurements in the failure report. In particular, reconnect failures
+  // must retain packet levels and Chrome track state even when a later assertion fails.
+  measurements.push(measured);
   if (audio) {
     const packets = log.filter(event => event.kind === "audio");
     const snapshotBytes = packets.reduce((bytes, p) => bytes + p.fixturePcmSamples * 2, 0);
@@ -234,14 +245,20 @@ async function exercise(name, url, mode, termination, legacyPackets = false) {
     measured.packetSamples = [...new Set(packets.map(p => p.fixturePcmSamples))];
     measured.pcmDurationMs = pcm.length / 32;
     measured.pcmPackets = packets.length;
+    measured.zeroPcmPackets = packets.filter(packet => packet.fixturePcmPeak === 0).length;
+    measured.pcmPeakRange = packets.length
+      ? [Math.min(...packets.map(packet => packet.fixturePcmPeak)), Math.max(...packets.map(packet => packet.fixturePcmPeak))] : [];
+    measured.pcmRmsRange = packets.length
+      ? [Math.min(...packets.map(packet => packet.fixturePcmRms)), Math.max(...packets.map(packet => packet.fixturePcmRms))] : [];
     measured.packetCaptureAgeRangeMs = [Math.min(...packets.map(packet => packet.captureAgeMs)), Math.max(...packets.map(packet => packet.captureAgeMs))];
     measured.arrivalClockDriftMs = packets.at(-1).fixtureReceivedMs - packets[0].fixtureReceivedMs - packets.slice(0, -1).reduce((ms, p) => ms + p.fixturePcmSamples / 16, 0);
     measured.selectedToneAmplitude = toneAmplitude(pcm, 440);
     measured.unrelatedToneAmplitude = toneAmplitude(pcm, 880);
+    measured.audioActivity = await evaluate(capture.sessionId, "document.getElementById('audio-activity').textContent");
+    measured.playback = await playbackState(capture.sessionId);
     assert.ok(measured.pcmDurationMs > 3000);
     assert.ok(measured.selectedToneAmplitude > .05);
     assert.ok(measured.unrelatedToneAmplitude < measured.selectedToneAmplitude / 20);
-    measured.playback = await playbackState(capture.sessionId);
     assert.ok(measured.playback.some(player => !player.paused && player.active && player.currentTime > 3));
     measured.pcmPlaybackAlignmentMs = measured.playback[0].currentTime * 1000 - measured.pcmDurationMs;
     assert.ok(Math.abs(measured.arrivalClockDriftMs) < 500, "Short synthetic PCM stream must remain aligned to elapsed time");
@@ -258,7 +275,6 @@ async function exercise(name, url, mode, termination, legacyPackets = false) {
   assert.equal((await runEvents()).filter(event => event.fixtureAccepted && event.kind === "audio").length, count);
   measured.termination = termination;
   measured.finalStatus = await evaluate(capture.sessionId, "document.getElementById('status').textContent");
-  measurements.push(measured);
   await cdp.call("Target.closeTarget", { targetId: capture.targetId });
   await cdp.call("Target.closeTarget", { targetId: source.targetId });
   if (unrelated) await cdp.call("Target.closeTarget", { targetId: unrelated.targetId });
@@ -274,8 +290,10 @@ try {
     name: "ai.sonafolio.meeting", description: "Isolated Sonafolio synthetic test peer", path: fixture,
     type: "stdio", allowed_origins: [`chrome-extension://${id}/`]
   }));
-  await ab("--profile", profile, "--extension", extension, "--args",
-    "--enable-unsafe-extension-debugging,--disable-background-networking,--disable-component-update,--host-resolver-rules=MAP * ~NOTFOUND,--disable-background-timer-throttling,--disable-renderer-backgrounding,--alsa-output-device=null", "open", "about:blank");
+  const chromeArgs = ["--enable-unsafe-extension-debugging", "--disable-background-networking", "--disable-component-update",
+    "--host-resolver-rules=MAP * ~NOTFOUND", "--disable-background-timer-throttling", "--disable-renderer-backgrounding"];
+  if (!privatePulse) chromeArgs.push("--alsa-output-device=null");
+  await ab("--profile", profile, "--extension", extension, "--args", chromeArgs.join(","), "open", "about:blank");
   const url = await ab("get", "cdp-url");
   cdp = new Protocol(url); await cdp.ready;
   const fixtureHtml = await readFile(join(here, "call.html"), "utf8");

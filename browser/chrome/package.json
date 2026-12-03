@@ -1,5 +1,5 @@
 {
   "private": true,
   "type": "module",
-  "scripts": { "test": "node --test capture.test.js capture-page.test.js" }
+  "scripts": { "test": "node --test capture.test.js capture-page.test.js speaker-tiles.test.js" }
 }

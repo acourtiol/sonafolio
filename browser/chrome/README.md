@@ -2,11 +2,14 @@
 
 This Manifest V3 companion captures a user-selected region of one Google Meet or Teams web tab. It sends bounded JPEG frames over Chrome native messaging into the active Sonafolio notebook. Manual pinning and optional stable-slide change detection are supported. Visible control labels can provide optional microphone/presentation hints. Explicitly enabling tab audio supplies the recorder's single remote audio stream.
 
-## Install for development
+## Install the pilot
 
-1. Follow [Chrome companion setup](../../README.md#chrome-companion) to register the native host and load the extension.
-2. Start a Sonafolio recording and copy the notebook's pairing code. Open the Meet or Teams web call and click the extension action. Enter the code and choose Slides only, Tab audio only, or Slides + tab audio. For slides, preview the tab, select the presentation region, and confirm it.
-3. Select **Save slide now** or enable automatic changes. Keep the companion window open while capturing. Stop ends the selected capture modes. Microphone recording continues in Sonafolio.
+1. In the packaged desktop app, choose **Add to Chrome…** during setup, when choosing **Chrome meeting tab**, or under **Settings → Connections**. This registers the native host, copies the extension folder path, and opens Chrome’s extensions page when Chrome is available. If it does not open, visit `chrome://extensions` in Google Chrome.
+2. Turn on **Developer mode** and choose **Load unpacked**. In the folder picker, open its location field with **Ctrl+L** on Linux, **Alt+D** on Windows, or **⌘⇧G** on macOS; paste the copied path and press Enter. Confirm **Open** or **Select Folder**. Chrome requires these gestures for an unpacked pilot. You can copy the path again in Sonafolio.
+3. Start a recording in Sonafolio, join your Meet or Teams web call, and click the Sonafolio extension on that tab. Choose presentation, tab audio, or both, and approve that exact request in Sonafolio. The companion displays connection status. Older versions can use the pairing-code option instead.
+4. For slides, preview the tab, select the presentation region, and confirm it. Save a frame or enable automatic changes. Keep the companion window open while capturing; stopping it leaves the microphone recording in Sonafolio.
+
+The companion remembers only the last mode that connected successfully in this Chrome profile. Every new connection still needs approval. Headset and fallback settings are optional and are not remembered.
 
 ## Optional isolated tab audio
 
@@ -20,9 +23,9 @@ Current apps negotiate 50 ms PCM packets; old apps/extensions retain 200 ms comp
 
 Pausing, navigation, closing the companion, native disconnection or transport backpressure stops tab audio. The app keeps the browser-only remote scope and waits for explicit pairing again. It never switches to system audio on browser loss. Stopping tab capture restores Chrome's regular playback path. Switching to system mix or another app remains an explicit console action.
 
-Register the native host manifest again whenever the executable moves.
+If you move the desktop app, choose **Add to Chrome…** again so the native host registration points to the new location.
 
-Chrome supports this unpacked extension through its Developer mode **Load unpacked** flow. Native-host registration prepares the app connection. The user must also load the extension directory. A Chrome Web Store release requires publication and alignment of its assigned extension identity with the bundled manifest key and native allow-list. [Chrome installation guide](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked).
+Chrome supports the bundled pilot through **Developer mode → Load unpacked**. Desktop builds configured with a published Chrome Web Store ID open the public listing and trust that specific ID alongside the existing pilot. Instructions and listing materials for the publisher are in [STORE.md](STORE.md). [Chrome installation guide](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
 
 ## Capture boundaries
 
@@ -41,6 +44,6 @@ Also test tab audio against a second unrelated playing tab, headset output selec
 
 ### Isolated browser qualification
 
-The browser smoke generates synthetic tones that may be audible even when a null output is requested. Run it only with explicit playback authorization: `node browser/chrome/tests/smoke.mjs --allow-audio` on Linux/WSL with Node 22+, Python 3 and agent-browser installed. It creates a temporary Chromium testing profile, maps synthetic Meet and Teams calls through local CDP responses, blocks external DNS, and registers a native protocol fixture only inside that profile. The harness requests a null output, which is not an acoustic isolation guarantee. It exercises the real extension action, permissions, tabCapture stream, crop, equal-brightness slide color changes, manual pinning, PCM transport, playback state, navigation, leaving, pause, fresh pairing and stop. It compares a 440 Hz meeting tone against an unrelated tab's 880 Hz tone and reports duration/alignment measurements.
+The browser smoke generates synthetic tones that may be audible even when a null output is requested. Run it only with explicit playback authorization: `node browser/chrome/tests/smoke.mjs --allow-audio` on Linux/WSL with Node 22+, Python 3 and agent-browser installed. It creates a temporary Chromium testing profile, maps synthetic Meet and Teams calls through local CDP responses, blocks external DNS, and registers a native protocol fixture only inside that profile. The default harness requests ALSA's null output, which is not an acoustic isolation guarantee. `--private-pulse` omits that ALSA override and requires `PULSE_SERVER` to name a Unix socket; use it only inside a separately verified sandbox with a private null-only PulseAudio server. The flag does not establish that server's privacy. The smoke exercises the real extension action, permissions, tabCapture stream, crop, equal-brightness slide color changes, manual pinning, PCM transport, playback state, navigation, leaving, pause, fresh pairing and stop. It compares a 440 Hz meeting tone against an unrelated tab's 880 Hz tone and reports duration/alignment measurements.
 
 The browser smoke uses a Python native host fixture. Pass `--keep` to retain synthetic images, PCM, and event logs for inspection. See the [qualification notes](tests/QUALIFICATION.md) for historical results and limitations.

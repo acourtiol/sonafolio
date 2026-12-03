@@ -1,46 +1,54 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sonafolio · Meeting tab</title><link rel="stylesheet" href="capture.css"></head>
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sonafolio · Meeting tab</title><link rel="stylesheet" href="capture.css">
+</head>
 <body>
-  <header><h1>Meeting tab <span lang="fr">· Onglet de réunion</span></h1>
-    <button id="stop" disabled>Stop / Arrêter</button></header>
-  <p>Choose slides, isolated tab audio, or both. Your microphone is recorded separately in Sonafolio. Other tabs and system notification sounds are excluded from tab audio.
-    <span lang="fr">Choisissez les diapositives, l’audio isolé de l’onglet ou les deux. Le micro reste dans Sonafolio. Les autres onglets et sons de notification du système sont exclus.</span></p>
-  <form id="pair-form"><label for="code">Pairing code from Sonafolio / Code de jumelage</label>
-    <label for="capture-mode">What to capture / Contenu à capturer</label>
-    <select id="capture-mode">
-      <option value="slides">Slides only / Diapositives uniquement</option>
-      <option value="audio-only">Tab audio only — no images / Audio de l’onglet uniquement — sans images</option>
-      <option value="slides-audio">Slides + tab audio / Diapositives + audio de l’onglet</option>
-    </select>
-    <div id="audio-options" hidden>
-      <label for="audio-output">Playback device / Périphérique d’écoute</label>
-      <select id="audio-output"><option value="default">Windows default / Périphérique Windows par défaut</option></select>
-      <button id="choose-output" type="button">Choose headset / Choisir le casque</button>
-      <label class="option"><input type="checkbox" id="default-output-consent"> If this device disconnects, use Windows default / Utiliser la sortie Windows par défaut en cas de déconnexion</label>
-      <p>Tab audio capture temporarily replaces Chrome playback. Select the same headset as your meeting. Your microphone stays in Sonafolio.
-        <span lang="fr">Choisissez le casque de votre réunion. Le microphone reste dans Sonafolio.</span></p>
-      <p>Choosing a headset may request microphone permission to list audio outputs. That permission probe is stopped immediately.
-        <span lang="fr">Chrome peut demander l’accès au micro pour afficher les sorties audio. Ce test s’arrête immédiatement.</span></p>
-    </div>
-    <div class="row"><input id="code" autocomplete="off" required maxlength="8" pattern="[A-Fa-f0-9]{8}" spellcheck="false">
-      <button id="start" type="submit">Preview slides / Aperçu des diapositives</button></div></form>
-  <p id="status" role="status" aria-live="polite">Start a recording in Sonafolio, then enter its pairing code.</p>
-  <p id="audio-activity" role="status" aria-live="polite" hidden></p>
-  <p id="keep-open" hidden>Keep this window open. Closing it, navigation, leaving the call or pausing Sonafolio stops capture. / Gardez cette fenêtre ouverte. Fermeture, navigation, fin d’appel ou pause de Sonafolio arrêtent la capture.</p>
-  <label class="option" id="speaker-option" hidden><input type="checkbox" id="speaker-cues"> Use visible speaker names as suggestions / Suggérer le nom des intervenants à partir des indications visibles</label>
-  <div id="preview-area" hidden><p>Drag on the preview to select only the presentation. Arrow keys move the region, Shift + arrows resize it.
-    <span lang="fr">Sélectionnez la présentation. Les flèches déplacent la zone, Maj + flèches la redimensionnent.</span></p>
-    <canvas id="preview" tabindex="0" role="img" aria-label="Meeting preview and crop selection / Aperçu et sélection"></canvas>
-    <p id="crop-status" role="status">Choose a region / Choisissez une zone</p>
-    <div class="row"><button id="confirm" disabled>Use selected region / Valider la zone</button>
-      <button id="pin" disabled>Save slide now / Épingler</button>
-      <button id="recrop" disabled>Change region / Modifier la zone</button></div>
-    <label class="option"><input type="checkbox" id="automatic"> Save changed slides automatically / Enregistrer les changements</label>
-    <label class="option"><input type="checkbox" id="cues"> Include visible meeting status hints / Inclure les indices visibles</label>
-    <p>Keep this window open. Navigation, meeting end, an expired pairing or closing this window stops capture.
-      <span lang="fr">Gardez cette fenêtre ouverte. La navigation ou la fermeture arrête la capture.</span></p>
-  </div>
+  <header class="masthead"><div class="masthead-inner"><div class="wordmark"><img src="icons/microphone-48.png" width="36" height="36" alt="">Sonafolio</div>
+    <button id="stop" type="button" disabled data-fr="Arrêter la capture">Stop capture</button></div></header>
+  <main>
+    <h1 data-fr="Capturer cet onglet">Capture this meeting tab</h1>
+    <p class="intro" data-fr="Ajoutez la présentation ou le son de cet onglet à votre carnet local. Sonafolio enregistre votre micro séparément.">Add this tab’s presentation or audio to your local meeting notebook. Sonafolio records your microphone separately.</p>
+    <form id="pair-form" class="card">
+      <label for="capture-mode" data-fr="Contenu à capturer">What to capture</label>
+      <select id="capture-mode">
+        <option value="slides" data-fr="Présentation uniquement">Presentation only</option>
+        <option value="audio-only" data-fr="Audio de l’onglet uniquement">Tab audio only</option>
+        <option value="slides-audio" data-fr="Présentation et audio de l’onglet">Presentation and tab audio</option>
+      </select>
+      <details id="audio-options" hidden>
+        <summary data-fr="Options du casque">Headset options</summary>
+        <label for="audio-output" data-fr="Périphérique d’écoute">Playback device</label>
+        <div class="row"><select id="audio-output"><option value="default" data-fr="Sortie par défaut du système">System default</option></select>
+          <button id="choose-output" type="button" data-fr="Choisir le casque">Choose headset</button></div>
+        <label class="option"><input type="checkbox" id="default-output-consent"><span data-fr="Si le casque se déconnecte, utiliser la sortie par défaut du système.">Use system default if this headset disconnects.</span></label>
+        <p data-fr="Sélectionnez le casque de votre réunion. Chrome peut demander brièvement l’accès au micro pour lister les sorties.">Select the headset used for this meeting. Chrome may request microphone access briefly to list playback devices.</p>
+      </details>
+      <p class="hint" data-fr="Sonafolio vous demandera d’autoriser cet onglet et ce contenu pendant l’enregistrement.">Sonafolio will ask you to allow this tab and capture mode during your recording.</p>
+      <button id="start" type="submit" class="primary" data-fr="Aperçu de la présentation">Preview presentation</button>
+      <details><summary data-fr="Utiliser un code avec une ancienne version">Use a code with an older version</summary>
+        <label for="code" data-fr="Code de jumelage">Pairing code</label>
+        <p class="hint" id="pairing-help" data-fr="Saisissez le code à huit caractères affiché dans Sonafolio.">Enter the eight-character code shown in Sonafolio.</p>
+        <input id="code" aria-describedby="pairing-help" autocomplete="off" maxlength="8" pattern="[A-Fa-f0-9]{8}" spellcheck="false">
+      </details>
+    </form>
+    <p id="status" role="status" aria-live="polite"></p>
+    <p id="audio-activity" role="status" aria-live="polite" hidden></p>
+    <p id="keep-open" hidden data-fr="Gardez cette fenêtre ouverte. La fermeture, la navigation, la fin de l’appel ou la mise en pause de Sonafolio arrête la capture.">Keep this window open. Closing it, navigating away, leaving the call or pausing Sonafolio stops capture.</p>
+    <label class="option" id="speaker-option" hidden><input type="checkbox" id="speaker-cues"><span data-fr="Suggérer les noms des personnes visibles dans la réunion.">Suggest speaker names shown in the meeting.</span></label>
+    <section id="preview-area" class="card" hidden>
+      <h2 data-fr="Choisir la zone de présentation">Choose the presentation area</h2>
+      <p id="crop-help" data-fr="Tracez la zone à conserver. Les flèches la déplacent. Maj et les flèches la redimensionnent.">Drag to select what to save. Use arrow keys to move the selection and Shift with arrow keys to resize it.</p>
+      <canvas id="preview" tabindex="0" role="img" aria-label="Presentation preview" aria-describedby="crop-help crop-status"></canvas>
+      <p id="crop-status" role="status" data-fr="Choisissez une zone dans l’aperçu.">Select an area in the preview.</p>
+      <div class="row"><button id="confirm" type="button" class="primary" disabled data-fr="Utiliser cette zone">Use this area</button>
+        <button id="pin" type="button" disabled data-fr="Enregistrer l’image">Save frame now</button>
+        <button id="recrop" type="button" disabled data-fr="Modifier la zone">Change area</button></div>
+      <label class="option"><input type="checkbox" id="automatic"><span data-fr="Enregistrer automatiquement les changements de présentation.">Automatically save presentation changes.</span></label>
+      <label class="option"><input type="checkbox" id="cues"><span data-fr="Inclure les indices d’état visibles de la réunion.">Include visible meeting status hints.</span></label>
+    </section>
+  </main>
   <script type="module" src="capture.js"></script>
-</body></html>
+</body>
+</html>

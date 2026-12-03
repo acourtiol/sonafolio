@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Isolated meeting speaker fixtures</title>
+<style>
+  body { font: 16px system-ui; } section { padding: 10px } i { display: inline-block; width: 14px; height: 14px }
+  .pinned, .spotlight { border: 5px solid #65cffa } .offscreen { position: fixed; top: -300px }
+</style>
+<h1>Meeting speaker fixtures</h1>
+<p>These local examples exercise explicit activity and ambiguous meetings. They use synthetic markup.</p>
+<main id="call"></main>
+<pre id="results"></pre>
+<template id="meet-camera-off" data-name="Amal">
+  <section data-participant-id="meet-a" data-participant-name="Amal"><i data-is-speaking="true"></i> Camera off</section>
+</template>
+<template id="teams-camera-off" data-name="Clara">
+  <section data-tid="participant-tile"><span data-tid="participant-display-name">Clara</span><i aria-label="Speaking"></i></section>
+</template>
+<template id="meet-pinned-and-other-speaking" data-name="Noé">
+  <section data-participant-id="pin" class="pinned" data-participant-name="Amal">Pinned</section>
+  <section data-participant-id="voice"><i aria-label="Noé parle."></i><i aria-label="Speaking: Noé"></i></section>
+</template>
+<template id="teams-spotlight-and-pinned">
+  <section data-tid="participant-tile" class="spotlight" data-participant-name="Clara">Spotlight for everyone</section>
+  <section data-tid="participant-tile" class="pinned" data-participant-name="Noé">Pinned for me</section>
+</template>
+<template id="mic-open-presentation-silent">
+  <section data-participant-id="a" data-speaking="false" aria-label="Clara, microphone on">Clara</section>
+  <section aria-label="Amal is presenting" data-active-speaker="false">Screen share</section>
+</template>
+<template id="simultaneous-different-names">
+  <section data-participant-id="1" data-speaking="true" data-participant-name="Amal">A</section>
+  <section data-participant-id="2" data-speaking="true" data-participant-name="Noé">N</section>
+</template>
+<template id="same-display-name-two-devices">
+  <section data-participant-id="1" data-speaking="true" data-participant-name="Clara">C</section>
+  <section data-participant-id="2" data-speaking="true" data-participant-name="Clara">C</section>
+</template>
+<template id="speaking-alongside-unidentified-endpoint">
+  <section data-tid="video-tile" aria-label="Clara is speaking">C</section>
+  <section data-tid="video-tile"><i aria-label="Speaking"></i></section>
+</template>
+<template id="teams-room-endpoint" data-name="Orion Conference Room">
+  <section data-tid="calling-participant-stream" data-participant-name="Orion Conference Room"><i data-active-speaker="true"></i></section>
+</template>
+<template id="meet-room-checkin-with-attendees">
+  <section data-participant-id="room" data-participant-name="Orion" data-speaking="true">
+    <span data-participant-name="Amal">Amal</span><span data-participant-name="Noé">Noé</span></section>
+</template>
+<template id="shared-login-turn-one" data-name="Clara">
+  <section data-tid="video-tile" data-participant-name="Clara"><i aria-label="En train de parler"></i></section>
+</template>
+<template id="shared-login-turn-two" data-name="Clara">
+  <section data-tid="video-tile" data-participant-name="Clara"><i data-speaking="true"></i></section>
+</template>
+<template id="hidden-offscreen-and-ancestors">
+  <section aria-hidden="true"><i aria-label="Amal is speaking"></i></section>
+  <section style="opacity:0"><i aria-label="Noé parle"></i></section>
+  <i class="offscreen" aria-label="Speaking: Iris"></i>
+</template>
+<template id="chat-captions-roster-and-sidebars">
+  <section role="log"><i aria-label="Clara is speaking"></i></section>
+  <section data-tid="live-captions"><i aria-label="Amal parle"></i></section>
+  <section aria-label="People"><i aria-label="Speaking: Noé"></i></section>
+  <aside role="complementary"><i aria-label="Iris is speaking"></i></aside>
+</template>
+<template id="remote-while-self-speaking">
+  <section data-tid="video-tile" aria-label="Clara is speaking">C</section>
+  <section data-tid="video-tile" data-is-self="true" data-participant-name="Amal" data-speaking="true">A</section>
+</template>
+<template id="french-active-then-leave" data-name="Éloïse" data-french="yes">
+  <section data-participant-id="a"><i aria-label="Éloïse prend la parole."></i></section>
+</template>
+<template id="prejoin-lobby" data-lobby="yes"><section aria-label="Clara is speaking">Preview</section></template>
+<template id="cues-off" data-opt-out="yes"><section aria-label="Speaking: Clara">C</section></template>
+<template id="partial-label-disagrees-with-tile">
+  <section data-participant-id="room" data-participant-name="Orion"><i aria-label="Amal is speaking"></i></section>
+</template>
+<template id="teams-meeting-wide-speaking-state">
+  <i data-active-speaker="true" aria-label="Speaking"></i>
+  <section data-tid="video-tile" data-participant-name="Amal">Amal</section>
+</template>
+<template id="meet-adaptive-audio-without-speaking-evidence">
+  <section data-participant-id="a" data-participant-name="Amal"><i aria-label="Adaptive audio"></i></section>
+  <section data-participant-id="b" data-participant-name="Clara"><i aria-label="Adaptive audio"></i></section>
+</template>
+<template id="unidentified-phone-endpoint">
+  <section data-participant-id="phone" data-participant-name="Anonymous"><i data-speaking="true"></i>Dial-in</section>
+</template>
+<template id="compound-announcement">
+  <i aria-label="Clara is speaking. Noé parle."></i>
+</template>
+<template id="unsupported-color-only">
+  <section data-tid="video-tile" style="border: 5px solid lime" data-participant-name="Amal">Amal</section>
+</template>
+<script type="module">
+  import { meetingCue } from "../capture-utils.js";
+  const call = document.getElementById("call");
+  const results = [];
+  for (const fixture of document.querySelectorAll("template")) {
+    call.replaceChildren(fixture.content.cloneNode(true));
+    if (!fixture.hasAttribute("data-lobby")) {
+      const leave = document.createElement("button");
+      leave.setAttribute("aria-label", fixture.dataset.french ? "Quitter l’appel" : "Leave call");
+      leave.textContent = "Leave";
+      call.prepend(leave);
+    }
+    const observed = meetingCue(false, false, "", !fixture.hasAttribute("data-opt-out"));
+    results.push({ fixture: fixture.id, expected: fixture.dataset.name || null, observed: observed.speaker,
+      inCall: observed.inCall, expectedInCall: !fixture.hasAttribute("data-lobby") });
+  }
+  call.replaceChildren();
+  document.querySelector("#results").textContent = JSON.stringify(results);
+</script>
+</html>
