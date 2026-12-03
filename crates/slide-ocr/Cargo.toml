@@ -14,8 +14,8 @@ tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 sys-locale = "0.3.2"
-windows = { version = "0.62", features = ["Globalization", "Graphics_Imaging", "Media_Ocr", "Security_Cryptography", "Storage_Streams", "Win32_System_Com", "Win32_System_WinRT"] }
-windows-future = "0.3"
+windows = { version = "0.101.0", features = ["Globalization", "Graphics_Imaging", "Media_Ocr", "Security_Cryptography", "Storage_Streams", "Win32_System_Com", "Win32_System_WinRT"] }
+windows-future = "0.101.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

@@ -202,6 +202,11 @@ fn run_command(
         .stderr(Stdio::piped())
         .env("OMP_THREAD_LIMIT", "2");
     set_conda_tessdata_prefix(&mut command, executable);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     let mut child = command.spawn().map_err(|error| {
         io::Error::new(
             error.kind(),
