@@ -11,7 +11,7 @@ use super::{
     playback::Playback,
     text_entry::TextEntry,
 };
-use gpui::{Context, Entity, Role, div, prelude::*, px};
+use gpui::{Context, Entity, FontWeight, Role, div, prelude::*, px};
 use sonafolio_assistant::SummaryStore;
 use sonafolio_notebook::{
     Notebook, SpeakerAnalysis, SpeakerAnalysisTrack, SpeakerSource, SpeakerSpan, TextChange,
@@ -131,8 +131,28 @@ impl Reader {
         };
         let speakers = displayed_speakers(book);
         let sources = speech_tracks(book);
+        if !book.participants.is_empty() {
+            let names = book
+                .participants
+                .iter()
+                .filter(|p| !p.name.trim().is_empty())
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !names.is_empty() {
+                panel = panel.child(div().text_sm().text_color(colors(cx).muted).child(
+                    locale.pick(
+                        format!("Meeting participants · {names}"),
+                        format!("Participants de la réunion · {names}"),
+                    ),
+                ));
+            }
+        }
         if speakers.is_empty() && sources.is_empty() {
-            return panel;
+            return panel.child(div().text_color(colors(cx).muted).child(locale.pick(
+                "People appear here after speaker detection on a meeting with retained audio.",
+                "Les intervenants apparaissent ici après la détection sur une réunion dont l’audio a été conservé.",
+            )));
         }
         let running = self
             .speakers
@@ -174,12 +194,10 @@ impl Reader {
                 .get(&notebook)
                 .map(|notice| notice.label(locale))
         };
-        let title = if self.speakers.open {
+        let title = if speakers.is_empty() {
             locale
-                .pick("Close speakers", "Fermer les intervenants")
-                .into()
-        } else if speakers.is_empty() {
-            locale.pick("Speakers", "Intervenants").into()
+                .pick("People in this meeting", "Intervenants de cette réunion")
+                .to_owned()
         } else {
             locale.pick(
                 format!("Speakers · {}", speakers.len()),
@@ -192,12 +210,7 @@ impl Reader {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(button(
-                    "speaker-panel-toggle",
-                    title,
-                    Reader::toggle_speaker_panel,
-                    cx,
-                ))
+                .child(div().text_lg().child(title))
                 .when_some(notice, |row, notice| {
                     row.child(
                         div()
@@ -210,9 +223,6 @@ impl Reader {
                     )
                 }),
         );
-        if !self.speakers.open {
-            return panel;
-        }
         if running.is_some() || queued {
             panel = panel.child(
                 div().flex().child(button(
@@ -234,20 +244,22 @@ impl Reader {
                         .flex()
                         .flex_wrap()
                         .gap_2()
-                        .child(button(
-                            "speaker-detect",
-                            if speakers.is_empty() {
-                                locale.pick("Detect speakers", "Détecter les intervenants")
-                            } else {
-                                locale.pick(
-                                    "Detect speakers again",
-                                    "Relancer la détection des intervenants",
-                                )
-                            }
-                            .into(),
-                            Reader::detect_speakers,
-                            cx,
-                        ))
+                        .when(speakers.is_empty() || self.speakers.options, |actions| {
+                            actions.child(button(
+                                "speaker-detect",
+                                if speakers.is_empty() {
+                                    locale.pick("Detect speakers", "Détecter les intervenants")
+                                } else {
+                                    locale.pick(
+                                        "Detect speakers again",
+                                        "Relancer la détection des intervenants",
+                                    )
+                                }
+                                .into(),
+                                Reader::detect_speakers,
+                                cx,
+                            ))
+                        })
                         .child(button(
                             "speaker-detection-options",
                             locale
@@ -310,7 +322,9 @@ impl Reader {
                     }
                     panel.child(options)
                 })
-                .child(self.render_qualified_option(cx));
+                .when(self.speakers.options, |panel| {
+                    panel.child(self.render_qualified_option(cx))
+                });
         }
         panel = panel.child(self.render_qualified_review(cx));
         if speakers.is_empty() {
@@ -322,42 +336,59 @@ impl Reader {
         {
             panel = panel.child(self.render_voice_search(cx));
         }
-        let mut list = div()
-            .id("speaker-review-list")
-            .max_h(px(150.))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .bg(colors(cx).surface)
-            .p_2()
-            .rounded_md();
+        let p = colors(cx);
+        let mut list = div().id("speaker-review-list").flex().flex_col().gap_2();
         for (index, (key, line)) in speakers.into_iter().enumerate() {
             let label = speaker_label(line, locale);
             let example = line.text.chars().take(105).collect::<String>();
             let seq = line.seq;
             let part = line.part_index;
-            let mut item = div()
+            let open_label = locale.pick(
+                format!("Open {label} in transcript"),
+                format!("Afficher {label} dans la transcription"),
+            );
+            let source = crate::workspace::action(
+                ("speaker-review-cluster", index),
+                open_label,
+                move |reader, cx| {
+                    if let Some(index) = reader.notebook.as_ref().and_then(|book| {
+                        book.transcript
+                            .iter()
+                            .position(|row| row.seq == seq && row.part_index == part)
+                    }) {
+                        reader.focus_transcript_row(index, cx);
+                    }
+                },
+                cx,
+            )
+            .min_w_0()
+            .flex_1()
+            .rounded_sm()
+            .px_1()
+            .hover(|style| style.bg(p.selected))
+            .focus_visible(|style| style.border_1().border_color(p.accent))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(label.clone()))
+            .child(div().text_sm().text_color(p.muted).child(example));
+            let mut identity = div()
                 .flex()
-                .flex_wrap()
                 .items_center()
-                .gap_2()
-                .child(button(
-                    ("speaker-review-cluster", index),
-                    label.clone(),
-                    move |reader, cx| {
-                        if let Some(index) = reader.notebook.as_ref().and_then(|book| {
-                            book.transcript
-                                .iter()
-                                .position(|row| row.seq == seq && row.part_index == part)
-                        }) {
-                            reader.focus_transcript_row(index, cx);
-                        }
-                    },
-                    cx,
-                ))
-                .child(div().text_sm().flex_1().child(example))
-                .child(self.render_voice_review_action(index, key, line, cx));
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .size(px(34.))
+                        .rounded_full()
+                        .bg(p.selected)
+                        .child(crate::workspace::glyph(
+                            crate::workspace::icon!("mic"),
+                            16.,
+                            p.accent,
+                        )),
+                )
+                .child(source);
             if !self.recording.busy_with_audio()
                 && line.end_ms > line.start_ms
                 && review::voice_track(book, &line.source).is_some()
@@ -365,26 +396,38 @@ impl Reader {
                 let active = self.playback.as_ref().and_then(Playback::speaker_sample) == Some(key);
                 let cluster = key.to_owned();
                 let sample = if active {
-                    locale.pick(
-                        format!("Stop sample · {label}"),
-                        format!("Arrêter l’extrait · {label}"),
-                    )
+                    locale.pick("Stop sample", "Arrêter l’extrait")
                 } else {
-                    locale.pick(
-                        format!("Play sample · {label}"),
-                        format!("Écouter l’extrait · {label}"),
-                    )
+                    locale.pick("Listen", "Écouter")
                 };
-                item = item.child(button(
-                    ("speaker-sample", index),
-                    sample,
-                    move |reader, cx| reader.toggle_speaker_sample(seq, part, &cluster, cx),
-                    cx,
-                ));
+                identity = identity.child(
+                    button(
+                        ("speaker-sample", index),
+                        sample.to_owned(),
+                        move |reader, cx| reader.toggle_speaker_sample(seq, part, &cluster, cx),
+                        cx,
+                    )
+                    .aria_label(format!("{sample} · {label}")),
+                );
             }
-            list = list.child(item);
+            let item = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(p.border)
+                .bg(p.surface)
+                .child(identity);
+            list = list.child(if self.editing_voice(key) {
+                item.child(self.render_voice_editor(cx))
+            } else {
+                item.child(self.render_voice_review_action(index, key, line, cx))
+            });
         }
-        panel.child(list).child(self.render_voice_editor(cx))
+        panel.child(list)
     }
 
     fn toggle_speaker_sample(
@@ -909,17 +952,43 @@ pub(super) fn speaker_label(row: &TranscriptRow, language: Language) -> String {
     }
 }
 
-pub(super) fn meeting_speaker_cue(name: &str, language: Language) -> String {
-    language.pick(
-        format!("Meeting speaker cue · {name}"),
-        format!("Indice de prise de parole · {name}"),
-    )
+pub(super) fn transcript_cue(
+    cue: sonafolio_notebook::speaker_hints::LineCue<'_>,
+    language: Language,
+) -> String {
+    use sonafolio_notebook::speaker_hints::{LineCue, TileKind};
+    match cue {
+        LineCue::SavedVoice(name) => language.pick(
+            format!("Possible saved voice · {name}"),
+            format!("Voix mémorisée possible · {name}"),
+        ),
+        LineCue::MeetingTile(tile) if tile.kind == TileKind::Individual => language.pick(
+            format!("Meeting tile · {}", tile.name),
+            format!("Vignette de réunion · {}", tile.name),
+        ),
+        LineCue::MeetingTile(tile) => language.pick(
+            format!("Shared device · {}", tile.name),
+            format!("Appareil partagé · {}", tile.name),
+        ),
+    }
 }
 
-fn anonymous_speaker(row: &TranscriptRow) -> Option<(&str, u64)> {
-    let (source, order) = row.cluster_key.as_deref()?.split_once(':')?;
-    let number = order.parse::<u64>().ok()?.checked_add(1)?;
-    (row.label == format!("{source} Speaker {number}")).then_some((source, number))
+pub(super) fn meeting_speaker_cue(name: &str, language: Language) -> String {
+    if sonafolio_notebook::speaker_hints::room_tile(name) {
+        language.pick(
+            format!("Shared device · {name}"),
+            format!("Appareil partagé · {name}"),
+        )
+    } else {
+        language.pick(
+            format!("Possible speaker · {name}"),
+            format!("Intervenant possible · {name}"),
+        )
+    }
+}
+
+pub(super) fn anonymous_speaker(row: &TranscriptRow) -> Option<(&str, u64)> {
+    row.anonymous_speaker()
 }
 
 impl DetectionNotice {

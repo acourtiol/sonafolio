@@ -121,7 +121,7 @@ where
 }
 
 pub(super) fn primary<F>(
-    id: &'static str,
+    id: impl Into<ElementId>,
     label: String,
     activate: F,
     cx: &mut Context<Reader>,
