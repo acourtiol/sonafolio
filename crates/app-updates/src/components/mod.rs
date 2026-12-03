@@ -1,0 +1,184 @@
+//! On-demand components with native interfaces shared with the desktop app.
+mod fetch;
+mod openvino;
+mod speakers;
+
+use crate::runtimes::{RuntimePlatform, stage_recipe};
+use serde::Deserialize;
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
+
+#[derive(Clone, Debug, Deserialize)]
+struct Asset {
+    url: String,
+    #[serde(alias = "size")]
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Component {
+    id: &'static str,
+    version: String,
+    revision: u64,
+    entry: &'static str,
+    recipe: Recipe,
+}
+
+#[derive(Clone, Debug)]
+enum Recipe {
+    OpenVino(Vec<Asset>),
+    Speakers(speakers::Pack),
+}
+
+impl Component {
+    pub fn id(&self) -> &'static str {
+        self.id
+    }
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn bytes(&self) -> u64 {
+        match &self.recipe {
+            Recipe::OpenVino(assets) => assets.iter().map(|a| a.bytes).sum(),
+            Recipe::Speakers(pack) => pack.bytes(),
+        }
+    }
+
+    pub fn install(
+        &self,
+        root: &Path,
+        cancel: &AtomicBool,
+        health: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<PathBuf> {
+        stage_recipe(
+            root,
+            self.id,
+            self.revision,
+            &self.version,
+            Path::new(self.entry),
+            cancel,
+            |stage| {
+                let client = fetch::client()?;
+                match &self.recipe {
+                    Recipe::OpenVino(assets) => openvino::prepare(&client, stage, assets, cancel),
+                    Recipe::Speakers(pack) => pack.prepare(&client, stage, cancel),
+                }
+            },
+            health,
+        )
+    }
+}
+
+/// Compressed bytes of the offline-qualified recipe, for the first-run estimate.
+pub fn baseline_bytes(platform: RuntimePlatform, id: &str) -> Option<u64> {
+    match id {
+        "speakers" => speakers::discover(platform).ok(),
+        "speech-openvino" if platform == RuntimePlatform::WindowsX86_64 => {
+            openvino::baseline().ok()
+        }
+        _ => None,
+    }
+    .map(|pack| pack.bytes())
+}
+
+/// A qualified baseline is available for first setup even during a PyPI metadata outage.
+pub fn discover(
+    platform: RuntimePlatform,
+    id: &str,
+    current: Option<u64>,
+    cancel: &AtomicBool,
+) -> io::Result<Option<Component>> {
+    fetch::check(cancel)?;
+    let pack = match id {
+        "speech-openvino" if platform == RuntimePlatform::WindowsX86_64 => {
+            match openvino::discover(cancel) {
+                Ok(pack) => pack,
+                Err(_) if current.is_none() => {
+                    fetch::check(cancel)?;
+                    openvino::baseline()?
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        "speakers" => speakers::discover(platform)?,
+        _ => return Ok(None),
+    };
+    Ok(current
+        .is_none_or(|revision| pack.revision > revision)
+        .then_some(pack))
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, sync::atomic::AtomicBool};
+    #[test]
+    fn download_estimates_match_qualified_sources() {
+        let win = RuntimePlatform::WindowsX86_64;
+        let mac = RuntimePlatform::MacosAarch64;
+        assert_eq!(baseline_bytes(win, "speech-openvino"), Some(119_422_436));
+        assert_eq!(baseline_bytes(mac, "speech-openvino"), None);
+        assert!(baseline_bytes(win, "speakers").unwrap() > 43_000_000);
+        assert!(baseline_bytes(mac, "speakers").unwrap() < 36_000_000);
+        let installed = speakers::discover(win).unwrap();
+        assert!(
+            discover(
+                win,
+                "speakers",
+                Some(installed.revision()),
+                &AtomicBool::new(false)
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+    #[test]
+    #[ignore = "downloads the two on-demand Windows runtime recipes directly from their publishers"]
+    fn online_qualify_component_packages() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::env::var_os("SONAFOLIO_TEST_COMPONENT_OUTPUT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| temp.path().into());
+        let cancel = AtomicBool::new(false);
+        for id in ["speakers", "speech-openvino"] {
+            let component = if id == "speech-openvino" {
+                openvino::discover(&cancel).unwrap()
+            } else {
+                discover(RuntimePlatform::WindowsX86_64, id, None, &cancel)
+                    .unwrap()
+                    .unwrap()
+            };
+            let path = component
+                .install(&root, &cancel, |entry| {
+                    assert!(fs::metadata(entry)?.len() > 1024);
+                    if id == "speakers" {
+                        assert!(
+                            entry
+                                .parent()
+                                .unwrap()
+                                .parent()
+                                .unwrap()
+                                .join("models/sherpa-onnx-pyannote-segmentation-3-0/model.onnx")
+                                .is_file()
+                        );
+                    } else {
+                        assert!(entry.with_file_name("sonafolio_openvino.py").is_file());
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(crate::runtimes::latest_path(&root, id).unwrap(), Some(path));
+        }
+    }
+}

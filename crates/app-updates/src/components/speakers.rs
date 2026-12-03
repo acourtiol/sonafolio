@@ -1,0 +1,148 @@
+use super::{Asset, Component, Recipe, fetch, invalid};
+use crate::runtimes::RuntimePlatform;
+use bzip2::read::BzDecoder;
+use reqwest::blocking::Client;
+use serde::Deserialize;
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    io::{self, Read},
+    path::Path,
+    sync::atomic::AtomicBool,
+};
+
+#[derive(Deserialize)]
+struct Pins {
+    version: String,
+    runtimes: BTreeMap<String, Asset>,
+    models: BTreeMap<String, Asset>,
+    licenses: BTreeMap<String, Named>,
+    runtime_files: BTreeMap<String, BTreeMap<String, String>>,
+}
+#[derive(Clone, Debug, Deserialize)]
+struct Named {
+    filename: String,
+    #[serde(flatten)]
+    asset: Asset,
+}
+#[derive(Clone, Debug)]
+pub(super) struct Pack {
+    sdk: Option<Asset>,
+    files: BTreeMap<String, String>,
+    embedding: Asset,
+    segmentation: Asset,
+    licenses: Vec<Named>,
+}
+pub(super) fn discover(platform: RuntimePlatform) -> io::Result<Component> {
+    let pins: Pins = serde_json::from_str(include_str!("../../../../build/SpeakerRuntime.json"))
+        .map_err(io::Error::other)?;
+    let (key, entry) = match platform {
+        RuntimePlatform::WindowsX86_64 => ("windows-x64", "lib/sherpa-onnx-c-api.dll"),
+        RuntimePlatform::LinuxX86_64 => (
+            "linux-x64",
+            "models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+        ),
+        RuntimePlatform::MacosAarch64 => (
+            "macos-arm64",
+            "models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+        ),
+    };
+    let pack = Pack {
+        sdk: matches!(
+            platform,
+            RuntimePlatform::WindowsX86_64 | RuntimePlatform::LinuxX86_64
+        )
+        .then(|| pins.runtimes[key].clone()),
+        files: pins.runtime_files[key].clone(),
+        embedding: pins.models["campplus"].clone(),
+        segmentation: pins.models["segmentation_archive"].clone(),
+        licenses: pins.licenses.into_values().collect(),
+    };
+    Ok(Component {
+        id: "speakers",
+        version: pins.version,
+        revision: 2_000_003,
+        entry,
+        recipe: Recipe::Speakers(pack),
+    })
+}
+
+impl Pack {
+    pub(super) fn bytes(&self) -> u64 {
+        self.sdk.as_ref().map_or(0, |sdk| sdk.bytes)
+            + self.embedding.bytes
+            + self.segmentation.bytes
+            + self.licenses.iter().map(|l| l.asset.bytes).sum::<u64>()
+    }
+    pub(super) fn prepare(
+        &self,
+        client: &Client,
+        stage: &Path,
+        cancel: &AtomicBool,
+    ) -> io::Result<()> {
+        let temp = tempfile::tempdir_in(stage)?;
+        if let Some(asset) = &self.sdk {
+            let sdk = temp.path().join("sdk.tar.bz2");
+            fetch::download(client, asset, &sdk, cancel)?;
+            unpack(&sdk, stage, &self.files, cancel)?;
+        }
+        let models = stage.join("models");
+        fs::create_dir_all(&models)?;
+        fetch::download(
+            client,
+            &self.embedding,
+            &models.join("3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"),
+            cancel,
+        )?;
+        let seg = temp.path().join("segment.tar.bz2");
+        fetch::download(client, &self.segmentation, &seg, cancel)?;
+        let files = ["model.onnx", "LICENSE"]
+            .into_iter()
+            .map(|leaf| {
+                let src = format!("sherpa-onnx-pyannote-segmentation-3-0/{leaf}");
+                (src.clone(), format!("models/{src}"))
+            })
+            .collect();
+        unpack(&seg, stage, &files, cancel)?;
+        let licenses = stage.join("licenses");
+        fs::create_dir_all(&licenses)?;
+        for item in &self.licenses {
+            fetch::download(client, &item.asset, &licenses.join(&item.filename), cancel)?;
+        }
+        Ok(())
+    }
+}
+
+fn unpack(
+    archive: &Path,
+    stage: &Path,
+    files: &BTreeMap<String, String>,
+    cancel: &AtomicBool,
+) -> io::Result<()> {
+    let decoder = BzDecoder::new(fs::File::open(archive)?);
+    let mut tar = tar::Archive::new(decoder.take(128 * 1024 * 1024));
+    let mut found = HashSet::new();
+    for item in tar.entries()? {
+        fetch::check(cancel)?;
+        let mut item = item?;
+        let source = item
+            .path()?
+            .to_str()
+            .ok_or_else(|| invalid("Invalid SDK archive path"))?
+            .to_owned();
+        if let Some(relative) = files.get(&source) {
+            if !item.header().entry_type().is_file() || !found.insert(source) {
+                return Err(invalid("Invalid member in pinned SDK archive"));
+            }
+            let size = item.size();
+            if size > 96 * 1024 * 1024 {
+                return Err(invalid("SDK file exceeds size limit"));
+            }
+            fetch::copy_item(&mut item, &stage.join(relative), size, cancel)?;
+        }
+    }
+    if found.len() != files.len() {
+        return Err(invalid("Speaker package is missing required files"));
+    }
+    Ok(())
+}
