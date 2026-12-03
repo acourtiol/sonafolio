@@ -33,8 +33,24 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ("localscribe-preview-" + [guid]::N
 $app = Join-Path $root 'Sonafolio'
 $runtimeSource = Join-Path $release 'runtimes\whisper\vulkan'
 $cpuRuntimeSource = Join-Path $release 'runtimes\whisper\cpu'
-$speakersSource = Join-Path $release 'runtimes\speakers'
+$rocmSeed = Join-Path $release 'runtimes\whisper\rocm-seed'
 $extensionSource = Join-Path $PSScriptRoot '..\..\browser\chrome'
+
+function Assert-GuiExecutable([string] $Path) {
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
+    try {
+        if ($reader.ReadUInt16() -ne 0x5A4D) { throw "Invalid Windows executable: $Path" }
+        $reader.BaseStream.Position = 0x3C
+        $pe = $reader.ReadInt32()
+        $reader.BaseStream.Position = $pe
+        if ($reader.ReadUInt32() -ne 0x4550) { throw "Invalid PE header: $Path" }
+        # IMAGE_OPTIONAL_HEADER.Subsystem sits 68 bytes into the optional header.
+        $reader.BaseStream.Position = $pe + 24 + 68
+        if ($reader.ReadUInt16() -ne 2) {
+            throw "Sonafolio's desktop executable must use the Windows GUI subsystem. A console build opens an extra window."
+        }
+    } finally { $reader.Dispose() }
+}
 
 try {
     foreach ($required in @(
@@ -44,14 +60,10 @@ try {
         (Join-Path $release 'localscribe-mcp.exe'),
         (Join-Path $cpuRuntimeSource 'whisper-cli.exe'),
         (Join-Path $cpuRuntimeSource 'whisper.cpp-LICENSE'),
+        (Join-Path $rocmSeed 'whisper-cli.exe'),
+        (Join-Path $rocmSeed 'whisper.cpp-LICENSE'),
         (Join-Path $runtimeSource 'whisper-cli.exe'),
         (Join-Path $runtimeSource 'whisper.cpp-LICENSE'),
-        (Join-Path $speakersSource 'lib\onnxruntime.dll'),
-        (Join-Path $speakersSource 'lib\onnxruntime_providers_shared.dll'),
-        (Join-Path $speakersSource 'lib\sherpa-onnx-c-api.dll'),
-        (Join-Path $speakersSource 'models\sherpa-onnx-pyannote-segmentation-3-0\model.onnx'),
-        (Join-Path $speakersSource 'models\3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx'),
-        (Join-Path $speakersSource 'THIRD_PARTY_NOTICES.txt'),
         (Join-Path $extensionSource 'manifest.json'),
         (Join-Path $PSScriptRoot '..\..\LICENSE')
     )) {
@@ -60,22 +72,26 @@ try {
         }
     }
 
+    Assert-GuiExecutable (Join-Path $release 'localscribe-desktop.exe')
     New-Item -ItemType Directory -Path $app -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $release 'localscribe-desktop.exe') -Destination $app
     Copy-Item -LiteralPath (Join-Path $release 'localscribe-speaker-helper.exe') -Destination $app
     Copy-Item -LiteralPath (Join-Path $release 'localscribe-browser-host.exe') -Destination $app
     Copy-Item -LiteralPath (Join-Path $release 'localscribe-mcp.exe') -Destination $app
+    & python (Join-Path $PSScriptRoot '..\build-mcpb.py') --binary (Join-Path $app 'localscribe-mcp.exe') --platform win32 --version $ReleaseVersion --output (Join-Path $app 'sonafolio-claude.mcpb')
+    if ($LASTEXITCODE -ne 0) { throw "MCP extension packaging failed with exit code $LASTEXITCODE" }
+
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../assets/fonts/LICENSE-DejaVu.txt') -Destination $app
+    Copy-Item -Path (Join-Path $PSScriptRoot '../../assets/brand/OFL-*.txt') -Destination $app
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\LICENSE') -Destination (Join-Path $app 'LICENSE')
     New-Item -ItemType Directory -Path (Join-Path $app 'runtimes\whisper\cpu') -Force | Out-Null
     Copy-Item -Path (Join-Path $cpuRuntimeSource '*') -Destination (Join-Path $app 'runtimes\whisper\cpu') -Recurse
     New-Item -ItemType Directory -Path (Join-Path $app 'runtimes\whisper\vulkan') -Force | Out-Null
     Copy-Item -Path (Join-Path $runtimeSource '*') -Destination (Join-Path $app 'runtimes\whisper\vulkan') -Recurse
-    $speakerDestination = Join-Path $app 'runtimes\speakers'
-    New-Item -ItemType Directory -Path $speakerDestination -Force | Out-Null
-    Copy-Item -Path (Join-Path $speakersSource '*') -Destination $speakerDestination -Recurse
+    Copy-Item -LiteralPath $rocmSeed -Destination (Join-Path $app 'runtimes\whisper\rocm-seed') -Recurse
     $extensionDestination = Join-Path $app 'browser\chrome'
-    New-Item -ItemType Directory -Path $extensionDestination -Force | Out-Null
-    Get-ChildItem -LiteralPath $extensionSource -Force | Copy-Item -Destination $extensionDestination -Recurse
+    & python (Join-Path $PSScriptRoot '..\build-chrome.py') --unpacked --output $extensionDestination
+    if ($LASTEXITCODE -ne 0) { throw "Chrome companion packaging failed" }
 
     $outputDirectory = Split-Path -Parent $output
     New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
@@ -108,9 +124,11 @@ try {
             '--packTitle', 'Sonafolio',
             '--packAuthors', 'LocalScribe',
             '--packVersion', $ReleaseVersion,
+            '--icon', (Join-Path $PSScriptRoot '..\..\assets\Sonafolio.ico'),
             '--packDir', $app,
             '--mainExe', 'localscribe-desktop.exe',
             '--runtime', $runtime,
+            '--framework', 'vcredist143-x64',
             '--channel', $channel,
             '--outputDir', $vpkOutput,
             '--skipVeloAppCheck'
@@ -130,6 +148,10 @@ try {
         }
         if ($LASTEXITCODE -ne 0) {
             throw "Velopack packaging failed with exit code $LASTEXITCODE"
+        }
+        if ($env:SONAFOLIO_UPDATE_SIGNING_KEY) {
+            & python (Join-Path $PSScriptRoot '..\sign-update-feed.py') --key $env:SONAFOLIO_UPDATE_SIGNING_KEY --desktop (Join-Path $release 'localscribe-desktop.exe') --feed (Join-Path $vpkOutput "releases.$channel.json")
+            if ($LASTEXITCODE -ne 0) { throw "Update feed signing failed" }
         }
     }
 
