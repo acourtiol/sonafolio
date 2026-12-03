@@ -604,6 +604,7 @@ impl Reader {
                 self.diagnostics.recovery_finished(library.recovery());
                 self.status = library.recovery_status(language(cx));
                 self.local_library = Some(*library);
+                self.refresh_today_commitments(cx);
                 self.search_local_library(cx);
                 self.refresh_listing_summaries(cx);
             }

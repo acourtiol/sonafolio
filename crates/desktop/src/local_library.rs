@@ -1,3 +1,4 @@
+mod commitments;
 mod today;
 
 use super::local_review::{self, ReviewItem, ReviewReason};
@@ -48,6 +49,9 @@ struct LibraryView {
     collection: CollectionFilter,
     tag: TagFilter,
     page: usize,
+    commitment_collection: Option<String>,
+    commitments_expanded: bool,
+    commitments_filter_open: bool,
 }
 
 pub(super) struct LocalLibrary {
@@ -59,6 +63,9 @@ pub(super) struct LocalLibrary {
     matches: BTreeMap<usize, SearchHit>,
     searching: Option<Arc<AtomicBool>>,
     review_queue: Vec<ReviewItem>,
+    commitments: Option<commitments::CommitmentList>,
+    commitment_scan: Option<Arc<AtomicBool>>,
+    commitment_saving: bool,
     recovery: io::Result<RecoveryReport>,
 }
 
@@ -103,6 +110,9 @@ impl LocalLibrary {
             matches: BTreeMap::new(),
             searching: None,
             review_queue,
+            commitments: None,
+            commitment_scan: None,
+            commitment_saving: false,
             recovery,
         })
     }
@@ -195,6 +205,9 @@ impl Drop for LocalLibrary {
     fn drop(&mut self) {
         if let Some(searching) = &self.searching {
             searching.store(true, Ordering::Relaxed);
+        }
+        if let Some(scanning) = &self.commitment_scan {
+            scanning.store(true, Ordering::Relaxed);
         }
     }
 }

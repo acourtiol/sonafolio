@@ -405,6 +405,7 @@ impl Reader {
         tool.related.clear_query();
         let root = tool.root.clone();
         let query_id = tool.query.entity_id();
+        let scope = tool.filters.scope(cx);
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let result = cx.background_spawn(async move {
@@ -438,7 +439,17 @@ impl Reader {
                     match result {
                         Ok((listings, results, material, skipped)) => {
                             tool.listings = listings; tool.results = results;
-                            tool.message = if skipped > 0 { language(cx).pick(format!("Some sessions could not be opened and were skipped ({skipped})."), format!("Certains enregistrements n’ont pas pu être ouverts ({skipped}).")) } else if tool.results.is_empty() { language(cx).pick("No exact matches found.", "Aucun résultat exact trouvé.").into() } else { String::new() };
+                            let locale = language(cx);
+                            let count = tool.results.len();
+                            let matches = match count {
+                                0 => locale.pick("No exact matches".into(), "Aucun résultat exact".into()),
+                                1 => locale.pick("1 matching meeting".into(), "1 réunion trouvée".into()),
+                                _ => locale.pick(format!("{count} matching meetings"), format!("{count} réunions trouvées")),
+                            };
+                            tool.message = format!("{matches} · {scope}");
+                            if skipped > 0 {
+                                tool.message.push_str(&locale.pick(format!(" · {skipped} unreadable"), format!(" · {skipped} illisible(s)")));
+                            }
                             if reader.local_setup.semantic_enabled() {
                                 tool.related.waiting = Some(material);
                             }
@@ -671,7 +682,7 @@ impl Reader {
                                 let at = elapsed?;
                                 book.transcript
                                     .iter()
-                                    .position(|row| !row.marker && row.end_ms >= at)
+                                    .position(|row| !row.marker && row.end_ms > at)
                                     .or_else(|| book.transcript.iter().rposition(|row| !row.marker))
                             });
                         let target_slide = hit.as_ref().and_then(|hit| slide_hit_index(&book, hit));
@@ -848,8 +859,8 @@ mod tests {
             ],
             audio: Vec::new(),
             voice_ranges: Default::default(),
-            meeting_cues: Default::default(),
             speaker_hints: Vec::new(),
+            meeting_cues: Default::default(),
             slides: Vec::new(),
         }
     }
