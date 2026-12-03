@@ -1,0 +1,161 @@
+{
+  "release": "b12963",
+  "version": "10.2.0",
+  "backend": {
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12963/llama-b12963-bin-win-rocm-10.0-x64.zip",
+    "sha256": "8f8fb404f03034f771598b4961615df5659c6dfa1334f9db6716ea4b1d632744",
+    "bytes": 314779276
+  },
+  "libraries": {
+    "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-libraries/rocm_sdk_libraries-10.2.0-py3-none-win_amd64.whl",
+    "sha256": "68371e193500750f3b6b5f441097457c15204dc6edccd6dc808e8aa40c9d0ca6",
+    "bytes": 124764403
+  },
+  "devices": [
+    {
+      "architecture": "gfx1201",
+      "adapters": [
+        "RX 9070",
+        "R9700"
+      ],
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1201/rocm_sdk_device_gfx1201-10.2.0-py3-none-win_amd64.whl",
+      "sha256": "1a002f3552287c49886f57afc8868db34603cd7189fd3431256dc7c724e57577",
+      "bytes": 322351969
+    },
+    {
+      "architecture": "gfx1200",
+      "adapters": [
+        "RX 9060"
+      ],
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1200/rocm_sdk_device_gfx1200-10.2.0-py3-none-win_amd64.whl",
+      "sha256": "7f1145898c2c7789c96696dcfa7fba2b94326e97fdbfb677ddc6ac6b11c4d3d0",
+      "bytes": 391471794
+    },
+    {
+      "architecture": "gfx1150",
+      "adapters": [
+        "890M",
+        "880M"
+      ],
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1150/rocm_sdk_device_gfx1150-10.2.0-py3-none-win_amd64.whl",
+      "sha256": "59aceffd5d45bf14b273eb0c000729700bb48f64fb6229ca02248630cd2fcb4d",
+      "bytes": 151820365
+    },
+    {
+      "architecture": "gfx1151",
+      "adapters": [
+        "8065S",
+        "8060S",
+        "8050S",
+        "8040S"
+      ],
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1151/rocm_sdk_device_gfx1151-10.2.0-py3-none-win_amd64.whl",
+      "sha256": "5fd52d1e0a18cd5a8a0598e11157ae448b8ff7b4c350603d894453d291ebf286",
+      "bytes": 154942082
+    },
+    {
+      "architecture": "gfx1152",
+      "adapters": [
+        "860M",
+        "840M"
+      ],
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1152/rocm_sdk_device_gfx1152-10.2.0-py3-none-win_amd64.whl",
+      "sha256": "f07554cb5b69946b8bff6136ec9a2ff9088a80211cd1ddb8188cb2344af78597",
+      "bytes": 149855137
+    },
+    {
+      "architecture": "gfx1153",
+      "adapters": [
+        "820M"
+      ],
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1153/rocm_sdk_device_gfx1153-10.2.0-py3-none-win_amd64.whl",
+      "sha256": "1ab618b084a2c63d70a75c8d91b07f789597b32ac2c2ad291efd51a9858cdcab",
+      "bytes": 150002357
+    },
+    {
+      "architecture": "gfx1103",
+      "adapters": [
+        "780M",
+        "760M",
+        "740M"
+      ],
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1103/rocm_sdk_device_gfx1103-10.2.0-py3-none-win_amd64.whl",
+      "sha256": "165258731283637f22890956683f5cdd8667252bd6c76c017d218155809e4e93",
+      "bytes": 61816077
+    }
+  ],
+  "legacy": [
+    {
+      "release": "b12963",
+      "version": "10.0.0",
+      "backend_sha256": "8f8fb404f03034f771598b4961615df5659c6dfa1334f9db6716ea4b1d632744",
+      "libraries_sha256": "bfc7a1bd3b6050fb4d36d8ac2eea80d3afd70c5604a29142463d6cb890fc73bf",
+      "devices": [
+        {
+          "architecture": "gfx1201",
+          "sha256": "c6e4c5a0da941230bed975765e644597570081c9a41654d5a052c277167f4576"
+        },
+        {
+          "architecture": "gfx1200",
+          "sha256": "f33226078932ee2200f5595c521895edf5d7abf3170975d8c6f72a2a3949f516"
+        },
+        {
+          "architecture": "gfx1150",
+          "sha256": "22c19fcee580102cdc2f9379edf056643843c86ac6312dcf34d8ed21964c2cc4"
+        },
+        {
+          "architecture": "gfx1151",
+          "sha256": "1ab27ebfe61ea3c3fd2c5c1a0e780ae22ed9b662106ce0aefda0a30e3b11577f"
+        },
+        {
+          "architecture": "gfx1152",
+          "sha256": "88db4e79f31bef68bf8cb321fb83704dda6d11ad6da8dcfbdc8660f077c7195c"
+        },
+        {
+          "architecture": "gfx1153",
+          "sha256": "1fde64d87edd815403014743700000a016435f040c43114e764b5cc7b919413c"
+        },
+        {
+          "architecture": "gfx1103",
+          "sha256": "3de6ba204d78e0cb2a32cf064371c181d7a17d1ca8b25537b1a7f11eaa66fa17"
+        }
+      ]
+    },
+    {
+      "release": "b12948",
+      "version": "10.0.0",
+      "backend_sha256": "da024e5fc5ea61165c7ef2d55da88af6563c8443c19b4b24ba8f240d5028c3e1",
+      "libraries_sha256": "bfc7a1bd3b6050fb4d36d8ac2eea80d3afd70c5604a29142463d6cb890fc73bf",
+      "devices": [
+        {
+          "architecture": "gfx1201",
+          "sha256": "c6e4c5a0da941230bed975765e644597570081c9a41654d5a052c277167f4576"
+        },
+        {
+          "architecture": "gfx1200",
+          "sha256": "f33226078932ee2200f5595c521895edf5d7abf3170975d8c6f72a2a3949f516"
+        },
+        {
+          "architecture": "gfx1150",
+          "sha256": "22c19fcee580102cdc2f9379edf056643843c86ac6312dcf34d8ed21964c2cc4"
+        },
+        {
+          "architecture": "gfx1151",
+          "sha256": "1ab27ebfe61ea3c3fd2c5c1a0e780ae22ed9b662106ce0aefda0a30e3b11577f"
+        },
+        {
+          "architecture": "gfx1152",
+          "sha256": "88db4e79f31bef68bf8cb321fb83704dda6d11ad6da8dcfbdc8660f077c7195c"
+        },
+        {
+          "architecture": "gfx1153",
+          "sha256": "1fde64d87edd815403014743700000a016435f040c43114e764b5cc7b919413c"
+        },
+        {
+          "architecture": "gfx1103",
+          "sha256": "3de6ba204d78e0cb2a32cf064371c181d7a17d1ca8b25537b1a7f11eaa66fa17"
+        }
+      ]
+    }
+  ]
+}

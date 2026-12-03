@@ -1300,7 +1300,11 @@ fn backend_label(backend: Compute, locale: Language) -> &'static str {
         Compute::Rocm => "ROCm (AMD)",
         Compute::Cuda => "CUDA (NVIDIA)",
         Compute::Metal => "Metal (Apple Silicon)",
+        Compute::CoreMl => "Core ML (Apple Neural Engine)",
         Compute::Npu => "NPU",
+        Compute::FastFlowLmNpu => "FastFlowLM NPU (Ryzen AI 400 experimental)",
+        Compute::OpenVinoNpu => "Intel OpenVINO NPU",
+        Compute::OpenVinoGpu => "OpenVINO GPU",
     }
 }
 

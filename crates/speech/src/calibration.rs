@@ -58,6 +58,15 @@ pub struct Sample {
 }
 
 impl Sample {
+    pub fn seconds(&self) -> f64 {
+        self.seconds
+    }
+
+    /// Full normalized WAV bytes for bounded runtime qualification.
+    pub fn full_wav_bytes(&self) -> &[u8] {
+        &self.full
+    }
+
     pub fn from_wav(path: &Path, cancelled: &AtomicBool) -> io::Result<Self> {
         check_cancelled(cancelled)?;
         let reader = WavReader::open(path).map_err(wav_error)?;
@@ -86,6 +95,45 @@ impl Sample {
             }
             _ => return Err(sample_issue(SampleIssue::Format)),
         };
+        if !pcm.iter().any(|sample| sample.unsigned_abs() >= 64) {
+            return Err(sample_issue(SampleIssue::Silent));
+        }
+        let live_frames = pcm.len().min((SAMPLE_RATE * LIVE_AUDIO_SECONDS) as usize);
+        Ok(Self {
+            full: encode(&pcm)?,
+            live: encode(&pcm[..live_frames])?,
+            warmup: encode(&pcm[..SAMPLE_RATE as usize])?,
+            seconds: pcm.len() as f64 / f64::from(SAMPLE_RATE),
+        })
+    }
+
+    /// Convert a bounded interleaved decoded source into the same normalized sample used by WAV tests.
+    pub fn from_pcm(
+        samples: &[f32],
+        sample_rate: u32,
+        channels: u16,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Self> {
+        check_cancelled(cancelled)?;
+        if !(8_000..=384_000).contains(&sample_rate)
+            || !(1..=16).contains(&channels)
+            || !samples.len().is_multiple_of(usize::from(channels))
+            || samples.len() > (MAX_AUDIO_SECONDS * sample_rate) as usize * usize::from(channels)
+        {
+            return Err(sample_issue(SampleIssue::Format));
+        }
+        let frames = u32::try_from(samples.len() / usize::from(channels))
+            .map_err(|_| sample_issue(SampleIssue::Format))?;
+        if frames < 5 * sample_rate {
+            return Err(sample_issue(SampleIssue::Short));
+        }
+        let spec = WavSpec {
+            channels,
+            sample_rate,
+            bits_per_sample: 32,
+            sample_format: SampleFormat::Float,
+        };
+        let pcm = normalize(samples.iter().copied().map(Ok), spec, frames, cancelled)?;
         if !pcm.iter().any(|sample| sample.unsigned_abs() >= 64) {
             return Err(sample_issue(SampleIssue::Silent));
         }
@@ -221,7 +269,7 @@ fn measure_whisper(
     let mut probe = Probe {
         usage: ProcessUsage::new(matches!(
             config.runtime,
-            Runtime::WhisperCpp { cpu_only: false }
+            Runtime::WhisperCpp { cpu_only: false } | Runtime::WhisperCppCoreMl
         )),
         load_seconds: None,
     };
@@ -371,6 +419,15 @@ mod tests {
         let pcm = normalize(input, spec, frames, &AtomicBool::new(false)).unwrap();
         assert_eq!(pcm.len(), 5 * SAMPLE_RATE as usize);
         assert!(pcm.iter().all(|sample| *sample == 8_192));
+    }
+
+    #[test]
+    fn decoded_pcm_uses_the_bounded_calibration_sample_path() {
+        let input = std::iter::repeat_n(0.25_f32, 5 * 48_000).collect::<Vec<_>>();
+        let sample = Sample::from_pcm(&input, 48_000, 1, &AtomicBool::new(false)).unwrap();
+        assert_eq!(sample.seconds, 5.0);
+        assert_eq!(sample.full.len(), 44 + 5 * SAMPLE_RATE as usize * 2);
+        assert_eq!(sample.live.len(), 44 + 5 * SAMPLE_RATE as usize * 2);
     }
 
     #[test]
