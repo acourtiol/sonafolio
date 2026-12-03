@@ -1,0 +1,608 @@
+//! Isolated local transcription of mono 16 kHz WAV files and streams.
+pub mod calibration;
+mod calibration_profiles;
+mod calibration_usage;
+pub mod catalog;
+mod download;
+pub mod managed_runtime;
+pub mod model_storage;
+mod parakeet;
+mod parakeet_audio;
+pub mod runtime_tools;
+pub use download::{
+    download_assistant_model, download_catalog_component, download_model, verify_embedding_model,
+};
+
+use serde::Deserialize;
+use std::{
+    fs::File,
+    io::{self, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const PARAKEET_MODEL_ID: &str = "parakeet-tdt-0.6b-v3";
+
+#[derive(Clone)]
+pub struct Configuration {
+    pub executable: PathBuf,
+    pub model: PathBuf,
+    pub language: Option<String>,
+    pub prompt: Option<String>,
+    pub runtime: Runtime,
+    /// Alternate local Whisper engines to try after an accelerated invocation fails.
+    pub fallbacks: Vec<RuntimeFallback>,
+    pub timeout: Duration,
+}
+
+#[derive(Clone)]
+pub struct RuntimeFallback {
+    pub executable: PathBuf,
+    pub cpu_only: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum Runtime {
+    WhisperCpp { cpu_only: bool },
+    MlxWhisper,
+    Parakeet { directory: PathBuf },
+}
+
+pub const fn supports_mlx() -> bool {
+    cfg!(all(target_os = "macos", target_arch = "aarch64"))
+}
+
+/// A VitisAI build looks for an encoder cache beside the exact Whisper weights file.
+pub fn has_vitisai_encoder(weights: &Path) -> bool {
+    let Some(stem) = weights.file_stem() else {
+        return false;
+    };
+    let mut name = stem.to_os_string();
+    name.push("-encoder-vitisai.rai");
+    weights.with_file_name(name).is_file()
+}
+
+#[derive(Debug)]
+pub struct Segment {
+    pub text: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+#[derive(Debug)]
+pub struct Transcript {
+    pub segments: Vec<Segment>,
+    pub language: Option<String>,
+    pub backend: String,
+    pub weights_file: String,
+    pub model: String,
+}
+
+/// A clear repeated boundary includes at least two words from a shared audio context.
+pub fn strip_duplicate_prefix(previous: &str, current: &str, limit: usize) -> String {
+    fn normalize(word: &str) -> Option<String> {
+        let word = word.trim_matches(|character: char| !character.is_alphanumeric());
+        (!word.is_empty()).then(|| word.to_lowercase())
+    }
+    let previous_words: Vec<_> = previous
+        .split_whitespace()
+        .rev()
+        .filter_map(normalize)
+        .take(limit)
+        .collect();
+    let current_words: Vec<_> = current
+        .split_whitespace()
+        .enumerate()
+        .filter_map(|(index, word)| normalize(word).map(|word| (index, word)))
+        .take(limit)
+        .collect();
+    let maximum = previous_words.len().min(current_words.len());
+    let overlap = (2..=maximum).rev().find(|&count| {
+        previous_words[..count]
+            .iter()
+            .rev()
+            .eq(current_words[..count].iter().map(|(_, word)| word))
+    });
+    match overlap {
+        Some(overlap) => current
+            .split_whitespace()
+            .skip(current_words[overlap - 1].0 + 1)
+            .skip_while(|word| !word.chars().any(char::is_alphanumeric))
+            .collect::<Vec<_>>()
+            .join(" "),
+        None => current.to_owned(),
+    }
+}
+
+#[derive(Deserialize)]
+struct Output {
+    transcription: Vec<OutputSegment>,
+    result: Option<ResultInfo>,
+}
+#[derive(Deserialize)]
+struct ResultInfo {
+    language: Option<String>,
+}
+#[derive(Deserialize)]
+struct OutputSegment {
+    text: String,
+    offsets: Offsets,
+}
+#[derive(Deserialize)]
+struct Offsets {
+    from: u64,
+    to: u64,
+}
+
+/// Run the chosen local runtime against a normalized WAV file.
+pub fn transcribe(config: &Configuration, wav_path: &Path) -> io::Result<Transcript> {
+    transcribe_with_cancel(config, wav_path, &AtomicBool::new(false))
+}
+
+/// Cancellation terminates and reaps the helper before returning.
+pub fn transcribe_with_cancel(
+    config: &Configuration,
+    wav_path: &Path,
+    cancelled: &AtomicBool,
+) -> io::Result<Transcript> {
+    Transcriber::new(config).transcribe_file(wav_path, cancelled)
+}
+
+/// Send a PCM WAV directly to the local runtime, without creating an audio file.
+pub fn transcribe_wav_bytes_with_cancel(
+    config: &Configuration,
+    wav: Vec<u8>,
+    cancelled: &AtomicBool,
+) -> io::Result<Transcript> {
+    Transcriber::new(config).transcribe_wav_bytes(wav, cancelled)
+}
+
+#[derive(Clone, Copy)]
+enum Input<'a> {
+    File(&'a Path),
+    Pipe(&'a Arc<[u8]>),
+}
+
+/// Keeps the selected local model loaded when the runtime supports repeated requests.
+pub struct Transcriber<'a> {
+    config: &'a Configuration,
+    parakeet: Option<parakeet::ParakeetSession>,
+}
+
+impl<'a> Transcriber<'a> {
+    pub fn new(config: &'a Configuration) -> Self {
+        Self {
+            config,
+            parakeet: None,
+        }
+    }
+
+    pub fn transcribe_file(
+        &mut self,
+        path: &Path,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Transcript> {
+        if matches!(self.config.runtime, Runtime::Parakeet { .. }) {
+            return self.transcribe_parakeet(BufReader::new(File::open(path)?), cancelled);
+        }
+        transcribe_whisper(self.config, Input::File(path), cancelled)
+    }
+
+    pub fn transcribe_wav_bytes(
+        &mut self,
+        wav: Vec<u8>,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Transcript> {
+        if matches!(self.config.runtime, Runtime::Parakeet { .. }) {
+            return self.transcribe_parakeet(wav.as_slice(), cancelled);
+        }
+        transcribe_whisper(self.config, Input::Pipe(&Arc::from(wav)), cancelled)
+    }
+
+    fn transcribe_parakeet(
+        &mut self,
+        audio: impl Read,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Transcript> {
+        let started = Instant::now();
+        let time_left = || parakeet_time_left(self.config, started, cancelled);
+        time_left()?;
+        let mut session = self.parakeet.take();
+        let segments = parakeet_audio::transcribe(audio, |samples| {
+            if session.is_none() {
+                session = Some(load_parakeet(self.config, started, cancelled)?);
+            }
+            session.as_mut().expect("model session is ready").decode(
+                samples,
+                time_left()?,
+                cancelled,
+            )
+        })?;
+        self.parakeet = session;
+        Ok(Transcript {
+            segments,
+            language: None,
+            backend: "cpu".into(),
+            weights_file: self
+                .config
+                .model
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            model: PARAKEET_MODEL_ID.into(),
+        })
+    }
+}
+
+fn load_parakeet(
+    config: &Configuration,
+    started: Instant,
+    cancelled: &AtomicBool,
+) -> io::Result<parakeet::ParakeetSession> {
+    let Runtime::Parakeet { directory } = &config.runtime else {
+        unreachable!("only the Parakeet runtime loads this model");
+    };
+    download::verify_parakeet(&config.model, cancelled)?;
+    parakeet::ParakeetSession::new(
+        &config.executable,
+        directory,
+        &config.model,
+        parakeet_time_left(config, started, cancelled)?,
+        cancelled,
+    )
+}
+
+fn parakeet_time_left(
+    config: &Configuration,
+    started: Instant,
+    cancelled: &AtomicBool,
+) -> io::Result<Duration> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "transcription cancelled",
+        ));
+    }
+    let remaining = config
+        .timeout
+        .saturating_sub(started.elapsed())
+        .min(Duration::from_secs(120));
+    if remaining.is_zero() {
+        return Err(timeout(&config.runtime));
+    }
+    Ok(remaining)
+}
+
+fn transcribe_whisper(
+    config: &Configuration,
+    input: Input<'_>,
+    cancelled: &AtomicBool,
+) -> io::Result<Transcript> {
+    if config.timeout.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "transcription timeout must be positive",
+        ));
+    }
+    let started = Instant::now();
+    let mut result = transcribe_once(config, input, cancelled, started, None);
+    if config.runtime != (Runtime::WhisperCpp { cpu_only: false }) {
+        return result;
+    }
+    let mut failures = Vec::new();
+    for fallback in config.fallbacks.iter().take(2) {
+        match result {
+            Err(error)
+                if matches!(error.kind(), io::ErrorKind::Other | io::ErrorKind::NotFound) =>
+            {
+                failures.push(error.to_string());
+            }
+            result => return result,
+        }
+        let fallback = Configuration {
+            executable: fallback.executable.clone(),
+            model: config.model.clone(),
+            language: config.language.clone(),
+            prompt: config.prompt.clone(),
+            runtime: Runtime::WhisperCpp {
+                cpu_only: fallback.cpu_only,
+            },
+            fallbacks: Vec::new(),
+            timeout: config.timeout,
+        };
+        result = transcribe_once(&fallback, input, cancelled, started, None);
+    }
+    result.map_err(|error| {
+        if failures.is_empty()
+            || matches!(
+                error.kind(),
+                io::ErrorKind::Interrupted | io::ErrorKind::TimedOut
+            )
+        {
+            return error;
+        }
+        failures.push(error.to_string());
+        io::Error::other(failures.join(". "))
+    })
+}
+
+fn transcribe_once(
+    config: &Configuration,
+    input: Input<'_>,
+    cancelled: &AtomicBool,
+    started: Instant,
+    mut calibration: Option<&mut calibration::Probe>,
+) -> io::Result<Transcript> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "transcription cancelled",
+        ));
+    }
+    if started.elapsed() >= config.timeout {
+        return Err(timeout(&config.runtime));
+    }
+    let tmp = tempfile::tempdir()?;
+    let output = tmp.path().join("transcript.json");
+    let diagnostics = tmp.path().join("stderr.txt");
+    let (path, stdin) = match input {
+        Input::File(path) => (path, Stdio::null()),
+        Input::Pipe(_) => (Path::new("-"), Stdio::piped()),
+    };
+    let (mut command, weights_file, model) = command_for(config, path, &output)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command
+        .stdin(stdin)
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(File::create(&diagnostics)?))
+        .spawn()?;
+    let written = if let Input::Pipe(wav) = input {
+        let wav = Arc::clone(wav);
+        let mut stdin = child.stdin.take().expect("requested child stdin pipe");
+        let (sender, written) = mpsc::sync_channel(1);
+        if let Err(error) = thread::Builder::new()
+            .name("sonafolio-speech-input".into())
+            .spawn(move || {
+                let result = stdin.write_all(&wav);
+                drop(stdin);
+                let _ = sender.send(result);
+            })
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        Some(written)
+    } else {
+        None
+    };
+    loop {
+        if cancelled.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "transcription cancelled",
+            ));
+        }
+        if let Some(probe) = calibration.as_deref_mut() {
+            probe.usage.sample(&child);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return Err(io::Error::other(format!(
+                        "{} failed with {status}",
+                        config.runtime.label()
+                    )));
+                }
+                break;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        }
+        if started.elapsed() >= config.timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(timeout(&config.runtime));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    if let Some(written) = written {
+        // A custom helper may inherit stdin into another process. Keep that
+        // possibility from blocking a transcription that already exited.
+        written
+            .recv_timeout(Duration::from_millis(100))
+            .map_err(|_| io::Error::other("The runtime did not consume the audio input."))??;
+    }
+    let result: Output = serde_json::from_reader(File::open(output)?)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let mut segments = Vec::new();
+    for item in result.transcription {
+        if item.offsets.to < item.offsets.from {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid transcription timestamps",
+            ));
+        }
+        segments.push(Segment {
+            text: item.text,
+            start_ms: item.offsets.from,
+            end_ms: item.offsets.to,
+        });
+    }
+    let mut log = Vec::new();
+    if let Ok(file) = File::open(diagnostics) {
+        // whisper.cpp selects the backend before emitting transcript progress.
+        let _ = file.take(64 * 1024).read_to_end(&mut log);
+    }
+    let log = String::from_utf8_lossy(&log);
+    if let Some(probe) = calibration {
+        probe.load_seconds = calibration::reported_load_seconds(&log);
+    }
+    Ok(Transcript {
+        segments,
+        language: result.result.and_then(|r| r.language),
+        backend: observed_backend(&config.runtime, &log).into(),
+        weights_file,
+        model,
+    })
+}
+
+fn timeout(runtime: &Runtime) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!("{} timed out", runtime.label()),
+    )
+}
+
+fn observed_backend(runtime: &Runtime, log: &str) -> &'static str {
+    if *runtime == Runtime::MlxWhisper {
+        return "mlx";
+    }
+    let mut backend = if *runtime == (Runtime::WhisperCpp { cpu_only: true }) {
+        "cpu"
+    } else {
+        "unknown"
+    };
+    for line in log.lines() {
+        let line = line.trim_start();
+        if line.starts_with("whisper_init_state: ANEForge encoder loaded")
+            || line.starts_with("whisper_init_state: Vitis AI encoder")
+                && line.ends_with("model loaded")
+        {
+            return "npu";
+        }
+        if line.starts_with("whisper_init_state: Core ML model loaded") {
+            return "coreml";
+        }
+        let Some(info) = line.strip_prefix("whisper_backend_init_gpu: ") else {
+            continue;
+        };
+        if info == "no GPU found" || info.starts_with("failed to initialize ") {
+            backend = "cpu";
+        } else if let Some(device) = info
+            .strip_prefix("using ")
+            .and_then(|value| value.strip_suffix(" backend"))
+        {
+            let name = device.to_ascii_lowercase();
+            backend = ["vulkan", "cuda", "rocm", "metal", "opencl", "sycl", "cpu"]
+                .into_iter()
+                .find(|candidate| name.starts_with(candidate))
+                .unwrap_or("unknown");
+        }
+    }
+    backend
+}
+
+impl Runtime {
+    pub fn supports_vocabulary_prompt(&self) -> bool {
+        !matches!(self, Self::Parakeet { .. })
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            Self::WhisperCpp { .. } => "Whisper.cpp",
+            Self::MlxWhisper => "MLX Whisper",
+            Self::Parakeet { .. } => "Parakeet",
+        }
+    }
+}
+
+fn command_for(
+    config: &Configuration,
+    wav: &Path,
+    output: &Path,
+) -> io::Result<(Command, String, String)> {
+    let mut command = Command::new(&config.executable);
+    let selected = config
+        .model
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    match &config.runtime {
+        Runtime::WhisperCpp { cpu_only } => {
+            command
+                .arg("-m")
+                .arg(&config.model)
+                .arg("-f")
+                .arg(wav)
+                .args(["-oj", "-of"])
+                .arg(output.with_extension(""))
+                .arg("-l")
+                .arg(config.language.as_deref().unwrap_or("auto"));
+            if let Some(prompt) = &config.prompt {
+                command.arg("--prompt").arg(prompt);
+            }
+            if *cpu_only {
+                command.arg("-ng");
+            }
+            let stem = selected.strip_suffix(".bin").unwrap_or(&selected);
+            let model = stem.strip_prefix("ggml-").unwrap_or(stem);
+            let model = ["-q8_0", "-q5_1", "-q5_0", "-q4_1", "-q4_0"]
+                .iter()
+                .find_map(|suffix| model.strip_suffix(suffix))
+                .unwrap_or(model)
+                .to_owned();
+            Ok((command, selected.into_owned(), model))
+        }
+        Runtime::MlxWhisper => {
+            if !supports_mlx() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "MLX Whisper requires Apple Silicon macOS.",
+                ));
+            }
+            let directory = config.model.canonicalize()?;
+            if !directory.join("config.json").is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Choose a local MLX Whisper model folder containing config.json.",
+                ));
+            }
+            let mut candidates = ["model.safetensors", "weights.safetensors", "weights.npz"]
+                .into_iter()
+                .filter(|name| directory.join(name).is_file());
+            let weights_file = candidates.next().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "The model folder has no MLX Whisper weights.",
+                )
+            })?;
+            // Some releases of mlx-whisper use a different priority for these filenames.
+            if candidates.next().is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Choose an MLX model folder with one weights file.",
+                ));
+            }
+            command
+                .args(["-I", "-c", include_str!("mlx_whisper.py")])
+                .arg(wav)
+                .arg(directory)
+                .arg(output)
+                .arg(config.language.as_deref().unwrap_or(""))
+                .arg(config.prompt.as_deref().unwrap_or(""))
+                .env("HF_HUB_OFFLINE", "1")
+                .env("HF_HUB_DISABLE_TELEMETRY", "1");
+            Ok((command, weights_file.into(), selected.into_owned()))
+        }
+        Runtime::Parakeet { .. } => unreachable!("Parakeet uses the persistent speech helper"),
+    }
+}

@@ -1,0 +1,219 @@
+use super::{
+    Reader, appearance::AppearanceSettings, meeting_advisories, recording::AudioPreference,
+    recording_indicator::IndicatorSettings, remote_inference, sharing::SharedFolder,
+};
+use sonafolio_notebook::{
+    exports::{ExportOptions, TimestampStyle},
+    vocabulary::store::user_settings_dir,
+};
+use sonafolio_recorder::{AudioRetention, LocalIdentity};
+use sonafolio_speech::{
+    catalog::{AssistantModel, EmbeddingModel, LanguagePreference, ModelChoice, Priority},
+    managed_runtime::Compute,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File},
+    io::{self, Write},
+    path::PathBuf,
+};
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Preferences {
+    pub appearance: AppearanceSettings,
+    pub app_updates: super::app_updates::Settings,
+    pub consent_notice: Option<super::onboarding::ConsentNotice>,
+    pub exclude_app_windows_from_capture: Option<bool>,
+    pub recording_library: Option<PathBuf>,
+    pub shared_folder: Option<SharedFolder>,
+    pub local_identity: LocalIdentity,
+    pub microphone_id: Option<String>,
+    pub live_captions: Option<bool>,
+    pub recording_audio: Option<AudioPreference>,
+    pub prefer_browser_audio: bool,
+    pub recording_indicator: IndicatorSettings,
+    pub recording_link_auto_start: bool,
+    pub meeting_detection: meeting_advisories::Settings,
+    pub meeting_mute_reminders: Option<bool>,
+    pub automatic_speakers: Option<bool>,
+    pub speech: RuntimeFiles,
+    pub mlx_speech: Option<RuntimeFiles>,
+    pub speech_choice: Option<ModelChoice>,
+    pub speech_language: LanguagePreference,
+    pub speech_priority: Priority,
+    pub speech_models_dir: Option<PathBuf>,
+    pub use_mlx: bool,
+    pub cpu_only: bool,
+    pub speech_compute: Option<Compute>,
+    pub ffmpeg: Option<PathBuf>,
+    pub summary: RuntimeFiles,
+    pub assistant_enabled: Option<bool>,
+    pub remote_inference: remote_inference::Settings,
+    pub assistant_compute: Option<Compute>,
+    pub assistant_model: Option<AssistantModel>,
+    pub assistant_priority: Priority,
+    pub summary_model: super::runtime_setup::SummaryModel,
+    pub semantic_search: SemanticPreferences,
+    pub summary_language: Option<String>,
+    pub export: ExportOptions,
+    pub transcript_timestamps: TimestampStyle,
+    pub export_filename_template: Option<String>,
+    pub audio_retention: AudioRetention,
+    pub slide_ocr: sonafolio_slide_ocr::Settings,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct SemanticPreferences {
+    pub enabled: bool,
+    pub model: Option<EmbeddingModel>,
+}
+
+impl Default for SemanticPreferences {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            model: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct RuntimeFiles {
+    pub executable: Option<PathBuf>,
+    pub model: Option<PathBuf>,
+}
+
+impl Preferences {
+    pub fn load() -> io::Result<Self> {
+        let Some(path) = preference_file() else {
+            return Ok(Self::default());
+        };
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(error),
+        };
+        serde_json::from_reader(file).map_err(io::Error::other)
+    }
+
+    fn save(&self) -> io::Result<()> {
+        let Some(path) = preference_file() else {
+            return Ok(());
+        };
+        let directory = path.parent().expect("preferences use a directory");
+        fs::create_dir_all(directory)?;
+        let directory = directory.canonicalize()?;
+        let path = directory.join("settings.json");
+        let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+        serde_json::to_writer_pretty(&mut file, self).map_err(io::Error::other)?;
+        file.write_all(b"\n")?;
+        file.as_file().sync_all()?;
+        file.into_temp_path()
+            .persist(path)
+            .map_err(|error| error.error)?;
+        Ok(())
+    }
+}
+
+pub(super) fn preference_file() -> Option<PathBuf> {
+    user_settings_dir().map(|directory| directory.join("settings.json"))
+}
+
+impl Reader {
+    pub(super) fn save_preferences(&mut self) {
+        if let Err(error) = self.try_save_preferences() {
+            self.status = self.appearance.language.resolve().pick(
+                format!("Could not save your app settings. {error}"),
+                format!("Impossible d’enregistrer les paramètres de l’application. {error}"),
+            );
+        }
+    }
+
+    pub(super) fn try_save_preferences(&self) -> io::Result<()> {
+        let mut current = Preferences {
+            appearance: self.appearance,
+            app_updates: self.app_updates.settings.clone(),
+            consent_notice: self.consent_notice.clone(),
+            exclude_app_windows_from_capture: Some(self.exclude_app_windows_from_capture),
+            recording_indicator: self.recording_indicator.settings,
+            local_identity: self.local_identity.clone(),
+            recording_link_auto_start: self.recording_links.auto_start,
+            meeting_detection: self.meeting_advisories.settings.clone(),
+            meeting_mute_reminders: Some(self.meeting_mute.enabled),
+            export: self.export_options,
+            transcript_timestamps: self.transcript_timestamps,
+            export_filename_template: Some(self.export_filename_template.clone()),
+            automatic_speakers: Some(self.speakers.automatic),
+            slide_ocr: self.slide_recognition.settings.clone(),
+            remote_inference: self.remote_inference.clone(),
+            shared_folder: self.shared_folder.clone(),
+            ..Preferences::default()
+        };
+        self.recording.save_to(&mut current);
+        self.assistant.save_to(&mut current);
+        self.local_setup.save_to(&mut current);
+        current.save()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{assistant::AssistantPanel, recording::RecordingPanel};
+
+    #[test]
+    fn assistant_defaults_on_and_preserves_an_explicit_off_setting() {
+        let legacy: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(AssistantPanel::from_preferences(&legacy).enabled);
+
+        let mut disabled: Preferences =
+            serde_json::from_str(r#"{"assistantEnabled":false}"#).unwrap();
+        let assistant = AssistantPanel::from_preferences(&disabled);
+        assert!(!assistant.enabled);
+        assistant.save_to(&mut disabled);
+        let encoded = serde_json::to_string(&disabled).unwrap();
+        let decoded: Preferences = serde_json::from_str(&encoded).unwrap();
+        assert!(!AssistantPanel::from_preferences(&decoded).enabled);
+    }
+
+    #[test]
+    fn audio_retention_defaults_for_existing_preferences_and_round_trips() {
+        let legacy: Preferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.audio_retention, AudioRetention::Flac);
+
+        let preferences = Preferences {
+            audio_retention: AudioRetention::TranscriptOnly,
+            ..Preferences::default()
+        };
+        let encoded = serde_json::to_string(&preferences).unwrap();
+        let decoded: Preferences = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.audio_retention, AudioRetention::TranscriptOnly);
+    }
+
+    #[test]
+    fn meeting_audio_defaults_preserve_existing_capture_choices() {
+        for (input, outcome) in [
+            ("{}", AudioPreference::Microphone),
+            (r#"{"preferBrowserAudio":true}"#, AudioPreference::Browser),
+            (
+                r#"{"preferBrowserAudio":true,"recordingAudio":"automatic"}"#,
+                AudioPreference::Automatic,
+            ),
+        ] {
+            let mut preferences: Preferences = serde_json::from_str(input).unwrap();
+            let recording = RecordingPanel::from_preferences(&preferences);
+            assert_eq!(recording.default_meeting_audio(), outcome);
+            recording.save_to(&mut preferences);
+            let encoded = serde_json::to_string(&preferences).unwrap();
+            let decoded: Preferences = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded.recording_audio, Some(outcome));
+            assert_eq!(
+                decoded.prefer_browser_audio,
+                outcome == AudioPreference::Browser
+            );
+        }
+    }
+}

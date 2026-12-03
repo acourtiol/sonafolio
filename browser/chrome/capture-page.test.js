@@ -1,0 +1,129 @@
+// Hardware-free integration of the actual capture page. Audio/Chrome objects are fakes:
+// no browser, AudioContext, OS device or playback process is created.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import * as utils from './capture-utils.js';
+
+async function page(mode, capability = 800, meetingLabels = [], denyMedia = false) {
+  const elements = {};
+  let draws = 0, constraints, tick, node, receiver, posted = [];
+  const ids = [...fs.readFileSync(new URL('capture.html', import.meta.url), 'utf8').matchAll(/id="([^"]+)"/g)].map(m => m[1]);
+  for (const id of ids) elements[id] = { id, value: id === 'capture-mode' ? mode : id === 'audio-output' ? 'default' : 'ABCD1234',
+    hidden: true, checked: false, disabled: true, listeners: {},
+    addEventListener(event, handler) { this.listeners[event] = handler; },
+    getContext() { return { drawImage() { draws++; }, clearRect() {} }; } };
+  const track = { kind: 'audio', stopped: false, addEventListener() {}, stop() { this.stopped = true; } };
+  class Stream { constructor(tracks = [track]) { this.tracks = tracks; } getTracks() { return this.tracks; } getAudioTracks() { return this.tracks; } }
+  class SilentAudio { async setSinkId() {} async play() {} pause() {} }
+  class SilentContext {
+    currentTime = 1; state = 'running'; audioWorklet = { async addModule() {} };
+    createMediaStreamSource() { return { connect(destination) { return destination; } }; }
+    createGain() { return { gain: { value: 0 }, connect() {} }; }
+    async resume() {} async close() { this.state = 'closed'; }
+  }
+  const port = {
+    onMessage: { addListener(callback) { receiver = callback; } }, onDisconnect: { addListener() {} },
+    postMessage(request) {
+      posted.push(request);
+      queueMicrotask(() => receiver(request.kind === 'pair' ? { ok: true, bindingToken: 'token', sessionId: 'session' }
+        : { ok: true, status: 'recording', ...(request.kind === 'audio-start' ? { audioPacketSamples: capability } : {}) }));
+    }
+  };
+  const env = {
+    ...utils, URL, location: { href: 'chrome-extension://test/capture.html?tab=7' },
+    document: { querySelectorAll: () => Object.values(elements), createElement: () => ({}) },
+    chrome: { runtime: { connectNative: () => port, getURL: p => p },
+      tabs: { async get() { return { url: 'https://meet.google.com/abc-defg-hij' }; }, async getCurrent() { return { id: 8 }; },
+        onRemoved: { addListener() {} }, onUpdated: { addListener() {} } },
+      tabCapture: { async getMediaStreamId() { return 'stream'; } },
+      scripting: { async executeScript({ func, args }) {
+        const element = ({ label, hidden }) => ({
+          getAttribute: name => name === 'aria-label' ? label : null,
+          getBoundingClientRect: () => ({ top: 0, left: 0, width: 20, height: 20, bottom: 20, right: 20 }),
+          closest: () => hidden ? {} : null
+        });
+        const leaveButton = element({ label: 'Leave call' });
+        const target = {
+          getElementById: () => ({ remove() {} }),
+          querySelectorAll: selector => selector === 'button[aria-label]'
+            ? [leaveButton] : [leaveButton, ...meetingLabels.map(element)]
+        };
+        const style = () => ({ visibility: 'visible', opacity: '1' });
+        const result = new Function('document', 'getComputedStyle', 'innerWidth', 'innerHeight', 'args',
+          `return (${func})(...args);`)(target, style, 100, 100, args);
+        return [{ result }];
+      } } },
+    navigator: { mediaDevices: { addEventListener() {}, async getUserMedia(value) {
+      constraints = value;
+      if (denyMedia) throw new Error('Tab capture permission was denied');
+      return new Stream();
+    } } },
+    Audio: SilentAudio, MediaStream: Stream, AudioContext: SilentContext,
+    AudioWorkletNode: class { constructor(_context, _name, options) { this.port = {}; this.options = options; node = this; } connect(destination) { return destination; } },
+    setInterval(callback) { tick = callback; return 1; }, clearInterval() {},
+    window: { addEventListener() {} }, btoa: value => Buffer.from(value, 'binary').toString('base64')
+  };
+  const source = fs.readFileSync(new URL('capture.js', import.meta.url), 'utf8').replace(/^import .*;\n/, '');
+  new Function(...Object.keys(env), source)(...Object.values(env));
+  await elements['capture-mode'].listeners.change();
+  await elements['pair-form'].listeners.submit({ preventDefault() {} });
+  return { elements, constraints, posted, node, tick, track, draws: () => draws };
+}
+
+test('audio-only executes no video/preview/crop/image path and rejects deterministic packets after Stop', async () => {
+  const p = await page('audio-only');
+  assert.equal(p.constraints.video, false);
+  assert.equal(p.constraints.audio.mandatory.chromeMediaSource, 'tab');
+  assert.equal(p.elements['preview-area'].hidden, true);
+  assert.equal(p.node.options.processorOptions.packetSamples, 800);
+  assert.match(p.elements.status.textContent, /Tab audio only is active/);
+  const bytes = new Uint8Array(1600).fill(32);
+  await p.node.port.onmessage({ data: { pcm: bytes.buffer, sequence: 0, sampleOffset: 0, endTime: 1 } });
+  assert.equal(p.posted.filter(m => m.kind === 'audio').length, 1);
+  assert.match(p.elements['audio-activity'].textContent, /Receiving this tab/);
+  assert.equal(Buffer.from(p.posted.find(m => m.kind === 'audio').pcmBase64, 'base64').length, 1600);
+  await p.tick();
+  assert.equal(p.draws(), 0);
+  assert.equal(p.posted.filter(m => ['slide', 'pinned'].includes(m.kind)).length, 0);
+  await p.elements.stop.listeners.click();
+  assert.equal(p.track.stopped, true);
+  assert.match(p.elements['audio-activity'].textContent, /Tab audio stopped/);
+  await p.node.port.onmessage({ data: { pcm: bytes.buffer, sequence: 1, sampleOffset: 800, endTime: 1 } });
+  assert.equal(p.posted.filter(m => m.kind === 'audio').length, 1);
+});
+
+test('audio-only with an older app keeps the previous 200ms packet protocol', async () => {
+  const p = await page('audio-only', null);
+  assert.equal(p.node.options.processorOptions.packetSamples, 3200);
+  await p.elements.stop.listeners.click();
+});
+
+test('a failed tab media permission never requests a desktop audio-source switch', async () => {
+  const p = await page('audio-only', 800, [], true);
+  assert.equal(p.posted.some(request => request.kind === 'pair'), true);
+  assert.equal(p.posted.some(request => request.kind === 'audio-start'), false);
+  assert.match(p.elements.status.textContent, /Tab capture permission was denied/);
+});
+
+test('speaker cues require an explicit choice and a single visible speaking name', async () => {
+  const speaking = [
+    { label: 'Marie parle.' },
+    { label: 'Speaking: Marie' },
+    { label: 'Hidden Person is speaking', hidden: true }
+  ];
+  const p = await page('audio-only', 800, speaking);
+  assert.equal(p.elements['speaker-option'].hidden, false);
+  await p.tick();
+  assert.equal(p.posted.some(request => request.kind === 'speaker'), false);
+
+  p.elements['speaker-cues'].checked = true;
+  await p.tick();
+  const cues = () => p.posted.filter(request => request.kind === 'speaker').map(request => request.name);
+  assert.deepEqual(cues(), ['Marie']);
+  speaking.push({ label: 'Another Person is speaking' });
+  await p.tick();
+  assert.deepEqual(cues(), ['Marie']);
+  await p.elements.stop.listeners.click();
+  assert.equal(p.elements['speaker-cues'].checked, false);
+});
