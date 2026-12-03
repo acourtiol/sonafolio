@@ -1,4 +1,4 @@
-//! Window-scoped Microsoft Teams slide capture for macOS 15 and later.
+//! Window-scoped presentation capture for macOS 15 and later.
 //!
 //! ScreenCaptureKit callbacks retain no Objective-C object across threads. The callback turns
 //! the returned image into an owned, bounded BGRA buffer immediately, and only that buffer is
@@ -27,7 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{PixelRegion, SlideFrame, SlideRegion, TeamsWindow, validate_frame_dimensions};
+use super::{CaptureWindow, PixelRegion, SlideFrame, SlideRegion, validate_frame_dimensions};
 
 #[path = "macos_speaker.rs"]
 mod speaker;
@@ -38,12 +38,12 @@ const TEAMS_BUNDLES: &[&str] = &["com.microsoft.teams2", "com.microsoft.teams"];
 const CONTENT_TIMEOUT: Duration = Duration::from_secs(8);
 const SHOT_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
-const PERMISSION_HELP: &str = "Allow Sonafolio in System Settings > Privacy & Security > Screen & System Audio Recording, then reopen the Teams slide picker.";
+const PERMISSION_HELP: &str = "Allow Sonafolio in System Settings > Privacy & Security > Screen & System Audio Recording, then reopen the presentation picker.";
 
 type Geometry = (f64, f64);
 type CapturedPixels = (Geometry, u32, u32, Vec<u8>, Instant);
 type ScreenshotMessage = io::Result<CapturedPixels>;
-pub(super) fn list() -> io::Result<Vec<TeamsWindow>> {
+pub(super) fn list(teams_only: bool) -> io::Result<Vec<CaptureWindow>> {
     let (sender, receiver) = mpsc::channel();
     let callback = RcBlock::new(
         move |content: *mut SCShareableContent, error: *mut NSError| {
@@ -55,13 +55,13 @@ pub(super) fn list() -> io::Result<Vec<TeamsWindow>> {
                     return Err("ScreenCaptureKit returned no shareable content.".to_owned());
                 }
                 // SAFETY: ScreenCaptureKit keeps the callback arguments alive for the callback.
-                Ok(unsafe { eligible_windows(&*content) })
+                Ok(unsafe { eligible_windows(&*content, teams_only) })
             });
             let _ = sender.send(result);
         },
     );
 
-    // This call is intentionally made only when the user opens the Teams picker. ScreenCaptureKit
+    // This call is intentionally made only when the user opens the presentation picker. ScreenCaptureKit
     // therefore requests screen-recording permission as part of the feature, not app startup.
     unsafe {
         SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
@@ -70,28 +70,43 @@ pub(super) fn list() -> io::Result<Vec<TeamsWindow>> {
             &callback,
         );
     }
-    receive_bounded(&receiver, CONTENT_TIMEOUT, None, "Teams window enumeration")?
-        .map_err(|message| io::Error::new(io::ErrorKind::PermissionDenied, message))
+    receive_bounded(
+        &receiver,
+        CONTENT_TIMEOUT,
+        None,
+        "Presentation window enumeration",
+    )?
+    .map_err(|message| io::Error::new(io::ErrorKind::PermissionDenied, message))
 }
 
 pub(super) struct Source {
     id: u64,
     process_id: u32,
+    application_id: String,
+    title: String,
     geometry: Geometry,
     pixel_size: (u32, u32),
 }
 
 impl Source {
-    pub(super) fn open(target: &TeamsWindow, cancelled: &AtomicBool) -> io::Result<Self> {
+    pub(super) fn open(target: &CaptureWindow, cancelled: &AtomicBool) -> io::Result<Self> {
         if cancelled.load(Ordering::Acquire) {
             return Err(cancelled_error());
         }
-        let (geometry, width, height, _, _) =
-            capture(target.id, target.process_id, None, cancelled)?;
+        let (geometry, width, height, _, _) = capture(
+            target.id(),
+            target.process_id(),
+            target.application_id().to_owned(),
+            target.title().to_owned(),
+            None,
+            cancelled,
+        )?;
         validate_frame_dimensions(width, height)?;
         Ok(Self {
-            id: target.id,
-            process_id: target.process_id,
+            id: target.id(),
+            process_id: target.process_id(),
+            application_id: target.application_id().to_owned(),
+            title: target.title().to_owned(),
             geometry,
             pixel_size: (width, height),
         })
@@ -105,12 +120,18 @@ impl Source {
         if cancelled.load(Ordering::Acquire) {
             return Ok(None);
         }
-        let (geometry, width, height, pixels, captured_at) =
-            capture(self.id, self.process_id, region, cancelled)?;
+        let (geometry, width, height, pixels, captured_at) = capture(
+            self.id,
+            self.process_id,
+            self.application_id.clone(),
+            self.title.clone(),
+            region,
+            cancelled,
+        )?;
         if geometry != self.geometry || (width, height) != self.pixel_size {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "The selected Teams window changed size. Reopen the slide preview before continuing.",
+                "The selected window changed size. Reopen the presentation preview before continuing.",
             ));
         }
         if cancelled.load(Ordering::Acquire) {
@@ -136,6 +157,8 @@ impl Source {
 fn capture(
     window_id: u64,
     process_id: u32,
+    application_id: String,
+    title: String,
     region: Option<SlideRegion>,
     cancelled: &AtomicBool,
 ) -> io::Result<CapturedPixels> {
@@ -162,10 +185,12 @@ fn capture(
                 // SAFETY: The object is valid for this completion callback. We use its windows only
                 // inside this scope, including the nested screenshot callback.
                 let content = unsafe { &*content };
-                let Some((window, geometry)) = find_window(content, window_id, process_id) else {
+                let Some((window, geometry)) =
+                    find_window(content, window_id, process_id, &application_id, &title)
+                else {
                     return Err(io::Error::new(
                         io::ErrorKind::NotFound,
-                        "The selected Teams window closed or changed. Reopen the slide preview.",
+                        "The selected window closed or changed. Reopen the presentation preview.",
                     ));
                 };
                 request_screenshot(
@@ -193,7 +218,7 @@ fn capture(
         &receiver,
         CONTENT_TIMEOUT + SHOT_TIMEOUT,
         Some(cancelled),
-        "Teams capture",
+        "Presentation capture",
     );
     if received.is_err() {
         abandoned.store(true, Ordering::Release);
@@ -248,9 +273,8 @@ fn request_screenshot(
             }
             // SAFETY: ScreenCaptureKit supplies a borrowed image for the callback. Its
             // pixels are copied before returning and no Objective-C object leaves the block.
-            let image = unsafe { image.as_ref() }.ok_or_else(|| {
-                invalid_image("ScreenCaptureKit returned an empty Teams screenshot.")
-            })?;
+            let image = unsafe { image.as_ref() }
+                .ok_or_else(|| invalid_image("ScreenCaptureKit returned an empty window image."))?;
             let (width, height, bgra) = normalize_image(image, region)?;
             Ok((geometry, width, height, bgra, captured_at))
         });
@@ -266,14 +290,21 @@ fn request_screenshot(
     Ok(())
 }
 
-fn eligible_windows(content: &SCShareableContent) -> Vec<TeamsWindow> {
+fn eligible_windows(content: &SCShareableContent, teams_only: bool) -> Vec<CaptureWindow> {
     let mut windows = Vec::new();
     for window in unsafe { content.windows() }.iter() {
         let Some(application) = (unsafe { window.owningApplication() }) else {
             continue;
         };
         let bundle = unsafe { application.bundleIdentifier() }.to_string();
-        if !TEAMS_BUNDLES.contains(&bundle.as_str()) || !unsafe { window.isOnScreen() } {
+        let process_id = match u32::try_from(unsafe { application.processID() }) {
+            Ok(process_id) if process_id != std::process::id() => process_id,
+            _ => continue,
+        };
+        if (teams_only && !TEAMS_BUNDLES.contains(&bundle.as_str()))
+            || unsafe { window.windowLayer() } != 0
+            || !unsafe { window.isOnScreen() }
+        {
             continue;
         }
         let Some(title) = (unsafe { window.title() }) else {
@@ -283,13 +314,15 @@ fn eligible_windows(content: &SCShareableContent) -> Vec<TeamsWindow> {
         if title.trim().is_empty() || valid_geometry(unsafe { window.frame() }).is_none() {
             continue;
         }
-        let Ok(process_id) = u32::try_from(unsafe { application.processID() }) else {
-            continue;
-        };
-        windows.push(TeamsWindow {
+        windows.push(CaptureWindow {
             id: u64::from(unsafe { window.windowID() }),
             process_id,
             title,
+            application: application_name(
+                &bundle,
+                &unsafe { application.applicationName() }.to_string(),
+            ),
+            application_id: bundle,
         });
     }
     windows.sort_by(|left, right| left.title.cmp(&right.title).then(left.id.cmp(&right.id)));
@@ -300,20 +333,22 @@ fn find_window(
     content: &SCShareableContent,
     window_id: u64,
     process_id: u32,
+    application_id: &str,
+    title: &str,
 ) -> Option<(Retained<SCWindow>, Geometry)> {
     for window in unsafe { content.windows() }.to_vec() {
-        if !unsafe { window.isOnScreen() } || u64::from(unsafe { window.windowID() }) != window_id {
+        if !unsafe { window.isOnScreen() }
+            || unsafe { window.windowLayer() } != 0
+            || u64::from(unsafe { window.windowID() }) != window_id
+        {
             continue;
         }
         let Some(application) = (unsafe { window.owningApplication() }) else {
             continue;
         };
         if u32::try_from(unsafe { application.processID() }).ok() != Some(process_id)
-            || !TEAMS_BUNDLES.contains(
-                &unsafe { application.bundleIdentifier() }
-                    .to_string()
-                    .as_str(),
-            )
+            || unsafe { application.bundleIdentifier() }.to_string() != application_id
+            || unsafe { window.title() }.is_none_or(|current| current.to_string() != title)
         {
             continue;
         }
@@ -321,6 +356,24 @@ fn find_window(
         return Some((window, geometry));
     }
     None
+}
+
+fn application_name(bundle: &str, name: &str) -> String {
+    match bundle {
+        "com.microsoft.teams2" | "com.microsoft.teams" => "Microsoft Teams".to_owned(),
+        "us.zoom.xos" => "Zoom".to_owned(),
+        "com.google.Chrome" => "Google Chrome".to_owned(),
+        "com.microsoft.edgemac" => "Microsoft Edge".to_owned(),
+        "org.mozilla.firefox" => "Firefox".to_owned(),
+        "com.tinyspeck.slackmacgap" => "Slack".to_owned(),
+        _ if !name.trim().is_empty() => name.trim().to_owned(),
+        _ if !bundle.trim().is_empty() => bundle
+            .rsplit('.')
+            .next()
+            .unwrap_or(bundle)
+            .replace('-', " "),
+        _ => "Application".to_owned(),
+    }
 }
 
 fn valid_geometry(rect: CGRect) -> Option<Geometry> {
@@ -347,7 +400,7 @@ fn normalize_image(
     let output_bytes = (source_width as usize)
         .checked_mul(source_height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| invalid_image("Teams screenshot is too large."))?;
+        .ok_or_else(|| invalid_image("The selected window image is too large."))?;
     let mut pixels = vec![0u8; output_bytes];
     let color_space = CGColorSpace::new_device_rgb()
         .ok_or_else(|| invalid_image("Could not create an RGB color space."))?;
@@ -386,10 +439,10 @@ fn render_pixels(image: &CGImage, color_space: &CGColorSpace, pixels: &mut [u8])
     let expected_len = width
         .checked_mul(height)
         .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| invalid_image("Teams screenshot is too large."))?;
+        .ok_or_else(|| invalid_image("The selected window image is too large."))?;
     if pixels.len() != expected_len {
         return Err(invalid_image(
-            "The Teams screenshot buffer does not match the image dimensions.",
+            "The selected window image buffer does not match its dimensions.",
         ));
     }
     let bitmap_info =
@@ -405,7 +458,7 @@ fn render_pixels(image: &CGImage, color_space: &CGColorSpace, pixels: &mut [u8])
             bitmap_info,
         )
     }
-    .ok_or_else(|| invalid_image("Could not allocate the cropped Teams screenshot buffer."))?;
+    .ok_or_else(|| invalid_image("Could not allocate the cropped image buffer."))?;
     let rect = CGRect::new(
         CGPoint::new(0.0, 0.0),
         CGSize::new(width as f64, height as f64),
@@ -452,7 +505,7 @@ fn permission_error(error: *mut NSError) -> String {
         // SAFETY: NSError remains valid for the duration of its completion callback.
         unsafe { (&*error).localizedDescription().to_string() }
     };
-    format!("Could not access the selected Teams window: {detail} {PERMISSION_HELP}")
+    format!("Could not access the selected window: {detail} {PERMISSION_HELP}")
 }
 
 fn invalid_image(message: &str) -> io::Error {
@@ -462,7 +515,7 @@ fn invalid_image(message: &str) -> io::Error {
 fn cancelled_error() -> io::Error {
     io::Error::new(
         io::ErrorKind::Interrupted,
-        "Teams window capture was cancelled.",
+        "Presentation window capture was cancelled.",
     )
 }
 

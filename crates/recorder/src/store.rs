@@ -838,7 +838,7 @@ impl SessionWriter {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "The Teams slide exceeds notebook limits.",
+                "The captured image exceeds notebook limits.",
             ));
         }
         let directory = self.stage.join("notebook/slides");
@@ -854,13 +854,13 @@ impl SessionWriter {
             if !teams_slides::fresh(slide.fresh_at, Instant::now()) {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    "Waiting for a fresh Teams image.",
+                    "Waiting for a fresh presentation image.",
                 ));
             }
             temporary
                 .persist_noclobber(&path)
                 .map_err(|error| error.error)?;
-            if let Err(error) = self.add_slide(&path, at, "Teams desktop", &hash, slide.pinned) {
+            if let Err(error) = self.add_slide(&path, at, &slide.source, &hash, slide.pinned) {
                 let _ = fs::remove_file(&path);
                 return Err(error);
             }
