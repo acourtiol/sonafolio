@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+deb="$(realpath "${1:-target/sonafolio-pilot/sonafolio_$(python3 -c 'import tomllib; print(tomllib.load(open("crates/desktop/Cargo.toml","rb"))["package"]["version"])')_amd64.deb}")"
+rpm="$(realpath "${2:-$(find target/sonafolio-pilot -maxdepth 1 -name 'sonafolio-*.rpm' -print -quit)}")"
+test -f "$deb" && test -f "$rpm"
+docker run --rm --volume "$deb:/tmp/sonafolio.deb:ro" ubuntu:24.04 sh -euxc '
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/sonafolio.deb x11-utils xvfb xauth mesa-vulkan-drivers
+  test -x /usr/bin/sonafolio
+  command -v curl
+  test -s /etc/ssl/certs/ca-certificates.crt
+  test -x /opt/sonafolio/bin/localscribe-mcp
+  test -x /opt/sonafolio/bin/localscribe-browser-host
+  test -s /opt/sonafolio/bin/browser/chrome/manifest.json
+  test -x /opt/sonafolio/bin/localscribe-speaker-helper
+  dpkg -L sonafolio | grep -q /usr/share/applications/sonafolio.desktop
+  dpkg -L sonafolio | grep -q /opt/sonafolio/share/licenses/LICENSE-DejaVu.txt
+  dpkg -L sonafolio | grep -q /opt/sonafolio/share/licenses/OFL-InstrumentSans.txt
+  dpkg -L sonafolio | grep -q /opt/sonafolio/share/licenses/OFL-InstrumentSerif.txt
+  set +e
+  timeout 20s xvfb-run -a /usr/bin/sonafolio >/tmp/sonafolio-launch.log 2>&1
+  status=$?
+  set -e
+  if [ "$status" -ne 124 ]; then cat /tmp/sonafolio-launch.log; exit 1; fi
+'
+docker run --rm --volume "$rpm:/tmp/sonafolio.rpm:ro" fedora:44 sh -euxc '
+  dnf install -y /tmp/sonafolio.rpm xorg-x11-server-Xvfb xorg-x11-xauth mesa-dri-drivers
+  test -x /usr/bin/sonafolio
+  command -v curl
+  test -s /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem
+  test -x /opt/sonafolio/bin/localscribe-mcp
+  test -x /opt/sonafolio/bin/localscribe-browser-host
+  test -s /opt/sonafolio/bin/browser/chrome/manifest.json
+  test -x /opt/sonafolio/bin/localscribe-speaker-helper
+  rpm -ql sonafolio | grep -q /usr/share/applications/sonafolio.desktop
+  rpm -ql sonafolio | grep -q /opt/sonafolio/share/licenses/LICENSE-DejaVu.txt
+  rpm -ql sonafolio | grep -q /opt/sonafolio/share/licenses/OFL-InstrumentSans.txt
+  rpm -ql sonafolio | grep -q /opt/sonafolio/share/licenses/OFL-InstrumentSerif.txt
+  set +e
+  timeout 20s xvfb-run -a /usr/bin/sonafolio >/tmp/sonafolio-launch.log 2>&1
+  status=$?
+  set -e
+  if [ "$status" -ne 124 ]; then cat /tmp/sonafolio-launch.log; exit 1; fi
+'
+echo "Both clean-package installs and UI launch checks passed."
