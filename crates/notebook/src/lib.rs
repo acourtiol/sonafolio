@@ -1,7 +1,9 @@
 //! Compatible projection and notebook operations for LocalScribe sessions.
 mod annotations;
+pub mod calendar_import;
 mod correction;
 pub mod exports;
+pub mod granola_import;
 mod integrity;
 pub mod matters;
 mod projections;
@@ -11,6 +13,7 @@ mod session_details;
 mod speaker_analysis;
 mod speaker_edit;
 pub mod speaker_hints;
+pub mod transcript_import;
 mod trash;
 pub mod vocabulary;
 pub use annotations::{
@@ -1061,6 +1064,93 @@ fn segment_label(meta: &Metadata, speakers: &Speakers, row: &Segment) -> String 
         .clone()
         .filter(|label| !label.is_empty())
         .unwrap_or_else(|| (if local { "Me" } else { "Them" }).into())
+}
+
+fn rename_noclobber(source: &Path, destination: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::{
+            ffi::CString,
+            os::raw::{c_char, c_int},
+            os::unix::ffi::OsStrExt,
+        };
+        unsafe extern "C" {
+            fn renameat2(
+                oldfd: c_int,
+                old: *const c_char,
+                newfd: c_int,
+                new: *const c_char,
+                flags: u32,
+            ) -> c_int;
+        }
+        let source = CString::new(source.as_os_str().as_bytes())
+            .map_err(|_| invalid("invalid staged directory path"))?;
+        let destination = CString::new(destination.as_os_str().as_bytes())
+            .map_err(|_| invalid("invalid destination path"))?;
+        if unsafe { renameat2(-100, source.as_ptr(), -100, destination.as_ptr(), 1) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::{
+            ffi::CString,
+            os::raw::{c_char, c_int, c_uint},
+            os::unix::ffi::OsStrExt,
+        };
+        unsafe extern "C" {
+            fn renameatx_np(
+                olddirfd: c_int,
+                old: *const c_char,
+                newdirfd: c_int,
+                new: *const c_char,
+                flags: c_uint,
+            ) -> c_int;
+        }
+        let source = CString::new(source.as_os_str().as_bytes())
+            .map_err(|_| invalid("invalid staged directory path"))?;
+        let destination = CString::new(destination.as_os_str().as_bytes())
+            .map_err(|_| invalid("invalid destination path"))?;
+        if unsafe { renameatx_np(-2, source.as_ptr(), -2, destination.as_ptr(), 0x0000_0004) } == 0
+        {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn MoveFileW(existing: *const u16, new: *const u16) -> i32;
+        }
+        let wide = |path: &Path| {
+            path.as_os_str()
+                .encode_wide()
+                .chain([0])
+                .collect::<Vec<_>>()
+        };
+        let source = wide(source);
+        let destination = wide(destination);
+        if unsafe { MoveFileW(source.as_ptr(), destination.as_ptr()) } != 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        if fs::symlink_metadata(destination).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "destination already exists",
+            ));
+        }
+        fs::rename(source, destination)
+    }
 }
 
 fn portable_component(name: &str) -> bool {
