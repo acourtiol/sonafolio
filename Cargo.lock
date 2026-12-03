@@ -3662,8 +3662,8 @@ dependencies = [
  "sha2 0.11.3",
  "sys-locale",
  "tempfile",
- "windows 0.62.2",
- "windows-future 0.3.2",
+ "windows 0.101.0",
+ "windows-future 0.101.0",
 ]
 
 [[package]]
