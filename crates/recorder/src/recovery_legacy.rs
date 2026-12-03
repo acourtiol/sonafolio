@@ -1073,6 +1073,8 @@ mod tests {
     fn malformed_transcript_rows_are_preserved_and_reported_in_the_recovered_projection() {
         let root = tempfile::tempdir().unwrap();
         let session = seed(root.path());
+        // A retained track makes this an unambiguous recovery candidate even when the legacy app is open.
+        write_wav(&session.join("local.wav"), 1_600);
         let transcript_path = session.join("transcript.jsonl");
         let mut original = fs::read(&transcript_path).unwrap();
         original.extend_from_slice(b"\nnot json\n");
