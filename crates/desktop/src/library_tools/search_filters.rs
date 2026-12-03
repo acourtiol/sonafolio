@@ -19,6 +19,45 @@ pub(super) struct Filters {
 }
 
 impl Filters {
+    pub fn scope(&self, cx: &Context<Reader>) -> String {
+        let locale = language(cx);
+        let collection = self
+            .collection
+            .as_deref()
+            .and_then(|id| self.collections.as_ref()?.iter().find(|item| item.id == id));
+        let mut parts = vec![
+            collection
+                .map_or(locale.pick("All meetings", "Toutes les réunions"), |item| {
+                    item.name.as_str()
+                })
+                .to_owned(),
+        ];
+        if let Some(app) = self.app {
+            parts.push(
+                match app {
+                    "Manual" => locale.pick("Manual recording", "Enregistrement manuel"),
+                    "Browser" => locale.pick("Browser", "Navigateur"),
+                    app => app,
+                }
+                .into(),
+            );
+        }
+        for (field, prefix) in [
+            (&self.from, locale.pick("From", "Du")),
+            (&self.through, locale.pick("Through", "Au")),
+        ] {
+            let value = field.read(cx).value().trim();
+            if !value.is_empty() {
+                if date(value).is_none() {
+                    parts.push(locale.pick("Check dates", "Vérifier les dates").into());
+                    break;
+                }
+                parts.push(format!("{prefix} {value}"));
+            }
+        }
+        parts.join(" · ")
+    }
+
     pub fn new(cx: &mut Context<Reader>) -> Self {
         Self {
             visible: false,
@@ -43,12 +82,15 @@ impl Filters {
             .gap_2()
             .child(button(
                 "toggle-search-filters",
-                if self.visible {
-                    locale.pick("Hide filters", "Masquer les filtres")
-                } else {
-                    locale.pick("Filters", "Filtres")
-                }
-                .into(),
+                format!(
+                    "{} · {}",
+                    if self.visible {
+                        locale.pick("Hide filters", "Masquer les filtres")
+                    } else {
+                        locale.pick("Filters", "Filtres")
+                    },
+                    self.scope(cx)
+                ),
                 Reader::toggle_search_filters,
                 cx,
             ));
