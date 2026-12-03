@@ -5,6 +5,7 @@ pub mod chat_store;
 pub mod embeddings;
 pub mod evidence;
 mod inference;
+pub mod meeting_prep;
 pub mod question;
 pub mod recap;
 
