@@ -27,87 +27,126 @@ pub struct SpeakerHint {
     pub end_ms: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SpeakerHintsDocument<'a> {
-    schema_version: u32,
-    hints: &'a [SpeakerHint],
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ReadDocument {
+struct HintDocument {
     #[serde(default = "schema_one")]
     schema_version: u32,
     #[serde(default)]
     hints: Vec<SpeakerHint>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    shared_tiles: BTreeSet<String>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
-/// Load valid observations from `<session>/speaker-hints.json`.
-/// Missing, malformed, or unsupported documents match the .NET store's empty default.
-pub fn load(session: &Path) -> io::Result<Vec<SpeakerHint>> {
-    let session = session.canonicalize()?;
-    if !session.is_dir() {
-        return Err(invalid("The session folder is unavailable."));
-    }
-    let path = session.join("speaker-hints.json");
-    let metadata = match fs::symlink_metadata(&path) {
+fn read_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
     validate_file_metadata(&metadata)?;
-    let file = File::open(&path)?;
+    let file = File::open(path)?;
     let opened = file.metadata()?;
     validate_file_metadata(&opened)?;
-    if opened.len() > MAX_FILE_BYTES {
-        return Err(invalid("Speaker hints exceed the supported file size."));
-    }
     let mut bytes = Vec::with_capacity(opened.len() as usize);
     file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(invalid("Speaker hints exceed the supported file size."));
     }
-    let document: ReadDocument = match serde_json::from_slice(&bytes) {
-        Ok(document) => document,
-        Err(_) => return Ok(Vec::new()),
-    };
-    if document.schema_version != 1 || document.hints.len() > MAX_HINTS {
-        return Ok(Vec::new());
-    }
-    Ok(document.hints.into_iter().filter(is_valid).collect())
+    Ok(Some(bytes))
 }
 
-/// Atomically replace `<session>/speaker-hints.json`, dropping invalid observations as the .NET
-/// store does. The file is local derived metadata and remains outside notebook share exports.
-pub fn save(session: &Path, hints: &[SpeakerHint]) -> io::Result<()> {
-    if hints.len() > MAX_HINTS {
-        return Err(invalid("Too many speaker hints."));
+fn decode(bytes: &[u8]) -> Option<HintDocument> {
+    let mut doc: HintDocument = serde_json::from_slice(bytes).ok()?;
+    if doc.schema_version != 1 || doc.hints.len() > MAX_HINTS || doc.shared_tiles.len() > MAX_HINTS
+    {
+        return None;
     }
+    doc.hints.retain(is_valid);
+    doc.shared_tiles.retain(|name| valid_name(name));
+    Some(doc)
+}
+
+pub(crate) fn load_evidence(session: &Path) -> io::Result<(Vec<SpeakerHint>, BTreeSet<String>)> {
     let session = session.canonicalize()?;
     if !session.is_dir() {
         return Err(invalid("The session folder is unavailable."));
     }
-    let path = session.join("speaker-hints.json");
-    validate_existing_file(&path)?;
+    Ok(read_bytes(&session.join("speaker-hints.json"))?
+        .and_then(|bytes| decode(&bytes))
+        .map(|doc| (doc.hints, doc.shared_tiles))
+        .unwrap_or_default())
+}
 
+/// Load valid observations. Legacy, corrupt and unsupported documents retain their empty fallback.
+pub fn load(session: &Path) -> io::Result<Vec<SpeakerHint>> {
+    load_evidence(session).map(|(hints, _)| hints)
+}
+
+/// Replace the recorder's observations, preserving human decisions recorded by speaker review.
+pub fn save(session: &Path, hints: &[SpeakerHint]) -> io::Result<()> {
+    if hints.len() > MAX_HINTS {
+        return Err(invalid("Too many speaker hints."));
+    }
+    update_document(session, |doc| {
+        doc.hints = hints
+            .iter()
+            .filter(|hint| is_valid(hint))
+            .cloned()
+            .collect();
+        Ok(())
+    })
+}
+
+/// Exclude a room or shared sign-in from personal name suggestions throughout this notebook.
+pub fn set_shared_tile(session: &Path, name: &str, shared: bool) -> io::Result<()> {
+    if !valid_name(name) {
+        return Err(invalid("Invalid meeting tile name."));
+    }
+    let key = tile_key(name);
+    update_document(session, |doc| {
+        if shared {
+            if !doc
+                .hints
+                .iter()
+                .any(|hint| !hint.remembered() && tile_key(&hint.name) == key)
+            {
+                return Err(invalid("This meeting tile is no longer available."));
+            }
+            doc.shared_tiles.insert(key);
+        } else {
+            doc.shared_tiles.remove(&key);
+        }
+        Ok(())
+    })
+}
+
+fn update_document(
+    session: &Path,
+    change: impl FnOnce(&mut HintDocument) -> io::Result<()>,
+) -> io::Result<()> {
+    let session = session.canonicalize()?;
+    if !session.is_dir() {
+        return Err(invalid("The session folder is unavailable."));
+    }
     let _lock = crate::lock_session(&session)?;
-    // Recheck after taking the shared session lock so a concurrent writer cannot swap in a link.
-    validate_existing_file(&path)?;
-    let valid = hints
-        .iter()
-        .filter(|hint| is_valid(hint))
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut temporary = NamedTempFile::new_in(&session)?;
-    serde_json::to_writer_pretty(
-        &mut temporary,
-        &SpeakerHintsDocument {
+    let path = session.join("speaker-hints.json");
+    let mut doc = match read_bytes(&path)? {
+        Some(bytes) => {
+            decode(&bytes).ok_or_else(|| invalid("Unsupported speaker hints document."))?
+        }
+        None => HintDocument {
             schema_version: 1,
-            hints: &valid,
+            hints: Vec::new(),
+            shared_tiles: BTreeSet::new(),
+            extra: Default::default(),
         },
-    )
-    .map_err(io::Error::other)?;
+    };
+    change(&mut doc)?;
+    let mut temporary = NamedTempFile::new_in(&session)?;
+    serde_json::to_writer_pretty(&mut temporary, &doc).map_err(io::Error::other)?;
     temporary.write_all(b"\n")?;
     if temporary.as_file().metadata()?.len() > MAX_FILE_BYTES {
         return Err(invalid("Speaker hints exceed the supported file size."));
@@ -117,6 +156,50 @@ pub fn save(session: &Path, hints: &[SpeakerHint]) -> io::Result<()> {
     Ok(())
 }
 
+impl SpeakerHint {
+    fn remembered(&self) -> bool {
+        self.source == "Remembered voice suggestion"
+    }
+}
+
+fn tile_key(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Common endpoint labels are unsuitable as personal names, even with one detected voice.
+pub fn room_tile(name: &str) -> bool {
+    let key = tile_key(name);
+    let words: Vec<_> = key
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.iter().any(|word| {
+        matches!(
+            *word,
+            "room"
+                | "rooms"
+                | "boardroom"
+                | "huddle"
+                | "salle"
+                | "salles"
+                | "visioconférence"
+                | "meetingroom"
+                | "roomvision"
+        )
+    })
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.encode_utf16().count() <= MAX_NAME_UTF16
+        && !name.chars().any(char::is_control)
+}
+
+mod attribution;
+pub use attribution::{LineCue, MeetingCues, TileCue, TileKind};
 /// Return a provisional name only when one exact name covers at least half the union of the
 /// requested speech ranges. Overlapping ranges/hints count once; any competing name suppresses it.
 pub fn match_ranges(
@@ -165,11 +248,7 @@ pub fn match_ranges(
 }
 
 fn is_valid(hint: &SpeakerHint) -> bool {
-    !hint.name.trim().is_empty()
-        && hint.name.encode_utf16().count() <= MAX_NAME_UTF16
-        && !hint.name.chars().any(char::is_control)
-        && !hint.source.trim().is_empty()
-        && hint.end_ms > hint.start_ms
+    valid_name(&hint.name) && !hint.source.trim().is_empty() && hint.end_ms > hint.start_ms
 }
 
 fn schema_one() -> u32 {
@@ -207,14 +286,6 @@ fn validate_file_metadata(metadata: &Metadata) -> io::Result<()> {
         return Err(invalid("Speaker hints have an invalid file type or size."));
     }
     Ok(())
-}
-
-fn validate_existing_file(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => validate_file_metadata(&metadata),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
 }
 
 #[cfg(windows)]
@@ -291,6 +362,18 @@ mod tests {
         assert!(load(root.path()).unwrap().is_empty());
         fs::write(&path, r#"{"schemaVersion":2,"hints":[{"name":"Alex"}]}"#).unwrap();
         assert!(load(root.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn shared_override_and_recorder_preserve_unrecognized_documents() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("speaker-hints.json");
+        for content in [r#"{"schemaVersion":2,"hints":[],"newProperty":42}"#, "{"] {
+            fs::write(&path, content).unwrap();
+            assert!(set_shared_tile(root.path(), "Clara", true).is_err());
+            assert!(save(root.path(), &[hint("Clara", 0, 1000)]).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        }
     }
 
     #[test]

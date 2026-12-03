@@ -20,7 +20,7 @@ pub struct SearchLine {
     pub seq: i64,
     pub part_index: u32,
     pub insertion_id: Option<String>,
-    pub start_ms: u64,
+    pub start_ms: Option<u64>,
     pub text: String,
     pub original_text: Option<String>,
     pub speaker: String,
@@ -51,7 +51,7 @@ pub struct SearchHit {
     pub seq: i64,
     pub part_index: u32,
     pub insertion_id: Option<String>,
-    pub start_ms: u64,
+    pub start_ms: Option<u64>,
     pub speaker: String,
     pub snippet: String,
     pub matched_term: String,
@@ -89,7 +89,7 @@ impl From<&crate::Notebook> for SearchSession {
                     seq: row.seq as i64,
                     part_index: row.part_index,
                     insertion_id: row.insertion_id.clone(),
-                    start_ms: row.start_ms,
+                    start_ms: (!row.timing_unavailable).then_some(row.start_ms),
                     text: row.text.clone(),
                     original_text: row.original_text.clone(),
                     speaker: row.label.clone(),
@@ -353,7 +353,7 @@ fn match_session(session: &SearchSession, terms: &[&str]) -> Option<Vec<SearchHi
                 seq: -1,
                 part_index: 0,
                 insertion_id: None,
-                start_ms: 0,
+                start_ms: None,
                 speaker: (*name).to_owned(),
                 snippet: String::new(),
                 matched_term: (*term).to_owned(),
@@ -408,7 +408,7 @@ fn slide_hit_for(
         seq: -1,
         part_index: 0,
         insertion_id: None,
-        start_ms: slide.start_ms,
+        start_ms: Some(slide.start_ms),
         speaker: String::new(),
         snippet: snippet(text, start, end),
         matched_term: term.to_owned(),
@@ -485,7 +485,7 @@ mod tests {
                 seq: 42,
                 part_index: 1,
                 insertion_id: None,
-                start_ms: 1200,
+                start_ms: Some(1200),
                 text: "The café discussed a contract".into(),
                 original_text: Some("The cafe discussed a contract".into()),
                 speaker: "Zoë Person".into(),
@@ -501,7 +501,7 @@ mod tests {
             seq: 43,
             part_index: 0,
             insertion_id: Some("human-1".into()),
-            start_ms: 2200,
+            start_ms: Some(2200),
             text: "Next steps tomorrow".into(),
             original_text: None,
             speaker: "Speaker 2".into(),
@@ -578,7 +578,7 @@ mod tests {
             Some("00000000-0000-0000-0000-000000000022")
         );
         assert_eq!(slide.slide_sha256.as_deref(), Some(expected_hash.as_str()));
-        assert_eq!(slide.start_ms, 4_250);
+        assert_eq!(slide.start_ms, Some(4_250));
         assert!(slide.snippet.contains("Réunion"));
         assert_eq!(slide.matched_term, "RÉUNION");
     }

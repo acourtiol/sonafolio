@@ -740,7 +740,7 @@ mod tests {
             seq,
             part_index,
             insertion_id: insertion_id.map(str::to_owned),
-            start_ms: seq.max(0) as u64 * 100,
+            start_ms: Some(seq.max(0) as u64 * 100),
             text: text.to_owned(),
             original_text: None,
             speaker: "Alex".into(),
