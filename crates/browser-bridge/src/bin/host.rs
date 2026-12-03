@@ -1,5 +1,5 @@
 use localscribe_browser_bridge::{
-    EXTENSION_ID, Response, origin_allowed, read_frame, transport_connect, write_host_manifest,
+    Response, companion_origin_allowed, read_frame, transport_connect, write_host_manifest,
 };
 use std::{
     io::{self, Write},
@@ -28,7 +28,7 @@ fn main() {
 }
 
 fn run(origin: Option<&str>) -> io::Result<()> {
-    if !origin.is_some_and(|origin| origin_allowed(origin, EXTENSION_ID)) {
+    if !origin.is_some_and(companion_origin_allowed) {
         return Ok(());
     }
 

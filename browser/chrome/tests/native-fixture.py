@@ -50,11 +50,14 @@ while True:
             if len(pcm) not in (1600, 6400) or request['sequence'] != sequence or request['sampleOffset'] != sample_offset:
                 reply = {'ok': False, 'status': 'invalid-pcm'}
             else:
+                samples = struct.unpack('<' + 'h' * (len(pcm) // 2), pcm)
                 with (root / (session + '.pcm')).open('ab') as stream:
                     stream.write(pcm)
                 sequence += 1
                 sample_offset += len(pcm) // 2
                 request['fixturePcmSamples'] = len(pcm) // 2
+                request['fixturePcmPeak'] = max(map(abs, samples), default=0)
+                request['fixturePcmRms'] = round((sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5, 2)
                 reply['status'] = 'audio-accepted'
         elif kind in ('slide', 'pinned'):
             image = base64.b64decode(request['imageBase64'], validate=True)

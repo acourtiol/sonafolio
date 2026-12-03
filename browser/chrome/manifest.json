@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "LocalScribe meeting capture",
-  "version": "0.11.3",
-  "description": "Pair a Google Meet or Teams tab with LocalScribe to record isolated tab audio, presentation slides, or both.",
+  "name": "Sonafolio meeting capture",
+  "version": "0.12.0",
+  "description": "Pair a Google Meet or Teams tab with Sonafolio to record isolated tab audio, presentation slides, or both.",
   "minimum_chrome_version": "116",
   "permissions": [
     "activeTab",
@@ -11,7 +11,13 @@
     "nativeMessaging"
   ],
   "action": {
-    "default_title": "Connect meeting audio and slides to LocalScribe"
+    "default_title": "Connect meeting audio and slides to Sonafolio",
+    "default_icon": {
+      "16": "icons/microphone-16.png",
+      "32": "icons/microphone-32.png",
+      "48": "icons/microphone-48.png",
+      "128": "icons/microphone-128.png"
+    }
   },
   "background": {
     "service_worker": "background.js",
@@ -20,5 +26,11 @@
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'none'"
   },
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2eTkG98styJ6N8jSvdnZKeYYDxE+GvlNYKDUMzjofde3o5Tvx5q6og2K/R7DJFUme6FQLGpARWpEAw4i8htOYsmGBX3Q+c4v6mhXUJSO/lBn8M4VEtwNuHjnpJmC2uYFS/edG7IK4kOcPJ7xO0Lr3ucSxRCfJjwWntqbd0TQtk+V9b3sr9DJNqWtoiwKzvhYSrrLKcfBVZ9rW9T9AAcQc92BMz/aOIkzW7Eo5Os1OIixSRmna/r5FTuswFJpkgCyJDvQFvSac1fIZBPad2j4F/mh4yTknz7ECRuV7bcqZaLrnSbSSIpUh2WWDVOPgrvive3SbFsDiArrU4iEyvSDYwIDAQAB"
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2eTkG98styJ6N8jSvdnZKeYYDxE+GvlNYKDUMzjofde3o5Tvx5q6og2K/R7DJFUme6FQLGpARWpEAw4i8htOYsmGBX3Q+c4v6mhXUJSO/lBn8M4VEtwNuHjnpJmC2uYFS/edG7IK4kOcPJ7xO0Lr3ucSxRCfJjwWntqbd0TQtk+V9b3sr9DJNqWtoiwKzvhYSrrLKcfBVZ9rW9T9AAcQc92BMz/aOIkzW7Eo5Os1OIixSRmna/r5FTuswFJpkgCyJDvQFvSac1fIZBPad2j4F/mh4yTknz7ECRuV7bcqZaLrnSbSSIpUh2WWDVOPgrvive3SbFsDiArrU4iEyvSDYwIDAQAB",
+  "icons": {
+    "16": "icons/microphone-16.png",
+    "32": "icons/microphone-32.png",
+    "48": "icons/microphone-48.png",
+    "128": "icons/microphone-128.png"
+  }
 }

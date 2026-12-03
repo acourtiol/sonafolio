@@ -43,6 +43,7 @@ impl BrowserSession {
         target: RemoteTarget,
         code: String,
         commands: Sender<Control>,
+        pairing_approval: Arc<localscribe_browser_bridge::PairingApproval>,
     ) -> io::Result<Self> {
         let session_id = writer.session_id().to_owned();
         let session_directory = writer.stage.clone();
@@ -52,6 +53,7 @@ impl BrowserSession {
         let (sender, events) = mpsc::sync_channel(64);
         let mut bridge = Bridge::new(BridgeOptions {
             pairing_code: code,
+            pairing_approval,
             allow_tab_audio: Arc::new(AtomicBool::new(target == RemoteTarget::Browser)),
             current_session: Arc::new(move || {
                 Some(SessionSnapshot {
@@ -199,7 +201,10 @@ impl BrowserSession {
                         },
                     );
                 }
-                BrowserEventKind::Speaker { .. } => {}
+                BrowserEventKind::SpeakerClear if event.session_id == writer.session_id() => {
+                    speaker_hints.clear_browser_observation(at.as_millis() as u64);
+                }
+                BrowserEventKind::Speaker { .. } | BrowserEventKind::SpeakerClear => {}
             }
         }
         Ok(health_events)
@@ -216,15 +221,12 @@ mod tests {
     use super::*;
     use hound::WavReader;
 
-    #[test]
-    fn paired_pcm_lands_on_the_remote_track() {
-        let root = tempfile::tempdir().unwrap();
-        let mut writer = SessionWriter::new(root.path(), true, Vec::new()).unwrap();
-        writer.set_remote(RemoteTarget::Browser, None, false);
-        let (sender, events) = mpsc::sync_channel(4);
-        let mut session = BrowserSession {
+    fn isolated_session() -> (BrowserSession, mpsc::SyncSender<BrowserEvent>) {
+        let (sender, events) = mpsc::sync_channel(8);
+        let session = BrowserSession {
             bridge: Bridge::new(BridgeOptions {
                 pairing_code: pairing_code(),
+                pairing_approval: Arc::default(),
                 allow_tab_audio: Arc::new(AtomicBool::new(true)),
                 current_session: Arc::new(|| None),
                 on_event: Arc::new(|_| Ok(())),
@@ -236,6 +238,70 @@ mod tests {
             audio_anchor: None,
             audio_from: Duration::ZERO,
         };
+        (session, sender)
+    }
+
+    #[test]
+    fn ambiguous_browser_speaker_ends_at_observation_boundary_in_finished_notebook() {
+        let root = tempfile::tempdir().unwrap();
+        let mut writer = SessionWriter::new(root.path(), true, Vec::new()).unwrap();
+        let id = writer.session_id().to_owned();
+        let (mut session, sender) = isolated_session();
+        for (elapsed_ms, session_id, kind) in [
+            (
+                100,
+                &id[..],
+                BrowserEventKind::Speaker {
+                    name: "Amal".into(),
+                },
+            ),
+            (450, "previous-meeting", BrowserEventKind::SpeakerClear),
+            (
+                700,
+                &id[..],
+                BrowserEventKind::Speaker {
+                    name: "Amal".into(),
+                },
+            ),
+            (1200, &id[..], BrowserEventKind::SpeakerClear),
+            (
+                1350,
+                "previous-meeting",
+                BrowserEventKind::Speaker {
+                    name: "Clara".into(),
+                },
+            ),
+        ] {
+            sender
+                .send(BrowserEvent {
+                    session_id: session_id.into(),
+                    elapsed_ms,
+                    provider: "Google Meet".into(),
+                    kind,
+                })
+                .unwrap();
+        }
+        let mut timeline = Timeline::default();
+        session.drain(&mut writer, &mut timeline).unwrap();
+        timeline.clear(6000);
+        timeline.save(&writer.stage).unwrap();
+        let recording = writer
+            .finish(Duration::from_secs(6), None, &AtomicBool::new(false), || {})
+            .unwrap();
+        let hints = localscribe_notebook::speaker_hints::load(&recording.path).unwrap();
+        assert_eq!(hints.len(), 1);
+        assert_eq!(
+            (hints[0].name.as_str(), hints[0].start_ms, hints[0].end_ms),
+            ("Amal", 100, 1200)
+        );
+    }
+
+    #[test]
+    fn paired_pcm_lands_on_the_remote_track() {
+        let root = tempfile::tempdir().unwrap();
+        let mut writer = SessionWriter::new(root.path(), true, Vec::new()).unwrap();
+        writer.set_remote(RemoteTarget::Browser, None, false);
+        let (mut session, sender) = isolated_session();
         let mut event = BrowserEvent {
             session_id: writer.session_id().to_owned(),
             elapsed_ms: 100,

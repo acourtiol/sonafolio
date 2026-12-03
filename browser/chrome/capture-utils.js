@@ -4,7 +4,7 @@ export function providerFor(address) {
   try {
     const url = new URL(address);
     if (url.protocol !== "https:" || url.port || url.username || url.password) return null;
-    if (url.hostname === "meet.google.com" && /^\/[a-z]{3}-[a-z]{4}-[a-z]{3}\/?$/.test(url.pathname)) {
+    if (url.hostname === "meet.google.com" && url.pathname.replace(/\/$/, "").length <= 129 && /^\/[a-z]+-[a-z]+-[a-z]+\/?$/i.test(url.pathname)) {
       return "Google Meet";
     }
     return ["teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft"].includes(url.hostname)
@@ -66,4 +66,93 @@ export class AudioInputActivity {
         : "This tab is quiet. If you hear speech but this stays quiet, check playback, then stop and pair again. / Cet onglet est silencieux. Si vous entendez des voix, vérifiez l’écoute puis arrêtez et reconnectez l’onglet.";
     return "Waiting for this tab’s sound — silence is normal between speakers / En attente du son de cet onglet — le silence entre les interventions est normal";
   }
+}
+
+// Executed only in the explicitly selected meeting tab after activeTab permission.
+export function meetingCue(showIndicator, includeHints, modeLabel, includeSpeaker) {
+  let badge = document.getElementById("localscribe-capture-indicator");
+  if (!showIndicator) badge?.remove();
+  if (showIndicator && !badge) {
+    badge = document.createElement("div");
+    badge.id = "localscribe-capture-indicator";
+    badge.textContent = "Sonafolio · " + modeLabel;
+    badge.setAttribute("role", "status");
+    Object.assign(badge.style, {
+      position: "fixed", top: "8px", right: "8px", zIndex: "2147483647",
+      color: "white", background: "#9b1c1c", border: "2px solid white",
+      borderRadius: "8px", padding: "6px 12px", font: "14px system-ui", pointerEvents: "none"
+    });
+    document.documentElement.appendChild(badge);
+  }
+  function visible(element) {
+    if (element.closest("[hidden],[aria-hidden='true'],[inert]")) return false;
+    const rect = element.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.right <= 0 ||
+        rect.top >= innerHeight || rect.left >= innerWidth) return false;
+    for (let node = element; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.display === "none" || style.visibility === "hidden" ||
+          style.visibility === "collapse" || style.opacity === "0") return false;
+    }
+    return true;
+  }
+  const controls = [...document.querySelectorAll("button[aria-label]")].filter(visible);
+  const labels = controls.map(button => button.getAttribute("aria-label") || "");
+  const inCall = controls.some(button => /^(?:call-hangup|hangup-button)$/.test(button.getAttribute("data-tid") || ""))
+    || labels.some(label => /leave (?:the )?call|quitt(?:er|ez).*appel|^leave(?:\s*\(|$)|^quitter(?:\s*\(|$)/i.test(label));
+
+  let speaker = null;
+  if (inCall && includeSpeaker) {
+    // These are optional adapters. Meet and Teams publish no stable speaker-tile DOM contract.
+    const tileSelector = '[data-participant-id],[data-tid="participant-tile"],[data-tid="video-tile"],[data-tid="calling-participant-stream"]';
+    const excluded = '[role="log"],[role="listbox"],[role="complementary"],[role="textbox"],[contenteditable="true"],[data-tid*="chat" i],[data-tid*="caption" i],[data-tid*="roster" i],[data-tid*="participant-list" i],[aria-label*="chat" i],[aria-label*="captions" i],[aria-label*="sous-titres" i],[aria-label="Participants" i],[aria-label="People" i]';
+    const active = '[data-is-speaking="true"],[data-speaking="true"],[data-active-speaker="true"]';
+    const candidates = document.querySelectorAll(active + ',[aria-label*="speaking" i],[aria-label*="parle" i],[aria-label*="parole" i]');
+    const names = new Map();
+    const tiles = new Set();
+    let ambiguous = candidates.length > 512;
+    const clean = value => {
+      const name = value?.trim();
+      return name && name.length <= 100 && !/\p{Cc}/u.test(name) &&
+        !/(?:\bis speaking\b|\bspeaking\s*:|\bparle[.!]|\bprend la parole\b)/iu.test(name) &&
+        !/^(?:you|me|vous|moi|unknown|inconnu|anonymous|anonyme|the meeting|la réunion)$/iu.test(name) ? name : null;
+    };
+    for (const element of candidates) {
+      if (ambiguous) break;
+      if (element.closest(excluded) || !visible(element)) continue;
+      const label = (element.getAttribute("aria-label") || "").trim();
+      if (label.length > 190) continue;
+      const named = /^(?:(.+?) is speaking[.!]?|speaking\s*:\s*(.+?)|(.+?) (?:parle|prend la parole|est en train de parler)[.!]?)$/iu.exec(label);
+      const tile = element.closest(tileSelector);
+      const state = element.matches?.(active) || /^(?:speaking|en train de parler|prend la parole)[.!]?$/iu.test(label);
+      if (!named && !(tile && state)) continue;
+      const selfTile = tile?.matches('[data-is-self="true"],[data-self="true"]');
+      let name = named ? clean(named[1] || named[2] || named[3]) : null;
+      if (tile) {
+        const direct = clean(tile.getAttribute("data-participant-name"));
+        const labels = new Map();
+        if (direct) labels.set(direct.toLowerCase(), direct);
+        for (const node of tile.querySelectorAll('[data-participant-name],[data-tid="participant-display-name"],[data-tid="display-name"]')) {
+          if (node.closest(tileSelector) !== tile || node.closest(excluded) || !visible(node)) continue;
+          const value = clean(node.getAttribute("data-participant-name") || node.textContent);
+          if (value) labels.set(value.toLowerCase(), value);
+        }
+        if (labels.size > 1 || (name && labels.size && !labels.has(name.toLowerCase()))) {
+          ambiguous = true;
+          break;
+        }
+        if (!name && labels.size === 1) name = labels.values().next().value;
+      }
+      if (!name || selfTile) { ambiguous = true; break; }
+      names.set(name.toLowerCase(), name);
+      if (tile) tiles.add(tile);
+      ambiguous = names.size > 1 || tiles.size > 1;
+    }
+    if (!ambiguous && names.size === 1) speaker = names.values().next().value;
+  }
+  if (!includeHints) return { inCall, hint: null, speaker };
+  const hints = [];
+  if (labels.some(label => /turn on microphone|unmute|activer le micro|rétablir le son/i.test(label))) hints.push("Microphone appears muted / Micro coupé");
+  if (labels.some(label => /stop presenting|stop sharing|arrêter la présentation|arrêter le partage/i.test(label))) hints.push("Presentation controls visible / Présentation visible");
+  return { inCall, hint: hints.join(" · ").slice(0, 180) || null, speaker };
 }

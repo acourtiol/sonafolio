@@ -6,6 +6,8 @@ import { createHash } from "node:crypto";
 import { Pcm16Chunker } from "./pcm-encoder.js";
 
 test("only HTTPS Meet meeting codes and exact Teams origins are accepted", () => {
+  assert.equal(providerFor("https://meet.google.com/A-bC-def/"), "Google Meet");
+  assert.equal(providerFor("https://meet.google.com/a1-bc-def"), null);
   assert.equal(providerFor("https://meet.google.com/abc-defg-hij"), "Google Meet");
   assert.equal(providerFor("https://teams.microsoft.com/v2/"), "Teams web");
   assert.equal(providerFor("https://teams.live.com/meet/123"), "Teams web");
