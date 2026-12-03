@@ -230,6 +230,11 @@ fn write_sample(path: &Path) -> io::Result<()> {
         "notes": "Pilot review\nConfirm who will present the results on Friday.",
         "entries": [{
             "id": Uuid::new_v4().to_string(),
+            "elapsedMs": 0,
+            "kind": "Decision",
+            "text": "Test the new design on Friday."
+        }, {
+            "id": Uuid::new_v4().to_string(),
             "elapsedMs": 4434,
             "kind": "Action",
             "text": "Prepare the prototype Thursday"
@@ -476,8 +481,17 @@ mod tests {
             annotations.notes,
             "Pilot review\nConfirm who will present the results on Friday."
         );
-        assert_eq!(annotations.entries.len(), 1);
-        assert_eq!(annotations.entries[0].kind, "Action");
+        assert_eq!(annotations.entries.len(), 2);
+        assert_eq!(annotations.entries[0].kind, "Decision");
+        assert_eq!(
+            annotations.entries[0].elapsed_ms,
+            notebook.transcript[0].start_ms
+        );
+        assert_eq!(annotations.entries[1].kind, "Action");
+        assert_eq!(
+            annotations.entries[1].elapsed_ms,
+            notebook.transcript[1].start_ms
+        );
         assert_eq!(
             localscribe_notebook::verify_integrity(&path, SAMPLE_ID, "v1")
                 .unwrap()
