@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /opt/sonafolio/bin/sonafolio-desktop "$@"
