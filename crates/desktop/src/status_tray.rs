@@ -27,6 +27,8 @@ mod native {
         Icon, TrayIcon, TrayIconBuilder,
         menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     };
+    #[cfg(windows)]
+    use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
     const OPEN: &str = "localscribe.tray.open";
     const START: &str = "localscribe.tray.start";
@@ -48,6 +50,20 @@ mod native {
     }
 
     impl StatusTray {
+        pub fn can_hide_window(&self) -> bool {
+            #[cfg(windows)]
+            {
+                let (phase, locale) = self.state.unwrap_or((None, Language::English));
+                self._icon
+                    .set_tooltip(Some(format!("Sonafolio · {}", phase_label(phase, locale))))
+                    .is_ok()
+            }
+            #[cfg(not(windows))]
+            {
+                true
+            }
+        }
+
         pub fn new() -> Result<Self, String> {
             let status =
                 MenuItem::with_id("localscribe.tray.status", "Sonafolio · Ready", false, None);
@@ -77,6 +93,8 @@ mod native {
             let builder = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
                 .with_tooltip("Sonafolio · Ready");
+            #[cfg(windows)]
+            let builder = builder.with_menu_on_left_click(false);
             #[cfg(target_os = "macos")]
             let builder = builder.with_icon_templated(icon);
             #[cfg(not(target_os = "macos"))]
@@ -158,6 +176,13 @@ mod native {
         pub fn drain_actions(&mut self) -> Vec<TrayAction> {
             let phase = self.state.and_then(|(phase, _)| phase);
             let mut actions = Vec::new();
+            #[cfg(windows)]
+            while let Ok(event) = TrayIconEvent::receiver().try_recv() {
+                if matches!(event, TrayIconEvent::Click { ref id, button: MouseButton::Left, button_state: MouseButtonState::Up, .. } if id == self._icon.id())
+                {
+                    actions.push(TrayAction::Open);
+                }
+            }
             while let Ok(event) = MenuEvent::receiver().try_recv() {
                 let action = match event.id().as_ref() {
                     OPEN => Some(TrayAction::Open),
@@ -205,6 +230,10 @@ mod native {
     pub struct StatusTray;
 
     impl StatusTray {
+        pub fn can_hide_window(&self) -> bool {
+            false
+        }
+
         pub fn new() -> Result<Self, String> {
             Err("The system tray is unavailable on this platform.".into())
         }

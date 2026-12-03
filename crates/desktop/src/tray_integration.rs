@@ -14,13 +14,21 @@ impl Reader {
         window.on_window_should_close(cx, move |window, cx| {
             reader
                 .update(cx, |reader, cx| {
-                    if reader.onboarding.is_some() {
+                    if reader.onboarding.is_some() && !cfg!(windows) {
                         return true;
                     }
                     if reader.app_updates.applying() {
                         return false;
                     }
-                    if reader.system_tray.is_some() {
+                    if reader
+                        .system_tray
+                        .as_ref()
+                        .is_some_and(StatusTray::can_hide_window)
+                    {
+                        #[cfg(windows)]
+                        if hide_windows_window(window) {
+                            return false;
+                        }
                         window.minimize_window();
                         return false;
                     }
@@ -175,11 +183,55 @@ pub(super) fn restore_main_window(handle: AnyWindowHandle, cx: &mut App, reveal_
         if !restore_macos_window(window, reveal_hidden) {
             return;
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        if !restore_windows_window(window, reveal_hidden) {
+            return;
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         let _ = reveal_hidden;
         window.activate_window();
         cx.activate(true);
     });
+}
+
+#[cfg(windows)]
+fn windows_hwnd(window: &Window) -> Option<::windows::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(::windows::Win32::Foundation::HWND(
+            handle.hwnd.get() as *mut std::ffi::c_void,
+        )),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn hide_windows_window(window: &Window) -> bool {
+    use ::windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+    let Some(hwnd) = windows_hwnd(window) else {
+        return false;
+    };
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+    true
+}
+
+#[cfg(windows)]
+fn restore_windows_window(window: &Window, reveal_hidden: bool) -> bool {
+    use ::windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SW_SHOW, ShowWindow};
+    let Some(hwnd) = windows_hwnd(window) else {
+        return true;
+    };
+    if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+        if !reveal_hidden {
+            return false;
+        }
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+    }
+    true
 }
 
 #[cfg(target_os = "macos")]
