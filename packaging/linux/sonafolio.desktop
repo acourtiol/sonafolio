@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Sonafolio
+Comment=Private, local-first meeting notes
+Exec=/usr/bin/sonafolio
+Icon=sonafolio
+Terminal=false
+Type=Application
+Categories=Office;AudioVideo;
+StartupNotify=true
