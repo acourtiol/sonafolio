@@ -56,6 +56,15 @@ pub(super) struct Job {
     pub(super) runtime: SummaryRuntime,
 }
 
+impl<'a> Prompt<'a> {
+    fn chat(self) -> sonafolio_inference::ChatPrompt<'a> {
+        sonafolio_inference::ChatPrompt {
+            system: Some(crate::writing::SYSTEM),
+            user: self.text,
+        }
+    }
+}
+
 impl Job {
     pub(super) fn new(runtime: &SummaryRuntime) -> Self {
         Self {
@@ -122,8 +131,8 @@ pub(super) fn run_observed(
         let mut previous_preview = String::new();
         let result = remote
             .client
-            .chat(
-                prompt.text,
+            .chat_with_prompt(
+                prompt.chat(),
                 prompt.output_tokens,
                 prompt.temperature,
                 timeout,
@@ -176,6 +185,8 @@ pub(super) fn run_observed(
         .arg(prompt.model)
         .arg("-f")
         .arg(&input)
+        .arg("--system-prompt")
+        .arg(crate::writing::SYSTEM)
         .arg("-c")
         .arg(prompt.context.to_string())
         .arg("-n")

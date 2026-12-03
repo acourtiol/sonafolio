@@ -234,7 +234,7 @@ pub(super) fn run(
 fn chat_request(prompt: &super::Prompt<'_>) -> Value {
     let mut request = json!({
         "model": "local",
-        "messages": [{"role": "user", "content": prompt.text}],
+        "messages": prompt.chat().messages(),
         "max_tokens": prompt.output_tokens,
         "stream": true,
         "reasoning_effort": "none"
@@ -511,7 +511,13 @@ mod tests {
         let request = chat_request(&prompt);
         assert_eq!(request["max_tokens"], 321);
         assert_eq!(request["temperature"], 0.25);
-        assert_eq!(request["messages"][0]["content"], "test prompt");
+        assert_eq!(
+            request["messages"],
+            json!([
+                {"role": "system", "content": crate::writing::SYSTEM},
+                {"role": "user", "content": "test prompt"}
+            ])
+        );
         assert_eq!(request["reasoning_effort"], "none");
         assert_eq!(request["stream"], true);
     }

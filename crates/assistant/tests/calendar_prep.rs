@@ -15,9 +15,11 @@ fn fixture_notebook(root: &Path) -> NotebookListing {
     fs::create_dir_all(path.join("notebook")).unwrap();
     fs::write(
         path.join("notebook/notebook.json"),
-        r#"{"schemaVersion":1,"notes":"Lors de la réunion précédente du projet Boréalys, Maëlle Le Guen a confirmé une livraison pour le 19 juin. Idriss transmettra le devis le 16 juin. Le budget de 18 000 euros reste une proposition et attend la validation de la cliente. Aucune personne n'a encore confirmé cette validation."}"#,
+        r#"{"schemaVersion":1,"notes":"Le budget de 18 000 euros reste une proposition et attend la validation de la cliente."}"#,
     )
     .unwrap();
+    fs::write(path.join("session.json"), r#"{"schemaVersion":4,"id":"synthetic-borealys-previous","activeVersion":"v1","endedAtUtc":"2026-06-10T09:30:00Z"}"#).unwrap();
+    fs::write(path.join("transcript.jsonl"), r#"{"seq":0,"kind":"segment","source":"Local","startMs":1000,"endMs":2000,"text":"Pour Boréalys, Maëlle Le Guen a confirmé une livraison pour le 19 juin. Idriss transmettra le devis le 16 juin."}"#).unwrap();
     NotebookListing {
         id: "synthetic-borealys-previous".into(),
         path,
