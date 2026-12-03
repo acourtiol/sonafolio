@@ -717,7 +717,7 @@ fn purge_session_voice_data(session: &Path) -> io::Result<(bool, Vec<String>)> {
     Ok((changed, errors))
 }
 
-fn remove_embedding_manifest_entry(session: &Path, version: &str) -> io::Result<()> {
+pub(crate) fn remove_embedding_manifest_entry(session: &Path, version: &str) -> io::Result<()> {
     let relative = version_content_dir(version);
     let manifest_path = session.join(&relative).join("manifest.json");
     match fs::symlink_metadata(&manifest_path) {
