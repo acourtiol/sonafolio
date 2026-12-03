@@ -1,8 +1,10 @@
 mod collection;
 mod containers;
 mod notebook_share;
+mod pdf;
 
 pub use collection::{CollectionArchiveReport, export_collection_archive};
+pub(crate) use notebook_share::validate_optional_file;
 pub use notebook_share::{NotebookShareOptions, share_notebook};
 
 use crate::{
@@ -23,6 +25,7 @@ use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::
 pub enum ExportKind {
     #[default]
     Word,
+    Pdf,
     Markdown,
     Text,
     SessionArchive,
@@ -32,6 +35,7 @@ impl ExportKind {
     pub fn extension(self) -> &'static str {
         match self {
             Self::Word => "docx",
+            Self::Pdf => "pdf",
             Self::Markdown => "md",
             Self::Text => "txt",
             Self::SessionArchive => "zip",
@@ -41,6 +45,7 @@ impl ExportKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Word => "Word",
+            Self::Pdf => "PDF",
             Self::Markdown => "Markdown",
             Self::Text => "Plain text",
             Self::SessionArchive => "Session archive",
@@ -104,6 +109,7 @@ struct ExportDocument {
     disclaimer: String,
     lines: Vec<ExportLine>,
     paper: PaperSize,
+    paragraphs: Vec<String>,
 }
 
 struct ExportLine {
@@ -200,6 +206,7 @@ pub fn export_session(
             ExportKind::Word => {
                 containers::write_docx(temporary.as_file_mut(), &document, cancelled)?
             }
+            ExportKind::Pdf => pdf::write_pdf(temporary.as_file_mut(), &document, cancelled)?,
             ExportKind::Markdown | ExportKind::Text => {
                 write_reading_copy(temporary.as_file_mut(), &document, options.kind, cancelled)?;
             }
@@ -212,6 +219,72 @@ pub fn export_session(
     check_cancelled(cancelled)?;
     temporary
         .persist_noclobber(destination)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+/// Save exactly the reviewed selection, without reopening private notes, audio or AI drafts.
+pub fn export_minutes(
+    session: &Path,
+    minutes: &crate::minutes::Minutes,
+    destination: &Path,
+    kind: ExportKind,
+    paper: PaperSize,
+    french: bool,
+    cancelled: &AtomicBool,
+) -> io::Result<()> {
+    check_cancelled(cancelled)?;
+    if !minutes.has_content() || kind == ExportKind::SessionArchive {
+        return Err(invalid(
+            "Choose some meeting content and a document format.",
+        ));
+    }
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()?;
+    if parent.starts_with(session.canonicalize()?) {
+        return Err(invalid("Choose a destination outside the notebook."));
+    }
+    let target = parent.join(
+        destination
+            .file_name()
+            .ok_or_else(|| invalid("Choose a filename."))?,
+    );
+    let text = minutes.text(french);
+    let body = text
+        .strip_prefix(&minutes.title)
+        .unwrap_or(&text)
+        .trim_start_matches('\n');
+    let mut temporary = tempfile::NamedTempFile::new_in(&parent)?;
+    match kind {
+        ExportKind::Text => writeln!(temporary, "{text}")?,
+        ExportKind::Markdown => writeln!(temporary, "# {text}")?,
+        ExportKind::Word | ExportKind::Pdf => {
+            let doc = ExportDocument {
+                title: minutes.title.clone(),
+                running_head: minutes.title.clone(),
+                metadata: Vec::new(),
+                banner: None,
+                summary: Vec::new(),
+                disclaimer: String::new(),
+                lines: Vec::new(),
+                paper,
+                paragraphs: body.lines().map(str::to_owned).collect(),
+            };
+            if kind == ExportKind::Word {
+                containers::write_docx(temporary.as_file_mut(), &doc, cancelled)?;
+            } else {
+                pdf::write_pdf(temporary.as_file_mut(), &doc, cancelled)?;
+            }
+        }
+        ExportKind::SessionArchive => unreachable!(),
+    }
+    temporary.as_file().sync_all()?;
+    check_cancelled(cancelled)?;
+    temporary
+        .persist_noclobber(target)
         .map_err(|error| error.error)?;
     Ok(())
 }
@@ -384,6 +457,7 @@ fn build_document(
     };
 
     Ok(ExportDocument {
+        paragraphs: Vec::new(),
         title,
         running_head,
         metadata: header,
@@ -451,7 +525,9 @@ fn push_chunk(
 ) {
     lines.push(ExportLine {
         speaker: Some(rows[0].label.clone()),
-        stamp: stamp(rows[0].start_ms, mode, start),
+        stamp: (!rows[0].timing_unavailable)
+            .then(|| stamp(rows[0].start_ms, mode, start))
+            .flatten(),
         continued,
         text: rows
             .iter()
@@ -795,6 +871,169 @@ mod tests {
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(fs::read_to_string(&output).unwrap(), text);
+    }
+
+    #[test]
+    fn pdf_export_embeds_unicode_text_and_paginates_on_letter_paper() {
+        let temp = tempfile::tempdir().unwrap();
+        let session = temp.path().join("notebook");
+        fixture(&session);
+        let transcript = (0..180)
+            .map(|index| {
+                format!(
+                    "{{\"seq\":{index},\"kind\":\"segment\",\"source\":\"Local\",\"startMs\":{},\"endMs\":{},\"text\":\"Élodie: déjà vu, the café is open — we’ll review it carefully.\"}}",
+                    index * 8_000,
+                    index * 8_000 + 1_000,
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(session.join("transcript.jsonl"), transcript).unwrap();
+
+        let output = temp.path().join("transcript.pdf");
+        let options = ExportOptions {
+            kind: ExportKind::Pdf,
+            paper: PaperSize::Letter,
+            include_summary: true,
+            ..Default::default()
+        };
+        export_session(
+            &session,
+            "v1",
+            &output,
+            options,
+            None,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+
+        let pdf = fs::read(&output).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(
+            pdf.windows(b"/ToUnicode".len())
+                .any(|part| part == b"/ToUnicode")
+        );
+        assert!(
+            pdf.windows(b"/FontFile2".len())
+                .any(|part| part == b"/FontFile2")
+        );
+        let pages = pdf
+            .windows(b"/Type/Page/".len())
+            .filter(|part| *part == b"/Type/Page/")
+            .count();
+        assert!(
+            pages > 1,
+            "long transcript should produce multiple pages (found {pages})"
+        );
+        assert!(
+            pdf.windows(b"/MediaBox[0 0 612.28 790.87".len())
+                .any(|part| part == b"/MediaBox[0 0 612.28 790.87")
+        );
+
+        let a4_output = temp.path().join("transcript-a4.pdf");
+        export_session(
+            &session,
+            "v1",
+            &a4_output,
+            ExportOptions {
+                paper: PaperSize::A4,
+                ..options
+            },
+            None,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let a4_pdf = fs::read(&a4_output).unwrap();
+        assert!(
+            a4_pdf
+                .windows(b"/MediaBox[0 0 595.28 841.89".len())
+                .any(|part| part == b"/MediaBox[0 0 595.28 841.89")
+        );
+
+        let cancelled_output = temp.path().join("cancelled.pdf");
+        assert_eq!(
+            export_session(
+                &session,
+                "v1",
+                &cancelled_output,
+                options,
+                None,
+                &AtomicBool::new(true),
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert!(!cancelled_output.exists());
+    }
+
+    #[test]
+    fn reviewed_minutes_export_to_word_and_pdf_without_private_notebook_content() {
+        let temp = tempfile::tempdir().unwrap();
+        let session = temp.path().join("notebook");
+        fixture(&session);
+        let minutes = crate::minutes::Minutes {
+            schema_version: 1,
+            revision: uuid::Uuid::new_v4(),
+            session_id: "excerpt-fixture".into(),
+            transcript_digest: String::new(),
+            transcript_version: "v1".into(),
+            title: "Compte rendu — réunion café".into(),
+            summary: "Résumé partagé: the café is open.".into(),
+            selected_notes: "Échéance confirmée".into(),
+            items: vec![crate::minutes::MinuteItem {
+                id: "decision-1".into(),
+                kind: "Decision".into(),
+                elapsed_ms: 12_000,
+                text: "Review the evidence next week.".into(),
+                owner: Some("Élodie".into()),
+                completed: false,
+            }],
+        };
+
+        let word = temp.path().join("reviewed.docx");
+        export_minutes(
+            &session,
+            &minutes,
+            &word,
+            ExportKind::Word,
+            PaperSize::A4,
+            true,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let mut archive = zip::ZipArchive::new(File::open(word).unwrap()).unwrap();
+        let mut xml = String::new();
+        archive
+            .by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert!(xml.contains("Compte rendu — réunion café"));
+        assert!(xml.contains("Échéance confirmée"));
+        assert!(!xml.contains("Private notebook note"));
+
+        let pdf_path = temp.path().join("reviewed.pdf");
+        export_minutes(
+            &session,
+            &minutes,
+            &pdf_path,
+            ExportKind::Pdf,
+            PaperSize::A4,
+            true,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let pdf = fs::read(pdf_path).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(
+            pdf.windows(b"/ToUnicode".len())
+                .any(|part| part == b"/ToUnicode")
+        );
+        assert!(
+            pdf.windows(b"/Type/Page/".len())
+                .any(|part| part == b"/Type/Page/")
+        );
     }
 
     #[test]

@@ -135,8 +135,7 @@ pub fn refresh_seals(
     } else {
         None
     };
-    let previous =
-        previous.map(|bytes| (bytes.len() as u64, hex::encode(Sha256::digest(bytes))));
+    let previous = previous.map(|bytes| (bytes.len() as u64, hex::encode(Sha256::digest(bytes))));
     for version in versions {
         if !portable_component(version) {
             return Err(invalid("Invalid transcript version"));
