@@ -3209,7 +3209,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
  "tokio",
  "url",
@@ -3220,13 +3220,14 @@ dependencies = [
 name = "localscribe-assistant"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "libc",
  "localscribe-inference",
  "localscribe-notebook",
  "localscribe-speech",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
  "time",
  "uuid",
@@ -3238,11 +3239,12 @@ name = "localscribe-browser-bridge"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "hex",
  "image",
  "libc",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
  "url",
  "uuid",
@@ -3328,9 +3330,10 @@ dependencies = [
 name = "localscribe-library-sync"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
  "uuid",
  "walkdir",
@@ -3340,12 +3343,13 @@ dependencies = [
 name = "localscribe-mcp"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "localscribe-assistant",
  "localscribe-notebook",
  "localscribe-speech",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
  "time",
 ]
@@ -3354,10 +3358,11 @@ dependencies = [
 name = "localscribe-notebook"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "regex",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
  "time",
  "unicode-normalization",
@@ -3370,6 +3375,7 @@ name = "localscribe-recorder"
 version = "0.1.0"
 dependencies = [
  "flacenc",
+ "hex",
  "hound",
  "iana-time-zone",
  "image",
@@ -3382,7 +3388,7 @@ dependencies = [
  "localscribe-speech",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "symphonia",
  "tempfile",
  "time",
@@ -3394,12 +3400,13 @@ dependencies = [
 name = "localscribe-slide-ocr"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "image",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "objc2-vision",
  "serde",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "sys-locale",
  "tempfile",
  "windows 0.62.2",
@@ -3410,10 +3417,11 @@ dependencies = [
 name = "localscribe-speakers"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "libloading",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "symphonia",
  "tempfile",
  "time",
@@ -3425,12 +3433,13 @@ name = "localscribe-speech"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "hex",
  "hound",
  "libc",
  "rustix",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tar",
  "tempfile",
  "windows-sys 0.61.2",
@@ -5213,9 +5222,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.46"
+version = "0.23.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
+checksum = "4ac0e747c10d93d873fd4c50b26ef47ad92d1bfb48f6922003bb514070f6e88c"
 dependencies = [
  "log",
  "once_cell",
@@ -6013,9 +6022,9 @@ dependencies = [
 
 [[package]]
 name = "tar"
-version = "0.4.44"
+version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d863878d212c87a19c1a610eb53bb01fe12951c0501cf5a0d65f724914a667a"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
 dependencies = [
  "filetime",
  "libc",

@@ -131,7 +131,7 @@ fn endpoint(name: &str) -> io::Result<PathBuf> {
             "The desktop socket directory must be private to this user.",
         ));
     }
-    let digest = format!("{:x}", Sha256::digest(name));
+    let digest = hex::encode(Sha256::digest(name));
     Ok(directory.join(format!("{}.sock", &digest[..40])))
 }
 

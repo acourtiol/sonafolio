@@ -896,11 +896,11 @@ fn seal_file_named(name: &str, path: &Path) -> io::Result<Value> {
         .format(&Rfc3339)
         .map_err(io::Error::other)?;
     Ok(json!({"name":name,
-        "sha256":format!("{:x}", hash.finalize()),"sizeBytes":metadata.len(),"modifiedUtc":modified_utc,
+        "sha256":hex::encode(hash.finalize()),"sizeBytes":metadata.len(),"modifiedUtc":modified_utc,
         "sampleRate":0,"fabricatedSilenceKnown":false,"fabricatedSilence":[]}))
 }
 fn seal_bytes(name: &str, bytes: &[u8], modified_utc: &str) -> Value {
-    json!({"name":name,"sha256":format!("{:x}", Sha256::digest(bytes)),
+    json!({"name":name,"sha256":hex::encode(Sha256::digest(bytes)),
         "sizeBytes":bytes.len(),"modifiedUtc":modified_utc,
         "sampleRate":0,"fabricatedSilenceKnown":false,"fabricatedSilence":[]})
 }

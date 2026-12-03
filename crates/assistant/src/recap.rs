@@ -78,7 +78,7 @@ pub fn generate_and_append(
         id: uuid::Uuid::new_v4().to_string(),
         created_utc: timestamp_now(),
         version_id: book.active_version.clone(),
-        input_hash: format!("{:X}", Sha256::digest(evidence.prompt)),
+        input_hash: hex::encode_upper(Sha256::digest(evidence.prompt)),
         model: result.model_file(request.model_path),
         backend: result.backend.into(),
         text: result.transcript,

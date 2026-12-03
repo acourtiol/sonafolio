@@ -328,7 +328,7 @@ pub(crate) fn slide_snapshot_hash(path: &Path) -> io::Result<String> {
         }
         hasher.update(&buffer[..count]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hex::encode(hasher.finalize()))
 }
 
 pub(crate) fn is_sha256(value: &str) -> bool {

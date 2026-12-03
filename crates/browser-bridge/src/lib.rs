@@ -539,7 +539,7 @@ impl Handler {
         image::ImageReader::with_format(Cursor::new(&image), ImageFormat::Jpeg)
             .decode()
             .map_err(|_| "invalid-image")?;
-        let hash = format!("{:x}", Sha256::digest(&image));
+        let hash = hex::encode(Sha256::digest(&image));
         if !pinned && self.previous_hash.as_deref() == Some(&hash) {
             return Ok(Response::new_for_host(true, "unchanged"));
         }

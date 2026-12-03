@@ -1440,7 +1440,7 @@ mod tests {
             "files": [{
                 "name": relative_name,
                 "sizeBytes": bytes.len(),
-                "sha256": format!("{:x}", Sha256::digest(bytes))
+                "sha256": hex::encode(Sha256::digest(bytes))
             }]
         });
         fs::write(directory.join("manifest.json"), manifest.to_string()).unwrap();
@@ -1462,7 +1462,7 @@ mod tests {
         manifest["files"].as_array_mut().unwrap().push(json!({
             "name": name,
             "sizeBytes": bytes.len(),
-            "sha256": format!("{:x}", Sha256::digest(bytes))
+            "sha256": hex::encode(Sha256::digest(bytes))
         }));
         fs::write(manifest_path, manifest.to_string()).unwrap();
     }

@@ -677,7 +677,7 @@ fn sha256_file(
         }
         h.update(&b[..n]);
     }
-    Ok(format!("{:x}", h.finalize()))
+    Ok(hex::encode(h.finalize()))
 }
 fn estimate_tokens(s: &str) -> usize {
     s.chars().count().div_ceil(2)
@@ -781,7 +781,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             digest,
-            format!("{:x}", Sha256::digest(b"catalog model fixture"))
+            hex::encode(Sha256::digest(b"catalog model fixture"))
         );
     }
 

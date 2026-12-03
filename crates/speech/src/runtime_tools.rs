@@ -992,7 +992,7 @@ fn copy_hash<R: Read, W: Write>(
         hash.update(&buffer[..count]);
         output.write_all(&buffer[..count])?;
     }
-    Ok((total, format!("{:x}", hash.finalize())))
+    Ok((total, hex::encode(hash.finalize())))
 }
 
 fn verify_package(root: &Path, package: &Package, cancelled: &AtomicBool) -> io::Result<()> {
@@ -1138,7 +1138,7 @@ fn hash_file(file: &mut File, cancelled: &AtomicBool) -> io::Result<String> {
         }
         hash.update(&buffer[..count]);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(hex::encode(hash.finalize()))
 }
 
 fn repair_error(directory: &Path, detail: &str) -> io::Error {
@@ -1363,7 +1363,7 @@ mod tests {
                 InstalledFile {
                     path: (*name).to_owned(),
                     bytes: bytes.len() as u64,
-                    sha256: format!("{:x}", Sha256::digest(bytes)),
+                    sha256: hex::encode(Sha256::digest(bytes)),
                 }
             })
             .collect();

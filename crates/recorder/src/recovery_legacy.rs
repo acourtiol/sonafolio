@@ -808,11 +808,11 @@ fn refresh_legacy_manifests(
                 .iter_mut()
                 .find(|item| item["name"].as_str() == Some(name.as_str()))
             {
-                old["sha256"] = json!(format!("{:x}", Sha256::digest(&bytes)));
+                old["sha256"] = json!(hex::encode(Sha256::digest(&bytes)));
                 old["sizeBytes"] = json!(bytes.len());
                 old["modifiedUtc"] = json!(modified);
             } else {
-                files.push(json!({"name":name,"sha256":format!("{:x}", Sha256::digest(&bytes)),"sizeBytes":bytes.len(),"modifiedUtc":modified}));
+                files.push(json!({"name":name,"sha256":hex::encode(Sha256::digest(&bytes)),"sizeBytes":bytes.len(),"modifiedUtc":modified}));
             }
         }
         // An old seal remains authoritative even when current audio differs: keep its claim so
@@ -843,7 +843,7 @@ fn refresh_legacy_manifests(
             }
             files.push(json!({
                 "name": name,
-                "sha256": format!("{:x}", digest.finalize()),
+                "sha256": hex::encode(digest.finalize()),
                 "sizeBytes": metadata.len(),
                 "modifiedUtc": modified_utc(&metadata)?,
                 "sampleRate": 16_000,
