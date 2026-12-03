@@ -1,8 +1,29 @@
 # Sonafolio
 
-Local transcription and meeting notes.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/wordmark-reverse.svg">
+  <img src="assets/brand/wordmark.svg" width="250" alt="Sonafolio">
+</picture>
 
-The GPUI preview targets Windows 11 x64 and Apple Silicon macOS 15 or later.
+Sonafolio is a free, MIT-licensed desktop meeting notebook. Capture a meeting, correct the transcript, keep private notes, and ask questions with links back to the conversation. English and French interfaces and a bilingual sample are included.
+
+The [Sonafolio brand guide](assets/brand/README.md) includes the logo, light and dark wordmarks, color palette and open-source typefaces.
+
+Recordings, transcripts, notes and remembered voices stay on this computer by default. A new library starts in the Sonafolio folder in your home directory. Existing preview libraries and a folder you previously selected are supported. Data at rest relies on the protection configured on that disk, such as FileVault or Windows Device Encryption/BitLocker. Model downloads bring files to your computer. Connecting a remote assistant or sharing a document is an explicit choice.
+
+## Try the desktop pilot
+
+Download the Apple Silicon DMG, Windows x64 Setup, Debian package or Fedora RPM. On Mac, drag **Sonafolio** onto **Applications**. The install guide covers first-launch prompts, work-managed devices and verification. [Install Sonafolio](docs/install.md)
+
+The pilot review lists the hardware tested, how CUDA is selected, and the remaining device and usability checks. [Pilot review](docs/reviews/pilot-release.md)
+
+1. Choose **Try a bilingual sample** to explore a meeting before downloading any models.
+2. Choose **Review recommended setup** to see the live transcription model, final transcript model, assistant tools and download sizes for this computer. Confirm the download once. Open **Advanced preferences** to choose languages, recording sources or a different speed and detail preference.
+3. Choose **New recording**, write an agenda if you have one, and start recording. Grant microphone and system-audio permissions when the OS asks. Use **Presentation capture** to choose a meeting window and confirm the area. Sonafolio saves changed frames alongside the conversation. Afterward, use **Presentations** to browse the images, read the recognized text and jump to the corresponding transcript. Name the speakers in **People** and review the minutes before sharing.
+
+## Build from source
+
+The GPUI desktop builds for Windows 11 x64, Apple Silicon macOS 15 or later and x86-64 Linux.
 It saves completed sessions in local notebook folders.
 
 ```sh
@@ -12,21 +33,22 @@ cargo test --locked --workspace
 
 For a development Windows executable, build on Windows with the Windows SDK
 shader compiler available to Cargo. The preview workflow packages the app with
-its CPU and Vulkan engines.
+CPU and Vulkan transcription and the small adapter used for optional ROCm downloads. Recommended setup downloads speaker models and the Intel OpenVINO engine on compatible hardware.
 
 ```powershell
 cargo build --locked --release -p sonafolio-desktop -p sonafolio-browser-bridge -p sonafolio-speakers -p sonafolio-mcp
-python packaging/build-speakers.py --output target/release/runtimes/speakers
 & .\target\release\sonafolio-desktop.exe
 ```
 
 Build and launch the app bundle on macOS so the system can present the microphone
 and system audio permission dialogs. The bundle script applies an ad-hoc signature
-for development. Build the bundled Metal engine with CMake and the Apple SDK.
+for development. Build the bundled speech engines with CMake and the Apple SDK.
 
 ```sh
 cargo build --locked --release -p sonafolio-desktop -p sonafolio-browser-bridge -p sonafolio-speakers -p sonafolio-mcp
 python3 packaging/build-whisper.py --backend metal --output target/release/runtimes/whisper/metal
+python3 packaging/build-whisper.py --backend coreml --output target/release/runtimes/whisper/coreml
+python3 packaging/build-whisper.py --backend cpu --output target/release/runtimes/whisper/cpu
 python3 packaging/build-media.py --output target/release/runtimes/media
 python3 packaging/build-speakers.py --output target/release/runtimes/speakers
 sh packaging/macos/bundle.sh target/release/sonafolio-desktop "target/Sonafolio.app" target/release/sonafolio-browser-host
@@ -39,16 +61,30 @@ development packages.
 Runtime paths, transcription language, and model preferences are remembered in
 per-user preview settings on each computer.
 
-On first launch, choose the languages you record and whether to prioritize speed
-or detail. Automatic uses those preferences and your hardware to recommend a
-transcription model. You can revise them in Settings. **Try a bilingual sample
-notebook** opens an example with audio, a slide, and an action. **Test
-microphone** in Settings or recording setup checks input levels without saving
-audio.
+**Test microphone** in Settings or recording setup checks input levels without saving audio.
 
 Open **Settings** to choose English or French for the interface and Light or Dark
 for its appearance. Each setting follows your system by default. Transcription
 and summary languages have their own controls.
+
+## From a meeting to minutes
+
+**Today → Your commitments** brings together the open actions assigned to you in your collections. Choose a timestamp to revisit the conversation or **Done** to update the original action. Sonafolio uses your meeting identity and leaves ambiguous assignments out of the list.
+
+Open **Agenda** to connect Google Calendar. Sonafolio reads the next 14 days from your primary calendar, refreshes while the app is open and keeps the last successful refresh available offline. You can also use a Google Calendar secret iCal address for a particular calendar. Open an event, optionally choose up to three past notebooks, then choose **Prepare on this device**. The brief uses your local assistant and carries source references. **Use in new recording** adds the invitation and brief to the private notepad. You start recording yourself.
+
+Google Drive is a separate opt-in. In a local meeting, choose **Share minutes → Advanced sharing → Export formats & notebook backup → Back up to Google Drive** to upload a private notebook backup of up to 2 GiB. Open **Settings → Connections → Google Drive → Open backups** on another device signed into the same Google account to restore a local copy. Uploading the same notebook version again reuses its backup. Sonafolio also supports publishing selected revisions to a folder synced by the Google Drive desktop client. [Google setup for release maintainers](packaging/README.md#google-calendar-and-drive)
+
+1. Use **New recording** to give the meeting a title and start a private notepad. The notepad carries into the recording, and you can continue editing it after the meeting.
+2. While recording, mark a decision, action, question or bookmark. In **Notebook moments**, assign an action or mark it complete. Open a collection’s **Actions, decisions and questions** to follow up across meetings and jump to the source.
+3. Choose **Share minutes** in the notebook header. Select the summary, individual moments or slide text. Your private notes require a separate selection. Review the outgoing text, then copy it for email or Google Docs, or save a Word, PDF, Markdown or text file.
+4. Under **Advanced sharing**, **Approve this copy** makes the displayed snapshot available to MCP profiles that also have permission for this collection and reviewed minutes. You can withdraw it. An edit to the source transcript requires a new approval.
+
+**Import transcript** accepts timed SRT and WebVTT, text, Markdown and supported transcript JSON. Untimed lines can be searched, cited and corrected. For a Granola CSV, preview and select one meeting per import. Its transcript and private notes stay separate. An iCalendar event creates a private note-only notebook with its meeting details. Importing one item from a multi-meeting file keeps only that item’s provenance.
+
+Add tags in **Meeting details** and use the library’s tag filter to narrow the list. Collections organize work by project and control MCP access independently. The **Review queue** checks up to 100 recent meetings for unnamed speakers, transcript edits and minutes to review.
+
+Use **Full notebook backup** and **Restore backup** to move one meeting and its retained media, notes, approvals and revisions between local libraries. Restore preserves the meeting ID and verifies checksums. If that ID already exists, choose another library folder. Voice embeddings and computer-specific state stay on their original device.
 
 ## Record, import, and review
 
@@ -60,6 +96,8 @@ and summary languages have their own controls.
   recording screen shows what was selected. On Windows, system audio covers
   all playback devices and excludes Sonafolio’s own output. Choose
   **Microphone only**, **System audio**, or **Chrome meeting tab** directly.
+  On Linux, Automatic uses the default PulseAudio or PipeWire-Pulse playback
+  monitor alongside the microphone when available.
   **Find apps playing audio** lets you isolate an individual app and identifies
   shared playback that needs system audio or a paired tab. Use **Change meeting
   audio** during a recording to switch sources. Sonafolio asks before switching
@@ -148,12 +186,8 @@ and summary languages have their own controls.
 - **Parakeet v3** handles French, English, and mixed-language speech on the CPU.
   It automatically recognizes speech across 25 supported European languages.
   Choose Whisper to force a language or pass vocabulary hints to the model.
-- The Windows preview package includes **Vulkan** and **CPU** transcription
-  engines. The Apple Silicon app bundle includes **Metal**. **Automatic** picks
-  from the engines available for your hardware. Settings also lets you install
-  the pinned Windows CPU or NVIDIA CUDA package from the network or a matching
-  ZIP. Optional Windows ROCm and Ryzen AI NPU builds need the matching vendor
-  runtime. [Native engine packaging](packaging/README.md)
+- **Settings → Models & hardware → Local runtime updates** checks upstream publishers daily. Choose automatic installation while idle, notification, or manual checks. Downloads use public publisher services without an account. Sonafolio verifies the package and tests it on the device before activating it. A failed download or hardware test keeps the working engine available.
+- On **Apple Silicon**, the app includes Core ML for the speech encoder, Metal for GPU transcription and a CPU fallback. macOS chooses how to schedule Core ML operations. On **Intel Core Ultra**, the on-demand OpenVINO runtime discovers the available Intel NPU and GPU, then uses a matching Base or Small model. On **Radeon**, Vulkan works immediately and compatible adapters can install ROCm in **Settings → Models & hardware**. Eligible **Ryzen AI 300** laptops can download the NPU encoder and runtime. On **Ryzen AI 400** laptops, setup offers a private FastFlowLM runtime and Whisper Turbo. The 400-series path needs a physical pilot run. Automatic setup checks hardware and model compatibility. Each transcript records the backend that actually ran. See the [runtime and device matrix](packaging/README.md#pilot-transcription-runtimes).
 - Select **Use a custom engine** or set `SONAFOLIO_WHISPER` to use your own
   executable. On Apple Silicon, **MLX Whisper** uses your local Python
   environment with `mlx-whisper`. Choose a downloaded model folder containing
@@ -164,7 +198,7 @@ and summary languages have their own controls.
   retained, Sonafolio uses it to fill gaps if the caption model falls behind
   or fails. Transcript-only recordings keep the available text and report any
   gaps. Automatic engine selection can retry on another accelerator or on the
-  CPU. Completed transcripts record the engine that produced them.
+  CPU. When Automatic selects a different final model and retained audio is available, a background pass creates a new transcript version. The original and any human edits stay accessible. An interrupted refinement can resume when you reopen the meeting. Completed transcripts record the engine that produced them.
 - **Open folder** accepts a local library root containing `sessions/` or an
   individual session folder. Opening the preview again restores the existing
   window for this profile. A folder passed at launch opens there when the
@@ -283,7 +317,7 @@ and summary languages have their own controls.
   summaries that need updating, and generate a first summary from a row.
   The remote generation shortcut names its destination. Back returns you to
   the list you opened the summary from.
-  The managed engine runs through a private local llama.cpp connection. [llama.cpp server](https://github.com/ggml-org/llama.cpp/tree/b10221/tools/server)
+  The managed engine runs through a private local llama.cpp connection. [llama.cpp server](https://github.com/ggml-org/llama.cpp/tree/b12963/tools/server)
 - In **Settings**, test installed assistant and search models with built-in sample text.
   The results include local timing and available memory measurements.
   An **Automatic** assistant engine uses the fastest compatible measurement
@@ -315,7 +349,7 @@ and summary languages have their own controls.
 - Mark a bookmark, decision, or action during recording, or add it later under
   **Notebook moments**. Select a timestamp to return to the transcript. **Draft a
   recap** uses the transcript, your notes, moments, and saved slide text. Review
-  a draft before adding it to your notes. Existing .NET moments and draft
+  a draft before adding it to your notes. Recaps preserve recorded owners and completion status. In a long meeting the draft uses excerpts from across the conversation and gives priority to marked moments. Existing .NET moments and draft
   revisions open in the Rust app.
 - During a recording, choose **Choose Teams window** to preview a meeting or
   presentation in Teams desktop. Drag around the presentation or enter its
@@ -344,21 +378,18 @@ The default feed filenames are `releases.win-x64.json` and
 `releases.preview-win-x64.json` or `releases.preview-osx-arm64.json`.
 
 Startup checks and automatic downloads are off by default. Sonafolio verifies
-the downloaded package against the feed's SHA-256 and size. **Restart and apply**
+a downloaded package against the feed's SHA-256 and size. Builds with a pinned release key also authenticate the channel feed with Ed25519 before presenting an update. **Restart and apply**
 checks the package again on this computer and applies it after the app closes.
 Unpacked development builds can check the feed. Use a matching Velopack release
 package to enable downloads and restart from the app.
 
 ## Chrome companion
 
-The existing companion can send isolated Meet or Teams web audio and cropped
-slides to a recording. In a packaged build, choose **Settings → Set up
-Chrome**, then **Copy extension folder path**. In `chrome://extensions`, turn
-on Developer mode, choose **Load unpacked**, and paste the path.
-In the Rust recording setup, turn on **Chrome companion**. For isolated meeting
-audio, also enable **Chrome tab audio** before starting. **Prefer Chrome
-meeting tab audio** preselects it in new recording setups. Use the pairing code
-shown in the recorder and pair again after resuming.
+In the packaged app, choose **Add to Chrome…** during setup, in the recorder, or under **Settings → Connections**. Sonafolio registers its local host, copies the installed companion’s folder path and opens Chrome’s extensions page. Switch on **Developer mode**, choose **Load unpacked** and paste the path into the folder picker. Use **Alt+D** on Windows, **⌘⇧G** on macOS, or **Ctrl+L** on Linux to reach its location field. This is a one-time step per Chrome profile during the pilot.
+
+During a recording, click the extension on the Meet or Teams meeting tab. Choose audio, slides, or both, and approve the displayed tab and capture mode in Sonafolio. The app brings the request forward once. The companion remembers your last successful mode. **Automatic** can switch to the approved tab’s audio. A new recording, tab navigation or pause needs a fresh connection. Users pairing an older build can expand the code option. [Chrome companion guide](browser/chrome/README.md)
+
+To suggest names for unknown voices, enable **Suggest speaker names shown in the meeting** in the paired tab. On Windows, **Use Teams desktop audio…** can select a visible Teams window before anyone speaks. It captures the owning Teams process and its descendants. On macOS, the action offers identified active Teams playback. **Watch Teams speaker cues…** selects a window for name suggestions on either platform. In the saved notebook, **People** lets you listen, confirm a proposed name or mark a shared room or account. **Remember this voice** is a separate choice. [Meeting speaker evidence and fixture results](docs/reviews/meeting-speaker-evidence.md)
 
 For a development build, register the local native messaging host from the
 command line. On macOS, with the bundle in its final location, generate a
@@ -388,9 +419,7 @@ Select **Share notebook…** for a ZIP of saved notes and marked moments. Turn
 on slide images and recognized slide text independently. You can save the
 ZIP from a local notebook or a verified shared notebook.
 
-For ongoing work across computers, create a dedicated folder available offline
-in Google Drive for desktop. On each computer, open **Settings → Shared notebooks**
-and choose that folder. [Google Drive offline help](https://support.google.com/drive/answer/2375012?hl=en)
+The preview also has a manual shared-folder format. To use it, choose a dedicated folder in **Settings → Shared notebooks**. Google Drive and OneDrive integration are deferred.
 
 From a completed local notebook, use **Publish to shared folder** and confirm the
 destination. A full shared notebook can include retained audio, original source
@@ -432,18 +461,18 @@ recording folder local and publish completed notebooks to the shared folder.
 
 ## Read notebooks from MCP clients
 
-Open **Settings → External tools (MCP)**, enable access, and choose the
-collections you want the client to read. A recording in several collections
+Open **Settings → External tools (MCP)**, select Claude Desktop, Gemini CLI or a custom local client, and choose the collections and content it may read. For Claude Desktop, open the bundled extension from that screen. For Gemini CLI, merge the copied server entry into the `mcpServers` object in `~/.gemini/settings.json`. Standard input/output keeps the server on this computer. The connected client may forward selected material to its provider. [Gemini CLI MCP settings](https://geminicli.com/docs/tools/mcp-server/) · [Desktop extension format](https://github.com/modelcontextprotocol/mcpb/blob/main/MANIFEST.md)
+
+Choose which recordings each client can access. A recording in several collections
 requires access to each one. The setting for recordings outside collections
 is separate. Select **Copy client configuration** to set up a local stdio
 client. [MCP stdio transport](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)
 
 Clients can list recordings and collections, search transcripts, read
-corrected transcript passages, and retrieve saved summaries. Related-passage
+corrected transcript passages, retrieve generated summaries, and read approved minutes. Transcript, generated-summary and approved-minutes permissions are independent. The notebook’s **Copy context for AI** action works with assistants that cannot launch a local stdio server. Related-passage
 search uses the desktop’s current local indexes. Its response includes
 coverage so a client can account for recordings that still need indexing.
 Changes to access take effect on the next request.
 
-**Show access log folder** opens the local tool log. The log records requests
-and result counts. The standalone server also accepts
+**Show access log folder** opens the local tool log. New log entries contain only the time, client profile, tool name, outcome and counts. The standalone server also accepts
 `sonafolio-mcp --storage-root FOLDER`.
