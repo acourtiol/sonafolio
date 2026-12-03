@@ -25,6 +25,7 @@ const MAX_SLIDE_IMAGE_BYTES: u64 = 4_194_304;
 pub enum MomentKind {
     Decision,
     Action,
+    Question,
     Bookmark,
 }
 
@@ -33,6 +34,7 @@ impl std::fmt::Display for MomentKind {
         formatter.write_str(match self {
             Self::Decision => "Decision",
             Self::Action => "Action",
+            Self::Question => "Question",
             Self::Bookmark => "Bookmark",
         })
     }
@@ -50,6 +52,37 @@ pub struct NotebookMoment {
 }
 
 impl NotebookMoment {
+    pub fn owner(&self) -> Option<&str> {
+        self.extra
+            .get("owner")?
+            .as_str()
+            .filter(|name| !name.is_empty())
+    }
+
+    pub fn completed(&self) -> bool {
+        self.extra
+            .get("completed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    fn set_action(&mut self, owner: Option<&str>, completed: bool) -> io::Result<()> {
+        match owner.map(str::trim).filter(|name| !name.is_empty()) {
+            Some(name) if name.chars().count() > 160 || name.chars().any(char::is_control) => {
+                return Err(invalid("Choose an action owner of at most 160 characters."));
+            }
+            Some(name) => {
+                self.extra.insert("owner".into(), Value::from(name));
+            }
+            None => {
+                self.extra.remove("owner");
+            }
+        }
+        self.extra
+            .insert("completed".into(), Value::from(completed));
+        Ok(())
+    }
+
     pub fn new(elapsed_ms: u64, kind: MomentKind, text: &str) -> io::Result<Self> {
         let trimmed = text.trim();
         if text.encode_utf16().count() > MAX_MOMENT_TEXT_UTF16
@@ -57,7 +90,7 @@ impl NotebookMoment {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Enter a decision or action and a valid recording time.",
+                "Enter text for the marked moment.",
             ));
         }
         Ok(Self {
@@ -162,6 +195,51 @@ impl Notebook {
         update_annotations(session_path, |annotations| {
             annotations.entries.push(moment);
             Ok(())
+        })
+    }
+
+    pub fn add_action(
+        session: &Path,
+        elapsed_ms: u64,
+        text: &str,
+        owner: Option<&str>,
+    ) -> io::Result<()> {
+        let mut moment = NotebookMoment::new(elapsed_ms, MomentKind::Action, text)?;
+        moment.set_action(owner, false)?;
+        update_annotations(session, |annotations| {
+            annotations.entries.push(moment);
+            Ok(())
+        })
+    }
+
+    pub fn update_action(
+        session: &Path,
+        expected: &NotebookMoment,
+        owner: Option<&str>,
+        completed: bool,
+    ) -> io::Result<()> {
+        update_annotations(session, |annotations| {
+            let mut matching = annotations
+                .entries
+                .iter_mut()
+                .filter(|item| item.id == expected.id && item.kind == "Action");
+            let item = matching
+                .next()
+                .ok_or_else(|| invalid("This action is no longer available."))?;
+            if expected.id.trim().is_empty() || matching.next().is_some() {
+                return Err(invalid("This action has an ambiguous identity."));
+            }
+            if item.owner() != expected.owner()
+                || item.completed() != expected.completed()
+                || item.text != expected.text
+                || item.elapsed_ms != expected.elapsed_ms
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "The action changed. Reopen it before saving.",
+                ));
+            }
+            item.set_action(owner, completed)
         })
     }
 
@@ -561,6 +639,28 @@ mod tests {
                 .kind(),
             io::ErrorKind::InvalidInput
         );
+    }
+
+    #[test]
+    fn completion_refuses_an_action_changed_since_the_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        completed_session(root.path());
+        Notebook::add_action(root.path(), 500, "Draft proposal", Some("Alice")).unwrap();
+        let stale = Notebook::read_annotations(root.path())
+            .unwrap()
+            .entries
+            .remove(0);
+        let file = root.path().join("notebook/notebook.json");
+        let mut current: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        current["entries"][0]["text"] = Value::from("Different proposal");
+        fs::write(&file, serde_json::to_vec(&current).unwrap()).unwrap();
+        assert_eq!(
+            Notebook::update_action(root.path(), &stale, Some("Alice"), true)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(!Notebook::read_annotations(root.path()).unwrap().entries[0].completed());
     }
 
     #[test]
