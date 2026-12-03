@@ -2896,7 +2896,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.57.0",
 ]
 
 [[package]]
@@ -3498,7 +3498,7 @@ dependencies = [
  "objc2-screen-capture-kit",
  "wasapi",
  "windows 0.62.2",
- "windows-core 0.62.2",
+ "windows-core 0.101.0",
  "windows-sys 0.101.0",
 ]
 
