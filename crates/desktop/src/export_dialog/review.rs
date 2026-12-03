@@ -1,6 +1,5 @@
 use super::*;
 use gpui::ClipboardItem;
-use localscribe_assistant::SummaryStore;
 use localscribe_notebook::{
     NotebookAnnotations,
     minutes::{Minutes, Selection},
@@ -14,6 +13,7 @@ pub(super) struct MinutesReview {
     pub(super) preview: Minutes,
     previous: Option<Uuid>,
     writable: bool,
+    advanced: bool,
 }
 
 impl MinutesReview {
@@ -99,7 +99,7 @@ impl MinutesReview {
                     cx,
                 ));
             }
-            panel = panel.child(formats).child(
+            panel = panel.when(self.advanced, |s| s.child(formats)).child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -114,13 +114,15 @@ impl MinutesReview {
                         |r, cx| r.copy_reviewed_minutes(false, cx),
                         cx,
                     ))
-                    .child(button(
-                        "minutes-ai",
-                        l.pick("Copy context for AI", "Copier le contexte pour une IA")
-                            .into(),
-                        |r, cx| r.copy_reviewed_minutes(true, cx),
-                        cx,
-                    ))
+                    .when(self.advanced, |s| {
+                        s.child(button(
+                            "minutes-ai",
+                            l.pick("Copy context for AI", "Copier le contexte pour une IA")
+                                .into(),
+                            |r, cx| r.copy_reviewed_minutes(true, cx),
+                            cx,
+                        ))
+                    })
                     .child(button(
                         "minutes-export",
                         l.pick("Save document…", "Enregistrer le document…").into(),
@@ -128,7 +130,7 @@ impl MinutesReview {
                         cx,
                     )),
             );
-            if self.writable && self.previous != Some(self.preview.revision) {
+            if self.advanced && self.writable && self.previous != Some(self.preview.revision) {
                 panel = panel.child(button(
                     "minutes-approve",
                     l.pick(
@@ -146,7 +148,7 @@ impl MinutesReview {
                 "Sélectionnez une source, ajoutez une décision ou générez un résumé de la réunion.",
             ));
         }
-        if self.writable && self.previous.is_some() {
+        if self.advanced && self.writable && self.previous.is_some() {
             panel = panel.child(button(
                 "minutes-withdraw",
                 l.pick("Withdraw approved copy", "Retirer la copie approuvée")
@@ -155,6 +157,36 @@ impl MinutesReview {
                 cx,
             ));
         }
+        panel = panel
+            .child(button(
+                "minutes-options",
+                if self.advanced {
+                    l.pick("Hide advanced sharing", "Masquer le partage avancé")
+                } else {
+                    l.pick("Advanced sharing…", "Partage avancé…")
+                }
+                .into(),
+                |r, c| {
+                    if let Some(review) = r.export_dialog.as_mut().and_then(|d| d.minutes.as_mut())
+                    {
+                        review.advanced = !review.advanced;
+                    }
+                    c.notify();
+                },
+                cx,
+            ))
+            .when(self.advanced, |s| {
+                s.child(button(
+                    "minutes-all-exports",
+                    l.pick(
+                        "Export formats & notebook backup",
+                        "Formats d’export et sauvegarde du carnet",
+                    )
+                    .into(),
+                    Reader::show_export,
+                    cx,
+                ))
+            });
         panel.child(button(
             "minutes-back",
             l.pick("Back", "Retour").into(),
@@ -182,6 +214,9 @@ impl Reader {
             .clone()
             .or_else(|| self.snapshot.as_ref().map(|s| s.path().join("notebook")));
         let Some(path) = path else { return };
+        if let Some(dialog) = &mut self.export_dialog {
+            dialog.loading_minutes = true;
+        }
         let id = book.id.clone();
         let version = book.active_version.clone();
         self.loading = true;
@@ -191,17 +226,7 @@ impl Reader {
                 .background_spawn(async move {
                     let annotations = Notebook::read_annotations(&path)?;
                     let previous = Minutes::read(&path)?.map(|m| m.revision);
-                    let summary = SummaryStore::load(&path)
-                        .map_err(io::Error::other)?
-                        .into_iter()
-                        .rev()
-                        .find(|s| {
-                            !s.stale
-                                && s.source_transcript_version == version
-                                && s.revised_from.is_none()
-                        })
-                        .map(|s| s.content_markdown)
-                        .unwrap_or_default();
+                    let summary = crate::workspace::overview::current_summary(&path, &version)?;
                     Ok::<_, io::Error>((annotations, previous, summary, version))
                 })
                 .await;
@@ -211,6 +236,7 @@ impl Reader {
                     cx.notify();
                     return;
                 };
+                dialog.loading_minutes = false;
                 match result {
                     Ok((annotations, previous, summary, version)) => {
                         if let Some(book) = r
@@ -225,6 +251,7 @@ impl Reader {
                             let preview =
                                 Minutes::prepare(book, &annotations, &summary, &selection);
                             dialog.minutes = Some(MinutesReview {
+                                advanced: false,
                                 annotations,
                                 previous,
                                 summary,

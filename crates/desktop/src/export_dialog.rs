@@ -18,6 +18,7 @@ use std::{
 };
 
 pub(super) struct ExportDialog {
+    loading_minutes: bool,
     minutes: Option<review::MinutesReview>,
     options: ExportOptions,
     excerpt: Option<(Entity<TextEntry>, Entity<TextEntry>)>,
@@ -38,7 +39,7 @@ impl ExportDialog {
 
     pub fn render(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
-        let title = if self.minutes.is_some() {
+        let title = if self.minutes.is_some() || self.loading_minutes {
             locale.pick("Review meeting minutes", "Relire le compte rendu")
         } else if self.notebook_share.is_some() {
             locale.pick("Share notebook", "Partager le carnet")
@@ -61,6 +62,9 @@ impl ExportDialog {
                     .text_2xl()
                     .child(title),
             );
+        if self.loading_minutes {
+            return panel.child(locale.pick("Preparing your preview…", "Préparation de l’aperçu…"));
+        }
         if self.running() {
             return panel
                 .child(
@@ -602,11 +606,19 @@ impl Reader {
         cx.notify();
     }
 
+    pub(super) fn share_minutes(&mut self, cx: &mut Context<Self>) {
+        self.show_export(cx);
+        if self.export_dialog.is_some() {
+            self.review_minutes(cx);
+        }
+    }
+
     pub(super) fn show_export(&mut self, cx: &mut Context<Self>) {
         if self.loading || self.editing_notebook() || self.notebook.is_none() {
             return;
         }
         self.export_dialog = Some(ExportDialog {
+            loading_minutes: false,
             minutes: None,
             options: self.export_options,
             excerpt: None,
@@ -624,6 +636,7 @@ impl Reader {
             return;
         }
         self.export_dialog = Some(ExportDialog {
+            loading_minutes: false,
             minutes: None,
             options: self.export_options,
             excerpt: None,

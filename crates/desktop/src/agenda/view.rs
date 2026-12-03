@@ -275,6 +275,76 @@ impl Reader {
             )))
     }
 
+    pub(crate) fn today_agenda(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        self.agenda.cache.calendar.as_ref()?;
+        let now = Utc::now().timestamp();
+        let event = self
+            .agenda
+            .cache
+            .meetings
+            .iter()
+            .filter(|m| event_instant(m, true).is_some_and(|t| t >= now))
+            .min_by_key(|m| event_instant(m, false))?;
+        let l = language(cx);
+        let p = colors(cx);
+        let title = display_title(event, l);
+        let when = event_time(event, l == Language::French);
+        let key = event.id.clone();
+        let section = if event_instant(event, false).is_some_and(|t| t <= now) {
+            l.pick("Happening now", "En cours")
+        } else {
+            l.pick("Up next", "À venir")
+        };
+        Some(
+            workspace::action(
+                "today-agenda",
+                format!("{section} · {title}, {when}"),
+                move |r, c| {
+                    r.show_agenda(c);
+                    r.select_agenda_event(key.clone(), c);
+                },
+                cx,
+            )
+            .flex_shrink_0()
+            .flex()
+            .gap_3()
+            .items_center()
+            .p_3()
+            .border_1()
+            .border_color(p.border)
+            .bg(p.surface)
+            .rounded_lg()
+            .hover(|s| s.bg(p.selected))
+            .focus_visible(|s| s.border_color(p.accent))
+            .child(glyph(icon!("calendar"), 23., p.accent))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .child(div().text_xs().text_color(p.muted).child(section))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    ),
+            )
+            .child(div().text_sm().text_color(p.muted).child(when))
+            .child(glyph(icon!("arrow"), 16., p.muted))
+            .into_any_element(),
+        )
+    }
+
+    fn select_agenda_event(&mut self, key: String, cx: &mut Context<Self>) {
+        self.agenda.selected = Some(key);
+        self.agenda.selected_sources.clear();
+        self.agenda
+            .source_filter
+            .update(cx, |input, c| input.set_value("", c));
+        self.agenda.choosing_sources = false;
+        cx.notify();
+    }
+
     fn agenda_list(&self, cx: &mut Context<Self>) -> Div {
         let l = language(cx);
         let p = colors(cx);
@@ -303,15 +373,7 @@ impl Reader {
             let button = workspace::action(
                 ("upcoming-meeting", index),
                 format!("{title}, {when}"),
-                move |r, c| {
-                    r.agenda.selected = Some(key.clone());
-                    r.agenda.selected_sources.clear();
-                    r.agenda
-                        .source_filter
-                        .update(c, |input, c| input.set_value("", c));
-                    r.agenda.choosing_sources = false;
-                    c.notify();
-                },
+                move |r, c| r.select_agenda_event(key.clone(), c),
                 cx,
             )
             .flex()

@@ -436,7 +436,7 @@ impl Reader {
         }
     }
 
-    fn open_moment_transcript(&mut self, at: u64, cx: &mut Context<Self>) {
+    pub(super) fn open_moment_transcript(&mut self, at: u64, cx: &mut Context<Self>) {
         if self.loading {
             return;
         }

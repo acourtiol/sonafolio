@@ -20,7 +20,6 @@ pub(super) enum Section {
 impl Reader {
     pub(super) fn show_settings(&mut self, cx: &mut Context<Self>) {
         if !self.loading
-            && !self.local_setup.installing()
             && !self.editing_notebook()
             && !self.editing_collection()
             && (!self.recording.visible || self.recording.is_configuring())
@@ -42,7 +41,7 @@ impl Reader {
     }
 
     pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
-        if self.recording.downloading_tools() || self.local_setup.installing() || self.loading {
+        if self.app_updates.applying() || self.loading {
             return;
         }
         if self
@@ -265,6 +264,8 @@ impl Reader {
                 cx,
             ));
         }
+        let advanced_tab = matches!(self.settings_section, Section::Models | Section::Library);
+        let advanced = self.settings_advanced || advanced_tab;
         let mut sections = div().flex().flex_wrap().gap_1();
         for (i, (section, label)) in [
             (Section::General, t("General", "Général")),
@@ -285,6 +286,9 @@ impl Reader {
         .into_iter()
         .enumerate()
         {
+            if !advanced && matches!(section, Section::Models | Section::Library) {
+                continue;
+            }
             sections = sections.child(option(
                 ("settings-section", i),
                 label,
@@ -296,6 +300,23 @@ impl Reader {
                 cx,
             ));
         }
+        sections = sections.child(button(
+            "settings-advanced",
+            if advanced {
+                t("Hide advanced", "Masquer les réglages avancés")
+            } else {
+                t("Advanced…", "Réglages avancés…")
+            }
+            .into(),
+            move |r, c| {
+                r.settings_advanced = !advanced;
+                if advanced_tab {
+                    r.settings_section = Section::General;
+                }
+                c.notify();
+            },
+            cx,
+        ));
         let panel = div()
             .id("settings-panel")
             .flex()
@@ -345,6 +366,59 @@ impl Reader {
                         )
                         .child(themes),
                 )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(t("Motion", "Animations"))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(option(
+                                    ("motion", 0),
+                                    t("Follow system", "Suivre le système"),
+                                    self.appearance.reduce_motion.is_none(),
+                                    |reader, cx| {
+                                        reader.appearance.reduce_motion = None;
+                                        reader.save_appearance(cx);
+                                    },
+                                    cx,
+                                ))
+                                .child(option(
+                                    ("motion", 1),
+                                    t("Animated", "Animées"),
+                                    self.appearance.reduce_motion == Some(false),
+                                    |reader, cx| {
+                                        reader.appearance.reduce_motion = Some(false);
+                                        reader.save_appearance(cx);
+                                    },
+                                    cx,
+                                ))
+                                .child(option(
+                                    ("motion", 2),
+                                    t("Reduced motion", "Animations réduites"),
+                                    self.appearance.reduce_motion == Some(true),
+                                    |reader, cx| {
+                                        reader.appearance.reduce_motion = Some(true);
+                                        reader.save_appearance(cx);
+                                    },
+                                    cx,
+                                )),
+                        ),
+                )
+                .child(button(
+                    "general-device-setup",
+                    t(
+                        "Set up local features…",
+                        "Configurer les fonctions locales…",
+                    )
+                    .into(),
+                    Reader::review_device_setup,
+                    cx,
+                ))
                 .child(self.render_local_identity(cx))
                 .when_some(self.render_login_item(cx), |panel, login| {
                     panel.child(login)
@@ -410,8 +484,10 @@ impl Reader {
                 .when_some(self.render_meeting_mute_settings(cx), |panel, settings| {
                     panel.child(settings)
                 })
-                .child(self.render_slide_text_settings(cx))
-                .child(self.render_voice_settings(cx)),
+                .when(advanced, |s| {
+                    s.child(self.render_slide_text_settings(cx))
+                        .child(self.render_voice_settings(cx))
+                }),
             Section::Models => panel
                 .when_some(self.render_runtime_updates(cx), |panel, updates| {
                     panel.child(updates)
@@ -496,12 +572,14 @@ impl Reader {
                 .when_some(self.render_chrome_setup(cx), |panel, chrome| {
                     panel.child(chrome)
                 })
-                .when_some(self.render_recording_link_settings(cx), |panel, links| {
-                    panel.child(links)
-                })
-                .child(self.render_remote_settings(cx))
-                .child(self.render_mcp_settings(cx))
-                .child(self.render_shared_folder_settings(cx)),
+                .when(advanced, |s| {
+                    s.when_some(self.render_recording_link_settings(cx), |panel, links| {
+                        panel.child(links)
+                    })
+                    .child(self.render_remote_settings(cx))
+                    .child(self.render_mcp_settings(cx))
+                    .child(self.render_shared_folder_settings(cx))
+                }),
         }
     }
 

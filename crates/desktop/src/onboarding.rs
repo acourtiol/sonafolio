@@ -63,6 +63,28 @@ pub(super) struct Onboarding {
     advanced: bool,
 }
 
+impl Onboarding {
+    fn opens_sample_during_setup(&self) -> bool {
+        !self.return_to_workspace
+            && self.requested.is_none()
+            && self.estimated_bytes.is_some_and(|bytes| bytes > 0)
+    }
+
+    fn setup_label(&self, bytes: u64, locale: Language) -> String {
+        if bytes == 0 {
+            return locale
+                .pick("Use installed setup", "Utiliser la configuration installée")
+                .into();
+        }
+        let label = if self.opens_sample_during_setup() {
+            locale.pick("Set up and open sample", "Configurer et ouvrir l’exemple")
+        } else {
+            locale.pick("Set up Sonafolio", "Configurer Sonafolio")
+        };
+        format!("{label} · {}", size_label(bytes, locale))
+    }
+}
+
 pub(super) fn first_run() -> bool {
     crate::preferences::preference_file()
         .and_then(|path| std::fs::symlink_metadata(path).err())
@@ -177,12 +199,17 @@ impl Reader {
         let locale = language(cx);
         let heading = locale.pick("Set up Sonafolio", "Configurer Sonafolio");
         let palette = colors(cx);
-        if !draft.advanced && !draft.setup_requested {
+        if !draft.advanced {
             let intro=div().flex_1().min_w_0().flex().flex_col().gap_4().justify_center().items_start()
                 .child(div().font_family(crate::workspace::DISPLAY).text_size(gpui::px(if compact {42.}else{53.})).line_height(gpui::px(56.)).id("onboarding-heading").role(Role::Heading).aria_level(1).child(locale.pick("Your meeting notebook","Votre carnet de réunion")))
                 .child(div().max_w(gpui::px(355.)).line_height(gpui::px(24.)).text_color(palette.muted).child(locale.pick("Recordings, notes and slides stay on this computer. Let participants know before you record.","Les enregistrements, notes et présentations restent sur cet ordinateur. Prévenez les participants avant d’enregistrer.")))
-                .child(crate::workspace::primary("welcome-local-setup",locale.pick("Review recommended setup","Voir la configuration recommandée").into(),Reader::start_onboarding_setup,cx))
-                .child(super::button("welcome-advanced-toggle",locale.pick("Advanced preferences","Préférences avancées").into(),|r,c|{if let Some(d)=&mut r.onboarding{d.advanced=true;}c.notify();},cx));
+                .child(div().text_sm().text_color(palette.muted).child(locale.pick("Includes live captions, final transcripts, summaries and search.","Comprend les sous-titres en direct, les transcriptions finales, les résumés et la recherche.")))
+                .when_some(draft.estimated_bytes, |intro, bytes| intro.child(crate::workspace::primary("welcome-local-setup",draft.setup_label(bytes,locale),Reader::confirm_onboarding_setup,cx)))
+                .when(draft.estimated_bytes.is_none(), |intro| intro.child(div().id("welcome-checking").role(Role::Status).text_sm().text_color(palette.muted).child(locale.pick("Checking this computer…", "Vérification de cet ordinateur…"))))
+                .child(secondary_button("welcome-audio-now",locale.pick("Record audio now","Enregistrer l’audio maintenant").into(),Reader::onboarding_audio_now,cx))
+                .child(super::button("welcome-advanced-toggle",locale.pick("Customize setup","Personnaliser la configuration").into(),|r,c|{if let Some(d)=&mut r.onboarding{d.advanced=true;}c.notify();},cx))
+                .when(compact, |s| s.child(super::button("welcome-sample", locale.pick("Try a sample notebook", "Essayer un carnet exemple").into(), Reader::open_onboarding_sample, cx)))
+                .when_some(self.render_chrome_setup(cx), |intro, chrome| intro.child(chrome));
             return div()
                 .id("onboarding")
                 .flex_1()
@@ -215,7 +242,7 @@ impl Reader {
                         .items_center()
                         .when(compact, |s| s.items_stretch())
                         .child(intro)
-                        .child(self.welcome_sample(cx)),
+                        .when(!compact, |s| s.child(self.welcome_sample(cx))),
                 )
                 .child(
                     div()
@@ -400,10 +427,6 @@ impl Reader {
                     |reader, choice, cx| {
                         if let Some(draft) = &mut reader.onboarding {
                             draft.meeting_audio = choice;
-                            draft.estimated_bytes = None;
-                            draft.estimated_models.clear();
-                            draft.estimated_resources.clear();
-                            draft.estimated_device = None;
                             cx.notify();
                         }
                     },
@@ -509,23 +532,7 @@ impl Reader {
                                 )
                                 .into()
                         },
-                        |bytes| {
-                            if bytes == 0 {
-                                return locale
-                                    .pick("Use installed models", "Utiliser les modèles installés")
-                                    .into();
-                            }
-                            locale.pick(
-                                format!(
-                                    "Download recommended setup · {}",
-                                    size_label(bytes, locale)
-                                ),
-                                format!(
-                                    "Télécharger la configuration recommandée · {}",
-                                    size_label(bytes, locale)
-                                ),
-                            )
-                        },
+                        |bytes| draft.setup_label(bytes, locale),
                     ),
                     if draft.estimated_bytes.is_some() {
                         Reader::confirm_onboarding_setup
@@ -593,7 +600,16 @@ impl Reader {
         }
     }
 
-    fn start_onboarding_setup(&mut self, cx: &mut Context<Self>) {
+    fn onboarding_audio_now(&mut self, cx: &mut Context<Self>) {
+        if let Some(draft) = self.accept_onboarding(cx) {
+            self.show_recording_setup(cx);
+            if !draft.return_to_workspace {
+                self.open_at_startup(draft.requested, cx);
+            }
+        }
+    }
+
+    pub(super) fn start_onboarding_setup(&mut self, cx: &mut Context<Self>) {
         self.recording.engines.refresh(cx);
         let npu_recommended = self.recording.engines.supports_ryzen_ai_300_series();
         let fastflowlm_recommended = self.recording.engines.supports_amd_fastflowlm_device();
@@ -709,25 +725,24 @@ impl Reader {
         let Some(draft) = self.accept_onboarding(cx) else {
             return;
         };
+        let open_sample = draft.opens_sample_during_setup();
         self.request_recommended_runtime_packs(cx);
         if draft.estimated_npu_runtime.is_none() && draft.estimated_fastflowlm_runtime.is_none() {
             self.start_onboarding_model_downloads(draft.estimated_models, cx);
         }
         self.local_setup_recommended(draft.estimated_resources, cx);
-        if !draft.return_to_workspace {
+        if open_sample {
+            self.start_workspace_services(cx);
+            self.open_sample_notebook(cx);
+        } else if !draft.return_to_workspace {
             self.open_at_startup(draft.requested, cx);
         }
-        self.status = language(cx).pick(
-            "Recommended local setup started. Downloads continue in the background.",
-            "La configuration locale recommandée a commencé. Les téléchargements continuent en arrière-plan.",
-        ).into();
         cx.notify();
     }
 
     fn open_onboarding_sample(&mut self, cx: &mut Context<Self>) {
         if self.accept_onboarding(cx).is_some() {
-            self.start_diagnostics(cx);
-            self.check_for_updates_at_startup(cx);
+            self.start_workspace_services(cx);
             self.open_sample_notebook(cx);
         }
     }
@@ -736,6 +751,21 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_setup_opens_the_sample_only_for_a_new_unaddressed_download() {
+        let mut draft = Onboarding::default();
+        assert!(!draft.opens_sample_during_setup());
+        draft.estimated_bytes = Some(0);
+        assert!(!draft.opens_sample_during_setup());
+        draft.estimated_bytes = Some(10);
+        assert!(draft.opens_sample_during_setup());
+        draft.requested = Some(PathBuf::from("a-specific-notebook"));
+        assert!(!draft.opens_sample_during_setup());
+        draft.requested = None;
+        draft.return_to_workspace = true;
+        assert!(!draft.opens_sample_during_setup());
+    }
 
     #[test]
     fn ryzen_ai_400_setup_uses_its_own_model_without_300_series_rai_sidecars() {

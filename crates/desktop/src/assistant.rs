@@ -444,7 +444,7 @@ impl AssistantPanel {
     }
 }
 
-fn render_markdown(markdown: &str) -> impl IntoElement {
+pub(super) fn render_markdown(markdown: &str) -> impl IntoElement {
     let mut content = div().flex().flex_col().gap_1();
     for line in markdown.lines() {
         let heading = line.trim_start_matches('#');

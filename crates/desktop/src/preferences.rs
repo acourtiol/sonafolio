@@ -32,6 +32,9 @@ pub(super) struct Preferences {
     pub microphone_id: Option<String>,
     pub live_captions: Option<bool>,
     pub recording_audio: Option<AudioPreference>,
+    pub last_recording_audio: Option<AudioPreference>,
+    pub accepted_system_audio: bool,
+    pub local_setup_pending: bool,
     pub prefer_browser_audio: bool,
     pub recording_indicator: IndicatorSettings,
     pub recording_link_auto_start: bool,
@@ -217,5 +220,35 @@ mod tests {
                 outcome == AudioPreference::Browser
             );
         }
+    }
+
+    #[test]
+    fn quick_record_scope_round_trips() {
+        let preferences = Preferences {
+            last_recording_audio: Some(AudioPreference::Automatic),
+            accepted_system_audio: true,
+            ..Preferences::default()
+        };
+        let encoded = serde_json::to_string(&preferences).unwrap();
+        let decoded: Preferences = serde_json::from_str(&encoded).unwrap();
+        let panel = RecordingPanel::from_preferences(&decoded);
+        let mut saved = Preferences::default();
+        panel.save_to(&mut saved);
+        assert_eq!(saved.last_recording_audio, Some(AudioPreference::Automatic));
+        assert!(saved.accepted_system_audio);
+    }
+
+    #[test]
+    fn interrupted_setup_intent_survives_preferences_round_trip() {
+        let preferences = Preferences {
+            local_setup_pending: true,
+            ..Preferences::default()
+        };
+        let encoded = serde_json::to_string(&preferences).unwrap();
+        let decoded: Preferences = serde_json::from_str(&encoded).unwrap();
+        let setup = super::super::runtime_setup::LocalSetup::from_preferences(&decoded);
+        let mut saved = Preferences::default();
+        setup.save_to(&mut saved);
+        assert!(saved.local_setup_pending);
     }
 }

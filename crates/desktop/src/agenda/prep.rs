@@ -230,6 +230,38 @@ impl Reader {
         let Some(event) = self.agenda.event() else {
             return;
         };
+        let id = event.id.clone();
+        self.record_calendar_event(&id, false, cx);
+    }
+
+    pub(crate) fn quick_record_event(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self
+            .agenda
+            .due_event(Utc::now().timestamp())
+            .is_some_and(|event| event.id == id)
+        {
+            self.status = language(cx)
+                .pick(
+                    "This event is no longer the next meeting. Choose it in Agenda.",
+                    "Cet événement n’est plus la prochaine réunion. Choisissez-le dans Agenda.",
+                )
+                .into();
+            cx.notify();
+            return;
+        }
+        self.record_calendar_event(id, true, cx);
+    }
+
+    fn record_calendar_event(&mut self, id: &str, quick: bool, cx: &mut Context<Self>) {
+        let Some(event) = self
+            .agenda
+            .cache
+            .meetings
+            .iter()
+            .find(|event| event.id == id)
+        else {
+            return;
+        };
         let l = language(cx);
         let mut notes = invitation(event, l);
         if let Some(brief) = self
@@ -247,6 +279,8 @@ impl Reader {
             }
         }
         let title = event.title.clone();
-        self.open_calendar_recording(&title, &notes, cx);
+        if self.open_calendar_recording(&title, &notes, cx) && quick {
+            self.start_prepared_quick_recording(cx);
+        }
     }
 }

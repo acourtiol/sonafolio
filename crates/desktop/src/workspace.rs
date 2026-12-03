@@ -1,3 +1,5 @@
+pub(crate) mod overview;
+
 use super::{
     Activate, Reader,
     appearance::{Language, colors, language},
@@ -169,65 +171,200 @@ impl NotebookTab {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Destination {
+    Today,
     Meetings,
     Agenda,
     Record,
-    Import,
-    Search,
-    Projects,
     Settings,
 }
 impl Destination {
     fn title(self, l: Language) -> &'static str {
         match self {
+            Self::Today => l.pick("Today", "Aujourd’hui"),
             Self::Meetings => l.pick("Meetings", "Réunions"),
             Self::Agenda => l.pick("Agenda", "Agenda"),
             Self::Record => l.pick("New recording", "Enregistrer"),
-            Self::Import => l.pick("Import media", "Importer un média"),
-            Self::Search => l.pick("Search", "Rechercher"),
-            Self::Projects => l.pick("Collections", "Collections"),
             Self::Settings => l.pick("Settings", "Paramètres"),
         }
     }
     fn icon(self) -> &'static [u8] {
         match self {
+            Self::Today => icon!("today"),
             Self::Meetings => icon!("library"),
             Self::Agenda => icon!("calendar"),
             Self::Record => icon!("record"),
-            Self::Import => icon!("import"),
-            Self::Search => icon!("search"),
-            Self::Projects => icon!("projects"),
             Self::Settings => icon!("settings"),
         }
     }
 }
 
 impl Reader {
+    fn select_notebook_tab(&mut self, tab: NotebookTab, cx: &mut Context<Self>) {
+        if self.notebook_tab == NotebookTab::People && tab != NotebookTab::People {
+            self.leave_people();
+        }
+        self.notebook_tab = tab;
+        if tab == NotebookTab::People {
+            self.enter_people(cx);
+        }
+        cx.notify();
+    }
+
     fn navigate(&mut self, to: Destination, cx: &mut Context<Self>) {
+        self.nav_menu_open = false;
+        self.today_source_open = false;
         if self.settings_open {
             self.close_settings(cx);
             if self.settings_open {
                 return;
             }
         }
-        if to == Destination::Meetings {
-            self.close_library_tools(cx);
-            if self.local_recordings_path().is_some() {
-                self.return_to_local_library(cx)
-            } else {
-                self.open(cx)
-            };
-            return;
-        }
         match to {
-            Destination::Meetings => {}
+            Destination::Today | Destination::Meetings => {
+                self.today = to == Destination::Today;
+                self.close_library_tools(cx);
+                if self.local_recordings_path().is_some() {
+                    self.return_to_local_library(cx);
+                } else {
+                    self.load_open_folder(None, cx);
+                }
+                cx.notify();
+            }
             Destination::Agenda => self.show_agenda(cx),
-            Destination::Record => self.show_recording_setup(cx),
-            Destination::Import => self.show_import_setup(cx),
-            Destination::Search => self.show_search(cx),
-            Destination::Projects => self.show_collections(cx),
+            Destination::Record => self.quick_record(cx),
             Destination::Settings => self.show_settings(cx),
         }
+    }
+
+    pub(super) fn open_meetings(&mut self, cx: &mut Context<Self>) {
+        self.navigate(Destination::Meetings, cx);
+    }
+
+    fn destination(&self) -> Destination {
+        if self.settings_open {
+            return Destination::Settings;
+        }
+        match &self.tools {
+            Some(LibraryTools::Agenda) => Destination::Agenda,
+            Some(LibraryTools::Drive) => Destination::Settings,
+            Some(_) => Destination::Meetings,
+            _ if self.today && self.notebook.is_none() && self.library.is_none() => {
+                Destination::Today
+            }
+            _ => Destination::Meetings,
+        }
+    }
+
+    pub(super) fn mobile_navigation(
+        &self,
+        navigating: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let l = language(cx);
+        let bright = rgb(0xfff7e9);
+        let can_navigate = navigating
+            || (self.settings_open
+                && !self.model_library.open
+                && !self.recording.visible
+                && !self.app_updates.applying());
+        let header = div()
+            .flex()
+            .gap_2()
+            .items_center()
+            .justify_between()
+            .child(
+                div().flex().gap_2().items_center().child(mark(26.)).child(
+                    div()
+                        .font_family(DISPLAY)
+                        .text_size(px(23.))
+                        .child("Sonafolio"),
+                ),
+            )
+            .when(can_navigate, |s| {
+                s.child(
+                    action(
+                        "mobile-menu",
+                        l.pick("Navigation menu", "Menu de navigation").into(),
+                        |r, c| {
+                            r.nav_menu_open = !r.nav_menu_open;
+                            c.notify();
+                        },
+                        cx,
+                    )
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(0x687991))
+                    .focus_visible(|s| s.border_color(bright))
+                    .text_sm()
+                    .child(if self.nav_menu_open {
+                        l.pick("Close menu", "Fermer le menu")
+                    } else {
+                        "Menu"
+                    }),
+                )
+            });
+        let mut bar = div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .bg(rgb(INK))
+            .text_color(bright)
+            .px_3()
+            .py_2()
+            .child(header);
+        if can_navigate && self.nav_menu_open {
+            let mut menu = div().flex().flex_wrap().gap_2().on_key_down(cx.listener(
+                |r, e: &gpui::KeyDownEvent, _, c| {
+                    if e.keystroke.key == "escape" {
+                        r.nav_menu_open = false;
+                        c.notify();
+                    }
+                },
+            ));
+            for (i, d) in [
+                Destination::Today,
+                Destination::Meetings,
+                Destination::Agenda,
+                Destination::Record,
+                Destination::Settings,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if d == Destination::Record && self.recording.busy_with_audio() {
+                    continue;
+                }
+                let label = d.title(l);
+                menu = menu.child(
+                    action(
+                        ("mobile-destination", i),
+                        label.into(),
+                        move |r, c| r.navigate(d, c),
+                        cx,
+                    )
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(rgb(if self.destination() == d {
+                        0x455973
+                    } else {
+                        0x2d3b52
+                    }))
+                    .focus_visible(|s| s.border_1().border_color(bright))
+                    .text_sm()
+                    .child(glyph(d.icon(), 16., bright))
+                    .child(label),
+                );
+            }
+            bar = bar.child(menu);
+        }
+        bar
     }
 
     pub(super) fn workspace_rail(
@@ -245,17 +382,7 @@ impl Reader {
                 && !self.model_library.open
                 && !self.recording.visible
                 && !self.app_updates.applying());
-        let active = if self.settings_open {
-            Destination::Settings
-        } else {
-            match &self.tools {
-                Some(LibraryTools::Agenda) => Destination::Agenda,
-                Some(LibraryTools::Drive) => Destination::Settings,
-                Some(LibraryTools::Search(_)) => Destination::Search,
-                Some(LibraryTools::Collections(_)) => Destination::Projects,
-                _ => Destination::Meetings,
-            }
-        };
+        let active = self.destination();
         let mut rail = div()
             .flex()
             .flex_col()
@@ -285,26 +412,26 @@ impl Reader {
                     }),
             );
         for (i, d) in [
-            Destination::Record,
+            Destination::Today,
             Destination::Meetings,
             Destination::Agenda,
-            Destination::Search,
-            Destination::Projects,
-            Destination::Import,
+            Destination::Record,
             Destination::Settings,
         ]
         .into_iter()
         .enumerate()
         {
+            if d == Destination::Record && active == Destination::Today {
+                continue;
+            }
             if d == Destination::Settings {
                 rail = rail.child(div().flex_1().min_h(px(10.)));
             }
             let label = d.title(l);
             let is_record = d == Destination::Record;
             let current = active == d && can_navigate;
-            let available = can_navigate
-                && (!matches!(d, Destination::Record | Destination::Import)
-                    || !self.recording.busy_with_audio());
+            let available =
+                can_navigate && (d != Destination::Record || !self.recording.busy_with_audio());
             let content = div()
                 .flex()
                 .items_center()
@@ -391,6 +518,7 @@ impl Reader {
     pub(super) fn notebook_header(
         &self,
         book: &Notebook,
+        narrow: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = colors(cx);
@@ -442,10 +570,7 @@ impl Reader {
             let mut item = action(
                 ("notebook-tab", i),
                 label.into(),
-                move |r, c| {
-                    r.notebook_tab = tab;
-                    c.notify();
-                },
+                move |reader, cx| reader.select_notebook_tab(tab, cx),
                 cx,
             )
             .role(Role::Tab)
@@ -461,13 +586,13 @@ impl Reader {
                         "end" => order.len() - 1,
                         _ => return,
                     };
-                    reader.notebook_tab = order[next];
+                    reader.select_notebook_tab(order[next], cx);
                     window.focus(&reader.notebook_tab_focus[next], cx);
                     cx.stop_propagation();
                     cx.notify();
                 }),
             )
-            .px_3()
+            .px(px(if narrow { 6. } else { 12. }))
             .py_2()
             .flex()
             .gap_1()
@@ -506,50 +631,58 @@ impl Reader {
                     .justify_between()
                     .flex_wrap()
                     .gap_2()
-                    .child(heading("notebook-title", book.title.clone()))
-                    .when(!self.editing_notebook(), |s| {
-                        s.child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(primary(
-                                    "open-questions",
-                                    l.pick("Ask a question", "Poser une question").into(),
-                                    if self.has_chat_return() {
-                                        Self::return_to_chat
-                                    } else {
-                                        Self::show_meeting_chat
-                                    },
-                                    cx,
-                                ))
-                                .child(super::button(
-                                    "export-transcript",
-                                    l.pick("Export", "Exporter").into(),
-                                    Self::show_export,
-                                    cx,
-                                )),
-                        )
-                    }),
+                    .child(
+                        heading("notebook-title", book.title.clone())
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .when(narrow, |s| s.text_size(px(27.)).line_height(px(32.))),
+                    )
+                    .when(
+                        !self.editing_notebook()
+                            && (!narrow || self.notebook_tab == NotebookTab::Notes),
+                        |s| {
+                            s.child(primary(
+                                "share-minutes",
+                                l.pick("Share minutes", "Partager le compte rendu").into(),
+                                Self::share_minutes,
+                                cx,
+                            ))
+                        },
+                    ),
             )
-            .when(!meta.is_empty(), |s| {
-                s.child(
-                    div()
-                        .text_sm()
-                        .text_color(p.muted)
-                        .child(meta.join("  ·  ")),
-                )
-            })
+            .when(
+                !meta.is_empty() && (!narrow || self.notebook_tab == NotebookTab::Notes),
+                |s| {
+                    s.child(
+                        div()
+                            .text_sm()
+                            .text_color(p.muted)
+                            .child(meta.join("  ·  ")),
+                    )
+                },
+            )
             .when(!self.editing_notebook(), |s| s.child(tabs))
     }
 
-    pub(super) fn notebook_overview(
+    pub(super) fn notes_sidebar(
         &self,
         book: &Notebook,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        div()
+            .id("side-notes")
+            .w(px(288.))
+            .h_full()
+            .flex_shrink_0()
+            .overflow_y_scroll()
+            .child(self.private_notes(book, cx))
+    }
+
+    fn private_notes(&self, book: &Notebook, cx: &mut Context<Self>) -> impl IntoElement {
         let l = language(cx);
         let p = colors(cx);
-        let note = div()
+        div()
             .w_full()
             .flex()
             .flex_col()
@@ -589,7 +722,18 @@ impl Reader {
                     .child(l.pick("No notes yet.", "Aucune note pour le moment."))
             } else {
                 div().line_height(px(24.)).child(book.notes.clone())
-            });
+            })
+    }
+
+    pub(super) fn notebook_overview(
+        &self,
+        book: &Notebook,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let l = language(cx);
+        let p = colors(cx);
+        let note = self.private_notes(book, cx).into_any_element();
+        let title_suggestion = self.render_title_suggestion(cx);
         let mut overview = div()
             .id("notebook-overview")
             .flex_1()
@@ -600,19 +744,64 @@ impl Reader {
             .items_start()
             .gap_4()
             .pt_2()
+            .children(title_suggestion)
+            .when(book.meeting_cues.names_to_review() > 0, |panel| {
+                let count = book.meeting_cues.names_to_review();
+                let label = if count == 1 {
+                    l.pick("Review 1 speaker name", "Vérifier 1 nom d’intervenant")
+                        .to_owned()
+                } else {
+                    l.pick(
+                        format!("Review {count} speaker names"),
+                        format!("Vérifier {count} noms d’intervenants"),
+                    )
+                };
+                panel.child(super::button(
+                    "review-meeting-names",
+                    label,
+                    |reader, cx| reader.select_notebook_tab(NotebookTab::People, cx),
+                    cx,
+                ))
+            })
+            .children(self.overview_highlights(cx))
             .child(note);
-        let mut follow = div()
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(super::button(
-                "summary-open",
-                l.pick("Meeting summary", "Résumé de la réunion").into(),
+        let mut follow = div().w_full().flex().flex_wrap().gap_2();
+        follow = follow.child(super::button(
+            "open-questions",
+            l.pick("Ask a question", "Poser une question").into(),
+            if self.has_chat_return() {
+                Self::return_to_chat
+            } else {
+                Self::show_meeting_chat
+            },
+            cx,
+        ));
+        let more_open = self.overview_preview.as_ref().is_some_and(|p| p.more_open);
+        follow = follow.child(super::button(
+            "overview-more",
+            if more_open {
+                l.pick("Less", "Moins")
+            } else {
+                l.pick("More", "Plus")
+            }
+            .into(),
+            |reader, cx| {
+                if let Some(preview) = &mut reader.overview_preview {
+                    preview.more_open = !preview.more_open;
+                }
+                cx.notify();
+            },
+            cx,
+        ));
+        if more_open {
+            follow = follow.child(super::button(
+                "overview-summary-details",
+                l.pick("Summary options", "Options du résumé").into(),
                 Self::show_summary,
                 cx,
             ));
-        if self.local_path.is_some() {
+        }
+        if more_open && self.local_path.is_some() {
             follow = follow
                 .child(super::button(
                     "notebook-moments",
@@ -720,30 +909,12 @@ impl Reader {
             ));
         }
         if book.id == crate::sample_notebook::SAMPLE_ID {
-            overview = overview.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .items_center()
-                    .pt_2()
-                    .child(div().text_sm().text_color(p.muted).child(l.pick(
-                        "Ready to record your own meeting?",
-                        "Prêt à enregistrer votre réunion ?",
-                    )))
-                    .child(super::button(
-                        "sample-setup",
-                        l.pick("Set up this device", "Configurer cet appareil")
-                            .into(),
-                        Self::review_device_setup,
-                        cx,
-                    )),
-            );
+            overview = overview.child(self.sample_setup_footer(cx));
         }
         overview
     }
     pub(super) fn focus_transcript_row(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.notebook_tab = NotebookTab::Transcript;
+        self.select_notebook_tab(NotebookTab::Transcript, cx);
         self.select(index, cx);
     }
 }

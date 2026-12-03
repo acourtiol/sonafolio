@@ -222,6 +222,14 @@ impl Reader {
     }
 
     pub(super) fn open_details_editor(&mut self, cx: &mut Context<Self>) {
+        self.open_details_editor_with_suggestion(None, cx);
+    }
+
+    pub(crate) fn open_details_editor_with_suggestion(
+        &mut self,
+        suggestion: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.loading || self.editing_notebook() {
             return;
         }
@@ -241,6 +249,7 @@ impl Reader {
         self.status.clear();
         cx.notify();
         let locale = language(cx);
+        let requested_path = path.clone();
         cx.spawn(async move |reader, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -251,13 +260,22 @@ impl Reader {
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
+                if reader.local_path.as_ref() != Some(&requested_path) {
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok((expected, roster)) => {
+                        let initial_title = suggestion
+                            .as_ref()
+                            .filter(|(original, _)| *original == expected.title)
+                            .map(|(_, proposed)| proposed.clone())
+                            .unwrap_or_else(|| expected.title.clone());
                         let title = cx.new(|cx| {
                             TextEntry::with_value(
                                 cx.focus_handle(),
                                 locale.pick("Session title", "Titre de la session"),
-                                expected.title.clone(),
+                                initial_title,
                             )
                         });
                         let description = cx.new(|cx| {
