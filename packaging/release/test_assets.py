@@ -1,0 +1,129 @@
+"""Contracts between runner artifacts, signed checksums and GitHub Releases."""
+import hashlib
+import json
+import os
+from types import SimpleNamespace
+from unittest.mock import patch
+from pathlib import Path
+import tempfile
+import unittest
+
+from assets import collect, version
+import publish
+from publish import verify_assets
+
+
+class ReleaseTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.input = self.root / "collected"
+        self.input.mkdir()
+        self.value = version()
+        self.names = ["Sonafolio-Windows-Setup.exe", "Sonafolio-macOS-Apple-Silicon.dmg",
+                      f"sonafolio_{self.value}_amd64.deb", f"sonafolio-{self.value}-1.fc44.x86_64.rpm"]
+        for name in self.names:
+            (self.input / name).write_bytes(name.encode())
+        self.dest = self.root / "dist"
+
+    def test_tag_matches_manifest(self):
+        self.assertEqual(version("v" + self.value), self.value)
+        with self.assertRaises(ValueError):
+            version("v0.0.0-rc1")
+
+    def test_complete_set_is_verified_after_upload(self):
+        collect(self.input, self.dest, self.value)
+        records = (self.dest / "SHA256SUMS").read_text().splitlines()
+        self.assertEqual(len(records), 4)
+        for record in records:
+            digest, name = record.split("  ")
+            self.assertEqual(hashlib.sha256((self.dest / name).read_bytes()).hexdigest(), digest)
+        files = list(self.dest.iterdir())
+        remote = {"assets": [
+            {"name": file.name, "size": file.stat().st_size, "state": "uploaded",
+             "digest": "sha256:" + hashlib.sha256(file.read_bytes()).hexdigest()} for file in files]}
+        verify_assets(remote, files)
+        files[0].write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            verify_assets(remote, files)
+
+    def test_resumes_the_exact_draft_and_checks_remote_bytes_before_publication(self):
+        collect(self.input, self.dest, self.value)
+        (self.dest / "SHA256SUMS.sigstore.json").write_text("test bundle")
+        tag = "v" + self.value
+        release = {"id": 41, "tag_name": tag, "draft": True}
+        calls = []
+
+        def github(*args):
+            calls.append(args)
+            if args[0] == "release":
+                return SimpleNamespace(stdout="")
+            if "--paginate" in args:
+                return SimpleNamespace(stdout=json.dumps([[release]]))
+            if "/commits/" in args[1]:
+                return SimpleNamespace(stdout="commit")
+            self.assertEqual(args[1], "repos/team/app/releases/41")
+            files = [{"name": p.name, "size": p.stat().st_size, "state": "uploaded",
+                      "digest": "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()}
+                     for p in self.dest.iterdir()]
+            return SimpleNamespace(stdout=json.dumps(dict(release, assets=files)))
+
+        env = {"GITHUB_REPOSITORY": "team/app", "GITHUB_REF_NAME": tag, "GITHUB_SHA": "commit"}
+        with patch.dict(os.environ, env), patch("sys.argv", ["publish", str(self.dest)]), patch.object(publish, "gh", github):
+            publish.main()
+        self.assertIn(("api", "repos/team/app/releases/41", "--method", "PATCH", "-F", "draft=false"), calls)
+        self.assertFalse(any("POST" in args for args in calls))
+
+    def test_missing_and_duplicate_formats_stop_publication(self):
+        nested = self.input / "other"
+        nested.mkdir()
+        exe = self.names[0]
+        (nested / exe).write_bytes(b"duplicate")
+        with self.assertRaises(ValueError):
+            collect(self.input, self.dest, self.value)
+        (nested / exe).unlink()
+        (self.input / self.names[-1]).unlink()
+        with self.assertRaises(ValueError):
+            collect(self.input, self.dest, self.value)
+        self.assertFalse(self.dest.exists())
+
+    def test_rerun_authenticates_the_original_published_installers(self):
+        collect(self.input, self.dest, self.value)
+        (self.dest / "SHA256SUMS.sigstore.json").write_text("new signature")
+        (self.input / self.names[0]).write_bytes(b"first build with a different timestamp")
+        original = self.root / "published"
+        collect(self.input, original, self.value)
+        (original / "SHA256SUMS.sigstore.json").write_text("original signature")
+        assets = [{"name": p.name, "size": p.stat().st_size, "state": "uploaded",
+                   "digest": "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()} for p in original.iterdir()]
+        tag = "v" + self.value
+        release = {"id": 41, "tag_name": tag, "draft": False, "assets": assets}
+
+        def github(*args):
+            if "--paginate" in args:
+                return SimpleNamespace(stdout=json.dumps([[release]]))
+            if args[:2] == ("release", "download"):
+                destination = Path(args[args.index("--dir") + 1])
+                for p in original.iterdir():
+                    (destination / p.name).write_bytes(p.read_bytes())
+                return SimpleNamespace(stdout="")
+            self.assertEqual(args[1], f"repos/team/app/commits/{tag}")
+            return SimpleNamespace(stdout="commit")
+
+        def verify(command, *, check):
+            self.assertTrue(check)
+            self.assertEqual(command[:2], ["cosign", "verify-blob"])
+            self.assertEqual(Path(command[-1]).read_bytes(), (original / "SHA256SUMS").read_bytes())
+            self.assertEqual(Path(command[command.index("--bundle") + 1]).read_text(), "original signature")
+
+        env = {"GITHUB_REPOSITORY": "team/app", "GITHUB_WORKFLOW_REF": "team/app/release@" + tag,
+               "GITHUB_REF_NAME": tag, "GITHUB_SHA": "commit"}
+        with patch.dict(os.environ, env), patch("sys.argv", ["publish", str(self.dest)]), \
+                patch.object(publish, "gh", github), patch.object(publish.subprocess, "run", side_effect=verify) as cosign:
+            publish.main()
+            cosign.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

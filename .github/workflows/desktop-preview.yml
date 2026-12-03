@@ -1,20 +1,58 @@
-name: Sonafolio desktop preview
+name: Build and release Sonafolio
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Keep the debug test build within the standard hosted runners' disk budget.
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  SONAFOLIO_CHROME_STORE_ID: ${{ vars.SONAFOLIO_CHROME_STORE_ID }}
+
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
-        os: [windows-latest, macos-15]
+        os: [windows-2025, macos-15, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7.0.1
-      - run: rustup toolchain install stable --profile minimal
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          dotnet-version: 10.0.x
-      - run: dotnet tool restore --tool-manifest .config/dotnet-tools.json
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15'
+      - if: runner.os == 'Linux'
+        run: python -B -m unittest discover -s packaging/release
+      - if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python packaging/release/assets.py --tag "$RELEASE_TAG"
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config libasound2-dev libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-xkb-dev libxrandr-dev libxi-dev libxfixes-dev
+      - run: rustup toolchain install stable --profile minimal
+      - if: runner.os != 'Linux'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+      - if: runner.os != 'Linux'
+        run: dotnet tool restore --tool-manifest .config/dotnet-tools.json
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -32,7 +70,11 @@ jobs:
           "VULKAN_SDK=$sdkRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "$sdkRoot\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - run: cargo +stable test --locked --workspace
+      - run: python -c "import shutil; shutil.rmtree('target/debug')"
       - run: cargo +stable build --locked --release -p localscribe-desktop -p localscribe-browser-bridge -p localscribe-speakers -p localscribe-mcp
+        env:
+          LOCALSCRIBE_GOOGLE_CLIENT_ID: ${{ github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID || '' }}
+          LOCALSCRIBE_GOOGLE_CLIENT_SECRET: ${{ github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET || '' }}
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -50,22 +92,51 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Vulkan whisper-cli --help exited with $LASTEXITCODE" }
           Get-FileHash -LiteralPath target/release/runtimes/whisper/vulkan/whisper-cli.exe -Algorithm SHA256
       - if: runner.os == 'Windows'
+        name: Build the ROCm speech adapter
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $visualStudio = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module (Join-Path $visualStudio 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $visualStudio -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          python packaging/build-rocm-adapter.py --output target/release/runtimes/whisper/rocm-seed
+          if ($LASTEXITCODE -ne 0) { throw "ROCm speech adapter build failed" }
+      - if: runner.os == 'Windows'
+        name: Qualify the on-demand Intel OpenVINO baseline
+        shell: pwsh
+        run: |
+          python -m unittest discover -s packaging/openvino -p 'test_*.py'
+          if ($LASTEXITCODE -ne 0) { throw "OpenVINO adapter tests failed" }
+          python packaging/build-openvino.py --output target/release/runtimes/openvino
+          if ($LASTEXITCODE -ne 0) { throw "OpenVINO runtime staging failed" }
+          $runtime = (Resolve-Path target/release/runtimes/openvino).Path
+          & "$runtime/python.exe" -I -B "$runtime/sonafolio_openvino.py" --probe
+          if ($LASTEXITCODE -ne 0) { throw "OpenVINO device discovery failed" }
+      - if: runner.os == 'Windows'
         shell: pwsh
         run: |
           python packaging/build-speakers.py --platform windows-x64 --output target/release/runtimes/speakers
           if ($LASTEXITCODE -ne 0) { throw "Speaker runtime staging exited with $LASTEXITCODE" }
           $speakerRoot = (Resolve-Path target/release/runtimes/speakers).Path
           & target/release/localscribe-speaker-helper.exe --probe $speakerRoot
-          if ($LASTEXITCODE -ne 0) { throw "Packaged speaker helper probe exited with $LASTEXITCODE" }
+          if ($LASTEXITCODE -ne 0) { throw "Speaker qualification probe exited with $LASTEXITCODE" }
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
           ./packaging/windows/package-preview.ps1 -ReleaseDirectory target/release -OutputZip target/Sonafolio-Preview-windows-x64.zip -VpkOutputDirectory target/Sonafolio-Velopack-windows-x64
+          New-Item -ItemType Directory -Force target/installers | Out-Null
+          Copy-Item -LiteralPath 'target/Sonafolio-Velopack-windows-x64/LocalScribeRust-win-x64-Setup.exe' -Destination 'target/installers/Sonafolio-Windows-Setup.exe'
       - if: runner.os == 'macOS'
         run: |
           python3 packaging/build-whisper.py --backend metal --output target/release/runtimes/whisper/metal
           target/release/runtimes/whisper/metal/whisper-cli --help >/dev/null
           shasum -a 256 target/release/runtimes/whisper/metal/whisper-cli
+          python3 packaging/build-whisper.py --backend coreml --output target/release/runtimes/whisper/coreml
+          target/release/runtimes/whisper/coreml/whisper-cli --help >/dev/null
+          shasum -a 256 target/release/runtimes/whisper/coreml/whisper-cli
+          python3 packaging/build-whisper.py --backend cpu --output target/release/runtimes/whisper/cpu
+          target/release/runtimes/whisper/cpu/whisper-cli --help >/dev/null
+          shasum -a 256 target/release/runtimes/whisper/cpu/whisper-cli
       - if: runner.os == 'macOS'
         run: |
           python3 packaging/build-media.py --output target/release/runtimes/media
@@ -79,17 +150,75 @@ jobs:
           sh packaging/macos/bundle.sh target/release/localscribe-desktop "target/Sonafolio.app" target/release/localscribe-browser-host
           sh packaging/macos/package-velopack.sh "target/Sonafolio.app" target/Sonafolio-Velopack-osx-arm64
           "target/Sonafolio.app/Contents/Helpers/whisper-cli" --help >/dev/null
+          "target/Sonafolio.app/Contents/Helpers/whisper-cli-coreml" --help >/dev/null
+          "target/Sonafolio.app/Contents/Helpers/whisper-cli-cpu" --help >/dev/null
           "target/Sonafolio.app/Contents/Helpers/ffmpeg" -version
           "target/Sonafolio.app/Contents/Helpers/ffprobe" -version
           "target/Sonafolio.app/Contents/MacOS/localscribe-mcp" --help
           shasum -a 256 "target/Sonafolio.app/Contents/Helpers/whisper-cli"
           ditto -c -k --sequesterRsrc --keepParent "target/Sonafolio.app" target/Sonafolio-Preview-macos-arm64.zip
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          sh packaging/macos/package-dmg.sh target/Sonafolio.app target/installers/Sonafolio-macOS-Apple-Silicon.dmg
+      - if: runner.os == 'Linux'
+        name: Build and install-test the Debian and RPM packages
+        run: |
+          python3 packaging/build-whisper.py --backend cpu --output target/release/runtimes/whisper/cpu
+          target/release/runtimes/whisper/cpu/whisper-cli --help
+          python3 packaging/build-speakers.py --platform linux-x64 --output target/release/runtimes/speakers
+          target/release/localscribe-speaker-helper --probe "$(realpath target/release/runtimes/speakers)"
+          version=$(python3 packaging/release/assets.py)
+          packaging/linux/build-rpm.sh "$version" target/installers
+          packaging/linux/verify.sh "target/installers/sonafolio_${version}_amd64.deb" target/installers/sonafolio-*.x86_64.rpm
+      - run: python packaging/build-chrome.py --output target/Sonafolio-Chrome.zip
+      - run: python packaging/build-chrome.py --store --output target/Sonafolio-Chrome-Web-Store.zip
+      - run: node --test browser/chrome/capture.test.js browser/chrome/capture-page.test.js browser/chrome/speaker-tiles.test.js
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-${{ runner.os }}
+          path: target/installers/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sonafolio-preview-${{ runner.os }}
           path: |
+            target/Sonafolio-Chrome.zip
+            target/Sonafolio-Chrome-Web-Store.zip
             target/Sonafolio-Preview-*
             target/Sonafolio-Velopack-*
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+  release:
+    name: Sign, verify and publish
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: installers-*
+          path: collected
+      - run: python3 packaging/release/assets.py --tag "$GITHUB_REF_NAME" --collect collected dist
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.6'
+      - name: Sign the installer checksums with the tag workflow identity
+        working-directory: dist
+        run: |
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+            --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+          sha256sum --strict --check SHA256SUMS
+      - name: Publish the verified installer set
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 packaging/release/publish.py dist
