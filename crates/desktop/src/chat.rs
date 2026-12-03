@@ -51,18 +51,38 @@ impl ChatScope {
         !matches!(self, Self::Meeting { readonly: true, .. })
     }
 
-    fn notebooks(&self, locale: Language) -> io::Result<(Vec<Notebook>, Vec<String>)> {
+    fn notebooks(
+        &self,
+        locale: Language,
+        recent_pair: bool,
+    ) -> io::Result<(Vec<Notebook>, Vec<String>)> {
         match self {
             Self::Meeting { path, version, .. } => {
                 Ok((vec![Notebook::open_version(path, version)?], Vec::new()))
             }
             Self::Matter { library, id } => {
-                let matter = matters::open_with_sessions(library, id)?.ok_or_else(|| {
+                let mut matter = matters::open_with_sessions(library, id)?.ok_or_else(|| {
                     io::Error::other(locale.pick(
                         "This collection could not be opened.",
                         "Impossible d’ouvrir cette collection.",
                     ))
                 })?;
+                if recent_pair {
+                    matter.sessions.sort_by_cached_key(|s| {
+                        std::cmp::Reverse(
+                            s.started_at_utc
+                                .as_deref()
+                                .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok()),
+                        )
+                    });
+                    if matter.sessions.len() < 2 {
+                        return Err(io::Error::other(locale.pick(
+                            "This comparison needs two meetings.",
+                            "Cette comparaison nécessite deux réunions.",
+                        )));
+                    }
+                    matter.sessions.truncate(2);
+                }
                 let mut notebooks = Vec::new();
                 let mut unavailable = Vec::new();
                 for listing in matter.sessions {
@@ -180,6 +200,7 @@ pub(super) struct ChatPanel {
     renaming: Option<Entity<TextEntry>>,
     archived_visible: bool,
     focus_input: bool,
+    recent_pair: bool,
     evidence: Option<EvidencePreview>,
     showing_transcript: bool,
     previous_tools: Option<super::library_tools::LibraryTools>,
@@ -266,7 +287,11 @@ impl ChatPanel {
                     .child(div().text_lg().child(evidence.book.title.clone()))
                     .child(div().text_sm().child(format!(
                         "{} · {} · {}",
-                        timestamp(row.start_ms),
+                        if row.timing_unavailable {
+                            format!("#{}", row.seq.saturating_add(1))
+                        } else {
+                            timestamp(row.start_ms)
+                        },
                         row.label,
                         super::notebook_actions::version_label(
                             &evidence.book.active_version,
@@ -369,6 +394,42 @@ impl ChatPanel {
                     cx,
                 ));
             }
+            let l = language(cx);
+            let mut recipes = div().flex().flex_wrap().gap_2();
+            for (i,(label,prompt)) in [
+                (l.pick("Decisions","Décisions"),l.pick("What decisions were made? Cite each decision and its reasoning.", "Quelles décisions ont été prises ? Citez chaque décision et sa justification.")),
+                (l.pick("Action items","Actions à suivre"),l.pick("List the next actions, owners and deadlines that were explicitly mentioned. Cite each source.", "Liste les actions, responsables et échéances explicitement mentionnés. Cite chaque source.")),
+                (l.pick("Open questions","Questions ouvertes"),l.pick("Which questions remained unanswered? Cite where each one was raised.", "Quelles questions restent ouvertes ? Cite le passage où chacune a été posée.")),
+            ].into_iter().enumerate() {
+                recipes = recipes.child(button(("chat-recipe",i),label.into(),move |r,cx|r.choose_chat_recipe(prompt,false,cx),cx));
+            }
+            if matches!(self.scope, ChatScope::Matter { .. }) {
+                recipes=recipes.child(button("chat-recipe-delta",l.pick("What changed since last time?","Qu’est-ce qui a changé ?").into(),
+                    move |r,cx|r.choose_chat_recipe(l.pick("Compare the two most recent meetings. Which decisions, owners or dates changed, what stayed open, and which meeting supports each claim? Cite both meetings.", "Compare les deux dernières réunions. Quelles décisions, attributions ou dates ont changé, et quelles questions restent ouvertes ? Cite les deux réunions."),true,cx),cx));
+                if self.recent_pair {
+                    recipes = recipes.child(button(
+                        "chat-all-meetings",
+                        l.pick(
+                            "Search all meetings again",
+                            "Rechercher dans toutes les réunions",
+                        )
+                        .into(),
+                        |r, cx| {
+                            if let Some(panel) = r.chat.as_mut() {
+                                panel.recent_pair = false;
+                                panel.selected = None;
+                            }
+                            cx.notify();
+                        },
+                        cx,
+                    ));
+                    panel = panel.child(l.pick(
+                        "Sources for this question · last two meetings",
+                        "Sources pour cette question · deux dernières réunions",
+                    ));
+                }
+            }
+            panel = panel.child(recipes);
             panel = panel.child(
                 div()
                     .flex()
@@ -576,7 +637,12 @@ fn render_line(line: &AnswerLine, key: String, cx: &mut Context<Reader>) -> impl
             .clone()
             .filter(|reference| chip.verified && !reference.version_id.is_empty())
         {
-            let time = format!("Source · {}", timestamp(reference.start_ms));
+            let location = if reference.timing_unavailable {
+                chip.stamp.clone()
+            } else {
+                timestamp(reference.start_ms)
+            };
+            let time = format!("Source · {location}");
             citations = citations.child(button(
                 gpui::SharedString::from(format!("chat-evidence-{key}-{index}")),
                 time,
@@ -703,6 +769,7 @@ impl Reader {
                             renaming: None,
                             archived_visible: false,
                             focus_input: true,
+                            recent_pair: false,
                             evidence: None,
                             showing_transcript: false,
                             previous_tools: None,
@@ -882,6 +949,20 @@ impl Reader {
         .detach();
     }
 
+    fn choose_chat_recipe(&mut self, prompt: &str, recent_pair: bool, cx: &mut Context<Self>) {
+        if let Some(panel) = &mut self.chat {
+            if panel.recent_pair != recent_pair {
+                panel.selected = None;
+            }
+            panel.recent_pair = recent_pair;
+            panel
+                .question
+                .update(cx, |input, cx| input.set_value(prompt, cx));
+            panel.focus_input = true;
+            cx.notify();
+        }
+    }
+
     pub(super) fn submit_chat(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = &self.chat else { return };
         if let Some(input) = &panel.renaming {
@@ -919,6 +1000,7 @@ impl Reader {
                 return;
             }
         };
+        let recent_pair = panel.recent_pair;
         let scope = panel.scope.clone();
         let thread_id = panel.selected.clone();
         let locale = language(cx);
@@ -952,7 +1034,7 @@ impl Reader {
                             .into();
                     },
                     move |cancelled| {
-                        let (notebooks, unavailable) = scope.notebooks(locale)?;
+                        let (notebooks, unavailable) = scope.notebooks(locale, recent_pair)?;
                         let assistant = target.prepare(locale)?;
                         answer(
                             QuestionRequest {
@@ -1129,7 +1211,7 @@ impl Reader {
                                 reader.snapshot = None;
                                 reader.shared_revision = None;
                             }
-                            reader.select(evidence.index, cx);
+                            reader.focus_transcript_row(evidence.index, cx);
                         }
                         Err(error) => reader.status = error.to_string(),
                     }

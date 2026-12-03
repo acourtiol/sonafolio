@@ -13,8 +13,10 @@ pub(super) struct DetailsEditor {
     expected: SessionDetails,
     title: Entity<TextEntry>,
     description: Entity<TextEntry>,
+    tag_input: Entity<TextEntry>,
     shown_description: String,
     medium: String,
+    tags: Vec<String>,
     focus_title: bool,
     speakers: Option<SpeakerEditor>,
     attribution_confirmation: Option<SessionDetails>,
@@ -136,6 +138,44 @@ impl DetailsEditor {
             .child(self.title.clone())
             .child(div().child(locale.pick("Description", "Description")))
             .child(self.description.clone())
+            .child(div().child(locale.pick("Tags", "Étiquettes")))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .child(self.tag_input.clone())
+                    .child(button(
+                        "details-add-tag",
+                        locale.pick("Add tag", "Ajouter une étiquette").into(),
+                        Reader::add_session_tag,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .id("details-tags")
+                    .role(Role::Group)
+                    .aria_label(locale.pick("Notebook tags", "Étiquettes du carnet"))
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(self.tags.iter().enumerate().map(|(index, tag)| {
+                        let tag = tag.clone();
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(tag.clone())
+                            .child(button(
+                                ("remove-session-tag", index),
+                                locale.pick(format!("Remove {tag}"), format!("Supprimer {tag}")),
+                                move |reader, cx| reader.remove_session_tag(&tag, cx),
+                                cx,
+                            ))
+                    })),
+            )
             .child(div().child(locale.pick("Meeting medium", "Type de réunion")))
             .child(media)
             .when_some(self.speakers.as_ref(), |panel, speakers| {
@@ -227,6 +267,9 @@ impl Reader {
                                 expected.description.clone(),
                             )
                         });
+                        let tag_input = cx.new(|cx| {
+                            TextEntry::localized(cx.focus_handle(), "Short tag", "Étiquette courte")
+                        });
                         let speakers = match SpeakerEditor::new(&expected.speakers, roster) {
                             Ok(speakers) => Some(speakers),
                             Err(error) => {
@@ -241,10 +284,12 @@ impl Reader {
                         };
                         reader.details_editor = Some(DetailsEditor {
                             medium: expected.medium.clone(),
+                            tags: expected.tags.clone(),
                             shown_description: description.read(cx).value().to_owned(),
                             expected,
                             title,
                             description,
+                            tag_input,
                             focus_title: true,
                             speakers,
                             attribution_confirmation: None,
@@ -292,7 +337,7 @@ impl Reader {
             },
             medium: editor.medium.clone(),
             archived: expected.archived,
-            tags: expected.tags.clone(),
+            tags: editor.tags.clone(),
             speakers: editor.speakers.as_mut().map_or_else(
                 || expected.speakers.clone(),
                 |speakers| speakers.pending(&expected.speakers, cx),
@@ -304,6 +349,35 @@ impl Reader {
             return;
         }
         self.persist_details_edit(expected, updated, cx);
+    }
+
+    fn add_session_tag(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.details_editor else {
+            return;
+        };
+        let value = editor.tag_input.read(cx).value().trim().to_owned();
+        if value.is_empty()
+            || editor
+                .tags
+                .iter()
+                .any(|tag| tag.eq_ignore_ascii_case(&value))
+        {
+            return;
+        }
+        if editor.tags.len() < 12 && value.chars().count() <= 32 {
+            editor.tags.push(value);
+            editor
+                .tag_input
+                .update(cx, |input, cx| input.set_value("", cx));
+            cx.notify();
+        }
+    }
+
+    fn remove_session_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.details_editor {
+            editor.tags.retain(|saved| saved != tag);
+            cx.notify();
+        }
     }
 
     fn confirm_details_edit(&mut self, cx: &mut Context<Self>) {

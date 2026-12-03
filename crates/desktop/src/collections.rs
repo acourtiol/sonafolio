@@ -1,5 +1,6 @@
 //! Organize related recordings in the shared Matter file format.
 mod content;
+mod follow_up;
 
 use super::{
     Reader,
@@ -31,6 +32,7 @@ enum CollectionEdit {
     Recordings(Vec<NotebookListing>),
     People(content::PeopleEditor),
     Vocabulary(content::VocabularyEditor),
+    FollowUp(follow_up::FollowUp),
 }
 
 struct DetailsForm {
@@ -67,6 +69,9 @@ impl CollectionTool {
             }
             Some(CollectionEdit::Vocabulary(_)) => {
                 language(cx).pick("Collection vocabulary", "Vocabulaire de la collection")
+            }
+            Some(CollectionEdit::FollowUp(_)) => {
+                language(cx).pick("Project follow-up", "Suivi du projet")
             }
             None => "Collections",
         };
@@ -121,6 +126,9 @@ impl CollectionTool {
                             )),
                     ),
             );
+        }
+        if let Some(CollectionEdit::FollowUp(view)) = &self.edit {
+            return panel.child(view.render(cx));
         }
         if let Some(selected) = &self.selected {
             if let Some(CollectionEdit::Recordings(choices)) = &self.edit {
@@ -330,6 +338,17 @@ impl CollectionTool {
                 ));
         }
         if !selected.sessions.is_empty() {
+            actions = actions.child(button(
+                "collection-follow-up",
+                language(cx)
+                    .pick(
+                        "Actions, decisions and questions",
+                        "Actions, décisions et questions",
+                    )
+                    .into(),
+                Reader::open_project_follow_up,
+                cx,
+            ));
             let library = self.root.clone();
             let id = selected.matter.id.clone();
             let title = selected.matter.name.clone();

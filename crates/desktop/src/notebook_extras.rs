@@ -14,7 +14,9 @@ use sonafolio_assistant::{
     SummaryError, SummaryPhase, calibration,
     recap::{DraftRequest, generate_and_append},
 };
-use sonafolio_notebook::{MomentKind, Notebook, NotebookAnnotations, exports::parse_elapsed};
+use sonafolio_notebook::{
+    MomentKind, Notebook, NotebookAnnotations, NotebookMoment, exports::parse_elapsed,
+};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -29,6 +31,7 @@ enum View {
     Moments {
         time: Entity<TextEntry>,
         text: Entity<TextEntry>,
+        owner: Entity<TextEntry>,
     },
     Drafts {
         selected: Option<usize>,
@@ -81,7 +84,9 @@ impl NotebookExtras {
             ));
         }
         match &self.view {
-            View::Moments { time, text } => panel.child(self.render_moments(time, text, cx)),
+            View::Moments { time, text, owner } => {
+                panel.child(self.render_moments(time, text, owner, cx))
+            }
             View::Drafts { selected, job } => panel.child(self.render_drafts(
                 *selected,
                 job.as_ref(),
@@ -101,6 +106,7 @@ impl NotebookExtras {
         &self,
         time: &Entity<TextEntry>,
         text: &Entity<TextEntry>,
+        owner: &Entity<TextEntry>,
         cx: &mut Context<Reader>,
     ) -> impl IntoElement {
         let locale = language(cx);
@@ -108,6 +114,7 @@ impl NotebookExtras {
         for (index, kind) in [
             MomentKind::Decision,
             MomentKind::Action,
+            MomentKind::Question,
             MomentKind::Bookmark,
         ]
         .into_iter()
@@ -135,6 +142,7 @@ impl NotebookExtras {
                     .child(time.clone()),
             )
             .child(text.clone())
+            .child(owner.clone())
             .child(controls);
         if self.annotations.entries.is_empty() {
             return panel.child(locale.pick("No moments saved yet.", "Aucun moment enregistré."));
@@ -162,6 +170,48 @@ impl NotebookExtras {
                 ));
             if !entry.text.is_empty() {
                 item = item.child(entry.text.clone());
+            }
+            if entry.kind == "Action" {
+                if let Some(name) = entry.owner() {
+                    item = item.child(name.to_owned());
+                }
+                let expected = entry.clone();
+                let assign = entry.clone();
+                let input = owner.clone();
+                item = item
+                    .child(button(
+                        ("action-toggle", index),
+                        if entry.completed() {
+                            locale.pick("Reopen", "Rouvrir")
+                        } else {
+                            locale.pick("Mark done", "Marquer terminée")
+                        }
+                        .into(),
+                        move |r, cx| {
+                            r.edit_saved_action(
+                                expected.clone(),
+                                expected.owner().map(str::to_owned),
+                                !expected.completed(),
+                                cx,
+                            )
+                        },
+                        cx,
+                    ))
+                    .child(button(
+                        ("action-assign", index),
+                        locale
+                            .pick("Use entered owner", "Attribuer au nom saisi")
+                            .into(),
+                        move |r, cx| {
+                            r.edit_saved_action(
+                                assign.clone(),
+                                Some(input.read(cx).value().to_owned()),
+                                assign.completed(),
+                                cx,
+                            )
+                        },
+                        cx,
+                    ));
             }
             panel = panel.child(item);
         }
@@ -348,11 +398,18 @@ impl Reader {
                                 timestamp_input(at),
                             )
                         }),
+                        owner: cx.new(|cx| {
+                            TextEntry::localized(
+                                cx.focus_handle(),
+                                "Action owner (optional)",
+                                "Responsable de l’action (facultatif)",
+                            )
+                        }),
                         text: cx.new(|cx| {
                             TextEntry::localized(
                                 cx.focus_handle(),
-                                "Decision, action, or bookmark label",
-                                "Décision, action ou nom du signet",
+                                "Decision, action, question, or bookmark",
+                                "Décision, action, question ou signet",
                             )
                         }),
                     }
@@ -390,7 +447,7 @@ impl Reader {
                 .iter()
                 .position(|row| !row.marker && row.end_ms > at)
                 .unwrap_or_else(|| book.transcript.len().saturating_sub(1));
-            self.select(index, cx);
+            self.focus_transcript_row(index, cx);
         }
     }
 
@@ -401,7 +458,7 @@ impl Reader {
         let (Some(path), Some(extras)) = (&self.local_path, &mut self.notebook_extras) else {
             return;
         };
-        let View::Moments { time, text } = &extras.view else {
+        let View::Moments { time, text, owner } = &extras.view else {
             return;
         };
         let locale = language(cx);
@@ -418,14 +475,19 @@ impl Reader {
         let value = text.read(cx).value().to_owned();
         let path = path.clone();
         let input = text.clone();
+        let owner = owner.read(cx).value().to_owned();
         self.loading = true;
         self.status.clear();
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let result = cx
                 .background_spawn(async move {
-                    Notebook::add_moment(&path, at, kind, &value)
-                        .and_then(|()| Notebook::read_annotations(&path))
+                    if kind == MomentKind::Action {
+                        Notebook::add_action(&path, at, &value, Some(&owner))?;
+                    } else {
+                        Notebook::add_moment(&path, at, kind, &value)?;
+                    }
+                    Notebook::read_annotations(&path)
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
@@ -447,6 +509,44 @@ impl Reader {
                             )
                         }
                     }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn edit_saved_action(
+        &mut self,
+        expected: NotebookMoment,
+        owner: Option<String>,
+        completed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.local_path.clone() else {
+            return;
+        };
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        cx.notify();
+        cx.spawn(async move |reader, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    Notebook::update_action(&path, &expected, owner.as_deref(), completed)?;
+                    Notebook::read_annotations(&path)
+                })
+                .await;
+            _ = reader.update(cx, |r, cx| {
+                r.loading = false;
+                match result {
+                    Ok(annotations) => {
+                        if let Some(extras) = &mut r.notebook_extras {
+                            extras.annotations = annotations;
+                        }
+                    }
+                    Err(error) => r.status = error.to_string(),
                 }
                 cx.notify();
             });

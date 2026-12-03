@@ -519,10 +519,7 @@ fn open_call_popup(
         (area.size.height - popup_size.height - px(18.)).max(px(0.)),
     );
     let reader = cx.weak_entity();
-    let title = language(cx).pick(
-        "Sonafolio Meeting Reminder",
-        "Rappel de réunion Sonafolio",
-    );
+    let title = language(cx).pick("Sonafolio Meeting Reminder", "Rappel de réunion Sonafolio");
     let mut configured = false;
     let popup = cx
         .open_window(

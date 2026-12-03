@@ -1,12 +1,13 @@
 use crate::{Reader, appearance::language, button, preferences::preference_file, recording};
 use gpui::{AppContext, ClipboardItem, Context, Role, div, prelude::*};
-use sonafolio_mcp::{Consent, audit};
+use sonafolio_mcp::{Client, Consent, audit};
 use sonafolio_notebook::matters::{MatterIndexEntry, list};
 use serde_json::json;
 use std::{io, path::PathBuf};
 
 #[derive(Default)]
 pub(super) struct McpSettings {
+    client: Client,
     root: Option<PathBuf>,
     collections: Vec<MatterIndexEntry>,
     consent: Consent,
@@ -24,7 +25,9 @@ impl Reader {
             .clone()
             .or_else(|| recording::fallback_library(self.local_recordings_path()));
         let generation = self.mcp_settings.generation.wrapping_add(1);
+        let client = self.mcp_settings.client;
         self.mcp_settings = McpSettings {
+            client,
             root: root.clone(),
             generation,
             loading: root.is_some(),
@@ -33,7 +36,7 @@ impl Reader {
         let Some(root) = root else { return };
         cx.spawn(async move |reader, cx| {
             let (consent, collections) = cx
-                .background_spawn(async move { (Consent::load(&root), list(&root)) })
+                .background_spawn(async move { (Consent::for_client(&root, client), list(&root)) })
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 let settings = &mut reader.mcp_settings;
@@ -69,9 +72,35 @@ impl Reader {
             .child(div().id("mcp-settings-heading").role(Role::Heading)
                 .aria_level(3).aria_label(heading).child(heading))
             .child(div().text_sm().child(locale.pick(
-                "Let a configured MCP client search and read transcripts and saved summaries from the recordings you choose.",
-                "Permettez à un client MCP configuré de rechercher et de lire les transcriptions et résumés enregistrés des réunions que vous choisissez.",
+                "Choose what each assistant can read. A connected assistant can send retrieved passages to its AI provider.",
+                "Choisissez ce que chaque assistant peut lire. Un assistant connecté peut envoyer les passages consultés à son fournisseur d’IA.",
             )));
+        let mut clients = div().flex().flex_wrap().gap_2();
+        for (index, client) in Client::ALL.into_iter().enumerate() {
+            let label = match client {
+                Client::Custom => {
+                    locale.pick("Other / existing client", "Autre client / client existant")
+                }
+                Client::Claude => "Claude Desktop",
+                Client::Gemini => "Gemini CLI",
+            };
+            clients = clients.child(button(
+                ("mcp-client", index),
+                if client == settings.client {
+                    format!("✓ {label}")
+                } else {
+                    label.to_owned()
+                },
+                move |reader, cx| {
+                    if reader.mcp_settings.client != client {
+                        reader.mcp_settings.client = client;
+                        reader.load_mcp_settings(cx);
+                    }
+                },
+                cx,
+            ));
+        }
+        section = section.child(clients);
         if let Some(notice) = &settings.notice {
             section = section.child(mcp_notice(notice.clone()));
         }
@@ -101,8 +130,8 @@ impl Reader {
         if settings.confirm {
             return section
                 .child(div().text_sm().child(locale.pick(
-                    "Authorized clients can read the exposed material. Sonafolio records tool access in a local log.",
-                    "Les clients autorisés peuvent lire les contenus exposés. Sonafolio consigne les accès dans un journal local.",
+                    "The client can list meetings in the collections you choose. You can also allow transcripts, generated summaries and approved minutes. Sonafolio logs tool names and result counts.",
+                    "Le client peut lister les réunions des collections choisies. Vous pouvez aussi autoriser les transcriptions, les résumés générés et les comptes rendus approuvés. Sonafolio journalise les noms des outils et les nombres de résultats.",
                 )))
                 .child(div().flex().flex_wrap().gap_2()
                     .child(button(
@@ -184,6 +213,79 @@ impl Reader {
                 cx,
             ));
         }
+        for (i, label, enabled) in [
+            (
+                0,
+                locale.pick(
+                    "Transcript search and speaker names",
+                    "Recherche dans les transcriptions et noms des intervenants",
+                ),
+                settings.consent.transcripts,
+            ),
+            (
+                1,
+                locale.pick(
+                    "Generated transcript summaries",
+                    "Résumés générés depuis la transcription",
+                ),
+                settings.consent.generated_summaries,
+            ),
+        ] {
+            choices = choices.child(button(
+                ("mcp-content", i as usize),
+                if enabled {
+                    format!("✓ {label}")
+                } else {
+                    label.to_owned()
+                },
+                move |r, cx| {
+                    r.change_mcp(
+                        |policy| {
+                            let field = if i == 0 {
+                                &mut policy.transcripts
+                            } else {
+                                &mut policy.generated_summaries
+                            };
+                            *field = !*field;
+                        },
+                        cx,
+                    )
+                },
+                cx,
+            ));
+        }
+        choices = choices.child(button(
+            "mcp-reviewed-minutes",
+            if settings.consent.reviewed_minutes {
+                locale.pick(
+                    "✓ Include approved minutes",
+                    "✓ Inclure les comptes rendus approuvés",
+                )
+            } else {
+                locale.pick(
+                    "Include approved minutes",
+                    "Inclure les comptes rendus approuvés",
+                )
+            }
+            .into(),
+            |reader, cx| reader.change_mcp(|c| c.reviewed_minutes = !c.reviewed_minutes, cx),
+            cx,
+        ));
+        if settings.client == Client::Claude
+            && let Some(package) = installed_claude_extension()
+        {
+            choices = choices.child(button(
+                "mcp-claude-extension",
+                locale
+                    .pick(
+                        "Open Claude Desktop extension…",
+                        "Ouvrir l’extension Claude Desktop…",
+                    )
+                    .into(),
+                move |_, cx| cx.open_with_system(&package),
+                cx,
+            ));
+        }
         section
             .child(div().text_sm().child(locale.pick(
                 "Choose the collections to expose. A recording in several collections is available when you choose each one.",
@@ -220,6 +322,7 @@ impl Reader {
             return;
         }
         let generation = settings.generation;
+        let client = settings.client;
         let mut consent = settings.consent.clone();
         change(&mut consent);
         settings.loading = true;
@@ -228,7 +331,7 @@ impl Reader {
         cx.spawn(async move |reader, cx| {
             let result = cx
                 .background_spawn(async move {
-                    consent.save(&root)?;
+                    consent.save_for(&root, client)?;
                     Ok::<_, io::Error>(consent)
                 })
                 .await;
@@ -287,7 +390,12 @@ impl Reader {
             cx.notify();
             return;
         };
-        let mut args = vec!["--storage-root".to_owned(), root.display().to_string()];
+        let mut args = vec![
+            "--client".to_owned(),
+            self.mcp_settings.client.id().to_owned(),
+            "--storage-root".to_owned(),
+            root.display().to_string(),
+        ];
         if let Some((semantic, cache)) = self
             .local_setup
             .semantic_configuration()
@@ -345,4 +453,15 @@ fn mcp_notice(text: String) -> impl IntoElement {
         .aria_label(text.clone())
         .text_sm()
         .child(text)
+}
+
+fn installed_claude_extension() -> Option<PathBuf> {
+    let binary = std::env::current_exe().ok()?;
+    let directory = binary.parent()?;
+    let package = if cfg!(target_os = "macos") {
+        directory.parent()?.join("Resources/sonafolio-claude.mcpb")
+    } else {
+        directory.join("sonafolio-claude.mcpb")
+    };
+    package.is_file().then_some(package)
 }

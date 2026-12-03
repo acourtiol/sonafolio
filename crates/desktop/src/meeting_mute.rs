@@ -102,10 +102,7 @@ impl MeetingMuteReminder {
         let action = if desired {
             locale.pick("Mute in Sonafolio", "Couper le micro dans Sonafolio")
         } else {
-            locale.pick(
-                "Unmute in Sonafolio",
-                "Réactiver le micro dans Sonafolio",
-            )
+            locale.pick("Unmute in Sonafolio", "Réactiver le micro dans Sonafolio")
         };
         let revision = self.revision;
         Some(

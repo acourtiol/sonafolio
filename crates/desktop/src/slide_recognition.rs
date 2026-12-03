@@ -5,7 +5,7 @@ use sonafolio_slide_ocr::{
     Availability, Backend, Engine, Languages, ModelData, Runtime, Settings,
 };
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     io,
     path::{Path, PathBuf},
     sync::{
@@ -14,13 +14,19 @@ use std::{
     },
 };
 
-const MAX_AUTOMATIC_SLIDES: usize = 64;
+const SLIDES_PER_BATCH: usize = 32;
+
+struct ActiveBatch {
+    path: PathBuf,
+    cancelled: Arc<AtomicBool>,
+    ids: Vec<String>,
+}
 
 pub(super) struct SlideRecognition {
     pub settings: Settings,
     runtime: Arc<Runtime>,
     pending: VecDeque<Batch>,
-    active: Option<(PathBuf, Arc<AtomicBool>)>,
+    active: Option<ActiveBatch>,
     notice: Option<(PathBuf, String)>,
     diagnostics: Option<String>,
     checking: Option<Arc<AtomicBool>>,
@@ -42,6 +48,36 @@ impl SlideRecognition {
             model_download: None,
             download_notice: None,
             show_tesseract: false,
+        }
+    }
+
+    fn enqueue_missing(&mut self, path: &Path, slides: &[Slide]) {
+        let mut queued = HashSet::new();
+        if let Some(active) = &self.active
+            && active.path == path
+        {
+            queued.extend(active.ids.iter().map(String::as_str));
+        }
+        queued.extend(
+            self.pending
+                .iter()
+                .filter(|batch| batch.path == path)
+                .flat_map(|batch| batch.slides.iter().map(|slide| slide.id.as_str())),
+        );
+        let remaining: Vec<_> = slides
+            .iter()
+            .filter(|slide| {
+                slide.ocr_text.as_deref().is_none_or(str::is_empty)
+                    && !slide.sha256.is_empty()
+                    && queued.insert(slide.id.as_str())
+            })
+            .collect();
+        for slides in remaining.chunks(SLIDES_PER_BATCH) {
+            self.pending.push_back(Batch {
+                path: path.to_owned(),
+                slides: slides.iter().map(|slide| (*slide).clone()).collect(),
+                replace: false,
+            });
         }
     }
 
@@ -118,32 +154,8 @@ impl Reader {
         book: &Notebook,
         cx: &mut Context<Self>,
     ) {
-        let capacity = MAX_AUTOMATIC_SLIDES.saturating_sub(
-            self.slide_recognition
-                .pending
-                .iter()
-                .map(|batch| batch.slides.len())
-                .sum(),
-        );
-        let candidates = book.slides.iter().filter(|slide| {
-            slide.ocr_text.as_deref().is_none_or(str::is_empty) && !slide.sha256.is_empty()
-        });
-        let mut slides = candidates.take(capacity + 1).cloned().collect::<Vec<_>>();
-        if slides.len() > capacity {
-            slides.pop();
-            self.slide_recognition.notice = Some((path.to_owned(), language(cx).pick(
-                "Slides saved. Select a slide to recognize any remaining text.",
-                "Diapositives enregistrées. Sélectionnez une diapositive pour reconnaître le texte restant.",
-            ).to_owned()));
-        }
-        if !slides.is_empty() {
-            self.slide_recognition.pending.push_back(Batch {
-                path: path.to_owned(),
-                slides,
-                replace: false,
-            });
-            self.advance_slide_recognition(cx);
-        }
+        self.slide_recognition.enqueue_missing(path, &book.slides);
+        self.advance_slide_recognition(cx);
     }
 
     fn advance_slide_recognition(&mut self, cx: &mut Context<Self>) {
@@ -159,7 +171,11 @@ impl Reader {
         let path = batch.path.clone();
         let manual = batch.replace;
         let cancelled = Arc::new(AtomicBool::new(false));
-        self.slide_recognition.active = Some((path.clone(), Arc::clone(&cancelled)));
+        self.slide_recognition.active = Some(ActiveBatch {
+            path: path.clone(),
+            cancelled: Arc::clone(&cancelled),
+            ids: batch.slides.iter().map(|slide| slide.id.clone()).collect(),
+        });
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let stop = Arc::clone(&cancelled);
@@ -214,7 +230,7 @@ impl Reader {
             .slide_recognition
             .active
             .as_ref()
-            .is_some_and(|(path, _)| Some(path) == self.local_path.as_ref())
+            .is_some_and(|batch| Some(&batch.path) == self.local_path.as_ref())
         {
             return button(
                 "cancel-slide-text",
@@ -225,8 +241,12 @@ impl Reader {
                     )
                     .into(),
                 |reader, cx| {
-                    if let Some((_, cancel)) = &reader.slide_recognition.active {
-                        cancel.store(true, Ordering::Relaxed);
+                    if let Some(active) = &reader.slide_recognition.active {
+                        active.cancelled.store(true, Ordering::Relaxed);
+                        reader
+                            .slide_recognition
+                            .pending
+                            .retain(|batch| batch.path != active.path);
                     }
                     cx.notify();
                 },
@@ -286,7 +306,7 @@ impl Reader {
             .slide_recognition
             .active
             .as_ref()
-            .is_some_and(|(active, _)| active == path)
+            .is_some_and(|active| &active.path == path)
         {
             language(cx)
                 .pick(
@@ -747,4 +767,46 @@ fn recognition_status(availability: Availability, locale: super::appearance::Lan
         format!("{engine} is ready for one of the selected languages. Install the other language or use Tesseract 5 for both."),
         format!("{engine} est prêt pour l’une des langues sélectionnées. Installez l’autre langue ou utilisez Tesseract 5 pour les deux."),
     )
+}
+
+#[cfg(test)]
+mod presentation_queue_tests {
+    use super::*;
+
+    #[test]
+    fn long_decks_are_queued_once_and_recognized_pages_are_skipped() {
+        let slides: Vec<_> = (0..100)
+            .map(|i| Slide {
+                id: i.to_string(),
+                path: PathBuf::from(format!("{i}.jpg")),
+                sha256: "captured".into(),
+                elapsed_ms: i * 1_000,
+                provider: "test".into(),
+                pinned: false,
+                ocr_text: if i == 22 {
+                    Some("already saved".into())
+                } else {
+                    None
+                },
+            })
+            .collect();
+        let mut recognition = SlideRecognition::new(Settings::default());
+        let path = Path::new("notebook");
+        recognition.enqueue_missing(path, &slides);
+        recognition.enqueue_missing(path, &slides);
+        assert!(
+            recognition
+                .pending
+                .iter()
+                .all(|batch| batch.slides.len() <= SLIDES_PER_BATCH)
+        );
+        let queued: Vec<_> = recognition
+            .pending
+            .iter()
+            .flat_map(|batch| batch.slides.iter())
+            .collect();
+        assert_eq!(queued.len(), 99);
+        assert_eq!(queued.last().unwrap().id, "99");
+        assert!(queued.iter().all(|frame| frame.id != "22"));
+    }
 }

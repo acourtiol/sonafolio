@@ -13,6 +13,9 @@ use gpui::{
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
+mod history;
+pub mod multiline;
+
 actions!(
     single_line_entry,
     [
@@ -753,6 +756,8 @@ impl Render for TextEntry {
             .flex_1()
             .min_w_0()
             .h(px(38.))
+            .min_h(px(38.))
+            .max_h(px(38.))
             .px_3()
             .py_2()
             .bg(colors(cx).background)

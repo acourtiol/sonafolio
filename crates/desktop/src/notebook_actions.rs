@@ -2,7 +2,10 @@ mod split_editor;
 mod transcript_batch;
 
 use super::{
-    Reader, button, export_dialog::timestamp_input, settings::option, text_entry::TextEntry,
+    Reader, button,
+    export_dialog::timestamp_input,
+    settings::option,
+    text_entry::{TextEntry, multiline::MultilineTextInput},
     timestamp,
 };
 use crate::appearance::{Language, colors, language};
@@ -24,6 +27,11 @@ use std::{
 use tempfile::TempDir;
 use transcript_batch::PendingEdit;
 pub(super) use transcript_batch::TranscriptBatch;
+
+pub(super) struct NotesEditor {
+    input: Entity<MultilineTextInput>,
+    original: String,
+}
 
 pub(super) struct TextDraft {
     _dir: TempDir,
@@ -570,51 +578,10 @@ impl Reader {
         if let Some(review) = &self.spelling_review {
             return row.child(div().w_full().child(review.render(cx)));
         }
-        if book.versions.len() > 1 && self.notes_editor.is_none() {
-            for (index, version) in book.versions.iter().enumerate() {
-                if version == &book.active_version {
-                    continue;
-                }
-                let selected = version.clone();
-                row = row.child(button(
-                    ("transcript-version", index),
-                    version_label(version, locale),
-                    move |reader, cx| reader.switch_version(selected.clone(), cx),
-                    cx,
-                ));
-            }
-            if self.local_path.is_some() && book.active_version != book.default_version {
-                row = row.child(button(
-                    "transcript-set-default",
-                    locale
-                        .pick(
-                            "Make this transcript the default",
-                            "Définir cette transcription par défaut",
-                        )
-                        .into(),
-                    Reader::make_default_transcript,
-                    cx,
-                ));
-            }
-        }
-        row = row
-            .child(button(
-                "export-transcript",
-                locale.pick("Export", "Exporter").into(),
-                Reader::show_export,
-                cx,
-            ))
-            .child(button(
-                "verify-integrity",
-                locale
-                    .pick("Verify integrity", "Vérifier l’intégrité")
-                    .into(),
-                Reader::verify_notebook_integrity,
-                cx,
-            ));
-        if self.local_path.is_some() {
-            row = if self.notes_editor.is_some() {
-                row.child(button(
+        if let Some(editor) = &self.notes_editor {
+            return row
+                .child(div().w_full().child(editor.input.clone()))
+                .child(button(
                     "notes-save",
                     locale.pick("Save notes", "Enregistrer les notes").into(),
                     Reader::save_edited_notes,
@@ -627,15 +594,19 @@ impl Reader {
                         .into(),
                     Reader::cancel_note_edit,
                     cx,
-                ))
-            } else {
-                let actions = row
-                    .child(button(
-                        "notes-edit",
-                        locale.pick("Edit notes", "Modifier les notes").into(),
-                        Reader::open_notes_editor,
-                        cx,
-                    ))
+                ));
+        }
+        if self.notebook_tab == crate::workspace::NotebookTab::Details {
+            row = row.child(button(
+                "verify-integrity",
+                locale
+                    .pick("Verify integrity", "Vérifier l’intégrité")
+                    .into(),
+                Reader::verify_notebook_integrity,
+                cx,
+            ));
+            if self.local_path.is_some() {
+                row = row
                     .child(button(
                         "edit-session-details",
                         locale
@@ -681,25 +652,56 @@ impl Reader {
                                 cx,
                             ))
                         },
-                    )
-                    .child(button(
-                        "transcript-batch-open",
-                        locale
-                            .pick("Edit several lines", "Modifier plusieurs lignes")
-                            .into(),
-                        Reader::begin_transcript_batch,
-                        cx,
-                    ))
-                    .child(transcript_line_actions(book, self.selected, cx));
-                actions.when(!book.audio.is_empty(), |row| {
-                    row.child(button(
+                    );
+            }
+            return row;
+        }
+        if book.versions.len() > 1 && self.notes_editor.is_none() {
+            for (index, version) in book.versions.iter().enumerate() {
+                if version == &book.active_version {
+                    continue;
+                }
+                let selected = version.clone();
+                row = row.child(button(
+                    ("transcript-version", index),
+                    version_label(version, locale),
+                    move |reader, cx| reader.switch_version(selected.clone(), cx),
+                    cx,
+                ));
+            }
+            if self.local_path.is_some() && book.active_version != book.default_version {
+                row = row.child(button(
+                    "transcript-set-default",
+                    locale
+                        .pick(
+                            "Make this transcript the default",
+                            "Définir cette transcription par défaut",
+                        )
+                        .into(),
+                    Reader::make_default_transcript,
+                    cx,
+                ));
+            }
+        }
+        if self.local_path.is_some() {
+            row = row
+                .child(button(
+                    "transcript-batch-open",
+                    locale
+                        .pick("Edit several lines", "Modifier plusieurs lignes")
+                        .into(),
+                    Reader::begin_transcript_batch,
+                    cx,
+                ))
+                .child(transcript_line_actions(book, self.selected, cx))
+                .when(!book.audio.is_empty(), |r| {
+                    r.child(button(
                         "transcript-new-version",
                         locale.pick("Re-transcribe", "Retranscrire").into(),
                         Reader::show_retranscription_setup,
                         cx,
                     ))
-                })
-            };
+                });
         }
         row
     }
@@ -1417,7 +1419,7 @@ impl Reader {
         .detach();
     }
 
-    fn open_notes_editor(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_notes_editor(&mut self, cx: &mut Context<Self>) {
         self.prepare_notes_editor(None, cx);
     }
 
@@ -1442,23 +1444,19 @@ impl Reader {
             };
             format!("{}{separator}{}\n", book.notes, draft.trim())
         });
-        match TextDraft::new("meeting-notes.txt", &book.notes, notes.as_deref()) {
-            Ok(editor) => {
-                cx.open_with_system(&editor.file);
-                self.notes_editor = Some(editor);
-                self.status =
-                    language(cx).pick("Save the file in your text editor, then choose Save notes here.", "Enregistrez le fichier dans votre éditeur de texte, puis choisissez Enregistrer les notes ici.").into();
-            }
-            Err(error) => {
-                self.status = format!(
-                    "{} {error}",
-                    language(cx).pick(
-                        "Could not prepare notes for editing.",
-                        "Impossible de préparer les notes pour modification."
-                    )
+        let value = notes.as_deref().unwrap_or(&book.notes);
+        self.notes_editor = Some(NotesEditor {
+            input: cx.new(|cx| {
+                MultilineTextInput::with_value(
+                    cx.focus_handle(),
+                    language(cx).pick("Meeting notes", "Notes de réunion"),
+                    value,
                 )
-            }
-        }
+                .with_limit(100_000)
+            }),
+            original: book.notes.clone(),
+        });
+        self.status.clear();
         cx.notify();
     }
 
@@ -1469,20 +1467,8 @@ impl Reader {
         let (Some(editor), Some(path)) = (&self.notes_editor, &self.local_path) else {
             return;
         };
-        let locale = language(cx);
-        let result = (|| {
-            let edited = editor.read(400_000).map_err(|error| {
-                if error.kind() == io::ErrorKind::FileTooLarge {
-                    io::Error::other(
-                        locale.pick("Notes are too large.", "Les notes sont trop volumineuses."),
-                    )
-                } else {
-                    error
-                }
-            })?;
-            Notebook::save_notes(path, &editor.original, &edited)?;
-            Ok::<_, io::Error>(edited)
-        })();
+        let edited = editor.input.read(cx).value().to_owned();
+        let result = Notebook::save_notes(path, &editor.original, &edited).map(|()| edited);
         match result {
             Ok(notes) => {
                 if let Some(book) = &mut self.notebook {
@@ -1496,10 +1482,14 @@ impl Reader {
             Err(error) => {
                 self.status = format!(
                     "{} {error}",
-                    language(cx).pick(
-                        "Could not save your notes.",
-                        "Impossible d’enregistrer les notes."
-                    )
+                    if error.kind() == io::ErrorKind::WouldBlock {
+                        language(cx).pick("Notes changed on disk. Your draft is still here; copy or revise it before reopening.", "Les notes ont changé sur le disque. Votre brouillon est toujours là ; copiez-le ou modifiez-le avant de rouvrir.")
+                    } else {
+                        language(cx).pick(
+                            "Could not save your notes.",
+                            "Impossible d’enregistrer les notes.",
+                        )
+                    }
                 )
             }
         }

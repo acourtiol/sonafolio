@@ -130,29 +130,29 @@ impl UiTheme {
         };
         if dark {
             Palette {
-                background: rgb(0x151d18),
-                text: rgb(0xe4ede2),
-                muted: rgb(0xb3c2b2),
-                surface: rgb(0x253229),
-                border: rgb(0x556b57),
-                accent: rgb(0x386b49),
-                accent_hover: rgb(0x426e4e),
-                on_accent: rgb(0xffffff),
-                selected: rgb(0x334a36),
-                warning: rgb(0xf4c082),
+                background: rgb(0x171e2b),
+                text: rgb(0xf5f2ea),
+                muted: rgb(0xb9c3d1),
+                surface: rgb(0x242e3e),
+                border: rgb(0x465368),
+                accent: rgb(0xf5a27f),
+                accent_hover: rgb(0xffba97),
+                on_accent: rgb(0x202d45),
+                selected: rgb(0x343e50),
+                warning: rgb(0xf5b88d),
             }
         } else {
             Palette {
-                background: rgb(0xf9faf5),
-                text: rgb(0x203227),
-                muted: rgb(0x5c655c),
-                surface: rgb(0xf1f3eb),
-                border: rgb(0xc9d2c5),
-                accent: rgb(0x31543d),
-                accent_hover: rgb(0x426c50),
+                background: rgb(0xf8f6f1),
+                text: rgb(0x202d45),
+                muted: rgb(0x546273),
+                surface: rgb(0xfffdfa),
+                border: rgb(0xd5d7d6),
+                accent: rgb(0x9c432e),
+                accent_hover: rgb(0x823321),
                 on_accent: rgb(0xffffff),
-                selected: rgb(0xe3edda),
-                warning: rgb(0x87512a),
+                selected: rgb(0xf4e3d8),
+                warning: rgb(0x89452e),
             }
         }
     }

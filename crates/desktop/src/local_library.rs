@@ -1,3 +1,4 @@
+use super::local_review::{self, ReviewItem, ReviewReason};
 use super::{OpenedFolder, Reader, assistant::SummaryOrigin, button};
 use crate::{
     appearance::{Language, colors, language},
@@ -31,11 +32,19 @@ enum CollectionFilter {
     Named(String),
 }
 
+#[derive(Clone, Default, PartialEq, Eq)]
+enum TagFilter {
+    #[default]
+    All,
+    Named(String),
+}
+
 #[derive(Clone, Default)]
 struct LibraryView {
     archived_visible: bool,
     collections_visible: bool,
     collection: CollectionFilter,
+    tag: TagFilter,
     page: usize,
 }
 
@@ -47,6 +56,7 @@ pub(super) struct LocalLibrary {
     query: String,
     matches: BTreeMap<usize, SearchHit>,
     searching: Option<Arc<AtomicBool>>,
+    review_queue: Vec<ReviewItem>,
     recovery: io::Result<RecoveryReport>,
 }
 
@@ -81,6 +91,7 @@ impl LocalLibrary {
                 .cmp(&b.1.to_lowercase())
                 .then_with(|| a.0.cmp(&b.0))
         });
+        let review_queue = local_review::collect(&sessions);
         Ok(Self {
             root,
             sessions,
@@ -89,6 +100,7 @@ impl LocalLibrary {
             query: String::new(),
             matches: BTreeMap::new(),
             searching: None,
+            review_queue,
             recovery,
         })
     }
@@ -104,6 +116,13 @@ impl LocalLibrary {
                     CollectionFilter::All => true,
                     CollectionFilter::Unassigned => item.matter_ids.is_empty(),
                     CollectionFilter::Named(id) => item.matter_ids.contains(id),
+                }
+                && match &self.view.tag {
+                    TagFilter::All => true,
+                    TagFilter::Named(tag) => item
+                        .tags
+                        .iter()
+                        .any(|saved| saved.eq_ignore_ascii_case(tag)),
                 }
                 && (self.query.is_empty()
                     || item.title.to_lowercase().contains(&self.query)
@@ -178,7 +197,122 @@ impl Drop for LocalLibrary {
     }
 }
 
+pub(super) fn restore_into(archive: &Path, library: &Path) -> io::Result<PathBuf> {
+    let sessions = library.join("sessions");
+    match std::fs::symlink_metadata(&sessions) {
+        Ok(metadata) if metadata.file_type().is_dir() => {}
+        Ok(_) => {
+            return Err(io::Error::other(
+                "The library sessions path is not a directory.",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => std::fs::create_dir(&sessions)?,
+        Err(error) => return Err(error),
+    }
+    sonafolio_notebook::backup::restore_backup(archive, &sessions)
+}
+
 impl Reader {
+    pub(super) fn restore_notebook_backup(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        let Some(library) = &self.local_library else {
+            return;
+        };
+        let root = library.root().to_owned();
+        let locale = language(cx);
+        let selection = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(
+                locale
+                    .pick(
+                        "Choose a Sonafolio notebook backup",
+                        "Choisir une sauvegarde de carnet Sonafolio",
+                    )
+                    .into(),
+            ),
+        });
+        self.loading = true;
+        cx.notify();
+        cx.spawn(async move |reader, cx| {
+            let result = match selection.await {
+                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+                    Some(archive) => {
+                        let source = archive.clone();
+                        let result = cx
+                            .background_spawn(async move { restore_into(&source, &root) })
+                            .await;
+                        match result {
+                            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                                let prompt = reader.update(cx, |_, cx| {
+                                    cx.prompt_for_paths(gpui::PathPromptOptions {
+                                    files: false, directories: true, multiple: false,
+                                    prompt: Some(locale.pick(
+                                        "Meeting already here. Choose another library folder",
+                                        "Réunion déjà présente. Choisissez une autre bibliothèque",
+                                    ).into()),
+                                })
+                                });
+                                match prompt {
+                                    Ok(picker) => match picker.await {
+                                        Ok(Ok(Some(folders))) => match folders.into_iter().next() {
+                                            Some(target) => cx
+                                                .background_spawn(async move {
+                                                    restore_into(&archive, &target)
+                                                })
+                                                .await
+                                                .map(Some),
+                                            None => Ok(None),
+                                        },
+                                        Ok(Ok(None)) => Ok(None),
+                                        _ => Err(io::Error::other(
+                                            "The library folder picker could not be opened.",
+                                        )),
+                                    },
+                                    Err(_) => return,
+                                }
+                            }
+                            other => other.map(Some),
+                        }
+                    }
+                    None => Ok(None),
+                },
+                Ok(Ok(None)) => Ok(None),
+                _ => Err(io::Error::other(
+                    "The system file picker could not be opened.",
+                )),
+            };
+            _ = reader.update(cx, |reader, cx| {
+                reader.loading = false;
+                match result {
+                    Ok(Some(path)) => {
+                        reader.status = format!(
+                            "{} {}",
+                            language(cx).pick("Restored as", "Restauré sous"),
+                            path.display()
+                        );
+                        reader.open_folder_from_launch(path, cx);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        reader.status = format!(
+                            "{} {error}",
+                            language(cx).pick(
+                                "Could not restore notebook backup:",
+                                "Impossible de restaurer la sauvegarde :"
+                            )
+                        )
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn notebook_library_path(&self) -> Option<PathBuf> {
         let sessions = self.local_path.as_ref()?.parent()?;
         (sessions.file_name()? == "sessions")
@@ -194,71 +328,131 @@ impl Reader {
     }
 
     pub(super) fn render_local_library(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let heading = language(cx).pick("Local recordings", "Enregistrements locaux");
+        let locale = language(cx);
+        let palette = colors(cx);
         let mut panel = div().flex().flex_col().gap_3().min_h_0().flex_1().child(
             div()
-                .id("local-library-title")
-                .role(Role::Heading)
-                .aria_level(2)
-                .aria_label(heading)
-                .text_2xl()
-                .child(heading),
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .flex_wrap()
+                .child(crate::workspace::heading(
+                    "local-library-title",
+                    locale.pick("Meetings", "Réunions"),
+                ))
+                .child(button(
+                    "library-options",
+                    if self.library_options {
+                        locale.pick("Hide library tools", "Masquer les outils")
+                    } else {
+                        locale.pick("Library tools", "Outils de bibliothèque")
+                    }
+                    .into(),
+                    |r, c| {
+                        r.library_options = !r.library_options;
+                        c.notify();
+                    },
+                    cx,
+                )),
         );
         let Some(library) = &self.local_library else {
             return panel;
         };
-        let locale = language(cx);
         let archives_label = if library.view.archived_visible {
             locale.pick("Hide archived", "Masquer les archives")
         } else {
             locale.pick("Show archived", "Afficher les archives")
         };
         panel = panel
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .items_center()
-                    .child(self.library_filter_input.clone())
-                    .when(!library.collections.is_empty(), |row| {
-                        row.child(button(
-                            "library-toggle-collection",
-                            if library.view.collections_visible {
-                                locale.pick(
-                                    "Hide collections filter",
-                                    "Masquer le filtre par collection",
-                                )
-                            } else {
-                                locale.pick("Filter by collection", "Filtrer par collection")
-                            }
-                            .into(),
-                            |reader, cx| {
-                                if let Some(library) = &mut reader.local_library {
-                                    library.view.collections_visible =
-                                        !library.view.collections_visible;
-                                    cx.notify();
-                                }
-                            },
+            .child(div().w_full().child(self.library_filter_input.clone()))
+            .when(self.library_options, |p| {
+                p.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .items_center()
+                        .child(button(
+                            "library-shared-folder",
+                            locale
+                                .pick("Open shared notebooks…", "Ouvrir des carnets partagés…")
+                                .into(),
+                            Reader::open_shared_folder,
                             cx,
                         ))
-                    })
-                    .child(button(
-                        "local-refresh",
-                        language(cx).pick("Refresh", "Actualiser").into(),
-                        Reader::return_to_local_library,
-                        cx,
-                    ))
-                    .child(button(
-                        "local-archives",
-                        archives_label.into(),
-                        Reader::toggle_archived,
-                        cx,
-                    )),
-            )
+                        .child(button(
+                            "library-open-folder",
+                            locale.pick("Open folder…", "Ouvrir un dossier…").into(),
+                            Reader::open,
+                            cx,
+                        ))
+                        .when(!library.collections.is_empty(), |row| {
+                            row.child(button(
+                                "library-toggle-collection",
+                                if library.view.collections_visible {
+                                    locale.pick(
+                                        "Hide collections filter",
+                                        "Masquer le filtre par collection",
+                                    )
+                                } else {
+                                    locale.pick("Filter by collection", "Filtrer par collection")
+                                }
+                                .into(),
+                                |reader, cx| {
+                                    if let Some(library) = &mut reader.local_library {
+                                        library.view.collections_visible =
+                                            !library.view.collections_visible;
+                                        cx.notify();
+                                    }
+                                },
+                                cx,
+                            ))
+                        })
+                        .child(button(
+                            "local-refresh",
+                            language(cx).pick("Refresh", "Actualiser").into(),
+                            Reader::return_to_local_library,
+                            cx,
+                        ))
+                        .child(button(
+                            "import-transcript",
+                            language(cx)
+                                .pick("Import transcript", "Importer une transcription")
+                                .into(),
+                            Reader::start_transcript_import,
+                            cx,
+                        ))
+                        .child(button(
+                            "restore-notebook-backup",
+                            locale
+                                .pick("Restore backup…", "Restaurer une sauvegarde…")
+                                .into(),
+                            Reader::restore_notebook_backup,
+                            cx,
+                        ))
+                        .child(button(
+                            "local-archives",
+                            archives_label.into(),
+                            Reader::toggle_archived,
+                            cx,
+                        )),
+                )
+            })
+            .when_some(self.transcript_import.as_ref(), |panel, dialog| {
+                panel.child(dialog.render(cx))
+            })
             .when(library.view.collections_visible, |panel| {
                 panel.child(library.render_collections(cx))
-            });
+            })
+            .when(
+                self.library_options && library.sessions.iter().any(|item| !item.tags.is_empty()),
+                |panel| panel.child(library.render_tag_filter(cx)),
+            )
+            .when(
+                self.library_options && !library.review_queue.is_empty(),
+                |panel| panel.child(library.render_review_queue(cx)),
+            );
         let mut entries = div()
             .id("local-recordings")
             .flex()
@@ -272,29 +466,87 @@ impl Reader {
         let page = library.page_index(count);
         for (index, item) in library.page_rows(page) {
             let shortcut = self.listing_summary_action(item, index, SummaryOrigin::Recordings, cx);
-            let actions = div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .items_center()
-                .child(button(
-                    ("local-recording", index),
-                    item.title.clone(),
-                    move |reader, cx| reader.open_local_session(index, cx),
-                    cx,
-                ))
-                .children(shortcut);
-            let mut row = div()
+            let mut description = div()
+                .min_w_0()
+                .flex_1()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .items_start()
-                .child(actions)
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(item.title.clone()),
+                )
                 .child(
                     div()
                         .text_sm()
-                        .text_color(colors(cx).muted)
-                        .child(listing_details(item, locale).join(" · ")),
+                        .text_color(palette.muted)
+                        .child(listing_details(item, locale).join("  ·  ")),
+                );
+            if !item.tags.is_empty() {
+                description = description.child(
+                    div().text_xs().text_color(palette.muted).child(
+                        item.tags
+                            .iter()
+                            .map(|t| format!("#{t}"))
+                            .collect::<Vec<_>>()
+                            .join("   "),
+                    ),
+                );
+            }
+            let entry = crate::workspace::action(
+                ("local-recording", index),
+                item.title.clone(),
+                move |r, c| r.open_local_session(index, false, c),
+                cx,
+            )
+            .flex()
+            .items_center()
+            .gap_3()
+            .p_3()
+            .flex_1()
+            .min_w_0()
+            .rounded_md()
+            .hover(|s| s.bg(palette.selected))
+            .focus_visible(|s| s.border_1().border_color(palette.accent))
+            .child(
+                div()
+                    .size(gpui::px(38.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .bg(palette.background)
+                    .text_color(palette.accent)
+                    .child(crate::workspace::glyph(
+                        crate::workspace::icon!("notes"),
+                        18.,
+                        palette.accent,
+                    )),
+            )
+            .child(description)
+            .child(crate::workspace::glyph(
+                crate::workspace::icon!("arrow"),
+                16.,
+                palette.muted,
+            ));
+            let mut row = div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .rounded_lg()
+                .bg(palette.surface)
+                .border_1()
+                .border_color(palette.border)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .pr_2()
+                        .child(entry)
+                        .children(shortcut),
                 );
             if let Some(hit) = library.matches.get(&index) {
                 row = row.child(
@@ -311,18 +563,18 @@ impl Reader {
                 "Checking transcripts for matches…",
                 "Recherche dans les transcriptions…",
             )
-        } else if library.query.is_empty() && library.view.collection == CollectionFilter::All {
-            locale.pick(
-                "There are no visible recordings in this library.",
-                "Aucun enregistrement à afficher dans cette bibliothèque.",
-            )
+        } else if library.query.is_empty()
+            && library.view.collection == CollectionFilter::All
+            && library.view.tag == TagFilter::All
+        {
+            locale.pick("No meetings yet.", "Aucune réunion pour le moment.")
         } else {
             locale.pick(
                 "No recordings match these filters.",
                 "Aucun enregistrement ne correspond à ces filtres.",
             )
         };
-        if count == 0 {
+        if count == 0 && !library.sessions.is_empty() {
             panel = panel.child(
                 div()
                     .id("recording-filter-status")
@@ -332,7 +584,10 @@ impl Reader {
             );
         }
         if library.sessions.is_empty() {
-            panel = panel.child(self.sample_notebook_button(cx));
+            panel=panel.child(div().flex().flex_col().items_start().gap_3().p_5().rounded_lg().bg(palette.surface).border_1().border_color(palette.border)
+                .child(div().font_family(crate::workspace::DISPLAY).text_size(gpui::px(29.)).child(locale.pick("Start your first notebook","Créez votre premier carnet")))
+                .child(div().text_sm().text_color(palette.muted).child(locale.pick("Record a meeting, import audio, or explore a bilingual example.","Enregistrez une réunion, importez un fichier audio ou explorez un exemple bilingue.")))
+                .child(self.sample_notebook_button(cx)));
         }
         panel.child(entries).when(page_count > 1, |panel| {
             let display_page = page + 1;
@@ -420,6 +675,15 @@ impl Reader {
         }
     }
 
+    fn set_library_tag(&mut self, filter: TagFilter, cx: &mut Context<Self>) {
+        if let Some(library) = &mut self.local_library {
+            library.view.tag = filter;
+            library.view.page = 0;
+            self.refresh_listing_summaries(cx);
+            cx.notify();
+        }
+    }
+
     fn set_library_page(&mut self, page: usize, cx: &mut Context<Self>) {
         if let Some(library) = &mut self.local_library {
             library.view.page = page;
@@ -498,7 +762,7 @@ impl Reader {
         .detach();
     }
 
-    fn open_local_session(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn open_local_session(&mut self, index: usize, review_minutes: bool, cx: &mut Context<Self>) {
         if self.loading {
             return;
         }
@@ -523,11 +787,24 @@ impl Reader {
                         let selected = hit
                             .as_ref()
                             .and_then(|hit| crate::library_tools::hit_row_index(&book, hit));
+                        let slide = hit
+                            .as_ref()
+                            .and_then(|hit| crate::library_tools::slide_hit_index(&book, hit));
                         reader.local_path = Some(path);
                         reader.show_notebook(book);
+                        reader.slide_index = slide;
+                        if slide.is_some() {
+                            reader.notebook_tab = crate::workspace::NotebookTab::Presentations;
+                        } else if selected.is_some() {
+                            reader.notebook_tab = crate::workspace::NotebookTab::Transcript;
+                        }
                         if let Some(selected) = selected {
                             reader.selected = selected;
                             reader.list.scroll_to_reveal_item(selected);
+                        }
+                        if review_minutes {
+                            reader.show_export(cx);
+                            reader.review_minutes(cx);
                         }
                     }
                     Err(error) => {
@@ -545,6 +822,115 @@ impl Reader {
 }
 
 impl LocalLibrary {
+    fn render_tag_filter(&self, cx: &mut Context<Reader>) -> impl IntoElement {
+        let locale = language(cx);
+        let tags: std::collections::BTreeSet<_> = self
+            .sessions
+            .iter()
+            .flat_map(|item| item.tags.iter().cloned())
+            .collect();
+        let mut row = div()
+            .id("library-tag-options")
+            .role(Role::Group)
+            .aria_label(locale.pick("Filter by tag", "Filtrer par étiquette"))
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .max_h(px(100.))
+            .overflow_y_scroll();
+        for (index, (choice, label)) in std::iter::once((
+            TagFilter::All,
+            locale.pick("All tags", "Toutes les étiquettes").to_owned(),
+        ))
+        .chain(
+            tags.into_iter()
+                .map(|tag| (TagFilter::Named(tag.clone()), tag)),
+        )
+        .enumerate()
+        {
+            row = row.child(option(
+                ("local-tag-filter", index),
+                &label,
+                self.view.tag == choice,
+                move |reader, cx| reader.set_library_tag(choice.clone(), cx),
+                cx,
+            ));
+        }
+        row
+    }
+
+    fn render_review_queue(&self, cx: &mut Context<Reader>) -> impl IntoElement {
+        let locale = language(cx);
+        let mut queue = div()
+            .id("local-review-queue")
+            .role(Role::Group)
+            .aria_label(locale.pick("Review queue", "Éléments à vérifier"))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .id("local-review-heading")
+                    .role(Role::Heading)
+                    .aria_level(3)
+                    .child(locale.pick("Needs review", "À vérifier")),
+            );
+        for (index, item) in self.review_queue.iter().take(20).enumerate() {
+            let Some(listing) = self.sessions.get(item.listing_index) else {
+                continue;
+            };
+            let (reason, minutes) = match item.reason {
+                ReviewReason::Speakers(count) => (
+                    locale.pick(
+                        format!("{count} machine speaker(s) need a name"),
+                        format!("{count} intervenant(s) automatique(s) à nommer"),
+                    ),
+                    false,
+                ),
+                ReviewReason::TranscriptUpdated => (
+                    locale
+                        .pick(
+                            "Review saved transcript edits",
+                            "Relire les corrections de la transcription",
+                        )
+                        .to_owned(),
+                    false,
+                ),
+                ReviewReason::Minutes => (
+                    locale
+                        .pick(
+                            "Meeting notes have no current reviewed copy",
+                            "Les notes n’ont pas de compte rendu relu à jour",
+                        )
+                        .to_owned(),
+                    true,
+                ),
+            };
+            let session_index = item.listing_index;
+            queue = queue.child(
+                div()
+                    .id(("local-review-item", index))
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .child(div().child(format!("{} · {reason}", listing.title)))
+                    .child(button(
+                        ("open-review-item", index),
+                        if minutes {
+                            locale.pick("Review minutes", "Relire le compte rendu")
+                        } else {
+                            locale.pick("Open notebook", "Ouvrir le carnet")
+                        }
+                        .into(),
+                        move |reader, cx| reader.open_local_session(session_index, minutes, cx),
+                        cx,
+                    )),
+            );
+        }
+        queue
+    }
+
     fn render_collections(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
         let mut row = div()

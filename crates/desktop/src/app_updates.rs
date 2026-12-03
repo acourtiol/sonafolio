@@ -97,6 +97,7 @@ impl Drop for AppUpdates {
 
 impl Reader {
     pub(super) fn check_for_updates_at_startup(&mut self, cx: &mut Context<Self>) {
+        self.start_runtime_updates(cx);
         if self.app_updates.settings.check_at_startup
             && !self.app_updates.settings.source.is_empty()
             && sonafolio_app_updates::platform_supported()
@@ -519,6 +520,9 @@ impl Reader {
             || self.recording.busy_with_audio()
             || self.recording.model_guide.testing_models()
             || self.recording.downloading_tools()
+            || self.editing_notebook()
+            || self.collection_export_running()
+            || self.agenda.drive_busy()
             || self.editing_collection()
             || self.global_vocabulary_editor.is_some()
             || self.remote_editor.is_some()

@@ -1,3 +1,8 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
+mod agenda;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod amd_driver;
 mod app_updates;
 mod appearance;
 mod assistant;
@@ -7,6 +12,8 @@ mod chrome_setup;
 mod collection_export;
 mod collections;
 mod credential_store;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod cuda_driver;
 mod diagnostics;
 mod export_dialog;
 mod launch_login;
@@ -14,6 +21,7 @@ mod library_tools;
 mod live_speakers;
 mod local_identity;
 mod local_library;
+mod local_review;
 mod mcp_settings;
 mod meeting_advisories;
 mod meeting_mute;
@@ -33,6 +41,7 @@ mod recording_indicator_native;
 mod recording_links;
 mod remote_inference;
 mod runtime_setup;
+mod runtime_updates;
 mod sample_notebook;
 mod semantic_search;
 mod session_details;
@@ -49,11 +58,13 @@ mod system_power;
 mod system_trash;
 mod teams_slides;
 mod text_entry;
+mod transcript_import;
 mod transcript_tools;
 mod trash_dialog;
 mod tray_integration;
 mod vocabulary_editor;
 mod window_privacy;
+mod workspace;
 
 use appearance::{AppearanceSettings, colors, language};
 use gpui::{
@@ -101,7 +112,13 @@ actions!(
 actions!(notebook, [HideSonafolio]);
 
 struct Reader {
+    agenda: agenda::Agenda,
     appearance: AppearanceSettings,
+    notebook_tab: workspace::NotebookTab,
+    notebook_tab_focus: [FocusHandle; 5],
+    transcript_options: bool,
+    library_options: bool,
+    settings_section: settings::Section,
     onboarding: Option<onboarding::Onboarding>,
     consent_notice: Option<onboarding::ConsentNotice>,
     settings_open: bool,
@@ -110,6 +127,7 @@ struct Reader {
     exclude_app_windows_from_capture: bool,
     capture_privacy_message: String,
     app_updates: app_updates::AppUpdates,
+    runtime_updates: runtime_updates::Manager,
     diagnostics: diagnostics::Diagnostics,
     projection_maintenance: projection_maintenance::ProjectionMaintenance,
     login_item: launch_login::LoginItem,
@@ -125,6 +143,7 @@ struct Reader {
     playback_seek: gpui::Entity<text_entry::TextEntry>,
     follow_playback: bool,
     transcript_tools: transcript_tools::TranscriptTools,
+    transcript_import: Option<transcript_import::TranscriptImport>,
     selected: usize,
     transcript_timestamps: TimestampStyle,
     list: ListState,
@@ -158,7 +177,7 @@ struct Reader {
     local_identity: sonafolio_recorder::LocalIdentity,
     local_identity_editor: Option<local_identity::IdentityEditor>,
     local_path: Option<PathBuf>,
-    notes_editor: Option<notebook_actions::TextDraft>,
+    notes_editor: Option<notebook_actions::NotesEditor>,
     correction_editor: Option<notebook_actions::CorrectionEditor>,
     transcript_batch: Option<notebook_actions::TranscriptBatch>,
     spelling_review: Option<spelling::SpellingReview>,
@@ -195,6 +214,21 @@ fn open_folder(path: &Path) -> io::Result<OpenedFolder> {
     } else {
         Notebook::open(path).map(|book| OpenedFolder::Notebook(path.to_owned(), Box::new(book)))
     }
+}
+
+fn open_default_library(path: &Path) -> io::Result<OpenedFolder> {
+    if path.join("library-id").try_exists()? || path.join("session.json").try_exists()? {
+        return open_folder(path);
+    }
+    std::fs::create_dir_all(path)?;
+    let sessions = path.join("sessions");
+    if let Err(error) = std::fs::create_dir(&sessions)
+        && (error.kind() != io::ErrorKind::AlreadyExists
+            || !std::fs::symlink_metadata(&sessions)?.file_type().is_dir())
+    {
+        return Err(error);
+    }
+    local_library::LocalLibrary::open(path.to_owned()).map(OpenedFolder::Local)
 }
 
 fn is_local_recording_library(path: &Path) -> bool {
@@ -258,6 +292,11 @@ impl Reader {
         });
         Self {
             appearance,
+            notebook_tab: workspace::NotebookTab::Notes,
+            notebook_tab_focus: std::array::from_fn(|_| cx.focus_handle()),
+            transcript_options: false,
+            library_options: false,
+            settings_section: settings::Section::General,
             onboarding: onboarding::first_run().then(onboarding::Onboarding::default),
             consent_notice: preferences.consent_notice.clone(),
             settings_open: false,
@@ -265,12 +304,14 @@ impl Reader {
             main_window: window.window_handle(),
             exclude_app_windows_from_capture: exclude,
             capture_privacy_message,
+            runtime_updates: runtime_updates::Manager::new(preferences.runtime_updates.clone()),
             app_updates: app_updates::AppUpdates::new(preferences.app_updates.clone()),
             diagnostics: diagnostics::Diagnostics::load(),
             projection_maintenance: Default::default(),
             login_item: Default::default(),
             mcp_settings: Default::default(),
             _observe_appearance: observe_appearance,
+            agenda: agenda::Agenda::new(cx),
             system_tray: None,
             system_power: power_bridge::PowerBridge::new().ok(),
             quit_after_saving: false,
@@ -281,6 +322,7 @@ impl Reader {
             playback_seek,
             follow_playback: false,
             transcript_tools: Default::default(),
+            transcript_import: None,
             selected: 0,
             transcript_timestamps: preferences.transcript_timestamps,
             list: ListState::new(0, ListAlignment::Top, px(240.)),
@@ -349,6 +391,7 @@ impl Reader {
         }
         self.start_diagnostics(cx);
         self.check_for_updates_at_startup(cx);
+        self.start_calendar_refreshes(cx);
         self.load_open_folder(requested, cx);
     }
 
@@ -386,9 +429,7 @@ impl Reader {
                     if let Some(path) = requested {
                         Some(open_folder(&path))
                     } else {
-                        default
-                            .filter(|path| is_local_recording_library(path))
-                            .map(|path| open_folder(&path))
+                        default.map(|path| open_default_library(&path))
                     }
                 })
                 .await;
@@ -502,6 +543,7 @@ impl Reader {
                 self.library = None;
                 self.snapshot = None;
                 self.shared_revision = None;
+                self.resume_automatic_refinement(cx);
             }
             Ok(OpenedFolder::Shared(library)) => {
                 self.notes_editor = None;
@@ -543,6 +585,14 @@ impl Reader {
     }
 
     fn show_notebook(&mut self, notebook: Notebook) {
+        if self
+            .notebook
+            .as_ref()
+            .is_none_or(|old| old.id != notebook.id)
+        {
+            self.notebook_tab = workspace::NotebookTab::Notes;
+            self.transcript_options = false;
+        }
         self.speakers.reset_view();
         self.slide_index = None;
         self.notebook_extras = None;
@@ -803,26 +853,6 @@ impl Render for Reader {
         self.focus_chat(window, cx);
         self.focus_transcript_find(window, cx);
         let palette = colors(cx);
-        let open_label = if self.loading {
-            language(cx).pick("Opening…", "Ouverture…")
-        } else {
-            language(cx).pick("Open folder", "Ouvrir")
-        };
-        let mut heading = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .id("app-title")
-                    .role(Role::Heading)
-                    .aria_level(1)
-                    .text_lg()
-                    .child("Sonafolio"),
-            );
         let navigating = self.onboarding.is_none()
             && !self.settings_open
             && !self.recording.visible
@@ -835,60 +865,8 @@ impl Render for Reader {
             && self.trash_target.is_none()
             && !self.editing_notebook()
             && !self.editing_collection();
-        if navigating {
-            heading = heading
-                .child(button("open", open_label.into(), Reader::open, cx))
-                .when(self.shared_folder.is_some(), |heading| {
-                    heading.child(button(
-                        "open-shared-notebooks",
-                        language(cx)
-                            .pick("Open shared notebooks", "Ouvrir les carnets partagés")
-                            .into(),
-                        Reader::open_shared_folder,
-                        cx,
-                    ))
-                })
-                .when(!self.recording.busy_with_audio(), |heading| {
-                    heading
-                        .child(button(
-                            "recording-setup",
-                            language(cx)
-                                .pick("New recording", "Enregistrer l’audio")
-                                .into(),
-                            Reader::show_recording_setup,
-                            cx,
-                        ))
-                        .child(button(
-                            "import-setup",
-                            language(cx).pick("Import media", "Importer").into(),
-                            Reader::show_import_setup,
-                            cx,
-                        ))
-                })
-                .when(
-                    !matches!(self.tools, Some(library_tools::LibraryTools::Search(_))),
-                    |heading| {
-                        heading.child(button(
-                            "search-library",
-                            language(cx).pick("Search", "Rechercher").into(),
-                            Reader::show_search,
-                            cx,
-                        ))
-                    },
-                )
-                .child(button(
-                    "collections-library",
-                    "Collections".into(),
-                    Reader::show_collections,
-                    cx,
-                ))
-                .child(button(
-                    "app-settings",
-                    language(cx).pick("Settings", "Paramètres").into(),
-                    Reader::show_settings,
-                    cx,
-                ));
-        }
+        let compact = window.viewport_size().width < px(890.);
+        let mut heading = div().flex().flex_wrap().gap_2().items_center();
         if !self.recording.visible
             && !self.settings_open
             && self.onboarding.is_none()
@@ -920,6 +898,16 @@ impl Render for Reader {
                 ));
             }
         }
+        if navigating && self.shared_revision.is_some() {
+            heading = heading.child(button(
+                "shared-back",
+                language(cx)
+                    .pick("Back to shared notebooks", "Retour aux carnets partagés")
+                    .into(),
+                Self::show_shared_library,
+                cx,
+            ));
+        }
         if self.can_open_saved_recording() {
             heading = heading.child(button(
                 "open-saved-recording",
@@ -932,7 +920,11 @@ impl Render for Reader {
         }
         let mut body = div().flex_1().min_h_0().flex().flex_col();
         if let Some(draft) = &self.onboarding {
-            body = body.child(self.render_onboarding(draft, cx));
+            body = body.child(self.render_onboarding(
+                draft,
+                window.viewport_size().width < px(710.),
+                cx,
+            ));
         } else if let Some(target) = &self.trash_target {
             body = body.child(self.render_trash_confirmation(target, cx));
         } else if self.settings_open {
@@ -974,167 +966,131 @@ impl Render for Reader {
         } else if self.tools.is_some() {
             body = body.child(self.render_library_tools(cx));
         } else if let Some(book) = &self.notebook {
-            if navigating
-                && (self.local_library.is_some() || self.notebook_library_path().is_some())
-            {
-                heading = heading.child(button(
-                    "local-library",
-                    language(cx)
-                        .pick("Local library", "Bibliothèque locale")
-                        .into(),
-                    Reader::return_to_local_library,
-                    cx,
-                ));
-            }
-            if navigating && self.library.is_some() {
-                heading = heading.child(button(
-                    "shared",
-                    language(cx)
-                        .pick("Shared library", "Bibliothèque partagée")
-                        .into(),
-                    Reader::show_shared_library,
-                    cx,
-                ));
-            }
             let entity = cx.entity();
-            let version = notebook_actions::version_label(&book.active_version, language(cx));
+            body = body.child(self.notebook_header(book, cx));
+            let editing = self.editing_notebook();
+            let tab = self.notebook_tab;
             let mut controls = div()
                 .id("notebook-controls")
                 .flex()
                 .flex_col()
-                .flex_shrink_0()
-                .max_h(window.viewport_size().height * 0.50)
-                .overflow_y_scroll()
-                .child(
-                    div()
-                        .id("notebook-title")
-                        .role(Role::Heading)
-                        .aria_level(2)
-                        .aria_label(book.title.clone())
-                        .text_2xl()
-                        .child(book.title.clone()),
-                )
-                .child(
-                    div().text_sm().text_color(palette.muted).child(
-                        [book.app.as_str(), book.language.as_str(), version.as_str()]
-                            .into_iter()
-                            .filter(|value| !value.is_empty())
-                            .collect::<Vec<_>>()
-                            .join(" · "),
-                    ),
-                );
-            if !self.editing_notebook_dialog() {
-                controls = controls.child(self.render_transcript_tools(cx));
-            }
-            if !book.audio.is_empty()
-                && (self.transcript_batch.is_some() || !self.editing_notebook_dialog())
-            {
-                let selected_ms = book
-                    .transcript
-                    .get(self.selected)
-                    .map_or(0, |row| row.start_ms);
-                controls = controls.child(playback::render_controls(
-                    playback::PlaybackView {
-                        playback: self.playback.as_ref(),
-                        files: &book.audio,
-                        settings: self.playback_settings,
-                        follow: self.follow_playback,
-                        selected_ms,
-                        fallback_duration_ms: book.duration_ms,
-                        seek_input: &self.playback_seek,
-                    },
-                    cx,
-                ));
-            }
-            controls = controls.child(self.notebook_actions(book, cx));
-            if !self.editing_notebook() {
-                controls = controls.child(self.render_speakers(book, cx));
-            }
-            controls = controls.child(self.slide_controls(book, cx));
-            if !self.editing_notebook() {
-                let mut actions = div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(button(
-                        "summary-open",
-                        language(cx)
-                            .pick("Meeting summary", "Résumé de la réunion")
-                            .into(),
-                        Reader::show_summary,
-                        cx,
-                    ))
-                    .child(if self.has_chat_return() {
-                        button(
-                            "open-questions",
-                            language(cx)
-                                .pick("Back to questions", "Retour aux questions")
-                                .into(),
-                            Reader::return_to_chat,
-                            cx,
-                        )
-                        .into_any_element()
-                    } else {
-                        button(
-                            "open-questions",
-                            language(cx).pick("Ask", "Poser une question").into(),
-                            Reader::show_meeting_chat,
-                            cx,
-                        )
-                        .into_any_element()
-                    });
-                if self.local_path.is_some() {
-                    actions = actions
-                        .child(button(
-                            "notebook-moments",
-                            language(cx)
-                                .pick("Notebook moments", "Moments du carnet")
-                                .into(),
-                            Reader::show_notebook_moments,
-                            cx,
-                        ))
-                        .child(button(
-                            "notebook-recap",
-                            language(cx)
-                                .pick("Draft a recap", "Rédiger un compte rendu")
-                                .into(),
-                            Reader::show_notebook_drafts,
-                            cx,
-                        ))
-                        .child(button(
-                            "share-publish",
-                            language(cx)
-                                .pick(
-                                    "Publish to shared folder",
-                                    "Publier dans le dossier partagé",
-                                )
-                                .into(),
-                            Reader::publish_shared_copy,
+                .gap_3()
+                .min_h_0();
+            if editing {
+                controls = controls
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(self.notebook_actions(book, cx));
+            } else {
+                match tab {
+                    workspace::NotebookTab::Notes => {
+                        body = body.child(self.notebook_overview(book, cx));
+                    }
+                    workspace::NotebookTab::Presentations => {
+                        body = body.child(self.presentation_gallery(
+                            book,
+                            window.viewport_size().width >= px(980.),
                             cx,
                         ));
-                } else if self.shared_revision.is_some() {
-                    actions = actions.child(button(
-                        "share-copy",
-                        language(cx)
-                            .pick(
-                                "Get a local working copy",
-                                "Obtenir une copie de travail locale",
-                            )
-                            .into(),
-                        Reader::download_shared_copy,
-                        cx,
-                    ));
+                    }
+                    workspace::NotebookTab::People => {
+                        controls = controls
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .child(self.render_speakers(book, cx));
+                    }
+                    workspace::NotebookTab::Details => {
+                        controls = controls
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .child(self.notebook_actions(book, cx))
+                            .child(div().text_sm().text_color(palette.muted).child(
+                                notebook_actions::version_label(&book.active_version, language(cx)),
+                            ));
+                        if self.local_path.is_some() {
+                            controls = controls.child(button(
+                                "share-publish",
+                                language(cx)
+                                    .pick(
+                                        "Publish to shared folder",
+                                        "Publier dans le dossier partagé",
+                                    )
+                                    .into(),
+                                Reader::publish_shared_copy,
+                                cx,
+                            ));
+                        } else if self.shared_revision.is_some() {
+                            controls = controls.child(button(
+                                "share-copy",
+                                language(cx)
+                                    .pick(
+                                        "Get a local working copy",
+                                        "Obtenir une copie de travail locale",
+                                    )
+                                    .into(),
+                                Reader::download_shared_copy,
+                                cx,
+                            ));
+                        }
+                        controls = controls.child(button(
+                            "share-notebook-zip",
+                            language(cx)
+                                .pick("Share notebook…", "Partager le carnet…")
+                                .into(),
+                            Reader::show_notebook_share,
+                            cx,
+                        ));
+                    }
+                    workspace::NotebookTab::Transcript => {
+                        controls = controls
+                            .flex_shrink_0()
+                            .max_h(window.viewport_size().height * 0.38)
+                            .overflow_y_scroll()
+                            .child(self.render_transcript_tools(cx));
+                        if !book.audio.is_empty() {
+                            controls = controls.child(playback::render_controls(
+                                playback::PlaybackView {
+                                    playback: self.playback.as_ref(),
+                                    files: &book.audio,
+                                    settings: self.playback_settings,
+                                    follow: self.follow_playback,
+                                    selected_ms: book
+                                        .transcript
+                                        .get(self.selected)
+                                        .map_or(0, |r| r.start_ms),
+                                    fallback_duration_ms: book.duration_ms,
+                                    seek_input: &self.playback_seek,
+                                },
+                                cx,
+                            ));
+                        }
+                        if self.local_path.is_some() {
+                            controls = controls.child(
+                                div().flex().child(button(
+                                    "transcript-options",
+                                    if self.transcript_options {
+                                        language(cx).pick(
+                                            "Hide editing tools",
+                                            "Masquer les outils d’édition",
+                                        )
+                                    } else {
+                                        language(cx)
+                                            .pick("Edit transcript", "Modifier la transcription")
+                                    }
+                                    .into(),
+                                    |r, c| {
+                                        r.transcript_options = !r.transcript_options;
+                                        c.notify();
+                                    },
+                                    cx,
+                                )),
+                            );
+                        }
+                        if self.transcript_options {
+                            controls = controls.child(self.notebook_actions(book, cx));
+                        }
+                    }
                 }
-                controls = controls.child(
-                    actions.child(button(
-                        "share-notebook-zip",
-                        language(cx)
-                            .pick("Share notebook…", "Partager le carnet…")
-                            .into(),
-                        Reader::show_notebook_share,
-                        cx,
-                    )),
-                );
             }
             if self
                 .shared_revision
@@ -1165,121 +1121,103 @@ impl Render for Reader {
                         )),
                 );
             }
-            if book.recovered {
-                let recovered = language(cx).pick("Recovered recording", "Enregistrement récupéré");
-                controls = controls.child(
-                    div()
-                        .id("recovered-recording")
-                        .role(Role::Status)
-                        .aria_label(recovered)
-                        .text_sm()
-                        .text_color(palette.muted)
-                        .child(recovered),
-                );
-            }
-            if !book.notes.is_empty() {
-                controls = controls.child(
-                    div()
-                        .id("notes")
-                        .mb_3()
-                        .mt_3()
-                        .max_h(px(160.))
-                        .overflow_y_scroll()
-                        .bg(palette.surface)
-                        .rounded_md()
-                        .p_3()
-                        .child(language(cx).pick("Meeting notes", "Notes de réunion"))
-                        .child(book.notes.clone()),
-                );
-            }
             body = body.child(controls);
-            if book.transcript.is_empty() {
-                body = body.child(div().pt_4().child(language(cx).pick(
-                    "This notebook has no transcript rows.",
-                    "Ce carnet ne contient aucune transcription.",
-                )));
-            } else {
-                body = body.child(
-                    list(self.list.clone(), move |index, _, cx| {
-                        let reader = entity.read(cx);
-                        let book = reader.notebook.as_ref().unwrap();
-                        let row = &book.transcript[index];
-                        let locale = language(cx);
-                        let label = speakers::speaker_label(row, locale);
-                        let title = match transcript_timestamp(
-                            book,
-                            row.start_ms,
-                            reader.transcript_timestamps,
-                        ) {
-                            Some(stamp) => format!("{stamp}  {label}"),
-                            None => label,
-                        };
-                        let cue = (!row.marker
-                            && row.source == "Remote"
-                            && row.speaker_participant_id.is_none())
-                        .then(|| {
-                            sonafolio_notebook::speaker_hints::match_ranges(
-                                [(row.start_ms, row.end_ms)],
-                                &book.speaker_hints,
-                            )
+            if !editing && tab == workspace::NotebookTab::Transcript {
+                if book.transcript.is_empty() {
+                    body = body.child(div().pt_4().child(language(cx).pick(
+                        "This notebook has no transcript rows.",
+                        "Ce carnet ne contient aucune transcription.",
+                    )));
+                } else {
+                    body = body.child(
+                        list(self.list.clone(), move |index, _, cx| {
+                            let reader = entity.read(cx);
+                            let book = reader.notebook.as_ref().unwrap();
+                            let row = &book.transcript[index];
+                            let locale = language(cx);
+                            let label = speakers::speaker_label(row, locale);
+                            let title = if row.timing_unavailable {
+                                format!(
+                                    "{} · {label}",
+                                    locale.pick("Time unavailable", "Sans horodatage")
+                                )
+                            } else {
+                                match transcript_timestamp(
+                                    book,
+                                    row.start_ms,
+                                    reader.transcript_timestamps,
+                                ) {
+                                    Some(stamp) => format!("{stamp}  {label}"),
+                                    None => label,
+                                }
+                            };
+                            let cue = (!row.marker
+                                && row.source == "Remote"
+                                && row.speaker_participant_id.is_none())
+                            .then(|| {
+                                sonafolio_notebook::speaker_hints::match_ranges(
+                                    [(row.start_ms, row.end_ms)],
+                                    &book.speaker_hints,
+                                )
+                            })
+                            .flatten()
+                            .map(|name| speakers::meeting_speaker_cue(name, locale));
+                            let description = match &cue {
+                                Some(cue) => format!("{title}. {}. {cue}", row.text),
+                                None => format!("{title}. {}", row.text),
+                            };
+                            let weak = entity.downgrade();
+                            let click = weak.clone();
+                            div()
+                                .id(("transcript", index))
+                                .role(Role::Button)
+                                .aria_label(description)
+                                .bg(
+                                    if reader.selected == index
+                                        || reader.transcript_tools.selected(index)
+                                    {
+                                        palette.selected
+                                    } else if reader.transcript_tools.find_match(index) {
+                                        palette.surface
+                                    } else {
+                                        palette.background
+                                    },
+                                )
+                                .hover(|style| style.bg(palette.surface))
+                                .cursor_pointer()
+                                .px_3()
+                                .py_2()
+                                .border_b_1()
+                                .border_color(palette.border)
+                                .child(div().text_sm().text_color(palette.muted).child(title))
+                                .child(div().child(row.text.clone()))
+                                .when_some(cue, |line, cue| {
+                                    line.child(div().text_sm().text_color(palette.muted).child(cue))
+                                })
+                                .on_click(move |event, _, cx| {
+                                    let modifiers = event.modifiers();
+                                    _ = click.update(cx, |reader, cx| {
+                                        reader.click_transcript(
+                                            index,
+                                            modifiers.shift,
+                                            modifiers.control || modifiers.platform,
+                                            cx,
+                                        )
+                                    });
+                                })
+                                .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
+                                    _ = weak.update(cx, |reader, cx| {
+                                        reader.click_transcript(index, false, false, cx)
+                                    });
+                                })
+                                .into_any_element()
                         })
-                        .flatten()
-                        .map(|name| speakers::meeting_speaker_cue(name, locale));
-                        let description = match &cue {
-                            Some(cue) => format!("{title}. {}. {cue}", row.text),
-                            None => format!("{title}. {}", row.text),
-                        };
-                        let weak = entity.downgrade();
-                        let click = weak.clone();
-                        div()
-                            .id(("transcript", index))
-                            .role(Role::Button)
-                            .aria_label(description)
-                            .bg(
-                                if reader.selected == index
-                                    || reader.transcript_tools.selected(index)
-                                {
-                                    palette.selected
-                                } else if reader.transcript_tools.find_match(index) {
-                                    palette.surface
-                                } else {
-                                    palette.background
-                                },
-                            )
-                            .hover(|style| style.bg(palette.surface))
-                            .cursor_pointer()
-                            .px_3()
-                            .py_2()
-                            .border_b_1()
-                            .border_color(palette.border)
-                            .child(div().text_sm().text_color(palette.muted).child(title))
-                            .child(div().child(row.text.clone()))
-                            .when_some(cue, |line, cue| {
-                                line.child(div().text_sm().text_color(palette.muted).child(cue))
-                            })
-                            .on_click(move |event, _, cx| {
-                                let modifiers = event.modifiers();
-                                _ = click.update(cx, |reader, cx| {
-                                    reader.click_transcript(
-                                        index,
-                                        modifiers.shift,
-                                        modifiers.control || modifiers.platform,
-                                        cx,
-                                    )
-                                });
-                            })
-                            .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
-                                _ = weak.update(cx, |reader, cx| {
-                                    reader.click_transcript(index, false, false, cx)
-                                });
-                            })
-                            .into_any_element()
-                    })
-                    .mt_3()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full(),
-                );
+                        .mt_3()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full(),
+                    );
+                }
             }
         } else if self.local_library.is_some() {
             body = body.child(self.render_local_library(cx));
@@ -1378,11 +1316,49 @@ impl Render for Reader {
             "Notebook NotebookCollection"
         } else if matches!(&self.tools, Some(library_tools::LibraryTools::Search(_))) {
             "Notebook NotebookSearch"
-        } else if navigating && self.notebook.is_some() && self.tools.is_none() {
+        } else if navigating
+            && self.notebook.is_some()
+            && self.tools.is_none()
+            && self.notebook_tab == workspace::NotebookTab::Transcript
+        {
             "Notebook TranscriptReview"
         } else {
             "Notebook"
         };
+        let content = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px(px(if compact { 16. } else { 30. }))
+            .py(px(if compact { 14. } else { 22. }))
+            .child(heading)
+            .when_some(self.render_recording_link_stop(cx), |root, prompt| {
+                root.child(prompt)
+            })
+            .when_some(
+                self.onboarding
+                    .is_none()
+                    .then(|| self.render_meeting_notice(cx))
+                    .flatten(),
+                |root, notice| root.child(notice),
+            )
+            .child(body.gap_3())
+            .when_some(self.runtime_update_notice(cx), |root, notice| {
+                root.child(notice)
+            })
+            .when(!self.status.is_empty(), |root| {
+                root.child(
+                    div()
+                        .id("status")
+                        .role(Role::Status)
+                        .aria_label(self.status.clone())
+                        .text_sm()
+                        .child(self.status.clone()),
+                )
+            });
         div()
             .id("reader")
             .track_focus(&self.focus)
@@ -1427,34 +1403,16 @@ impl Render for Reader {
             .on_action(cx.listener(|_, _: &Tab, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &BackTab, window, cx| window.focus_prev(cx)))
             .flex()
-            .flex_col()
+            .flex_row()
             .size_full()
-            .gap_4()
-            .p_5()
+            .font_family(workspace::BODY)
+            .text_size(px(15.))
             .bg(palette.background)
             .text_color(palette.text)
-            .child(heading)
-            .when_some(self.render_recording_link_stop(cx), |root, prompt| {
-                root.child(prompt)
+            .when(self.onboarding.is_none(), |root| {
+                root.child(self.workspace_rail(navigating, compact, cx))
             })
-            .when_some(
-                self.onboarding
-                    .is_none()
-                    .then(|| self.render_meeting_notice(cx))
-                    .flatten(),
-                |root, notice| root.child(notice),
-            )
-            .child(body)
-            .when(!self.status.is_empty(), |root| {
-                root.child(
-                    div()
-                        .id("status")
-                        .role(Role::Status)
-                        .aria_label(self.status.clone())
-                        .text_sm()
-                        .child(self.status.clone()),
-                )
-            })
+            .child(content)
     }
 }
 
@@ -1483,34 +1441,55 @@ fn button<F>(
 where
     F: Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
 {
-    let weak = cx.entity().downgrade();
+    styled_button(id, label, false, activate, cx)
+}
+
+fn secondary_button<F>(
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    activate: F,
+    cx: &mut Context<Reader>,
+) -> gpui::Stateful<gpui::Div>
+where
+    F: Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
+{
+    styled_button(id, label, true, activate, cx)
+}
+
+fn styled_button<F>(
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    secondary: bool,
+    activate: F,
+    cx: &mut Context<Reader>,
+) -> gpui::Stateful<gpui::Div>
+where
+    F: Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
+{
     let palette = colors(cx);
-    let click = activate.clone();
-    let keyboard = activate.clone();
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .focusable()
-        .tab_stop(true)
-        .cursor_pointer()
+    workspace::action(id, label.clone(), activate, cx)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_sm()
+        .font_weight(gpui::FontWeight::MEDIUM)
         .rounded_md()
         .px_3()
         .py_2()
-        .bg(palette.accent)
-        .text_color(palette.on_accent)
-        .hover(|style| style.bg(palette.accent_hover))
-        .focus_visible(|style| {
-            style
-                .bg(palette.accent_hover)
-                .border_1()
-                .border_color(palette.text)
+        .border_1()
+        .border_color(if secondary {
+            palette.background
+        } else {
+            palette.border
         })
-        .on_click(cx.listener(move |reader, _, _, cx| click(reader, cx)))
-        .on_action(cx.listener(move |reader, _: &Activate, _, cx| keyboard(reader, cx)))
-        .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
-            _ = weak.update(cx, |reader, cx| activate(reader, cx));
+        .bg(if secondary {
+            palette.background
+        } else {
+            palette.surface
         })
+        .text_color(palette.text)
+        .hover(|style| style.bg(palette.selected))
+        .focus_visible(|style| style.border_color(palette.accent))
         .child(label)
 }
 
@@ -1544,9 +1523,39 @@ fn transcript_timestamp(book: &Notebook, elapsed: u64, style: TimestampStyle) ->
 }
 
 fn main() {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--probe-cuda-driver")) {
+        if let Some(version) = cuda_driver::version() {
+            println!("{version}");
+            return;
+        }
+        std::process::exit(1);
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--probe-amd-gpus")) {
+        let names = amd_driver::architectures().unwrap_or_default();
+        println!(
+            "{}",
+            serde_json::to_string(&names).expect("GPU identifiers are strings")
+        );
+        std::process::exit(i32::from(names.is_empty()));
+    }
+
+    sonafolio_speakers::set_runtime_locator(runtime_updates::speaker_root);
     sonafolio_app_updates::bootstrap();
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
+    if first.as_deref() == Some(std::ffi::OsStr::new("--verify-update-key")) {
+        let matches = args.next().is_some_and(|arg| {
+            arg.to_str()
+                .is_some_and(sonafolio_app_updates::expects_release_key)
+        });
+        std::process::exit(if matches && args.next().is_none() {
+            0
+        } else {
+            1
+        });
+    }
     if first.as_deref() == Some(std::ffi::OsStr::new("--evaluate-voices")) {
         let code = match (args.next(), args.next(), args.next()) {
             (Some(dataset), Some(report), None) => {
@@ -1621,8 +1630,21 @@ fn main() {
     #[cfg(not(target_os = "macos"))]
     drop(link_sender);
     application.run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(880.), px(690.)), cx);
+        workspace::register_fonts(cx);
+        let preferred = size(px(1060.), px(740.));
+        let initial = cx
+            .primary_display()
+            .map(|display| {
+                let available = display.visible_bounds().size;
+                size(
+                    preferred.width.min(available.width),
+                    preferred.height.min(available.height),
+                )
+            })
+            .unwrap_or(preferred);
+        let bounds = Bounds::centered(None, initial, cx);
         text_entry::bind_keys(cx);
+        text_entry::multiline::bind_keys(cx);
         #[cfg(target_os = "macos")]
         {
             cx.bind_keys([KeyBinding::new("cmd-h", HideSonafolio, None)]);
@@ -1711,6 +1733,10 @@ fn main() {
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                #[cfg(target_os = "linux")]
+                icon: image::load_from_memory(include_bytes!("../../../assets/brand/mark-128.png"))
+                    .ok()
+                    .map(|mark| std::sync::Arc::new(mark.into_rgba8())),
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some("Sonafolio".into()),
                     ..Default::default()
