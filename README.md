@@ -369,7 +369,7 @@ user-level Chrome manifest.
   "$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts/ai.sonafolio.meeting.json"
 ```
 
-On Windows, run from the `rust` directory after a native release build.
+On Windows, run from the repository root after a native release build.
 
 ```powershell
 $manifest = Join-Path $env:LOCALAPPDATA 'SonafolioPreview\browser\ai.sonafolio.meeting.json'
