@@ -1,0 +1,93 @@
+"""Publish a complete, verified draft using the current repository's Actions token."""
+import json
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from assets import version
+
+
+def gh(*args, check=True):
+    return subprocess.run(["gh", *args], capture_output=True, text=True, check=check)
+
+
+def checked_files(directory):
+    files = sorted(directory.iterdir())
+    sums = directory / "SHA256SUMS"
+    expected = {"SHA256SUMS", "SHA256SUMS.sigstore.json"}
+    for line in sums.read_text(encoding="ascii").splitlines():
+        digest, name = line.split("  ")
+        if name != Path(name).name or name in expected:
+            raise ValueError("Unexpected filename in checksums")
+        with (directory / name).open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                raise ValueError(f"Checksum verification failed for {name}")
+        expected.add(name)
+    if len(expected) != 6 or {p.name for p in files} != expected:
+        raise ValueError("Expected four installers, checksums and the Sigstore bundle")
+    return files
+
+
+def main():
+    directory = Path(sys.argv[1])
+    repo = os.environ["GITHUB_REPOSITORY"]
+    tag = os.environ["GITHUB_REF_NAME"]
+    version(tag)
+    commit = os.environ["GITHUB_SHA"]
+    if gh("api", f"repos/{repo}/commits/{tag}", "--jq", ".sha").stdout.strip() != commit:
+        raise ValueError("The tag no longer points at this workflow's commit")
+    files = checked_files(directory)
+    releases = f"repos/{repo}/releases"
+    # Listing with the release token includes drafts. A tag lookup by itself
+    # cannot reliably find a draft after a previous run's upload failed.
+    pages = json.loads(gh("api", "--paginate", "--slurp", releases + "?per_page=100").stdout)
+    matches = [item for page in pages for item in page if item["tag_name"] == tag]
+    if len(matches) > 1:
+        raise ValueError(f"Multiple releases already use {tag}")
+    release = matches[0] if matches else None
+    if release is None:
+        notes = (f"Download the installer for your operating system. "
+                 f"[Installation and first-launch instructions](https://github.com/{repo}/blob/{tag}/docs/install.md).\n\n"
+                 "GitHub Actions signed SHA256SUMS using Sigstore. The accompanying bundle authenticates all four downloads.")
+        release = json.loads(gh("api", releases, "--method", "POST", "-f", f"tag_name={tag}",
+                                "-f", f"target_commitish={commit}", "-f", f"name=Sonafolio {tag}",
+                                "-f", f"body={notes}", "-F", "draft=true").stdout)
+    elif not release["draft"]:
+        # Installer timestamps and keyless certificates can change on a rebuild.
+        # Re-verify the original publication without touching any published byte.
+        if {asset["name"] for asset in release["assets"]} != {p.name for p in files}:
+            raise ValueError("Unexpected files in the published release")
+        with tempfile.TemporaryDirectory() as temp:
+            original = Path(temp)
+            gh("release", "download", tag, "--repo", repo, "--dir", temp)
+            verify_assets(release, checked_files(original))
+            subprocess.run(["cosign", "verify-blob", "--bundle", str(original / "SHA256SUMS.sigstore.json"),
+                            "--certificate-identity", f"https://github.com/{os.environ['GITHUB_WORKFLOW_REF']}",
+                            "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com",
+                            str(original / "SHA256SUMS")], check=True)
+        return
+    gh("release", "upload", tag, "--repo", repo, "--clobber", *map(str, files))
+    route = f"{releases}/{int(release['id'])}"
+    verify_assets(json.loads(gh("api", route).stdout), files)
+    if gh("api", f"repos/{repo}/commits/{tag}", "--jq", ".sha").stdout.strip() != commit:
+        raise ValueError("The tag moved while the draft was being prepared")
+    gh("api", route, "--method", "PATCH", "-F", "draft=false")
+
+
+def verify_assets(release, files):
+    remote = {asset["name"]: asset for asset in release["assets"]}
+    if set(remote) != {p.name for p in files}:
+        raise ValueError("GitHub release asset set differs from the verified build")
+    for path in files:
+        asset = remote[path.name]
+        with path.open("rb") as content:
+            digest = "sha256:" + hashlib.file_digest(content, "sha256").hexdigest()
+        if asset["state"] != "uploaded" or asset["digest"] != digest or asset["size"] != path.stat().st_size:
+            raise ValueError(f"GitHub asset verification failed for {path.name}")
+
+
+if __name__ == "__main__":
+    main()
