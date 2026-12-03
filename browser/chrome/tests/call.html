@@ -1,0 +1,23 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Synthetic LocalScribe meeting fixture</title>
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden}canvas{position:absolute;inset:0;width:100%;height:100%}button{position:relative;z-index:1;margin:8px;font:18px system-ui}</style>
+<canvas id="stage"></canvas><button id="tone">Start synthetic tone</button><button id="leave" aria-label="Leave call">Leave call</button>
+<script>
+const stage = document.getElementById('stage');
+let slideColor = '#2cbb54';
+window.changeSlide = color => { slideColor = color; render(); };
+function render() {
+  stage.width = innerWidth; stage.height = innerHeight;
+  const c = stage.getContext('2d');
+  c.fillStyle = '#ff00ff'; c.fillRect(0,0,stage.width,stage.height);
+  c.fillStyle = slideColor; c.fillRect(stage.width*.25,stage.height*.25,stage.width*.5,stage.height*.5);
+}
+addEventListener('resize', render); render();
+document.getElementById('tone').onclick = async () => {
+  window.toneContext = new AudioContext();
+  const tone = toneContext.createOscillator(), gain = toneContext.createGain();
+  gain.gain.value = .2; tone.frequency.value = Number(new URL(location.href).searchParams.get('hz') || 440);
+  tone.connect(gain).connect(toneContext.destination); tone.start(); await toneContext.resume();
+};
+document.getElementById('leave').onclick = () => document.getElementById('leave').remove();
+if (location.hostname.includes('teams')) document.getElementById('leave').setAttribute('aria-label','Quitter (Ctrl+Maj+H)');
+</script></html>

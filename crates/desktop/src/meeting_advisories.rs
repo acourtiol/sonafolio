@@ -1,0 +1,562 @@
+mod policy;
+
+use super::{
+    Activate, Reader,
+    appearance::{colors, language, observe_style},
+    button, recording_indicator_native,
+    settings::option,
+    text_entry::TextEntry,
+};
+use gpui::{
+    AccessibleAction, AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, Role,
+    Subscription, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div,
+    point, prelude::*, px, size,
+};
+use localscribe_recorder::{
+    MicrophoneActivity, ProcessChoice, microphone_activity, supports_microphone_activity,
+};
+use policy::{Advisory, Policy};
+pub(super) use policy::{DetectedApp, Settings, app_key};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(1500);
+const NOTICE_LIFETIME: Duration = Duration::from_secs(15);
+
+pub(super) struct MeetingAdvisories {
+    pub settings: Settings,
+    policy: Policy,
+    revision: u64,
+    next_id: u64,
+    main_window: AnyWindowHandle,
+    add_app: Entity<TextEntry>,
+    notice: Option<Notice>,
+    popup: Option<WindowHandle<CallPopup>>,
+}
+
+impl MeetingAdvisories {
+    pub fn apply_capture_exclusion(&self, exclude: bool, cx: &mut App) -> io::Result<()> {
+        self.popup.map_or(Ok(()), |handle| {
+            handle
+                .update(cx, |_, window, _| {
+                    crate::window_privacy::apply(window, exclude)
+                })
+                .unwrap_or(Ok(()))
+        })
+    }
+
+    pub fn new(settings: Settings, main_window: AnyWindowHandle, cx: &mut Context<Reader>) -> Self {
+        Self {
+            settings,
+            policy: Policy::default(),
+            revision: 0,
+            next_id: 0,
+            main_window,
+            add_app: cx.new(|cx| {
+                TextEntry::localized(
+                    cx.focus_handle(),
+                    "Process name or macOS bundle ID",
+                    "Nom du processus ou identifiant de l’application macOS",
+                )
+            }),
+            notice: None,
+            popup: None,
+        }
+    }
+
+    fn notice_is_current(&self, now: Instant) -> bool {
+        self.notice.as_ref().is_some_and(|notice| {
+            now < notice.expires && self.policy.still_relevant(&notice.advisory, now)
+        })
+    }
+}
+
+#[derive(Clone)]
+struct Notice {
+    id: u64,
+    expires: Instant,
+    advisory: Advisory,
+}
+
+impl Reader {
+    pub(super) fn monitor_meeting_apps(&mut self, cx: &mut Context<Self>) {
+        if !supports_microphone_activity() {
+            return;
+        }
+        cx.spawn(async move |reader, cx| {
+            loop {
+                cx.background_executor().timer(POLL_INTERVAL).await;
+                let Ok(revision) = reader.update(cx, |reader, cx| {
+                    if reader.meeting_advisories.notice.is_some()
+                        && !reader.meeting_advisories.notice_is_current(Instant::now())
+                    {
+                        reader.clear_meeting_notice(cx);
+                    }
+                    reader
+                        .meeting_advisories
+                        .settings
+                        .enabled
+                        .then_some(reader.meeting_advisories.revision)
+                }) else {
+                    break;
+                };
+                let Some(revision) = revision else {
+                    continue;
+                };
+                let result = cx.background_spawn(async { microphone_activity() }).await;
+                if reader
+                    .update(cx, |reader, cx| {
+                        reader.meeting_activity(revision, result, cx)
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn meeting_activity(
+        &mut self,
+        revision: u64,
+        result: io::Result<Vec<MicrophoneActivity>>,
+        cx: &mut Context<Self>,
+    ) {
+        if revision != self.meeting_advisories.revision {
+            return;
+        }
+        let Ok(activity) = result else {
+            self.meeting_advisories.policy.gap();
+            return;
+        };
+        let can_offer = self.may_review_meeting() && self.meeting_advisories.notice.is_none();
+        let now = Instant::now();
+        let state = &mut self.meeting_advisories;
+        let advisory = state.policy.observe(
+            &activity,
+            &state.settings,
+            std::process::id(),
+            can_offer,
+            now,
+        );
+        if state.notice.is_some() && !state.notice_is_current(now) {
+            self.clear_meeting_notice(cx);
+        }
+        if let Some(advisory) = advisory
+            && (matches!(advisory, Advisory::Review(_)) || self.recording.has_recording_controls())
+        {
+            self.show_meeting_notice(advisory, now, cx);
+        }
+    }
+
+    fn may_review_meeting(&self) -> bool {
+        self.onboarding.is_none()
+            && self.trash_target.is_none()
+            && !self.loading
+            && !self.settings_open
+            && !self.recording.visible
+            && !self.recording.busy_with_audio()
+            && !self.local_setup.installing()
+            && !self.editing_notebook()
+            && !self.editing_collection()
+            && !self.assistant.visible()
+            && !self.chat_visible()
+            && self.export_dialog.is_none()
+            && !self.collection_export_running()
+            && self.notebook_extras.is_none()
+    }
+
+    pub(super) fn begin_meeting_watch(
+        &mut self,
+        target: Option<&ProcessChoice>,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_meeting_notice(cx);
+        let state = &mut self.meeting_advisories;
+        state.policy.arm(target, &state.settings, Instant::now());
+    }
+
+    pub(super) fn end_meeting_watch(&mut self, cx: &mut Context<Self>) {
+        self.meeting_advisories.policy.disarm();
+        self.clear_meeting_notice(cx);
+    }
+
+    fn show_meeting_notice(&mut self, advisory: Advisory, now: Instant, cx: &mut Context<Self>) {
+        self.clear_meeting_notice(cx);
+        let state = &mut self.meeting_advisories;
+        state.next_id = state.next_id.wrapping_add(1);
+        let notice = Notice {
+            id: state.next_id,
+            advisory,
+            expires: now + NOTICE_LIFETIME,
+        };
+        let main_is_active = state
+            .main_window
+            .update(cx, |_, window, _| {
+                recording_indicator_native::is_foreground(window)
+            })
+            .unwrap_or(false);
+        if !main_is_active {
+            state.popup = open_call_popup(
+                notice.clone(),
+                crate::window_privacy::available() && self.exclude_app_windows_from_capture,
+                cx,
+            );
+        }
+        state.notice = Some(notice);
+        cx.notify();
+    }
+
+    pub(super) fn clear_meeting_notice(&mut self, cx: &mut Context<Self>) {
+        if let Some(window) = self.meeting_advisories.popup.take() {
+            // The button may be handling an input event in this window.
+            cx.defer(move |cx| {
+                _ = window.update(cx, |_, window, _| window.remove_window());
+            });
+        }
+        if self.meeting_advisories.notice.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn respond_to_meeting_notice(&mut self, id: u64, accept: bool, cx: &mut Context<Self>) {
+        let state = &self.meeting_advisories;
+        let Some(notice) = state.notice.as_ref().filter(|notice| notice.id == id) else {
+            return;
+        };
+        let action =
+            (accept && state.notice_is_current(Instant::now())).then(|| notice.advisory.clone());
+        self.clear_meeting_notice(cx);
+        match action {
+            Some(Advisory::Review(mut app)) if self.may_review_meeting() => {
+                let Some(process) = self.meeting_advisories.policy.current_process(&app) else {
+                    return;
+                };
+                app.process = process;
+                self.show_recording_setup(cx);
+                self.suggest_meeting_audio(&app);
+                let main = self.meeting_advisories.main_window;
+                cx.defer(move |cx| {
+                    _ = main.update(cx, |_, window, _| window.activate_window());
+                });
+            }
+            Some(Advisory::End) if self.recording.has_recording_controls() => {
+                self.stop_recording(cx)
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn render_meeting_notice(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let notice = self.meeting_advisories.notice.as_ref()?;
+        Some(notice.render(&cx.weak_entity(), cx).into_any_element())
+    }
+
+    pub(super) fn render_meeting_advisory_settings(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !supports_microphone_activity() {
+            return None;
+        }
+        let t = |english, french| language(cx).pick(english, french);
+        let heading = t("Meeting detection", "Détection des réunions");
+        let mut section = div()
+            .id("meeting-advisory-settings")
+            .role(Role::Group)
+            .aria_label(heading)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().id("meeting-advisory-heading").role(Role::Heading).aria_level(3).child(heading))
+            .child(div().text_sm().child(t(
+                "Get a reminder when a listed app starts using the microphone or when a recorded call appears to end. You choose when to start and stop.",
+                "Recevez un rappel lorsqu’une application de la liste utilise le micro ou lorsqu’un appel enregistré semble se terminer. Vous choisissez quand démarrer et arrêter.",
+            )));
+        let enabled = self.meeting_advisories.settings.enabled;
+        let choices = [(true, t("On", "Activée")), (false, t("Off", "Désactivée"))];
+        let mut toggle = div().flex().gap_2();
+        for (index, (value, label)) in choices.into_iter().enumerate() {
+            toggle = toggle.child(option(
+                ("meeting-detection", index),
+                label,
+                enabled == value,
+                move |reader, cx| {
+                    reader.meeting_advisories.settings.enabled = value;
+                    reader.update_meeting_settings(cx);
+                },
+                cx,
+            ));
+        }
+        let mut apps = div().flex().flex_col().gap_1();
+        for (index, name) in self.meeting_advisories.settings.apps.iter().enumerate() {
+            let remove = language(cx).pick(format!("Remove {name}"), format!("Retirer {name}"));
+            let name = name.clone();
+            apps = apps.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().child(name.clone()))
+                    .child(button(
+                        ("remove-meeting-app", index),
+                        remove,
+                        move |reader, cx| {
+                            reader
+                                .meeting_advisories
+                                .settings
+                                .apps
+                                .retain(|app| app != &name);
+                            reader.update_meeting_settings(cx);
+                        },
+                        cx,
+                    )),
+            );
+        }
+        let empty = self.meeting_advisories.settings.apps.is_empty();
+        let app_input = self.meeting_advisories.add_app.clone();
+        let add = language(cx)
+            .pick("Add app", "Ajouter une application")
+            .to_owned();
+        let reset = language(cx)
+            .pick("Restore default apps", "Rétablir la liste par défaut")
+            .to_owned();
+        let none = language(cx).pick("No apps selected.", "Aucune application sélectionnée.");
+        section = section
+            .child(toggle)
+            .when(empty, |section| section.child(div().text_sm().child(none)))
+            .child(apps)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w(px(210.)).child(app_input))
+                    .child(button("add-meeting-app", add, Reader::add_meeting_app, cx))
+                    .child(button(
+                        "reset-meeting-apps",
+                        reset,
+                        |reader, cx| {
+                            reader.meeting_advisories.settings.apps = Settings::default().apps;
+                            reader.update_meeting_settings(cx);
+                        },
+                        cx,
+                    )),
+            );
+        Some(section.into_any_element())
+    }
+
+    fn add_meeting_app(&mut self, cx: &mut Context<Self>) {
+        let input = self.meeting_advisories.add_app.read(cx).value().to_owned();
+        if self.meeting_advisories.settings.add(&input) {
+            self.meeting_advisories.add_app.update(cx, TextEntry::clear);
+            self.update_meeting_settings(cx);
+        } else if !input.trim().is_empty() {
+            self.status = language(cx)
+                .pick(
+                    "Enter a new process name or macOS bundle ID.",
+                    "Saisissez un nouveau nom de processus ou identifiant d’application macOS.",
+                )
+                .into();
+            cx.notify();
+        }
+    }
+
+    fn update_meeting_settings(&mut self, cx: &mut Context<Self>) {
+        self.meeting_advisories.revision = self.meeting_advisories.revision.wrapping_add(1);
+        self.meeting_advisories.policy.reset();
+        self.clear_meeting_notice(cx);
+        self.status.clear();
+        self.save_preferences();
+        cx.notify();
+    }
+}
+
+impl Notice {
+    fn render(&self, reader: &WeakEntity<Reader>, cx: &App) -> impl IntoElement {
+        let locale = language(cx);
+        let palette = colors(cx);
+        let (heading, instruction, confirm, dismiss, id) = match &self.advisory {
+            Advisory::Review(app) => (
+                locale.pick(
+                    format!("Call detected in {}", app.process.name),
+                    format!("Appel détecté dans {}", app.process.name),
+                ),
+                locale.pick(
+                    "Review your recording settings for this call.",
+                    "Vérifiez les réglages d’enregistrement de cet appel.",
+                ),
+                locale.pick("Review recording", "Préparer l’enregistrement"),
+                locale.pick("Dismiss", "Ignorer"),
+                "call-detected",
+            ),
+            Advisory::End => (
+                locale
+                    .pick("The call may have ended", "L’appel semble terminé")
+                    .to_owned(),
+                locale.pick(
+                    "Your recording is still running.",
+                    "Votre enregistrement est toujours en cours.",
+                ),
+                locale.pick("Stop and save", "Arrêter et enregistrer"),
+                locale.pick("Keep recording", "Continuer l’enregistrement"),
+                "call-may-have-ended",
+            ),
+        };
+        let respond = {
+            let reader = reader.clone();
+            let id = self.id;
+            move |accept, cx: &mut App| {
+                _ = reader.update(cx, |reader, cx| {
+                    reader.respond_to_meeting_notice(id, accept, cx)
+                });
+            }
+        };
+        let decline = respond.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_1()
+            .border_color(palette.border)
+            .bg(palette.background)
+            .text_color(palette.text)
+            .child(
+                div()
+                    .id(id)
+                    .role(Role::Status)
+                    .aria_label(heading.clone())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .truncate()
+                    .child(heading),
+            )
+            .child(div().text_sm().child(instruction))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(advisory_button(
+                        "confirm-meeting-notice",
+                        confirm,
+                        move |cx| respond(true, cx),
+                        cx,
+                    ))
+                    .child(advisory_button(
+                        "dismiss-meeting-notice",
+                        dismiss,
+                        move |cx| decline(false, cx),
+                        cx,
+                    )),
+            )
+    }
+}
+
+fn advisory_button(
+    id: &'static str,
+    label: &'static str,
+    action: impl Fn(&mut App) + Clone + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let palette = colors(cx);
+    let keyboard = action.clone();
+    let accessibility = action.clone();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .rounded_md()
+        .px_2()
+        .py_1()
+        .text_sm()
+        .bg(palette.accent)
+        .text_color(palette.on_accent)
+        .hover(|style| style.bg(palette.accent_hover))
+        .focus_visible(|style| style.border_1().border_color(palette.text))
+        .on_click(move |_, _, cx| action(cx))
+        .on_action(move |_: &Activate, _, cx| keyboard(cx))
+        .on_a11y_action(AccessibleAction::Click, move |_, _, cx| accessibility(cx))
+        .child(label)
+}
+
+struct CallPopup {
+    reader: WeakEntity<Reader>,
+    notice: Notice,
+    _observe_style: Subscription,
+}
+
+impl Render for CallPopup {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .bg(colors(cx).background)
+            .child(self.notice.render(&self.reader, cx))
+    }
+}
+
+fn open_call_popup(
+    notice: Notice,
+    exclude_from_capture: bool,
+    cx: &mut Context<Reader>,
+) -> Option<WindowHandle<CallPopup>> {
+    let display = cx.primary_display()?;
+    let area = display.visible_bounds();
+    let popup_size = size(
+        px(416.).min(area.size.width),
+        px(124.).min(area.size.height),
+    );
+    let offset = point(
+        (area.size.width - popup_size.width - px(18.)).max(px(0.)),
+        (area.size.height - popup_size.height - px(18.)).max(px(0.)),
+    );
+    let reader = cx.weak_entity();
+    let title = language(cx).pick(
+        "LocalScribe Meeting Reminder",
+        "Rappel de réunion LocalScribe",
+    );
+    let mut configured = false;
+    let popup = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    area.origin + offset,
+                    popup_size,
+                ))),
+                kind: WindowKind::PopUp,
+                titlebar: None,
+                focus: false,
+                show: true,
+                is_resizable: false,
+                is_minimizable: false,
+                display_id: Some(display.id()),
+                ..WindowOptions::default()
+            },
+            |window, cx| {
+                configured =
+                    recording_indicator_native::configure(window, exclude_from_capture).is_ok();
+                if configured {
+                    window.set_window_title(title);
+                }
+                cx.new(|cx| CallPopup {
+                    reader,
+                    notice,
+                    _observe_style: observe_style(cx),
+                })
+            },
+        )
+        .ok()?;
+    if !configured {
+        _ = popup.update(cx, |_, window, _| window.remove_window());
+        return None;
+    }
+    Some(popup)
+}

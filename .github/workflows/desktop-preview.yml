@@ -1,0 +1,95 @@
+name: Sonafolio desktop preview
+
+on: [push, pull_request, workflow_dispatch]
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: rustup toolchain install stable --profile minimal
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet tool restore --tool-manifest .config/dotnet-tools.json
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdkRoot = Join-Path $env:RUNNER_TEMP 'VulkanSDK-1.4.363.1'
+          $installer = Join-Path $env:RUNNER_TEMP 'vulkansdk-windows-X64-1.4.363.1.exe'
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -Uri 'https://vulkan.lunarg.com/sdk/download/1.4.363.1/windows/vulkansdk-windows-X64-1.4.363.1.exe' -OutFile $installer
+          $actualHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne 'c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a') {
+            throw "Vulkan SDK installer SHA-256 mismatch: $actualHash"
+          }
+          & $installer --root $sdkRoot --accept-licenses --default-answer --confirm-command install copy_only=1
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK installer exited with $LASTEXITCODE" }
+          "VULKAN_SDK=$sdkRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$sdkRoot\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - run: cargo +stable test --locked --workspace
+      - run: cargo +stable build --locked --release -p localscribe-desktop -p localscribe-browser-bridge -p localscribe-speakers -p localscribe-mcp
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python packaging/build-whisper.py --backend cpu --output target/release/runtimes/whisper/cpu
+          if ($LASTEXITCODE -ne 0) { throw "CPU whisper.cpp build exited with $LASTEXITCODE" }
+          target/release/runtimes/whisper/cpu/whisper-cli.exe --help *> $null
+          if ($LASTEXITCODE -ne 0) { throw "CPU whisper-cli --help exited with $LASTEXITCODE" }
+          Get-FileHash -LiteralPath target/release/runtimes/whisper/cpu/whisper-cli.exe -Algorithm SHA256
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python packaging/build-whisper.py --backend vulkan --output target/release/runtimes/whisper/vulkan
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan whisper.cpp build exited with $LASTEXITCODE" }
+          target/release/runtimes/whisper/vulkan/whisper-cli.exe --help *> $null
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan whisper-cli --help exited with $LASTEXITCODE" }
+          Get-FileHash -LiteralPath target/release/runtimes/whisper/vulkan/whisper-cli.exe -Algorithm SHA256
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python packaging/build-speakers.py --platform windows-x64 --output target/release/runtimes/speakers
+          if ($LASTEXITCODE -ne 0) { throw "Speaker runtime staging exited with $LASTEXITCODE" }
+          $speakerRoot = (Resolve-Path target/release/runtimes/speakers).Path
+          & target/release/localscribe-speaker-helper.exe --probe $speakerRoot
+          if ($LASTEXITCODE -ne 0) { throw "Packaged speaker helper probe exited with $LASTEXITCODE" }
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./packaging/windows/package-preview.ps1 -ReleaseDirectory target/release -OutputZip target/Sonafolio-Preview-windows-x64.zip -VpkOutputDirectory target/Sonafolio-Velopack-windows-x64
+      - if: runner.os == 'macOS'
+        run: |
+          python3 packaging/build-whisper.py --backend metal --output target/release/runtimes/whisper/metal
+          target/release/runtimes/whisper/metal/whisper-cli --help >/dev/null
+          shasum -a 256 target/release/runtimes/whisper/metal/whisper-cli
+      - if: runner.os == 'macOS'
+        run: |
+          python3 packaging/build-media.py --output target/release/runtimes/media
+      - if: runner.os == 'macOS'
+        run: |
+          python3 packaging/build-speakers.py --platform macos-arm64 --output target/release/runtimes/speakers
+          speaker_root="$(cd target/release/runtimes/speakers && pwd)"
+          target/release/localscribe-speaker-helper --probe "$speaker_root"
+      - if: runner.os == 'macOS'
+        run: |
+          sh packaging/macos/bundle.sh target/release/localscribe-desktop "target/Sonafolio.app" target/release/localscribe-browser-host
+          sh packaging/macos/package-velopack.sh "target/Sonafolio.app" target/Sonafolio-Velopack-osx-arm64
+          "target/Sonafolio.app/Contents/Helpers/whisper-cli" --help >/dev/null
+          "target/Sonafolio.app/Contents/Helpers/ffmpeg" -version
+          "target/Sonafolio.app/Contents/Helpers/ffprobe" -version
+          "target/Sonafolio.app/Contents/MacOS/localscribe-mcp" --help
+          shasum -a 256 "target/Sonafolio.app/Contents/Helpers/whisper-cli"
+          ditto -c -k --sequesterRsrc --keepParent "target/Sonafolio.app" target/Sonafolio-Preview-macos-arm64.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sonafolio-preview-${{ runner.os }}
+          path: |
+            target/Sonafolio-Preview-*
+            target/Sonafolio-Velopack-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

@@ -1,0 +1,107 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { providerFor, normalizedCrop, difference, jpegPayload, MAX_IMAGE_BYTES, captureOptions, audioPacketSamples, AudioInputActivity } from "./capture-utils.js";
+import fs from "node:fs";
+import { createHash } from "node:crypto";
+import { Pcm16Chunker } from "./pcm-encoder.js";
+
+test("only HTTPS Meet meeting codes and exact Teams origins are accepted", () => {
+  assert.equal(providerFor("https://meet.google.com/abc-defg-hij"), "Google Meet");
+  assert.equal(providerFor("https://teams.microsoft.com/v2/"), "Teams web");
+  assert.equal(providerFor("https://teams.live.com/meet/123"), "Teams web");
+  for (const address of ["http://meet.google.com/abc-defg-hij", "https://meet.google.com/about", "https://meet.google.com.evil.test/abc-defg-hij", "https://teams.microsoft.com.evil.test", "https://user@teams.microsoft.com/", "https://teams.microsoft.com:8443/", "file:///slide.jpg", "garbage"]) {
+    assert.equal(providerFor(address), null, address);
+  }
+});
+
+test("crop clamps to video bounds and rejects empty or tiny selections", () => {
+  assert.deepEqual(normalizedCrop({ x: 900, y: 450 }, { x: 100, y: 50 }, 1000, 500), { x: 0.1, y: 0.1, width: 0.8, height: 0.8 });
+  assert.deepEqual(normalizedCrop({ x: -40, y: -50 }, { x: 1200, y: 700 }, 1000, 500), { x: 0, y: 0, width: 1, height: 1 });
+  assert.equal(normalizedCrop({ x: 20, y: 20 }, { x: 30, y: 30 }, 1000, 500), null);
+});
+
+test("change metric distinguishes stable frames and changed content", () => {
+  assert.equal(difference(null, [1, 2]), 1);
+  assert.equal(difference([0, 30], [0, 30]), 0);
+  assert.equal(difference([0, 0], [255, 255]), 1);
+});
+
+test("only size-bounded JPEG payloads leave capture page", () => {
+  assert.equal(jpegPayload("data:image/jpeg;base64,/9j/2Q=="), "/9j/2Q==");
+  assert.throws(() => jpegPayload("data:image/png;base64,abc"));
+  assert.throws(() => jpegPayload("data:image/jpeg;base64," + "a".repeat(Math.ceil((MAX_IMAGE_BYTES + 10) / 3) * 4)));
+});
+
+test("manifest limits capture permission to explicit active-tab grants", () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL("manifest.json", import.meta.url)));
+  assert.equal(manifest.manifest_version, 3);
+  assert.deepEqual(manifest.permissions.sort(), ["activeTab", "nativeMessaging", "scripting", "tabCapture"]);
+  assert.equal(manifest.host_permissions, undefined);
+  assert.equal(manifest.content_scripts, undefined);
+  const hash = createHash("sha256").update(Buffer.from(manifest.key, "base64")).digest("hex").slice(0, 32);
+  const id = [...hash].map(character => String.fromCharCode(97 + parseInt(character, 16))).join("");
+  assert.equal(id, "dpcehelioamjefefinbbbmmglebpobae");
+});
+
+test("48 kHz stereo is ordered mono PCM16 in exact 200ms packets", () => {
+  const packets = [];
+  const encoder = new Pcm16Chunker(48000, packet => packets.push(packet));
+  encoder.process([new Float32Array(19200).fill(0.75), new Float32Array(19200).fill(-0.25)], 1, 48000);
+  assert.equal(packets.length, 2);
+  assert.deepEqual(packets.map(packet => [packet.sequence, packet.sampleOffset]), [[0, 0], [1, 3200]]);
+  assert.equal(packets[0].pcm.byteLength, 6400);
+  assert.equal(new DataView(packets[0].pcm).getInt16(0, true), 8192);
+  assert.equal(packets[0].endTime, 1.2);
+  assert.equal(packets[1].endTime, 1.4);
+});
+
+test("fractional 44.1kHz conversion spans worklet blocks without losing samples", () => {
+  const packets = [];
+  const encoder = new Pcm16Chunker(44100, packet => packets.push(packet));
+  for (let offset = 0; offset < 17640; offset += 128) {
+    const block = new Float32Array(Math.min(128, 17640 - offset)).fill(-1);
+    encoder.process([block], offset / 44100, 44100);
+  }
+  assert.equal(packets.length, 2);
+  assert.equal(packets[1].sampleOffset, 3200);
+  assert.equal(new DataView(packets[1].pcm).getInt16(6398, true), -32768);
+});
+
+test("audio-only is explicit and slides remain the default", () => {
+  assert.deepEqual(captureOptions(), { audio: false, slides: true });
+  assert.deepEqual(captureOptions("slides-audio"), { audio: true, slides: true });
+  assert.deepEqual(captureOptions("audio-only"), { audio: true, slides: false });
+  assert.throws(() => captureOptions("unknown"));
+  assert.equal(audioPacketSamples({ audioPacketSamples: 800 }), 800);
+  assert.equal(audioPacketSamples({}), 3200);
+  assert.equal(audioPacketSamples({ audioPacketSamples: 1 }), 3200);
+});
+test("negotiated 50ms packets bound unflushed tail below 50ms without post-stop flush", () => {
+  const packets = [];
+  const encoder = new Pcm16Chunker(48000, packet => packets.push(packet), 800);
+  encoder.process([new Float32Array(47999).fill(.25)], 0, 48000);
+  assert.equal(packets.length, 19);
+  assert.equal(packets[0].pcm.byteLength, 1600);
+  assert.equal(packets.at(-1).sampleOffset, 18 * 800);
+  assert.equal(packets.at(-1).endTime, .95);
+  assert.equal(encoder.count, 799); // 49.9375ms retained; never pad or flush after revocation.
+  assert.throws(() => new Pcm16Chunker(48000, () => {}, 400));
+});
+
+test("audio activity distinguishes silence, real input and stalled transport without retaining PCM", () => {
+  const activity = new AudioInputActivity(0);
+  assert.match(activity.describe(0), /Waiting for this tab/);
+  const silent = new ArrayBuffer(1600);
+  activity.observe(silent, 50);
+  assert.match(activity.describe(50), /silence is normal/);
+  for (let now = 100; now <= 10000; now += 50) activity.observe(silent, now);
+  assert.match(activity.describe(10000), /Silence may be normal/);
+  assert.match(activity.describe(10000), /stop and pair again/);
+  const sound = new ArrayBuffer(1600); new DataView(sound).setInt16(0, 1000, true);
+  activity.observe(sound, 10100);
+  assert.match(activity.describe(10100), /Receiving this tab/);
+  for (let now = 10150; now <= 20200; now += 50) activity.observe(silent, now);
+  assert.match(activity.describe(20200), /This tab is quiet/);
+  assert.match(activity.describe(23000), /Waiting for tab audio packets/);
+  assert.deepEqual(Object.keys(activity).sort(), ["lastPacketAt", "lastSoundAt", "startedAt"]);
+});

@@ -1,0 +1,307 @@
+// Real isolated Chromium extension/tabCapture qualification against synthetic calls.
+// Requires Node 22+, Python 3 and agent-browser. No real meeting or user profile is opened.
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdtemp, mkdir, readFile, writeFile, copyFile, chmod, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import assert from "node:assert/strict";
+
+// Synthetic oscillators may be audible on the host despite a requested null device.
+// Never start an audio/browser process without an explicit operator gesture.
+if (!process.argv.includes("--allow-audio")) {
+  console.error("Not started. This test generates synthetic meeting tones that may be audible. Run silent unit tests instead, or explicitly pass --allow-audio when playback is authorized.");
+  process.exit(2);
+}
+
+const run = promisify(execFile);
+const here = dirname(fileURLToPath(import.meta.url));
+const extension = resolve(here, "..");
+const id = "dpcehelioamjefefinbbbmmglebpobae";
+const root = await mkdtemp(join(tmpdir(), "localscribe-browser-smoke-"));
+const profile = join(root, "profile");
+const session = "localscribe-smoke-" + process.pid;
+const measurements = [];
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+let cdp;
+
+async function ab(...args) {
+  const { stdout } = await run("agent-browser", ["--session", session, ...args], { maxBuffer: 8 * 1024 * 1024 });
+  return stdout.trim();
+}
+
+class Protocol {
+  constructor(url) {
+    this.socket = new WebSocket(url);
+    this.sequence = 0;
+    this.pending = new Map();
+    this.handlers = new Map();
+    this.ready = new Promise((resolve, reject) => {
+      this.socket.addEventListener("open", resolve, { once: true });
+      this.socket.addEventListener("error", reject, { once: true });
+    });
+    this.socket.addEventListener("message", event => {
+      const message = JSON.parse(event.data);
+      if (message.id) {
+        const request = this.pending.get(message.id);
+        this.pending.delete(message.id);
+        clearTimeout(request?.timeout);
+        if (message.error) request?.reject(new Error(JSON.stringify(message.error)));
+        else request?.resolve(message.result);
+      } else {
+        for (const handler of this.handlers.get(message.method) || []) void handler(message.params, message.sessionId);
+      }
+    });
+  }
+  async call(method, params = {}, sessionId) {
+    await this.ready;
+    return new Promise((resolve, reject) => {
+      const id = ++this.sequence;
+      const timeout = setTimeout(() => { this.pending.delete(id); reject(new Error("CDP timeout " + method)); }, 15000);
+      this.pending.set(id, { resolve, reject, timeout });
+      this.socket.send(JSON.stringify({ id, method, params, sessionId }));
+    });
+  }
+  on(method, callback) {
+    if (!this.handlers.has(method)) this.handlers.set(method, []);
+    this.handlers.get(method).push(callback);
+  }
+}
+
+async function evaluate(sessionId, expression) {
+  const result = await cdp.call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true, userGesture: true }, sessionId);
+  if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
+  return result.result.value;
+}
+async function waitFor(sessionId, expression, description, milliseconds = 10000) {
+  const deadline = Date.now() + milliseconds;
+  while (Date.now() < deadline) {
+    if (await evaluate(sessionId, expression)) return;
+    await sleep(100);
+  }
+  throw new Error("Timed out waiting for " + description + ": " + await evaluate(sessionId, "document.body.innerText"));
+}
+async function click(sessionId, selector) {
+  const box = await evaluate(sessionId, `(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+  await cdp.call("Input.dispatchMouseEvent", { type: "mousePressed", ...box, button: "left", clickCount: 1 }, sessionId);
+  await cdp.call("Input.dispatchMouseEvent", { type: "mouseReleased", ...box, button: "left", clickCount: 1 }, sessionId);
+}
+async function targets() { return (await cdp.call("Target.getTargets")).targetInfos; }
+async function attach(targetId) { return (await cdp.call("Target.attachToTarget", { targetId, flatten: true })).sessionId; }
+async function control(sessionId, paused = false, legacyPackets = false) { await writeFile(join(profile, "control.json"), JSON.stringify({ sessionId, paused, legacyPackets })); }
+async function events() {
+  try { return (await readFile(join(profile, "events.jsonl"), "utf8")).trim().split("\n").filter(Boolean).map(JSON.parse); }
+  catch { return []; }
+}
+
+async function callPage(url) {
+  const targetId = (await cdp.call("Target.createTarget", { url: "about:blank" })).targetId;
+  const sessionId = await attach(targetId);
+  await cdp.call("Fetch.enable", { patterns: [{ urlPattern: "http*://*/*" }] }, sessionId);
+  await cdp.call("Page.navigate", { url }, sessionId);
+  await waitFor(sessionId, "Boolean(document.getElementById('stage'))", "synthetic call");
+  await click(sessionId, "#tone");
+  return { targetId, sessionId };
+}
+
+async function companion(targetId) {
+  await cdp.call("Target.activateTarget", { targetId });
+  const source = (await targets()).find(target => target.targetId === targetId);
+  const tabs = (await cdp.call("Target.getTargets", { filter: [{ type: "tab", exclude: false }] })).targetInfos;
+  const tab = tabs.find(tab => tab.url === source.url);
+  await cdp.call("Extensions.triggerAction", { id, targetId: tab?.targetId ?? targetId });
+  for (let i = 0; i < 50; i++) {
+    const target = (await targets()).find(target => target.url.startsWith(`chrome-extension://${id}/capture.html`));
+    if (target) {
+      const sessionId = await attach(target.targetId);
+      await waitFor(sessionId, "Boolean(document.getElementById('code'))", "companion controls");
+      return { targetId: target.targetId, sessionId };
+    }
+    await sleep(100);
+  }
+  throw new Error("Extension action did not open a companion.");
+}
+
+async function selectCrop(sessionId) {
+  await evaluate(sessionId, "document.getElementById('preview').scrollIntoView({block:'center'})");
+  // Select what the user actually sees. tabCapture may letterbox a source viewport.
+  const box = await evaluate(sessionId, `(()=>{
+    const canvas=document.getElementById('preview'), r=canvas.getBoundingClientRect();
+    const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+    let left=canvas.width,top=canvas.height,right=0,bottom=0;
+    for(let y=0;y<canvas.height;y+=4)for(let x=0;x<canvas.width;x+=4){
+      const i=(y*canvas.width+x)*4;
+      if(pixels[i]<100&&pixels[i+1]>120&&pixels[i+2]<150){left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y)}
+    }
+    return {x:r.x,y:r.y,width:r.width,height:r.height,left:(left+16)/canvas.width,right:(right-16)/canvas.width,top:(top+16)/canvas.height,bottom:(bottom-16)/canvas.height};
+  })()`);
+  assert.ok(box.right > box.left && box.bottom > box.top, "Visible synthetic slide must be present in preview");
+  const start = { x: box.x + box.width * box.left, y: box.y + box.height * box.top };
+  const end = { x: box.x + box.width * box.right, y: box.y + box.height * box.bottom };
+  await cdp.call("Input.dispatchMouseEvent", { type: "mousePressed", ...start, button: "left", clickCount: 1 }, sessionId);
+  await cdp.call("Input.dispatchMouseEvent", { type: "mouseMoved", ...end, button: "left", buttons: 1 }, sessionId);
+  await cdp.call("Input.dispatchMouseEvent", { type: "mouseReleased", ...end, button: "left", clickCount: 1 }, sessionId);
+  await waitFor(sessionId, "!document.getElementById('confirm').disabled", "crop confirmation");
+  await click(sessionId, "#confirm");
+}
+
+function toneAmplitude(pcm, hz) {
+  let real = 0, imaginary = 0;
+  const samples = pcm.length / 2;
+  for (let i = 0; i < samples; i++) {
+    const value = pcm.readInt16LE(i * 2) / 32768;
+    const phase = 2 * Math.PI * hz * i / 16000;
+    real += value * Math.cos(phase); imaginary += value * Math.sin(phase);
+  }
+  return 2 * Math.hypot(real, imaginary) / samples;
+}
+
+async function playbackState(sessionId) {
+  const prototype = await cdp.call("Runtime.evaluate", { expression: "HTMLAudioElement.prototype" }, sessionId);
+  const objects = await cdp.call("Runtime.queryObjects", { prototypeObjectId: prototype.result.objectId }, sessionId);
+  const state = await cdp.call("Runtime.callFunctionOn", {
+    objectId: objects.objects.objectId,
+    functionDeclaration: "function(){return this.filter(a=>a.srcObject).map(a=>({paused:a.paused,currentTime:a.currentTime,sinkId:a.sinkId,active:a.srcObject.active,tracks:a.srcObject.getAudioTracks().length}))}",
+    returnByValue: true
+  }, sessionId);
+  await cdp.call("Runtime.releaseObject", { objectId: objects.objects.objectId }, sessionId);
+  return state.result.value;
+}
+
+async function exercise(name, url, mode, termination, legacyPackets = false) {
+  const audio = mode !== "slides";
+  const withSlides = mode !== "audio-only";
+  const firstEvent = (await events()).length;
+  let firstPcmByte = 0;
+  try { firstPcmByte = (await readFile(join(profile, name + ".pcm"))).length; } catch { }
+  const runEvents = async () => (await events()).slice(firstEvent).filter(event => event.sessionId === name);
+  await control(name, false, legacyPackets);
+  const source = await callPage(url);
+  const unrelated = audio ? await callPage("https://meet.google.com/zzz-yyyy-xxx?hz=880") : null;
+  const capture = await companion(source.targetId);
+  await evaluate(capture.sessionId, "document.getElementById('code').value='ABCD1234'");
+  await evaluate(capture.sessionId, `(() => {
+    const picker = document.getElementById('capture-mode'); picker.value=${JSON.stringify(mode)}; picker.dispatchEvent(new Event('change'));
+    const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async constraints => {
+      const stream = await gum(constraints);
+      window.captureRequest = { videoRequested: constraints.video !== false, tracks: stream.getTracks().map(t => t.kind) };
+      return stream;
+    };
+  })()`);
+  await click(capture.sessionId, "#start");
+  if (withSlides) {
+  await waitFor(capture.sessionId, "!document.getElementById('preview-area').hidden", "real tab stream", 15000);
+  await sleep(1200);
+  assert.equal((await runEvents()).filter(event => ["slide", "pinned"].includes(event.kind)).length, 0, "No image may leave before crop confirmation");
+  await selectCrop(capture.sessionId);
+  await click(capture.sessionId, "#automatic");
+  await waitFor(capture.sessionId, "document.getElementById('status').textContent.includes('saved locally')", "initial stable slide");
+  await sleep(700);
+  await click(capture.sessionId, "#pin");
+  await sleep(600);
+  await evaluate(source.sessionId, "window.changeSlide('#3158c9')");
+  await sleep(2800);
+  } else {
+    await waitFor(capture.sessionId, "document.getElementById('status').textContent.includes('Tab audio only is active')", "audio-only capture", 15000);
+    assert.equal(await evaluate(capture.sessionId, "document.getElementById('preview-area').hidden"), true);
+    assert.deepEqual(await evaluate(capture.sessionId, "window.captureRequest"), { videoRequested: false, tracks: ["audio"] });
+    await sleep(3500);
+  }
+  const log = (await runEvents()).filter(event => event.fixtureAccepted);
+  const slides = log.filter(event => event.kind === "slide");
+  if (withSlides) {
+  assert.ok(slides.length >= 2, "Changed rendered slides must be captured");
+  assert.ok(log.some(event => event.kind === "pinned"), "Manual pin must be accepted");
+  const image = log.find(event => event.fixtureFile);
+  const base64 = (await readFile(join(profile, image.fixtureFile))).toString("base64");
+  var crop = await evaluate(capture.sessionId, `(async()=>{const image=new Image();image.src='data:image/jpeg;base64,${base64}';await image.decode();const c=document.createElement('canvas');c.width=image.width;c.height=image.height;const x=c.getContext('2d');x.drawImage(image,0,0);const p=x.getImageData(0,0,c.width,c.height).data;let privatePixels=0;for(let i=0;i<p.length;i+=4)if(p[i]>150&&p[i+2]>150&&p[i+1]<100)privatePixels++;return {width:c.width,height:c.height,privatePixels}})()`);
+  assert.equal(crop.privatePixels, 0, "Private area outside the selected crop must be excluded");
+  } else {
+    assert.equal(log.filter(e => ["slide", "pinned"].includes(e.kind)).length, 0, "Audio-only must never emit images");
+  }
+  const measured = { name, url, mode, crop: crop ?? null, slides: slides.length, manualPins: log.filter(event => event.kind === "pinned").length,
+    automaticCaptureAgesMs: slides.map(event => event.captureAgeMs), audio };
+  if (audio) {
+    const packets = log.filter(event => event.kind === "audio");
+    const snapshotBytes = packets.reduce((bytes, p) => bytes + p.fixturePcmSamples * 2, 0);
+    const pcm = (await readFile(join(profile, name + ".pcm"))).subarray(firstPcmByte, firstPcmByte + snapshotBytes);
+    let offset = 0;
+    packets.forEach((packet, index) => {
+      assert.equal(packet.sequence, index); assert.equal(packet.sampleOffset, offset); offset += packet.fixturePcmSamples;
+    });
+    measured.packetSamples = [...new Set(packets.map(p => p.fixturePcmSamples))];
+    measured.pcmDurationMs = pcm.length / 32;
+    measured.pcmPackets = packets.length;
+    measured.packetCaptureAgeRangeMs = [Math.min(...packets.map(packet => packet.captureAgeMs)), Math.max(...packets.map(packet => packet.captureAgeMs))];
+    measured.arrivalClockDriftMs = packets.at(-1).fixtureReceivedMs - packets[0].fixtureReceivedMs - packets.slice(0, -1).reduce((ms, p) => ms + p.fixturePcmSamples / 16, 0);
+    measured.selectedToneAmplitude = toneAmplitude(pcm, 440);
+    measured.unrelatedToneAmplitude = toneAmplitude(pcm, 880);
+    assert.ok(measured.pcmDurationMs > 3000);
+    assert.ok(measured.selectedToneAmplitude > .05);
+    assert.ok(measured.unrelatedToneAmplitude < measured.selectedToneAmplitude / 20);
+    measured.playback = await playbackState(capture.sessionId);
+    assert.ok(measured.playback.some(player => !player.paused && player.active && player.currentTime > 3));
+    measured.pcmPlaybackAlignmentMs = measured.playback[0].currentTime * 1000 - measured.pcmDurationMs;
+    assert.ok(Math.abs(measured.arrivalClockDriftMs) < 500, "Short synthetic PCM stream must remain aligned to elapsed time");
+  }
+  if (termination === "navigation") await cdp.call("Page.navigate", { url: "about:blank" }, source.sessionId);
+  else if (termination === "pause") await control(name, true);
+  else if (termination === "stop") await click(capture.sessionId, "#stop");
+  else await click(source.sessionId, "#leave");
+  await waitFor(capture.sessionId, "document.getElementById('stop').disabled", termination + " shutdown");
+  await sleep(400);
+  const finalLog = (await runEvents()).filter(event => event.fixtureAccepted);
+  const count = finalLog.filter(event => event.kind === "audio").length;
+  await sleep(500);
+  assert.equal((await runEvents()).filter(event => event.fixtureAccepted && event.kind === "audio").length, count);
+  measured.termination = termination;
+  measured.finalStatus = await evaluate(capture.sessionId, "document.getElementById('status').textContent");
+  measurements.push(measured);
+  await cdp.call("Target.closeTarget", { targetId: capture.targetId });
+  await cdp.call("Target.closeTarget", { targetId: source.targetId });
+  if (unrelated) await cdp.call("Target.closeTarget", { targetId: unrelated.targetId });
+}
+
+try {
+  assert.equal(process.platform, "linux", "This isolated native-peer harness runs on Linux/WSL without Windows registry changes.");
+  await mkdir(join(profile, "NativeMessagingHosts"), { recursive: true });
+  const fixture = join(profile, "native-fixture.py");
+  await copyFile(join(here, "native-fixture.py"), fixture); await chmod(fixture, 0o700);
+  await control("setup");
+  await writeFile(join(profile, "NativeMessagingHosts", "ai.localscribe.meeting.json"), JSON.stringify({
+    name: "ai.localscribe.meeting", description: "Isolated LocalScribe synthetic test peer", path: fixture,
+    type: "stdio", allowed_origins: [`chrome-extension://${id}/`]
+  }));
+  await ab("--profile", profile, "--extension", extension, "--args",
+    "--enable-unsafe-extension-debugging,--disable-background-networking,--disable-component-update,--host-resolver-rules=MAP * ~NOTFOUND,--disable-background-timer-throttling,--disable-renderer-backgrounding,--alsa-output-device=null", "open", "about:blank");
+  const url = await ab("get", "cdp-url");
+  cdp = new Protocol(url); await cdp.ready;
+  const fixtureHtml = await readFile(join(here, "call.html"), "utf8");
+  cdp.on("Fetch.requestPaused", async (event, sessionId) => {
+    const requestUrl = new URL(event.request.url);
+    if (["meet.google.com", "teams.microsoft.com"].includes(requestUrl.hostname))
+      await cdp.call("Fetch.fulfillRequest", { requestId: event.requestId, responseCode: 200,
+        responseHeaders: [{ name: "Content-Type", value: "text/html; charset=utf-8" }],
+        body: Buffer.from(fixtureHtml).toString("base64") }, sessionId);
+    else await cdp.call("Fetch.failRequest", { requestId: event.requestId, errorReason: "BlockedByClient" }, sessionId);
+  });
+  const info = await cdp.call("Browser.getVersion");
+  assert.ok((await cdp.call("Extensions.getExtensions")).extensions.some(extension => extension.id === id));
+  await exercise("meet-slides", "https://meet.google.com/abc-defg-hij", "slides", "navigation");
+  await exercise("teams-audio", "https://teams.microsoft.com/v2/", "slides-audio", "leave");
+  await exercise("meet-paused", "https://meet.google.com/abc-defg-hij", "slides-audio", "pause");
+  await exercise("meet-paused", "https://meet.google.com/abc-defg-hij", "slides-audio", "stop");
+  await exercise("meet-audio-only", "https://meet.google.com/abc-defg-hij", "audio-only", "stop");
+  await exercise("teams-audio-only", "https://teams.microsoft.com/v2/", "audio-only", "leave");
+  await exercise("meet-audio-legacy", "https://meet.google.com/abc-defg-hij", "audio-only", "pause", true);
+  console.log(JSON.stringify({ passed: true, browser: info.product, nativePeer: "synthetic profile-scoped Python fixture", measurements }, null, 2));
+} catch (error) {
+  console.error(JSON.stringify({ passed: false, error: error.stack, measurements, fixtureDirectory: root }, null, 2));
+  process.exitCode = 1;
+} finally {
+  cdp?.socket.close();
+  await ab("close").catch(() => {});
+  if (!process.argv.includes("--keep") && process.exitCode !== 1) await rm(root, { recursive: true, force: true });
+}
