@@ -1,10 +1,11 @@
 use crate::{
     Reader,
     appearance::{Palette, colors, language},
+    workspace::{glyph, icon},
 };
 use gpui::{
-    AccessibleAction, App, Context, ElementId, FocusHandle, Role, ScrollHandle, SharedString,
-    Window, div, prelude::*, px,
+    AccessibleAction, AnyElement, App, Context, ElementId, FocusHandle, Role, ScrollHandle,
+    SharedString, Window, div, prelude::*, px,
 };
 use gpui_base::{
     A11yDisabledExt as _,
@@ -26,6 +27,7 @@ pub(crate) struct Select<T: Clone + Eq + 'static> {
     placeholder: SharedString,
     selected: Option<T>,
     options: Vec<(T, SharedString, bool)>,
+    leading_icon: Option<AnyElement>,
     palette: Palette,
     on_open: Option<Rc<dyn Fn(&mut App)>>,
     on_select: Rc<dyn Fn(T, &mut App)>,
@@ -48,6 +50,7 @@ pub(crate) fn select<T: Clone + Eq + 'static>(
         placeholder: language(cx).pick("Choose…", "Choisir…").into(),
         selected,
         options,
+        leading_icon: None,
         palette: colors(cx),
         on_open: on_open.map(|open| {
             Rc::new(move |app: &mut App| {
@@ -57,6 +60,13 @@ pub(crate) fn select<T: Clone + Eq + 'static>(
         on_select: Rc::new(move |value, app| {
             let _ = reader.update(app, |reader, cx| on_select(reader, value, cx));
         }),
+    }
+}
+
+impl<T: Clone + Eq + 'static> Select<T> {
+    pub(crate) fn leading_icon(mut self, icon: impl IntoElement) -> Self {
+        self.leading_icon = Some(icon.into_any_element());
+        self
     }
 }
 
@@ -159,12 +169,9 @@ impl<T: Clone + Eq + 'static> RenderOnce for Select<T> {
                         change(!open, cx);
                     })
             })
+            .children(self.leading_icon)
             .child(div().min_w_0().truncate().child(value.clone()))
-            .child(div().text_color(p.muted).flex_shrink_0().child(if open {
-                "▴"
-            } else {
-                "▾"
-            }));
+            .child(glyph(icon!("chevron-down"), 14., p.muted));
 
         let mut popup = gpui_base::Popup::new((self.id.clone(), "popup"), trigger).offset(px(4.));
         if open {

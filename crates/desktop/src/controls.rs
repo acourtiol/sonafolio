@@ -2,7 +2,7 @@ use crate::{Reader, appearance::colors};
 use gpui::{Context, SharedString, div, prelude::*, px};
 
 mod select;
-pub(crate) use select::select;
+pub(crate) use select::{Select, select};
 
 pub(super) fn field(label: impl Into<SharedString>, control: impl IntoElement) -> gpui::Div {
     div()

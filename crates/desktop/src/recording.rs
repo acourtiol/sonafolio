@@ -272,12 +272,12 @@ pub(super) fn render_audio_preference(
         })
 }
 
-fn render_audio_choices(
+pub(super) fn render_audio_choices(
     id: &'static str,
     current: Option<AudioPreference>,
     select: impl Fn(&mut Reader, AudioPreference, &mut Context<Reader>) + Clone + 'static,
     cx: &mut Context<Reader>,
-) -> impl IntoElement {
+) -> crate::controls::Select<AudioPreference> {
     let locale = language(cx);
     crate::controls::select(
         id,

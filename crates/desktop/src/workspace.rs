@@ -281,7 +281,6 @@ impl Reader {
 
     fn navigate(&mut self, to: Destination, cx: &mut Context<Self>) {
         self.nav_menu_open = false;
-        self.today_source_open = false;
         if self.settings_open {
             self.close_settings(cx);
             if self.settings_open {

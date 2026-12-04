@@ -125,46 +125,20 @@ impl Reader {
             }
         }
         if !busy {
-            let source = self.recording.next_audio_choice().label(l);
             controls = controls.child(
-                action(
+                crate::recording::render_audio_choices(
                     "today-source",
-                    format!("{} · {source}", l.pick("Recording source", "Source audio")),
-                    |r, c| {
-                        r.today_source_open = !r.today_source_open;
-                        c.notify();
+                    Some(self.recording.next_audio_choice()),
+                    |reader, choice, cx| {
+                        reader.recording.set_today_audio(choice);
+                        reader.save_preferences();
+                        cx.notify();
                     },
                     cx,
                 )
-                .aria_expanded(self.today_source_open)
-                .px_2()
-                .py_2()
-                .rounded_md()
-                .flex()
-                .gap_2()
-                .items_center()
-                .text_sm()
-                .text_color(cream)
-                .hover(|s| s.bg(rgb(0x35435b)))
-                .focus_visible(|s| s.border_1().border_color(cream))
-                .child(glyph(icon!("mic"), 15., peach))
-                .child(source)
-                .when(
-                    self.recording.next_audio_choice()
-                        == crate::recording::AudioPreference::Automatic,
-                    |s| s.child(l.pick("· System audio + mic", "· Son système + micro")),
-                )
-                .child("⌄"),
+                .leading_icon(glyph(icon!("mic"), 15., p.accent)),
             );
         }
-        let chrome_setup = if self.today_source_open
-            && !busy
-            && self.recording.next_audio_choice() == crate::recording::AudioPreference::Browser
-        {
-            self.render_chrome_setup(cx)
-        } else {
-            None
-        };
         let hero = div()
             .w_full()
             .flex_shrink_0()
@@ -235,48 +209,6 @@ impl Reader {
                             ),
                     )
                     .child(hero)
-                    .when(self.today_source_open && !busy, |page| {
-                        page.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_start()
-                                .gap_3()
-                                .p_3()
-                                .rounded_lg()
-                                .border_1()
-                                .border_color(p.border)
-                                .bg(p.surface)
-                                .on_key_down(cx.listener(|r, e: &gpui::KeyDownEvent, _, c| {
-                                    if e.keystroke.key == "escape" {
-                                        r.today_source_open = false;
-                                        c.notify();
-                                    }
-                                }))
-                                .child(crate::recording::render_audio_preference(
-                                    "today-sources",
-                                    self.recording.next_audio_choice(),
-                                    |r, choice, c| {
-                                        r.recording.set_today_audio(choice);
-                                        r.today_source_open = false;
-                                        r.save_preferences();
-                                        c.notify();
-                                    },
-                                    cx,
-                                ))
-                                .children(chrome_setup)
-                                .child(button(
-                                    "today-recording-options",
-                                    l.pick("Recording options…", "Options d’enregistrement…")
-                                        .into(),
-                                    |r, c| {
-                                        r.today_source_open = false;
-                                        r.show_recording_setup(c);
-                                    },
-                                    cx,
-                                )),
-                        )
-                    })
                     .children(self.render_setup_progress(cx))
                     .children(self.today_agenda(cx))
                     .children(self.render_today_commitments(cx))
