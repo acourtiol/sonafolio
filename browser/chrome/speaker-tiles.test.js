@@ -33,8 +33,10 @@ test("Meet and Teams speaking evidence in isolated Chromium tiles", { skip: !chr
     const args = ["--headless", "--disable-background-networking", "--disable-component-update", "--disable-gpu",
       "--no-first-run", "--no-default-browser-check", "--disable-dev-shm-usage", "--user-data-dir=" + profile];
     if (process.getuid?.() === 0) args.push("--no-sandbox");
-    const { stdout } = await run(chrome, [...args, "--dump-dom",
-      'http://127.0.0.1:' + server.address().port + '/tests/speaker-tiles.html'], { timeout: 30000 });
+    const url = "http://127.0.0.1:" + server.address().port + "/tests/speaker-tiles.html";
+    // Cold Chrome profiles can take longer to launch on hosted Windows runners.
+    const timeout = process.platform === "win32" ? 90_000 : 30_000;
+    const { stdout } = await run(chrome, [...args, "--dump-dom", url], { timeout });
     const data = stdout.match(/<pre id="results">([^<]+)<\/pre>/);
     assert.ok(data, "browser should render the fixture results");
     const results = JSON.parse(data[1]);
