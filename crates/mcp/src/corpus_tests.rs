@@ -81,6 +81,10 @@ fn filters_before_disclosure_and_reloads_consent_on_every_tool_call() {
         ..Consent::default()
     };
     consent.save(path).unwrap();
+    let mut index = sonafolio_library_index::LibraryIndex::open(path).unwrap();
+    let listings = sonafolio_notebook::Notebook::discover(path).unwrap();
+    index.reconcile(&listings, &cancelled).unwrap();
+    drop(index);
     let search = call("search_transcripts", json!({"query":"roadmap"})).unwrap();
     assert_eq!(search["total_hits"], 1);
     assert_eq!(search["unreadable_sessions"], 1);
@@ -115,6 +119,56 @@ fn filters_before_disclosure_and_reloads_consent_on_every_tool_call() {
     let logs = fs::read_to_string(logs).unwrap();
     assert!(!logs.contains("Release roadmap authorized"));
     assert!(!logs.contains("Private Finance"));
+}
+
+#[test]
+fn indexed_search_obeys_current_consent_and_can_find_a_new_unindexed_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let public = session(root, "public", &["allowed"], "The pilot begins on Friday.");
+    session(
+        root,
+        "closed",
+        &["closed"],
+        "private-code only belongs to the closed group",
+    );
+    write(
+        &public.join("notebook/notebook.json"),
+        &json!({"schemaVersion":1,"notes":"private-code and private notes"}),
+    );
+    let cancel = AtomicBool::new(false);
+    let mut index = sonafolio_library_index::LibraryIndex::open(root).unwrap();
+    let scope = sonafolio_notebook::Notebook::discover(root).unwrap();
+    assert_eq!(index.reconcile(&scope, &cancel).unwrap().indexed, 2);
+    drop(index);
+    let consent = Consent {
+        enabled: true,
+        allowed_matter_ids: vec!["allowed".into()],
+        ..Consent::default()
+    };
+    consent.save(root).unwrap();
+    let corpus = Corpus::new(root.to_owned(), None);
+    let search = |q: &str| {
+        corpus
+            .call("search_transcripts", json!({"query":q}), &cancel)
+            .unwrap()
+    };
+    assert_eq!(search("private-code")["total_hits"], 0);
+    assert_eq!(search("pilot")["hits"][0]["session_id"], "public");
+    write(
+        &public.join("transcript.jsonl"),
+        &json!({"kind":"segment","source":"Remote","seq":1,"startMs":0,"endMs":1800,"text":"The rehearsal moves to Wednesday."}),
+    );
+    assert_eq!(search("Wednesday")["hits"][0]["session_id"], "public");
+    assert_eq!(search("Friday")["total_hits"], 0);
+    Consent {
+        allowed_matter_ids: vec!["closed".into()],
+        ..consent
+    }
+    .save(root)
+    .unwrap();
+    assert_eq!(search("private-code")["hits"][0]["session_id"], "closed");
+    assert_eq!(search("Wednesday")["total_hits"], 0);
 }
 
 #[test]

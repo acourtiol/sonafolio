@@ -211,6 +211,17 @@ Use **Full notebook backup** and **Restore backup** to move one meeting and its 
   assignment. Collection vocabulary guides transcription and corrects spellings
   in live captions and the transcript view while preserving the original speech
   text. Existing matters appear here with their recordings and people.
+- **Ask library** searches across meetings. Local answers can cite the active
+  transcript, private notes, marked moments, and captured slide text. Open a
+  citation to check the original source. Questions about open actions can be
+  answered directly from the saved checklist, including when no assistant
+  model is installed.
+- Sonafolio builds a private SQLite search index beside the library’s
+  `sessions/` directory. Existing notebooks open immediately while the index
+  fills in. Under **Settings → Library**, you can see how many meetings have
+  been indexed, clear the index, or rebuild it from the notebooks. The
+  [local retrieval guide](docs/reviews/library-retrieval.md)
+  explains storage, model use, and coverage.
 - **Related passages** finds ideas and paraphrases in transcripts after exact
   matches are shown. Set up a local search model in Settings. Search filters
   apply to collection, date range, and meeting app. The vector index stays
