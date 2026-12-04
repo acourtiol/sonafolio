@@ -102,11 +102,14 @@ pub(super) fn export(
             archive.start_file(&name, options)?;
             wav.rewind()?;
             io::copy(&mut wav, &mut archive)?;
+            let end = from + duration;
             index.push_str(&format!(
-                "{name}\t{}\t{}\t{}\n",
+                "{name}\t{}\t{}.{:03}\t{}.{:03}\n",
                 clip.session_id().replace(['\r', '\n', '\t'], " "),
                 elapsed_stamp(from),
-                elapsed_stamp(from + duration),
+                from % 1000,
+                elapsed_stamp(end),
+                end % 1000,
             ));
         }
     }
@@ -266,6 +269,16 @@ mod tests {
             assert!((29_999..=30_000).contains(&wav.duration()));
             assert!(wav.samples::<i16>().all(|sample| sample.unwrap() > 0));
         }
+        let mut index = String::new();
+        archive
+            .by_name("audio-index.txt")
+            .unwrap()
+            .read_to_string(&mut index)
+            .unwrap();
+        assert!(
+            index.contains("first-meeting\t00:00:15.000\t00:00:44.999")
+                || index.contains("first-meeting\t00:00:15.000\t00:00:45.000")
+        );
         assert_eq!(archive.len(), 4);
     }
 }
