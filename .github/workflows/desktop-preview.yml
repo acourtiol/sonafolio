@@ -6,6 +6,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      rehearse_release:
+        description: Build, sign and verify the installers without publishing a release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,7 +21,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   SONAFOLIO_CHROME_STORE_ID: ${{ vars.SONAFOLIO_CHROME_STORE_ID }}
-  SONAFOLIO_VERIFY_GOOGLE_OAUTH: ${{ github.ref_type == 'tag' || (github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID != '' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET != '') }}
+  SONAFOLIO_VERIFY_GOOGLE_OAUTH: ${{ github.ref_type == 'tag' || inputs.rehearse_release || (github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID != '' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET != '') }}
 
 concurrency:
   group: desktop-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
@@ -180,12 +185,12 @@ jobs:
           retention-days: 14
 
   release:
-    name: Sign, verify and publish
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    name: Sign and verify installers
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.rehearse_release)
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -195,14 +200,53 @@ jobs:
         with:
           pattern: installers-*
           path: collected
-      - run: python3 packaging/release/assets.py --tag "$GITHUB_REF_NAME" --collect collected dist
+      - name: Collect the four installers and generate checksums
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            python3 packaging/release/assets.py --tag "$GITHUB_REF_NAME" --collect collected dist
+          else
+            python3 packaging/release/assets.py --collect collected dist
+          fi
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: 'v3.1.6'
-      - name: Sign the installer checksums with the tag workflow identity
+      - name: Sign the installer checksums with the workflow identity
         working-directory: dist
         run: |
           cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+            --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+          sha256sum --strict --check SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-installers
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  publish:
+    name: Publish the verified installer set
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-installers
+          path: dist
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.6'
+      - name: Verify the signed artifact before publishing
+        working-directory: dist
+        run: |
           cosign verify-blob --bundle SHA256SUMS.sigstore.json \
             --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS

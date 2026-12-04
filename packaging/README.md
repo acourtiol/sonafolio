@@ -103,7 +103,7 @@ The read-only iCal subscription works without a Google Cloud project. The user o
 
 ## Public release qualification
 
-Build the Windows x64 package on Windows and the Apple Silicon package on macOS. The desktop workflow builds Windows, Apple Silicon and Linux installers. Branch builds upload preview artifacts. A matching version tag signs and publishes the four installers. Windows and macOS use the `SonafolioDesktop` package ID. A change of installation identity requires running the full installer.
+Build the Windows x64 package on Windows and the Apple Silicon package on macOS. The desktop workflow builds Windows, Apple Silicon and Linux installers. Branch builds upload preview artifacts. Dispatch **Build and release Sonafolio** with **rehearse_release** enabled to collect the four installers and download the Sigstore-verified `signed-installers` artifact. The certificate identifies the dispatch ref. A matching version tag publishes the verified installer set. Windows and macOS use the `SonafolioDesktop` package ID. A change of installation identity requires running the full installer.
 
 CI runs on GitHub’s latest hosted images. The Linux release binaries build in Ubuntu 24.04 for the package’s minimum glibc version, with clean installs tested on Ubuntu 24.04 and Fedora. The Apple Silicon build targets macOS 15.
 
@@ -118,8 +118,8 @@ For a pilot, start with the bilingual sample, then use a consented English and F
 ### Publish a tagged release
 
 1. Set the desktop package version in `crates/desktop/Cargo.toml`, review the changes and merge them to the intended release commit. Protect version tags in repository rules so only trusted maintainers can create them.
-2. Push a matching `vMAJOR.MINOR.PATCH` tag on that commit. Pull requests, branch pushes and manual runs build installable artifacts. Only a tag push runs the signing job. All platforms must succeed first.
-3. The signing job uses GitHub OIDC and Sigstore’s public service to sign the four SHA-256 checksums. It verifies the tag-specific certificate identity, issuer, signature and every installer. It uploads the four installers, checksum file and verification bundle to a draft, verifies their digests on GitHub, then publishes. A failed draft upload can be retried. Published files keep their original bytes.
+2. Push a matching `vMAJOR.MINOR.PATCH` tag on that commit. Pull requests, branch pushes and manual runs build installable artifacts. Tag pushes and release rehearsals run the signing job after all platforms succeed.
+3. The signing job uses GitHub OIDC and Sigstore’s public service to sign the four SHA-256 checksums. It verifies the tag-specific certificate identity, issuer, signature and every installer. The tag-only publish job downloads the signed artifact, rechecks its signature and digests, uploads the files to a draft, verifies their digests on GitHub, then publishes. A failed draft upload can be retried. Published files keep their original bytes.
 4. Share the installation guide with the release. Sigstore's public transparency log records the workflow identity, repository and tag and a checksum commitment, including for a private repository. Release assets themselves follow the repository's visibility. A release needs the existing GitHub repository and its Actions token. Sigstore issues a short-lived certificate for each run. [Install and verify a release](../docs/install.md) · [Keyless signing](https://docs.sigstore.dev/cosign/signing/overview/)
 
 The workflow uses standard GitHub-hosted runners. GitHub provides them free for public repositories. A private pilot repository uses its existing Actions minutes allowance. [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
