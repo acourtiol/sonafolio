@@ -25,6 +25,7 @@ pub(super) struct Preferences {
     pub app_updates: super::app_updates::Settings,
     pub runtime_updates: super::runtime_updates::Settings,
     pub consent_notice: Option<super::onboarding::ConsentNotice>,
+    pub onboarding_progress: Option<super::onboarding::Progress>,
     pub exclude_app_windows_from_capture: Option<bool>,
     pub recording_library: Option<PathBuf>,
     pub shared_folder: Option<SharedFolder>,
@@ -143,6 +144,10 @@ impl Reader {
             app_updates: self.app_updates.settings.clone(),
             runtime_updates: self.runtime_updates.settings.clone(),
             consent_notice: self.consent_notice.clone(),
+            onboarding_progress: self
+                .onboarding
+                .as_ref()
+                .map(super::onboarding::Onboarding::progress),
             exclude_app_windows_from_capture: Some(self.exclude_app_windows_from_capture),
             recording_indicator: self.recording_indicator.settings,
             local_identity: self.local_identity.clone(),

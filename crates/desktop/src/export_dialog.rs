@@ -53,15 +53,7 @@ impl ExportDialog {
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                div()
-                    .id("export-title")
-                    .role(Role::Heading)
-                    .aria_level(2)
-                    .aria_label(title)
-                    .text_2xl()
-                    .child(title),
-            );
+            .child(crate::workspace::heading("export-title", title));
         if self.loading_minutes {
             return panel.child(locale.pick("Preparing your preview…", "Préparation de l’aperçu…"));
         }

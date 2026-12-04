@@ -1,3 +1,4 @@
+mod journey;
 use crate::{
     Reader,
     appearance::{Language, colors, language},
@@ -8,6 +9,8 @@ use crate::{
     settings::option,
 };
 use gpui::{Context, Role, div, prelude::*};
+pub(crate) use journey::Progress;
+use journey::Step;
 use localscribe_speech::catalog::{LanguagePreference, Priority};
 use localscribe_speech::{
     SpeechAccelerator, catalog::ModelCandidate, managed_runtime::RuntimeAsset,
@@ -61,6 +64,10 @@ pub(super) struct Onboarding {
     openvino_recommended: bool,
     estimated_device: Option<String>,
     advanced: bool,
+    step: Step,
+    name: Option<String>,
+    name_input: Option<gpui::Entity<crate::text_entry::TextEntry>>,
+    name_subscription: Option<gpui::Subscription>,
 }
 
 impl Onboarding {
@@ -100,6 +107,7 @@ impl Reader {
         self.recording.model_guide.save_to(&mut current);
         self.onboarding = Some(Onboarding {
             return_to_workspace: true,
+            step: Step::Device,
             language: current.speech_language,
             priority: current.speech_priority,
             meeting_audio: self.recording.default_meeting_audio(),
@@ -197,87 +205,12 @@ impl Reader {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let locale = language(cx);
-        let heading = locale.pick("Set up Sonafolio", "Configurer Sonafolio");
+        let heading = locale.pick("Set up this device", "Configurer cet appareil");
         let palette = colors(cx);
-        if !draft.advanced {
-            let intro=div().flex_1().min_w_0().flex().flex_col().gap_4().justify_center().items_start()
-                .child(div().font_family(crate::workspace::DISPLAY).text_size(gpui::px(if compact {42.}else{53.})).line_height(gpui::px(56.)).id("onboarding-heading").role(Role::Heading).aria_level(1).child(locale.pick("Your meeting notebook","Votre carnet de réunion")))
-                .child(div().max_w(gpui::px(355.)).line_height(gpui::px(24.)).text_color(palette.muted).child(locale.pick("Recordings, notes and slides stay on this computer. Let participants know before you record.","Les enregistrements, notes et présentations restent sur cet ordinateur. Prévenez les participants avant d’enregistrer.")))
-                .child(div().text_sm().text_color(palette.muted).child(locale.pick("Includes live captions, final transcripts, summaries and search.","Comprend les sous-titres en direct, les transcriptions finales, les résumés et la recherche.")))
-                .when_some(draft.estimated_bytes, |intro, bytes| intro.child(crate::workspace::primary("welcome-local-setup",draft.setup_label(bytes,locale),Reader::confirm_onboarding_setup,cx)))
-                .when(draft.estimated_bytes.is_none(), |intro| intro.child(div().id("welcome-checking").role(Role::Status).text_sm().text_color(palette.muted).child(locale.pick("Checking this computer…", "Vérification de cet ordinateur…"))))
-                .child(secondary_button("welcome-audio-now",locale.pick("Record audio now","Enregistrer l’audio maintenant").into(),Reader::onboarding_audio_now,cx))
-                .child(super::button("welcome-advanced-toggle",locale.pick("Customize setup","Personnaliser la configuration").into(),|r,c|{if let Some(d)=&mut r.onboarding{d.advanced=true;}c.notify();},cx))
-                .when(compact, |s| s.child(super::button("welcome-sample", locale.pick("Try a sample notebook", "Essayer un carnet exemple").into(), Reader::open_onboarding_sample, cx)))
-                .when_some(self.render_chrome_setup(cx), |intro, chrome| intro.child(chrome));
-            return div()
-                .id("onboarding")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap_5()
-                .p_3()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(crate::workspace::mark(37.))
-                        .child(
-                            div()
-                                .font_family(crate::workspace::DISPLAY)
-                                .text_size(gpui::px(33.))
-                                .child("Sonafolio"),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .flex_1()
-                        .flex()
-                        .when(compact, |s| s.flex_col())
-                        .gap_5()
-                        .items_center()
-                        .when(compact, |s| s.items_stretch())
-                        .child(intro)
-                        .when(!compact, |s| s.child(self.welcome_sample(cx))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .justify_between()
-                        .gap_2()
-                        .border_t_1()
-                        .border_color(palette.border)
-                        .pt_3()
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .items_center()
-                                .text_color(palette.muted)
-                                .text_sm()
-                                .child(crate::workspace::glyph(
-                                    crate::workspace::icon!("lock"),
-                                    16.,
-                                    palette.muted,
-                                ))
-                                .child(locale.pick(
-                                    "Local storage · No account required",
-                                    "Stockage local · Aucun compte requis",
-                                )),
-                        )
-                        .child(div().flex().gap_1().child(secondary_button(
-                            "welcome-continue",
-                            locale.pick("Set up later", "Configurer plus tard").into(),
-                            Reader::finish_onboarding,
-                            cx,
-                        ))),
-                );
+        match draft.step {
+            Step::Welcome => return self.welcome_step(compact, cx),
+            Step::Connections => return self.connections_step(draft, cx),
+            Step::Device => {}
         }
         let mut languages = div().flex().flex_wrap().gap_2();
         for (index, (choice, label)) in [
@@ -317,6 +250,7 @@ impl Reader {
                             reader.scan_models(cx);
                             reader.refresh_local_setup(cx);
                         }
+                        reader.save_preferences();
                         cx.notify();
                     }
                 },
@@ -355,6 +289,7 @@ impl Reader {
                             reader.scan_models(cx);
                             reader.refresh_local_setup(cx);
                         }
+                        reader.save_preferences();
                         cx.notify();
                     }
                 },
@@ -362,28 +297,12 @@ impl Reader {
             ));
         }
         let mut panel = div()
-            .id("onboarding")
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap_4()
-            .child(
-                div()
-                    .id("onboarding-heading")
-                    .role(Role::Heading)
-                    .aria_level(2)
-                    .aria_label(heading)
-                    .text_2xl()
-                    .child(heading),
-            )
-            .child(locale.pick(
-                "Record meetings and take notes on this computer. Sonafolio can choose and download the speech and assistant models that fit it.",
-                "Enregistrez vos réunions et prenez des notes sur cet ordinateur. Sonafolio peut choisir et télécharger les modèles de transcription et d’assistance adaptés.",
-            ))
-            .child(div().rounded_md().border_1().border_color(palette.border).bg(palette.surface).p_3().text_sm().child(locale.pick(
-                "Your recordings and notes stay here until you share them. Disk protection follows your system settings. Let participants know before you record.",
-                "Vos enregistrements et vos notes restent ici jusqu’à ce que vous les partagiez. La protection du disque dépend des réglages de votre système. Prévenez les participants avant d’enregistrer.",
+            .w_full().max_w(gpui::px(680.)).mx_auto().pt_4()
+            .flex().flex_col().flex_shrink_0().gap_4()
+            .child(crate::workspace::heading("onboarding-heading", heading))
+            .child(div().text_color(palette.muted).child(locale.pick(
+                "Review the local models and download size, or start with audio recording.",
+                "Vérifiez les modèles locaux et la taille du téléchargement ou commencez par enregistrer l’audio.",
             )))
             .child(div().flex().child(secondary_button(
                 "welcome-advanced-toggle",
@@ -396,6 +315,7 @@ impl Reader {
                 |reader, cx| {
                     if let Some(draft) = &mut reader.onboarding {
                         draft.advanced = !draft.advanced;
+                        reader.save_preferences();
                         cx.notify();
                     }
                 },
@@ -427,6 +347,7 @@ impl Reader {
                     |reader, choice, cx| {
                         if let Some(draft) = &mut reader.onboarding {
                             draft.meeting_audio = choice;
+                            reader.save_preferences();
                             cx.notify();
                         }
                     },
@@ -443,6 +364,11 @@ impl Reader {
             };
             let mut quote = div()
                 .id("welcome-setup-quote")
+                .p_4()
+                .rounded_lg()
+                .bg(palette.surface)
+                .border_1()
+                .border_color(palette.border)
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -516,7 +442,7 @@ impl Reader {
             }
             panel = panel.child(quote);
         }
-        panel.child(
+        let body = panel.child(
             div()
                 .flex()
                 .flex_wrap()
@@ -542,11 +468,11 @@ impl Reader {
                     cx,
                 ))
                 .child(secondary_button(
-                    "welcome-sample",
+                    "welcome-audio-now",
                     locale
-                        .pick("Try a bilingual sample", "Essayer un exemple bilingue")
+                        .pick("Record audio now", "Enregistrer l’audio maintenant")
                         .into(),
-                    Reader::open_onboarding_sample,
+                    Reader::onboarding_audio_now,
                     cx,
                 ))
                 .child(secondary_button(
@@ -556,12 +482,23 @@ impl Reader {
                     cx,
                 ))
                 .child(secondary_button(
-                    "welcome-decline",
-                    locale.pick("Quit", "Quitter").into(),
-                    |_, cx| cx.quit(),
+                    "welcome-back",
+                    locale.pick("Back", "Retour").into(),
+                    |r, c| r.go_to_setup_step(Step::Connections, c),
                     cx,
                 )),
-        )
+        );
+        div()
+            .id("onboarding")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_5()
+            .p_3()
+            .child(self.journey_header(Step::Device, cx))
+            .child(body)
     }
 
     fn accept_onboarding(&mut self, cx: &mut Context<Self>) -> Option<Onboarding> {
@@ -573,12 +510,23 @@ impl Reader {
         );
         self.recording
             .set_default_meeting_audio(draft.meeting_audio);
+        let previous_name = self.local_identity.name.clone();
+        let previous_notice = self.consent_notice.clone();
+        if let Some(name) = draft
+            .name_input
+            .as_ref()
+            .map(|input| input.read(cx).value())
+            .or(draft.name.as_deref())
+        {
+            self.local_identity.name = name.trim().chars().take(200).collect();
+        }
         self.consent_notice = Some(ConsentNotice {
             acknowledged_at_utc: chrono::Utc::now().to_rfc3339(),
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
         });
         if let Err(error) = self.try_save_preferences() {
-            self.consent_notice = None;
+            self.consent_notice = previous_notice;
+            self.local_identity.name = previous_name;
             self.onboarding = Some(draft);
             self.status = language(cx).pick(
                 format!("Could not save your app settings. {error}"),
@@ -602,6 +550,12 @@ impl Reader {
 
     fn onboarding_audio_now(&mut self, cx: &mut Context<Self>) {
         if let Some(draft) = self.accept_onboarding(cx) {
+            if self.settings_open {
+                self.close_settings(cx);
+                if self.settings_open {
+                    return;
+                }
+            }
             self.show_recording_setup(cx);
             if !draft.return_to_workspace {
                 self.open_at_startup(draft.requested, cx);
@@ -630,8 +584,6 @@ impl Reader {
             draft.priority,
             draft.npu_recommended,
         );
-        self.recording
-            .set_default_meeting_audio(draft.meeting_audio);
         self.status = language(cx)
             .pick(
                 "Checking this computer for recommended local tools and models…",

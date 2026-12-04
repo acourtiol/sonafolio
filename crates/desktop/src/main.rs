@@ -125,6 +125,8 @@ struct Reader {
     library_scroll: gpui::ScrollHandle,
     settings_section: settings::Section,
     settings_advanced: bool,
+    settings_tab_focus: [FocusHandle; 5],
+    settings_tab_scroll: gpui::ScrollHandle,
     chrome_setup: chrome_setup::ChromeSetup,
     onboarding: Option<onboarding::Onboarding>,
     consent_notice: Option<onboarding::ConsentNotice>,
@@ -316,8 +318,14 @@ impl Reader {
             library_scroll: gpui::ScrollHandle::new(),
             settings_section: settings::Section::General,
             settings_advanced: false,
+            settings_tab_focus: std::array::from_fn(|_| cx.focus_handle()),
+            settings_tab_scroll: gpui::ScrollHandle::new(),
             chrome_setup: Default::default(),
-            onboarding: onboarding::first_run().then(onboarding::Onboarding::default),
+            onboarding: preferences
+                .onboarding_progress
+                .as_ref()
+                .map(onboarding::Onboarding::resume)
+                .or_else(|| onboarding::first_run().then(onboarding::Onboarding::default)),
             consent_notice: preferences.consent_notice.clone(),
             settings_open: false,
             model_library: Default::default(),
@@ -408,7 +416,10 @@ impl Reader {
         self.today = requested.is_none();
         if let Some(draft) = &mut self.onboarding {
             draft.requested = requested;
-            self.start_onboarding_setup(cx);
+            if draft.device_step() {
+                self.start_onboarding_setup(cx);
+            }
+            self.prepare_onboarding_name(cx);
             return;
         }
         self.start_workspace_services(cx);
@@ -886,6 +897,7 @@ impl Reader {
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prepare_onboarding_name(cx);
         self.sync_overview(cx);
         self.focus_correction(window, cx);
         self.focus_voice_editor(window, cx);
