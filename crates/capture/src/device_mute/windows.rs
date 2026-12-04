@@ -4,7 +4,6 @@ use std::{
     thread,
 };
 
-use wasapi::DeviceEnumerator;
 use windows::{
     Win32::{
         Media::Audio::{
@@ -13,10 +12,13 @@ use windows::{
                 IAudioEndpointVolume, IAudioEndpointVolumeCallback,
                 IAudioEndpointVolumeCallback_Impl,
             },
+            IMMDeviceEnumerator, MMDeviceEnumerator,
         },
-        System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
+        System::Com::{
+            CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+        },
     },
-    core::implement,
+    core::{HSTRING, implement},
 };
 
 use super::Report;
@@ -66,16 +68,15 @@ fn run_worker(
     sender: Sender<Message>,
 ) -> io::Result<()> {
     let _apartment = ComApartment::initialize()?;
-    let enumerator = DeviceEnumerator::new().map_err(wasapi_error)?;
+    let enumerator: IMMDeviceEnumerator =
+        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
+            .map_err(windows_error)?;
     // The supplied value is the raw IMMDevice ID from CPAL. Do not silently follow a
     // default endpoint if that exact device has disappeared or cannot be opened.
-    let device = enumerator.get_device(device_id).map_err(wasapi_error)?;
-    let volume: IAudioEndpointVolume = unsafe {
-        device
-            .as_immdevice()
-            .Activate(CLSCTX_ALL, None)
-            .map_err(windows_error)?
-    };
+    let device_id = HSTRING::from(device_id);
+    let device = unsafe { enumerator.GetDevice(&device_id) }.map_err(windows_error)?;
+    let volume: IAudioEndpointVolume =
+        unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(windows_error)?;
 
     let callback: IAudioEndpointVolumeCallback = EndpointMuteCallback { sender }.into();
     unsafe {
@@ -169,10 +170,6 @@ impl Drop for ComApartment {
     }
 }
 
-fn wasapi_error(error: wasapi::WasapiError) -> io::Error {
-    io::Error::other(format!("Core Audio endpoint mute watch: {error}"))
-}
-
 fn windows_error(error: windows::core::Error) -> io::Error {
     io::Error::other(format!("Core Audio endpoint mute watch: {error}"))
 }
@@ -220,7 +217,7 @@ mod tests {
 
         let device_id = {
             let _apartment = ComApartment::initialize().expect("initialize test COM apartment");
-            let enumerator = DeviceEnumerator::new().expect("create Core Audio enumerator");
+            let enumerator = wasapi::DeviceEnumerator::new().expect("create Core Audio enumerator");
             let devices = enumerator
                 .get_device_collection(wasapi::Direction::Capture)
                 .expect("enumerate capture endpoints");
