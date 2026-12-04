@@ -33,6 +33,8 @@ pub(super) struct InferenceOutput {
     pub transcript: String,
     pub backend: &'static str,
     pub remote_model: Option<String>,
+    /// The local server explicitly reported a natural end, independently of any text markers.
+    pub local_natural_stop: bool,
 }
 
 impl InferenceOutput {
@@ -155,6 +157,7 @@ pub(super) fn run_observed(
             transcript: result.text,
             backend: "remote",
             remote_model: Some(result.model.unwrap_or_else(|| remote.model.clone())),
+            local_natural_stop: false,
         });
     }
     if runtime
@@ -294,6 +297,7 @@ pub(super) fn run_observed(
         transcript: raw.trim().to_owned(),
         backend: observed_backend(runtime, &diagnostic),
         remote_model: None,
+        local_natural_stop: false,
     })
 }
 

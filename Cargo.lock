@@ -3485,6 +3485,7 @@ dependencies = [
  "hex",
  "libc",
  "localscribe-inference",
+ "localscribe-library-index",
  "localscribe-notebook",
  "localscribe-speech",
  "serde",
@@ -3494,6 +3495,7 @@ dependencies = [
  "time 0.3.55",
  "uuid",
  "windows 0.101.0",
+ "zip 9.9.0",
 ]
 
 [[package]]

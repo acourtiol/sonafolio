@@ -8,6 +8,7 @@ mod inference;
 pub mod meeting_prep;
 pub mod question;
 pub mod recap;
+pub mod retrieval;
 mod writing;
 
 use serde::{Deserialize, Serialize};
@@ -478,6 +479,30 @@ impl SummaryGenerator {
             progress: &mut progress,
             incomplete_message: INCOMPLETE_SUMMARY,
         };
+        // Standalone notebooks and remote jobs use the same chronological path without a cache.
+        let needs_working_notes = records.iter().map(|s| s.len() + 1).sum::<usize>() > final_budget;
+        let catalog_root = (!runtime.is_remote() && needs_working_notes)
+            .then(|| localscribe_notebook::vocabulary::session_library(request.session_dir))
+            .flatten();
+        let catalog = catalog_root
+            .and_then(|root| localscribe_library_index::LibraryIndex::open_read_only(root).ok());
+        let recipe = hex::encode(Sha256::digest(
+            format!(
+                "{PROMPT_VERSION}\n{}\n{map_prefix}\n{actual_sha256}\n{context}\n{MAP_OUTPUT}",
+                writing::SYSTEM
+            )
+            .as_bytes(),
+        ));
+        let key = localscribe_library_index::DerivedKey {
+            session_id: request.session_id,
+            version: request.transcript_version,
+            recipe: &recipe,
+        };
+        let cached = catalog
+            .as_ref()
+            .and_then(|i| i.working_notes(key).ok())
+            .unwrap_or_default();
+        let mut used_notes = Vec::new();
         let mut depth = 0;
         while records.iter().map(|s| s.len() + 1).sum::<usize>() > final_budget {
             if depth >= MAX_DEPTH {
@@ -494,14 +519,24 @@ impl SummaryGenerator {
             let mut mapped = Vec::new();
             for chunk in group_records(&records, map_budget) {
                 check(cancel.as_ref(), started, runtime.job_timeout)?;
-                let notes = run_complete(
-                    &mut generation,
-                    &format!("{map_prefix}{chunk}"),
-                    context,
-                    MAP_OUTPUT,
-                    false,
-                )?;
-                mapped.extend(split_chars(&notes.transcript, map_budget.saturating_sub(1)));
+                let fingerprint = hex::encode(Sha256::digest(chunk.as_bytes()));
+                let notes = match cached.get(&fingerprint) {
+                    Some(notes) => notes.clone(),
+                    None => {
+                        run_complete(
+                            &mut generation,
+                            &format!("{map_prefix}{chunk}"),
+                            context,
+                            MAP_OUTPUT,
+                            false,
+                        )?
+                        .transcript
+                    }
+                };
+                mapped.extend(split_chars(&notes, map_budget.saturating_sub(1)));
+                if catalog.is_some() {
+                    used_notes.push((fingerprint, notes));
+                }
             }
             records = mapped;
             depth += 1;
@@ -531,6 +566,12 @@ impl SummaryGenerator {
                 revised_from: None,
             })
         })?;
+        if catalog.is_some()
+            && let Some(writer) = catalog_root
+                .and_then(|root| localscribe_library_index::LibraryIndex::open(root).ok())
+        {
+            let _ = writer.replace_working_notes(key, &used_notes);
+        }
         Ok(version)
     }
 }
@@ -1036,7 +1077,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_long_meeting_maps_every_row_before_writing_the_final_summary() {
+    fn indexed_long_summary_reuses_only_unchanged_chronological_blocks() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("fixture-engine");
@@ -1052,6 +1093,7 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 if grep -q '^Source material, in chronological order:' "$input"; then
+    echo map >> "$(dirname "$0")/map-calls"
     grep -o 'ROW-[0-9][0-9]' "$input" | sed 's/ROW-/NOTE-/' > "$output"
 else
     grep -o 'NOTE-[0-9][0-9]' "$input" > "$output"
@@ -1063,7 +1105,24 @@ echo '<!-- LOCALSCRIBE_SUMMARY_COMPLETE -->' >> "$output"
         fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
         let model = dir.path().join("fixture.gguf");
         fs::write(&model, "fixture").unwrap();
-        let transcript: Vec<_> = (0..45)
+        let session_dir = dir.path().join("sessions/long");
+        fs::create_dir_all(&session_dir).unwrap();
+        fs::write(
+            session_dir.join("session.json"),
+            r#"{"schemaVersion":4,"id":"long","endedAtUtc":"2026-07-14T10:00:00Z"}"#,
+        )
+        .unwrap();
+        fs::write(session_dir.join("transcript.jsonl"), "").unwrap();
+        let listings = localscribe_notebook::Notebook::discover(dir.path()).unwrap();
+        let mut index = localscribe_library_index::LibraryIndex::open(dir.path()).unwrap();
+        assert_eq!(
+            index
+                .reconcile(&listings, &AtomicBool::new(false))
+                .unwrap()
+                .indexed,
+            1
+        );
+        let mut transcript: Vec<_> = (0..45)
             .map(|i| TranscriptLine {
                 at_ms: i * 1000,
                 speaker: "Maëlle".into(),
@@ -1071,29 +1130,52 @@ echo '<!-- LOCALSCRIBE_SUMMARY_COMPLETE -->' >> "$output"
                 marker: false,
             })
             .collect();
-        let summary = SummaryGenerator::generate_and_append(
-            SummaryRequest {
-                session_id: "long",
-                session_dir: dir.path(),
-                transcript_version: "v1",
-                transcript: &transcript,
-                requested_language: Some("French"),
-                source_language: Some("fr"),
-                model_name: "fixture",
-                model_path: &model,
-                model_sha256: "",
-                model_context: 4096,
-            },
-            &SummaryRuntime::new(script),
-            Arc::new(AtomicBool::new(false)),
-            |_| {},
-        )
-        .unwrap();
+        let runtime = SummaryRuntime::new(script);
+        let run = |lines: &[TranscriptLine], language: &str| {
+            SummaryGenerator::generate_and_append(
+                SummaryRequest {
+                    session_id: "long",
+                    session_dir: &session_dir,
+                    transcript_version: "v1",
+                    transcript: lines,
+                    requested_language: Some(language),
+                    source_language: Some("fr"),
+                    model_name: "fixture",
+                    model_path: &model,
+                    model_sha256: "",
+                    model_context: 4096,
+                },
+                &runtime,
+                Arc::new(AtomicBool::new(false)),
+                |_| {},
+            )
+            .unwrap()
+        };
+        let calls = || {
+            fs::read_to_string(dir.path().join("map-calls"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let summary = run(&transcript, "French");
+        let backfill = calls();
+        assert!(backfill > 1);
         let expected = (0..45)
             .map(|i| format!("NOTE-{i:02}"))
             .collect::<Vec<_>>()
             .join("\n");
         assert_eq!(summary.content_markdown, expected);
+        assert_eq!(run(&transcript, "French").content_markdown, expected);
+        assert_eq!(calls(), backfill);
+        transcript[3].text = transcript[3].text.replace("ROW-03", "ROW-83");
+        let edited = expected.replace("NOTE-03", "NOTE-83");
+        assert_eq!(run(&transcript, "French").content_markdown, edited);
+        assert_eq!(calls(), backfill + 1);
+        assert_eq!(run(&transcript, "English").content_markdown, edited);
+        assert!(calls() > backfill + 1);
+        let different_recipe = calls();
+        assert_eq!(run(&transcript, "French").content_markdown, edited);
+        assert_eq!(calls(), different_recipe);
     }
     #[test]
     fn cli_chat_output_excludes_echoed_user_prompt() {
