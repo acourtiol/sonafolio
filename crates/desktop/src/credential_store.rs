@@ -146,7 +146,86 @@ mod platform {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::io;
+    use futures_lite::future::block_on;
+    use oo7::{Secret, dbus::Service};
+    use std::collections::HashMap;
+
+    const SERVICE_ATTRIBUTE: &str = "application";
+    const ENTRY_ATTRIBUTE: &str = "entry_id";
+
+    pub fn save(id: &str, secret: &[u8]) -> io::Result<()> {
+        block_on(async {
+            let service = Service::new().await.map_err(io::Error::other)?;
+            let collection = service
+                .default_collection()
+                .await
+                .map_err(io::Error::other)?;
+            let attributes = attributes(id);
+            collection
+                .create_item(
+                    "Sonafolio Google connection",
+                    &attributes,
+                    Secret::blob(secret),
+                    true,
+                    None,
+                )
+                .await
+                .map_err(io::Error::other)?;
+            Ok(())
+        })
+    }
+
+    pub fn load(id: &str) -> io::Result<Option<Vec<u8>>> {
+        block_on(async {
+            let service = Service::new().await.map_err(io::Error::other)?;
+            let collection = service
+                .default_collection()
+                .await
+                .map_err(io::Error::other)?;
+            let items = collection
+                .search_items(&attributes(id))
+                .await
+                .map_err(io::Error::other)?;
+            let Some(item) = items.first() else {
+                return Ok(None);
+            };
+            item.secret()
+                .await
+                .map(|secret| Some(secret.as_bytes().to_vec()))
+                .map_err(io::Error::other)
+        })
+    }
+
+    pub fn remove(id: &str) -> io::Result<()> {
+        block_on(async {
+            let service = Service::new().await.map_err(io::Error::other)?;
+            let collection = service
+                .default_collection()
+                .await
+                .map_err(io::Error::other)?;
+            for item in collection
+                .search_items(&attributes(id))
+                .await
+                .map_err(io::Error::other)?
+            {
+                item.delete(None).await.map_err(io::Error::other)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn attributes(id: &str) -> HashMap<String, String> {
+        HashMap::from([
+            (SERVICE_ATTRIBUTE.to_owned(), "sonafolio".to_owned()),
+            (ENTRY_ATTRIBUTE.to_owned(), id.to_owned()),
+        ])
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod platform {
     use super::io;
 
@@ -170,7 +249,7 @@ mod platform {
     }
 }
 
-#[cfg(all(test, any(windows, target_os = "macos")))]
+#[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::*;
 

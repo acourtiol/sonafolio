@@ -44,6 +44,10 @@ unicode-properties = { version = "0.1.5", default-features = false, features = [
 unicode-segmentation = "1"
 uuid = { version = "1", features = ["serde", "v4"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-lite = "2.7.0"
+oo7 = { version = "0.6.0", default-features = false, features = ["async-std", "native_crypto"] }
+
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 arboard = { version = "3.7", default-features = false }
 tray-icon = { version = "0.28.0", default-features = false }
