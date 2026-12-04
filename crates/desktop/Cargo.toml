@@ -20,7 +20,7 @@ image = { version = "=0.25.10", default-features = false }
 sonafolio-app-updates = { path = "../app-updates" }
 sonafolio-assistant = { path = "../assistant" }
 sonafolio-library-index = { path = "../library-index" }
-notify = "8.2"
+notify = "9.0"
 sonafolio-browser-bridge = { path = "../browser-bridge" }
 sonafolio-capture = { path = "../capture" }
 sonafolio-google = { path = "../google" }
