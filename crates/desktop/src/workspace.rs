@@ -255,7 +255,7 @@ impl Destination {
             Self::Today => l.pick("Today", "Aujourd’hui"),
             Self::Meetings => l.pick("Meetings", "Réunions"),
             Self::Agenda => l.pick("Agenda", "Agenda"),
-            Self::Record => l.pick("New recording", "Enregistrer"),
+            Self::Record => l.pick("New recording", "Nouvel enregistrement"),
             Self::Settings => l.pick("Settings", "Paramètres"),
         }
     }
@@ -291,6 +291,12 @@ impl Reader {
                 return;
             }
         }
+        if self.recording.visible && to != Destination::Record {
+            self.leave_recording_page(cx);
+            if self.recording.visible {
+                return;
+            }
+        }
         match to {
             Destination::Today | Destination::Meetings => {
                 self.today = to == Destination::Today;
@@ -303,7 +309,10 @@ impl Reader {
                 cx.notify();
             }
             Destination::Agenda => self.show_agenda(cx),
-            Destination::Record => self.quick_record(cx),
+            Destination::Record if self.recording.live_recording() => {
+                self.show_recording_controls(cx)
+            }
+            Destination::Record => self.show_recording_setup(cx),
             Destination::Settings => self.show_settings(cx),
         }
     }
@@ -316,6 +325,9 @@ impl Reader {
         if self.settings_open {
             return Destination::Settings;
         }
+        if self.recording.recording_page() {
+            return Destination::Record;
+        }
         match &self.tools {
             Some(LibraryTools::Agenda) => Destination::Agenda,
             Some(LibraryTools::Drive) => Destination::Settings,
@@ -327,6 +339,17 @@ impl Reader {
         }
     }
 
+    fn workspace_navigation_available(&self, navigating: bool) -> bool {
+        navigating
+            || (!self.settings_open
+                && self.trash_target.is_none()
+                && self.recording.recording_page())
+            || (self.settings_open
+                && !self.model_library.open
+                && !self.recording.visible
+                && !self.app_updates.applying())
+    }
+
     pub(super) fn mobile_navigation(
         &self,
         navigating: bool,
@@ -334,11 +357,7 @@ impl Reader {
     ) -> impl IntoElement {
         let l = language(cx);
         let bright = rgb(0xfff7e9);
-        let can_navigate = navigating
-            || (self.settings_open
-                && !self.model_library.open
-                && !self.recording.visible
-                && !self.app_updates.applying());
+        let can_navigate = self.workspace_navigation_available(navigating);
         let header = div()
             .flex()
             .gap_2()
@@ -351,6 +370,34 @@ impl Reader {
                         .text_size(px(23.))
                         .child("Sonafolio"),
                 ),
+            )
+            .when(
+                can_navigate
+                    && !self.nav_menu_open
+                    && (!self.recording.busy_with_audio() || self.recording.live_recording()),
+                |header| {
+                    let label = Destination::Record.title(l);
+                    header.child(div().flex_1()).child(
+                        action(
+                            "mobile-record",
+                            label.into(),
+                            |r, c| r.navigate(Destination::Record, c),
+                            cx,
+                        )
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(APRICOT))
+                        .text_color(rgb(INK))
+                        .text_sm()
+                        .focus_visible(|s| s.border_1().border_color(bright))
+                        .child(glyph(Destination::Record.icon(), 15., rgb(INK)))
+                        .child(label),
+                    )
+                },
             )
             .when(can_navigate, |s| {
                 s.child(
@@ -397,18 +444,15 @@ impl Reader {
                 },
             ));
             for (i, d) in [
+                Destination::Record,
                 Destination::Today,
                 Destination::Meetings,
                 Destination::Agenda,
-                Destination::Record,
                 Destination::Settings,
             ]
             .into_iter()
             .enumerate()
             {
-                if d == Destination::Record && self.recording.busy_with_audio() {
-                    continue;
-                }
                 let label = d.title(l);
                 menu = menu.child(
                     action(
@@ -449,11 +493,7 @@ impl Reader {
         let bright = rgb(0xfff7e9);
         let quiet = rgb(0xc3cedc);
         let selected = rgb(0x35435b);
-        let can_navigate = navigating
-            || (self.settings_open
-                && !self.model_library.open
-                && !self.recording.visible
-                && !self.app_updates.applying());
+        let can_navigate = self.workspace_navigation_available(navigating);
         let active = self.destination();
         let mut rail = div()
             .flex()
@@ -484,26 +524,25 @@ impl Reader {
                     }),
             );
         for (i, d) in [
+            Destination::Record,
             Destination::Today,
             Destination::Meetings,
             Destination::Agenda,
-            Destination::Record,
             Destination::Settings,
         ]
         .into_iter()
         .enumerate()
         {
-            if d == Destination::Record && active == Destination::Today {
-                continue;
-            }
             if d == Destination::Settings {
                 rail = rail.child(div().flex_1().min_h(px(10.)));
             }
             let label = d.title(l);
             let is_record = d == Destination::Record;
             let current = active == d && can_navigate;
-            let available =
-                can_navigate && (d != Destination::Record || !self.recording.busy_with_audio());
+            let available = can_navigate
+                && (d != Destination::Record
+                    || !self.recording.busy_with_audio()
+                    || self.recording.live_recording());
             let content = div()
                 .flex()
                 .items_center()
@@ -529,6 +568,7 @@ impl Reader {
                         move |r, c| r.navigate(d, c),
                         cx,
                     )
+                    .aria_selected(current)
                     .when(compact, |control| {
                         control.tooltip(move |_, cx| cx.new(|_| Tooltip(label.into())).into())
                     })
@@ -556,7 +596,7 @@ impl Reader {
                     .focus_visible(|s| s.border_2().border_color(bright))
                     .child(content),
                 );
-            } else if !is_record || self.recording.visible {
+            } else {
                 rail = rail.child(
                     div()
                         .py_2()

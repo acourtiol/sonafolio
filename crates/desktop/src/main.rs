@@ -914,14 +914,11 @@ impl Render for Reader {
         let narrow = width < px(660.);
         let compact = width < px(1010.);
         let mut heading = div().flex().flex_wrap().gap_2().items_center();
-        if !self.recording.visible
-            && !self.settings_open
-            && self.onboarding.is_none()
-            && self.trash_target.is_none()
-        {
+        if !self.recording.visible && self.onboarding.is_none() && self.trash_target.is_none() {
             if self.recording.live_recording() {
                 heading = heading.children(self.render_live_bar(cx));
-            } else if !navigating
+            } else if !self.settings_open
+                && !navigating
                 && !self.recording.busy_with_audio()
                 && !self.editing_notebook()
                 && (self.assistant.visible()

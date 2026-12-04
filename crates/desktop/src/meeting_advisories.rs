@@ -15,8 +15,8 @@ use gpui::{
 use sonafolio_recorder::{
     MicrophoneActivity, ProcessChoice, microphone_activity, supports_microphone_activity,
 };
+pub(super) use policy::Settings;
 use policy::{Advisory, Policy};
-pub(super) use policy::{DetectedApp, Settings, app_key};
 use std::{
     io,
     time::{Duration, Instant},
@@ -231,13 +231,16 @@ impl Reader {
             (accept && state.notice_is_current(Instant::now())).then(|| notice.advisory.clone());
         self.clear_meeting_notice(cx);
         match action {
-            Some(Advisory::Review(mut app)) if self.may_review_meeting() => {
-                let Some(process) = self.meeting_advisories.policy.current_process(&app) else {
+            Some(Advisory::Review(app)) if self.may_review_meeting() => {
+                if self
+                    .meeting_advisories
+                    .policy
+                    .current_process(&app)
+                    .is_none()
+                {
                     return;
-                };
-                app.process = process;
+                }
                 self.show_recording_setup(cx);
-                self.suggest_meeting_audio(&app);
                 let main = self.meeting_advisories.main_window;
                 cx.defer(move |cx| {
                     _ = main.update(cx, |_, window, _| window.activate_window());
