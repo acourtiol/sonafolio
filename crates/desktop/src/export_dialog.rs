@@ -1,6 +1,6 @@
 use super::{Reader, button, text_entry::TextEntry};
 mod review;
-use crate::appearance::{colors, language};
+use crate::appearance::language;
 use chrono::{DateTime, FixedOffset};
 use gpui::{Context, Entity, Role, div, prelude::*};
 use sonafolio_notebook::Notebook;
@@ -90,8 +90,7 @@ impl ExportDialog {
             cx,
         ));
 
-        let mut formats = div().flex().flex_wrap().gap_2();
-        for (index, kind) in [
+        let formats = [
             ExportKind::Word,
             ExportKind::Pdf,
             ExportKind::Markdown,
@@ -99,28 +98,26 @@ impl ExportDialog {
             ExportKind::SessionArchive,
         ]
         .into_iter()
-        .enumerate()
-        {
-            formats = formats.child(option_button(
-                ("export-format", index),
-                format!(
-                    "{} · .{}",
-                    match kind {
-                        ExportKind::Word => locale.pick("Word", "Word"),
-                        ExportKind::Pdf => "PDF",
-                        ExportKind::Markdown => locale.pick("Markdown", "Markdown"),
-                        ExportKind::Text => locale.pick("Plain text", "Texte brut"),
-                        ExportKind::SessionArchive =>
-                            locale.pick("Session archive", "Archive de session"),
-                    },
-                    kind.extension()
-                ),
-                self.options.kind == kind,
-                move |reader, cx| reader.set_export_options(cx, |options| options.kind = kind),
-                cx,
-            ));
-        }
-        panel = panel.child(formats);
+        .map(|kind| {
+            let name = match kind {
+                ExportKind::Word => "Word",
+                ExportKind::Pdf => "PDF",
+                ExportKind::Markdown => "Markdown",
+                ExportKind::Text => locale.pick("Plain text", "Texte brut"),
+                ExportKind::SessionArchive => locale.pick("Session archive", "Archive de session"),
+            };
+            (kind, format!("{name} · .{}", kind.extension()).into(), true)
+        })
+        .collect();
+        panel = panel.child(crate::controls::select(
+            "export-format",
+            locale.pick("Export format", "Format d’export"),
+            Some(self.options.kind),
+            formats,
+            None,
+            |reader, kind, cx| reader.set_export_options(cx, |options| options.kind = kind),
+            cx,
+        ));
         if self.options.kind == ExportKind::SessionArchive {
             panel = panel.child(div().text_sm().child(locale.pick("Includes retained audio, original media, all transcript versions, and integrity seals.", "Inclut l’audio conservé, le média d’origine, toutes les versions de la transcription et les sceaux d’intégrité.")));
         } else {
@@ -433,14 +430,7 @@ fn option_button(
     activate: impl Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
     cx: &mut Context<Reader>,
 ) -> impl IntoElement {
-    let selected_color = colors(cx).selected;
-    button(id, label, activate, cx)
-        .aria_toggled(if selected {
-            gpui::Toggled::True
-        } else {
-            gpui::Toggled::False
-        })
-        .when(selected, |choice| choice.bg(selected_color))
+    crate::controls::radio(id, label, selected, activate, cx)
 }
 
 impl Reader {

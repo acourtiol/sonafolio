@@ -623,6 +623,43 @@ impl ModelGuide {
                 .to_owned(),
             ModelChoice::AudioOnly => locale.pick("Audio only", "Audio uniquement").to_owned(),
         };
+        let mut model_options = vec![(
+            ModelChoice::Automatic,
+            locale.pick("Automatic", "Automatique").into(),
+            true,
+        )];
+        model_options.extend(
+            Family::ALL
+                .into_iter()
+                .filter(|family| family.supports(self.language))
+                .filter(|family| {
+                    self.selected(Some(*family), live).is_some()
+                        || self.choice == ModelChoice::Family(*family)
+                })
+                .map(|family| {
+                    (
+                        ModelChoice::Family(family),
+                        family_label(family, locale).into(),
+                        self.selected(Some(family), live).is_some(),
+                    )
+                }),
+        );
+        if self.choice == ModelChoice::Custom {
+            model_options.push((
+                ModelChoice::Custom,
+                locale
+                    .pick("Custom local model", "Modèle local personnalisé")
+                    .into(),
+                true,
+            ));
+        }
+        if allow_audio_only || self.choice == ModelChoice::AudioOnly {
+            model_options.push((
+                ModelChoice::AudioOnly,
+                locale.pick("Audio only", "Audio uniquement").into(),
+                allow_audio_only,
+            ));
+        }
         let mut view = div()
             .flex()
             .flex_col()
@@ -640,35 +677,33 @@ impl ModelGuide {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(button(
-                        "speech-automatic",
-                        locale.pick("Automatic", "Automatique").into(),
-                        |reader, cx| reader.set_model_choice(ModelChoice::Automatic, cx),
+                    .child(crate::controls::select(
+                        "speech-model",
+                        locale.pick("Transcription model", "Modèle de transcription"),
+                        Some(self.choice),
+                        model_options,
+                        None,
+                        Reader::set_model_choice,
                         cx,
                     ))
-                    .child(button(
-                        "speech-manual",
-                        if self.manual {
-                            locale.pick("Hide models", "Masquer les modèles")
-                        } else {
-                            locale.pick("Choose model", "Choisir un modèle")
-                        }
-                        .into(),
-                        |reader, cx| {
-                            reader.recording.model_guide.manual =
-                                !reader.recording.model_guide.manual;
-                            cx.notify();
-                        },
-                        cx,
-                    ))
-                    .when(allow_audio_only, |row| {
-                        row.child(button(
-                            "speech-audio-only",
-                            locale.pick("Audio only", "Audio uniquement").into(),
-                            |reader, cx| reader.set_model_choice(ModelChoice::AudioOnly, cx),
+                    .child(
+                        button(
+                            "speech-manual",
+                            if self.manual {
+                                locale.pick("Hide model details", "Masquer les détails des modèles")
+                            } else {
+                                locale.pick("Browse models", "Parcourir les modèles")
+                            }
+                            .into(),
+                            |reader, cx| {
+                                reader.recording.model_guide.manual =
+                                    !reader.recording.model_guide.manual;
+                                cx.notify();
+                            },
                             cx,
-                        ))
-                    }),
+                        )
+                        .aria_expanded(self.manual),
+                    ),
             );
         if self.choice == ModelChoice::AudioOnly && !self.manual {
             return view;
@@ -807,18 +842,7 @@ impl ModelGuide {
                 .bg(colors(cx).surface)
                 .child(heading)
                 .child(div().text_sm().child(description));
-            if available && self.choice != ModelChoice::Family(family) {
-                item = item.child(button(
-                    ("speech-family", index),
-                    format!(
-                        "{} {}",
-                        locale.pick("Use", "Utiliser"),
-                        family_label(family, locale)
-                    ),
-                    move |reader, cx| reader.set_model_choice(ModelChoice::Family(family), cx),
-                    cx,
-                ));
-            } else if !available
+            if !available
                 && let Some(bytes) = self
                     .suggested_download(Some(family))
                     .and_then(ModelCandidate::download_bytes)

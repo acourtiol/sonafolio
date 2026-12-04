@@ -21,56 +21,43 @@ impl Reader {
 
     pub(super) fn render_login_item(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let locale = language(cx);
-        let (button_label, enable) = match self.login_item {
-            LoginItem::Disabled => (
-                locale.pick(
-                    "Launch at sign-in · Off",
-                    "Lancement à l’ouverture de session · Désactivé",
-                ),
-                true,
-            ),
-            LoginItem::Enabled => (
-                locale.pick(
-                    "Launch at sign-in · On",
-                    "Lancement à l’ouverture de session · Activé",
-                ),
-                false,
-            ),
-            LoginItem::PendingApproval => (
-                locale.pick("Remove login item", "Retirer l’élément d’ouverture"),
-                false,
-            ),
+        let control = match self.login_item {
+            LoginItem::Disabled | LoginItem::Enabled => crate::controls::switch(
+                "launch-at-login",
+                locale.pick("Launch at sign-in", "Lancement à l’ouverture de session"),
+                matches!(self.login_item, LoginItem::Enabled),
+                Reader::set_login_item,
+                cx,
+            )
+            .into_any_element(),
+            LoginItem::PendingApproval => button(
+                "launch-at-login",
+                locale
+                    .pick("Remove login item", "Retirer l’élément d’ouverture")
+                    .into(),
+                |reader, cx| reader.set_login_item(false, cx),
+                cx,
+            )
+            .into_any_element(),
             LoginItem::Unavailable => return None,
         };
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(div().flex().child(button(
-                    "launch-at-login",
-                    button_label.into(),
-                    move |reader, cx| reader.set_login_item(enable, cx),
-                    cx,
-                )))
-                .when(
-                    matches!(self.login_item, LoginItem::PendingApproval),
-                    |section| {
-                        let message = locale.pick(
-                            "Approve Sonafolio in System Settings under General → Login Items.",
-                            "Autorisez Sonafolio dans Réglages Système → Général → Ouverture.",
-                        );
-                        section.child(
-                            div()
-                                .id("login-item-approval")
-                                .role(Role::Status)
-                                .aria_label(message)
-                                .text_sm()
-                                .child(message),
-                        )
-                    },
-                ),
-        )
+        Some(div().flex().flex_col().gap_2().child(control).when(
+            matches!(self.login_item, LoginItem::PendingApproval),
+            |section| {
+                let message = locale.pick(
+                    "Approve Sonafolio in System Settings under General → Login Items.",
+                    "Autorisez Sonafolio dans Réglages Système → Général → Ouverture.",
+                );
+                section.child(
+                    div()
+                        .id("login-item-approval")
+                        .role(Role::Status)
+                        .aria_label(message)
+                        .text_sm()
+                        .child(message),
+                )
+            },
+        ))
     }
 
     fn set_login_item(&mut self, enable: bool, cx: &mut Context<Self>) {

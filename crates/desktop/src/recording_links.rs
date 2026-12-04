@@ -342,15 +342,15 @@ impl Reader {
                 "A start link normally opens recording setup. Enable automatic start only if you want external links to begin recording immediately.",
                 "Un lien de démarrage ouvre normalement la configuration. Activez le démarrage automatique uniquement si vous souhaitez que des liens externes lancent immédiatement l’enregistrement.",
             )))
-            .child(button("recording-link-auto-start", if self.recording_links.auto_start {
-                locale.pick("Automatic start from links · On", "Démarrage automatique par lien · Activé")
-            } else {
-                locale.pick("Automatic start from links · Off", "Démarrage automatique par lien · Désactivé")
-            }.into(), |reader, cx| {
-                reader.recording_links.auto_start = !reader.recording_links.auto_start;
-                reader.save_preferences();
-                cx.notify();
-            }, cx));
+            .child(crate::controls::switch(
+                "recording-link-auto-start",
+                locale.pick("Automatic start from links", "Démarrage automatique par lien"),
+                self.recording_links.auto_start, |reader, checked, cx| {
+                    reader.recording_links.auto_start = checked;
+                    reader.save_preferences();
+                    cx.notify();
+                }, cx,
+            ));
         #[cfg(windows)]
         let section = section
             .child(button(

@@ -16,6 +16,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 chrono-tz = "0.10"
 gpui = { package = "gpui-pre", version = "0.3.15" }
 gpui-platform = { package = "gpui-pre-platform", version = "0.3.15", features = ["x11", "wayland"] }
+gpui-base = { version = "=0.12.0", default-features = false, features = ["gpui-pre"] }
 image = { version = "=0.25.10", default-features = false }
 sonafolio-app-updates = { path = "../app-updates" }
 sonafolio-assistant = { path = "../assistant" }

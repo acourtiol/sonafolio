@@ -24,20 +24,18 @@ impl MinutesReview {
             "Sélectionnez le contenu à inclure. L’aperçu ci-dessous présente le texte à partager.",
         ));
         if !self.summary.is_empty() {
-            panel = panel.child(option_button(
+            panel = panel.child(crate::controls::checkbox(
                 "minutes-summary",
-                l.pick("Transcript summary", "Résumé de la transcription")
-                    .into(),
+                l.pick("Transcript summary", "Résumé de la transcription"),
                 self.selection.summary,
                 |r, cx| r.update_minutes(cx, |s| s.summary = !s.summary),
                 cx,
             ));
         }
         if !self.annotations.notes.is_empty() {
-            panel = panel.child(option_button(
+            panel = panel.child(crate::controls::checkbox(
                 "minutes-private",
-                l.pick("Include my private notes", "Inclure mes notes privées")
-                    .into(),
+                l.pick("Include my private notes", "Inclure mes notes privées"),
                 self.selection.private_notes,
                 |r, cx| r.update_minutes(cx, |s| s.private_notes = !s.private_notes),
                 cx,
@@ -45,7 +43,7 @@ impl MinutesReview {
         }
         for (i, entry) in self.annotations.entries.iter().enumerate() {
             let id = entry.id.clone();
-            panel = panel.child(option_button(
+            panel = panel.child(crate::controls::checkbox(
                 ("minutes-moment", i),
                 format!("{} · {}", elapsed_stamp(entry.elapsed_ms), entry.text),
                 self.selection.moments.contains(&id),
@@ -61,7 +59,7 @@ impl MinutesReview {
             .filter(|(_, s)| s.ocr_text.as_deref().is_some_and(|t| !t.trim().is_empty()))
         {
             let id = slide.id.clone();
-            panel = panel.child(option_button(
+            panel = panel.child(crate::controls::checkbox(
                 ("minutes-slide", i),
                 format!(
                     "{} · {}",

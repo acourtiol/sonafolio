@@ -313,27 +313,20 @@ impl Reader {
                         cx,
                     ))
                     .when(current.enabled || current.endpoint().is_ok(), |row| {
-                        row.child(button(
+                        row.child(crate::controls::switch(
                             ("toggle-remote", work as usize),
-                            match (work, current.enabled) {
-                                (Work::Assistant, false) => locale.pick(
+                            match work {
+                                Work::Assistant => locale.pick(
                                     "Use remote assistant",
                                     "Utiliser l’assistant à distance",
                                 ),
-                                (Work::Assistant, true) => {
-                                    locale.pick("Use local assistant", "Utiliser l’assistant local")
-                                }
-                                (Work::Transcription, false) => locale.pick(
+                                Work::Transcription => locale.pick(
                                     "Offer remote transcription",
                                     "Proposer la transcription à distance",
                                 ),
-                                (Work::Transcription, true) => locale.pick(
-                                    "Offer local transcription only",
-                                    "Proposer uniquement la transcription locale",
-                                ),
-                            }
-                            .into(),
-                            move |reader, cx| reader.toggle_remote(work, cx),
+                            },
+                            current.enabled,
+                            move |reader, _, cx| reader.toggle_remote(work, cx),
                             cx,
                         ))
                     }),

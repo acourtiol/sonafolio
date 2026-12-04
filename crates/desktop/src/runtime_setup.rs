@@ -454,14 +454,11 @@ impl LocalSetup {
         ).child(div().text_sm().child(locale.pick(
             "Find ideas and paraphrases in your transcripts. The model and search index stay on this computer.",
             "Retrouvez des idées et des reformulations dans vos transcriptions. Le modèle et l’index de recherche restent sur cet ordinateur.",
-        ))).child(button(
+        ))).child(crate::controls::switch(
             "toggle-semantic-search",
-            if self.semantic.enabled {
-                locale.pick("Turn off related passages", "Désactiver les passages associés")
-            } else {
-                locale.pick("Turn on related passages", "Activer les passages associés")
-            }.into(),
-            Reader::toggle_semantic_search,
+            title,
+            self.semantic.enabled,
+            |reader, _, cx| reader.toggle_semantic_search(cx),
             cx,
         ));
         if !self.semantic.enabled || self.installing() {
@@ -981,55 +978,43 @@ impl LocalSetup {
 
     fn render_choices(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
-        let mut engines = div().flex().flex_wrap().gap_2();
-        if self.compute != Compute::Automatic || self.custom.executable.is_some() {
-            engines = engines.child(button(
-                "assistant-auto-engine",
-                locale
-                    .pick(
-                        "Choose engine automatically",
-                        "Choisir le moteur automatiquement",
-                    )
-                    .into(),
-                |reader, cx| reader.select_assistant_compute(Compute::Automatic, cx),
-                cx,
-            ));
-        }
-        let choices = runtime_tools::available(Tool::Assistant)
+        let mut engine_options = vec![(
+            Compute::Automatic,
+            locale.pick("Automatic", "Automatique").into(),
+            true,
+        )];
+        for backend in runtime_tools::available(Tool::Assistant)
             .map(|package| package.backend)
-            .chain(cfg!(all(target_os = "macos", target_arch = "aarch64")).then_some(Compute::Cpu));
-        for backend in choices {
-            if self.compute == backend && self.custom.executable.is_none() {
-                continue;
+            .chain(cfg!(all(target_os = "macos", target_arch = "aarch64")).then_some(Compute::Cpu))
+        {
+            if !engine_options
+                .iter()
+                .any(|(choice, _, _)| *choice == backend)
+            {
+                engine_options.push((backend, backend_label(backend, locale).into(), true));
             }
-            engines = engines.child(button(
-                ("assistant-engine-choice", backend as usize),
-                backend_label(backend, locale).into(),
-                move |reader, cx| reader.select_assistant_compute(backend, cx),
+        }
+        let engines = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(crate::controls::select(
+                "assistant-engine-choice",
+                locale.pick("Assistant engine", "Moteur de l’assistant"),
+                self.custom.executable.is_none().then_some(self.compute),
+                engine_options,
+                None,
+                Reader::select_assistant_compute,
+                cx,
+            ))
+            .child(custom_button(
+                CustomResource::AssistantEngine,
+                self.custom.executable.as_deref(),
                 cx,
             ));
-        }
-        engines = engines.child(custom_button(
-            CustomResource::AssistantEngine,
-            self.custom.executable.as_deref(),
-            cx,
-        ));
 
-        let mut models = div().flex().flex_col().gap_2();
-        if self.model.is_some() || self.custom.model.is_some() {
-            models = models.child(button(
-                "assistant-auto-model",
-                locale
-                    .pick(
-                        "Choose model automatically",
-                        "Choisir le modèle automatiquement",
-                    )
-                    .into(),
-                |reader, cx| reader.select_assistant_model(None, cx),
-                cx,
-            ));
-        }
-        for (index, model) in AssistantModel::ALL.into_iter().enumerate() {
+        let mut model_options = vec![(None, locale.pick("Automatic", "Automatique").into(), true)];
+        model_options.extend(AssistantModel::ALL.into_iter().map(|model| {
             let installed = self
                 .inventory
                 .models
@@ -1040,35 +1025,34 @@ impl LocalSetup {
             } else {
                 size_label(model.bytes(), locale)
             };
-            let label = format!("{} · {detail}", model.label());
-            let selected = self.custom.model.is_none() && self.model == Some(model);
-            let item = div()
-                .flex()
-                .gap_2()
-                .items_center()
-                .flex_wrap()
-                .child(if selected {
-                    div()
-                        .id(("assistant-selected-model", index))
-                        .role(Role::Status)
-                        .child(label)
-                        .into_any_element()
-                } else {
-                    button(
-                        ("assistant-model-choice", index),
-                        label,
-                        move |reader, cx| reader.select_assistant_model(Some(model), cx),
-                        cx,
-                    )
-                    .into_any_element()
-                });
-            models = models.child(item.child(model_description(model, locale)));
-        }
-        let models = models.child(custom_button(
-            CustomResource::AssistantModel,
-            self.custom.model.as_deref(),
-            cx,
-        ));
+            (
+                Some(model),
+                format!("{} · {detail}", model.label()).into(),
+                true,
+            )
+        }));
+        let models = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(crate::controls::select(
+                "assistant-model-choice",
+                locale.pick("Assistant model", "Modèle de l’assistant"),
+                self.custom.model.is_none().then_some(self.model),
+                model_options,
+                None,
+                Reader::select_assistant_model,
+                cx,
+            ))
+            .when_some(
+                self.model.filter(|_| self.custom.model.is_none()),
+                |panel, model| panel.child(div().text_sm().child(model_description(model, locale))),
+            )
+            .child(custom_button(
+                CustomResource::AssistantModel,
+                self.custom.model.as_deref(),
+                cx,
+            ));
         let priority = [Priority::Balanced, Priority::Speed, Priority::Detail]
             .into_iter()
             .enumerate()

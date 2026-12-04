@@ -11,6 +11,7 @@ mod chat;
 mod chrome_setup;
 mod collection_export;
 mod collections;
+mod controls;
 mod credential_store;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod cuda_driver;
@@ -1572,6 +1573,8 @@ where
     let palette = colors(cx);
     workspace::action(id, label.clone(), activate, cx)
         .flex()
+        .self_start()
+        .max_w_full()
         .items_center()
         .justify_center()
         .text_sm()
@@ -1733,6 +1736,7 @@ fn main() {
     #[cfg(not(target_os = "macos"))]
     drop(link_sender);
     application.run(move |cx: &mut App| {
+        gpui_base::init(cx);
         workspace::register_fonts(cx);
         let preferred = size(px(1060.), px(740.));
         let initial = cx

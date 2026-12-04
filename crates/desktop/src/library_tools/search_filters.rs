@@ -1,7 +1,7 @@
 use super::LibraryTools;
-use crate::{Reader, appearance::language, button, settings::option, text_entry::TextEntry};
+use crate::{Reader, appearance::language, button, text_entry::TextEntry};
 use chrono::{Local, NaiveDate, SecondsFormat, TimeZone, Utc};
-use gpui::{Context, Entity, Role, div, prelude::*, px};
+use gpui::{Context, Entity, Role, div, prelude::*};
 use sonafolio_notebook::{
     matters::{self, MatterIndexEntry},
     search::SearchQuery,
@@ -97,67 +97,65 @@ impl Filters {
         if !self.visible {
             return filters;
         }
-        let mut collections = div()
-            .id("search-collection-options")
+        let mut collection_options = vec![(
+            None,
+            locale
+                .pick("All collections", "Toutes les collections")
+                .into(),
+            true,
+        )];
+        collection_options.extend(self.collections.iter().flatten().map(|collection| {
+            let label = match &collection.reference {
+                Some(reference) => format!("{} · {reference}", collection.name),
+                None => collection.name.clone(),
+            };
+            (Some(collection.id.clone()), label.into(), true)
+        }));
+        let collection_label = locale.pick("Collection", "Collection");
+        let collections = div()
             .flex()
             .flex_wrap()
             .gap_2()
             .items_center()
-            .max_h(px(144.))
-            .overflow_y_scroll()
-            .child(locale.pick("Collection", "Collection"));
-        collections = collections.child(option(
-            ("search-collection", 0),
-            locale.pick("All collections", "Toutes les collections"),
-            self.collection.is_none(),
-            |reader, cx| reader.set_search_collection(None, cx),
-            cx,
-        ));
-        if let Some(options) = &self.collections {
-            for (index, collection) in options.iter().enumerate() {
-                let id = collection.id.clone();
-                let selected = self.collection.as_deref() == Some(id.as_str());
-                let label = if let Some(reference) = &collection.reference {
-                    format!("{} · {reference}", collection.name)
-                } else {
-                    collection.name.clone()
-                };
-                collections = collections.child(option(
-                    ("search-collection", index + 1),
-                    &label,
-                    selected,
-                    move |reader, cx| reader.set_search_collection(Some(id.clone()), cx),
-                    cx,
-                ));
-            }
-        }
-        let mut apps = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .child(locale.pick("Meeting app", "Application de réunion"));
-        apps = apps.child(option(
-            ("search-app", 0),
-            locale.pick("All apps", "Toutes les applications"),
-            self.app.is_none(),
-            |reader, cx| reader.set_search_app(None, cx),
-            cx,
-        ));
-        for (index, app) in APPS.into_iter().enumerate() {
+            .child(collection_label)
+            .child(crate::controls::select(
+                "search-collection",
+                collection_label,
+                Some(self.collection.clone()),
+                collection_options,
+                None,
+                Reader::set_search_collection,
+                cx,
+            ));
+        let mut app_options = vec![(
+            None,
+            locale.pick("All apps", "Toutes les applications").into(),
+            true,
+        )];
+        app_options.extend(APPS.into_iter().map(|app| {
             let label = match app {
                 "Manual" => locale.pick("Manual recording", "Enregistrement manuel"),
                 "Browser" => locale.pick("Browser", "Navigateur"),
                 app => app,
             };
-            apps = apps.child(option(
-                ("search-app", index + 1),
-                label,
-                self.app == Some(app),
-                move |reader, cx| reader.set_search_app(Some(app), cx),
+            (Some(app), label.into(), true)
+        }));
+        let app_label = locale.pick("Meeting app", "Application de réunion");
+        let apps = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .items_center()
+            .child(app_label)
+            .child(crate::controls::select(
+                "search-app",
+                app_label,
+                Some(self.app),
+                app_options,
+                None,
+                Reader::set_search_app,
                 cx,
             ));
-        }
         filters.child(collections).child(apps).child(
             div()
                 .id("search-dates")

@@ -1,0 +1,161 @@
+use crate::{Reader, appearance::colors};
+use gpui::{Context, SharedString, div, prelude::*, px};
+
+mod select;
+pub(crate) use select::select;
+
+/// A controlled, branded switch for settings that take effect immediately.
+pub(crate) fn switch<F>(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    on_change: F,
+    cx: &mut Context<Reader>,
+) -> impl IntoElement
+where
+    F: Fn(&mut Reader, bool, &mut Context<Reader>) + Clone + 'static,
+{
+    let label = label.into();
+    let palette = colors(cx);
+    let reader = cx.weak_entity();
+    gpui_base::Switch::new(id)
+        .checked(checked)
+        .accessibility_label(label.clone())
+        .on_change(move |checked, _, _, cx| {
+            let _ = reader.update(cx, |reader, cx| on_change(reader, checked, cx));
+        })
+        .flex()
+        .items_center()
+        .gap_2()
+        .self_start()
+        .rounded_md()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(|style| style.border_color(palette.accent))
+        .cursor_pointer()
+        .text_sm()
+        .text_color(palette.text)
+        .child(
+            div()
+                .w(px(34.))
+                .h(px(20.))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_start()
+                .when(checked, |track| track.justify_end())
+                .px(px(3.))
+                .rounded_full()
+                .border_1()
+                .border_color(if checked {
+                    palette.accent
+                } else {
+                    palette.muted
+                })
+                .bg(if checked {
+                    palette.accent
+                } else {
+                    palette.selected
+                })
+                .child(div().size(px(12.)).rounded_full().bg(if checked {
+                    palette.on_accent
+                } else {
+                    palette.muted
+                })),
+        )
+        .child(label)
+}
+
+pub(super) fn checkbox(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    toggle: impl Fn(&mut Reader, &mut Context<Reader>) + 'static,
+    cx: &mut Context<Reader>,
+) -> impl IntoElement {
+    let label = label.into();
+    let p = colors(cx);
+    let reader = cx.weak_entity();
+    gpui_base::Checkbox::new(id)
+        .checked(checked)
+        .accessibility_label(label.clone())
+        .on_change(move |_, _, _, cx| {
+            let _ = reader.update(cx, &toggle);
+        })
+        .flex()
+        .items_center()
+        .self_start()
+        .gap_2()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(|style| style.border_color(p.accent))
+        .cursor_pointer()
+        .text_sm()
+        .child(
+            div()
+                .size(px(17.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .border_1()
+                .border_color(if checked { p.accent } else { p.muted })
+                .bg(if checked { p.accent } else { p.surface })
+                .when(checked, |indicator| {
+                    indicator.child(crate::workspace::glyph(
+                        crate::workspace::icon!("check"),
+                        12.,
+                        p.on_accent,
+                    ))
+                }),
+        )
+        .child(label)
+}
+
+pub(super) fn radio(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    activate: impl Fn(&mut Reader, &mut Context<Reader>) + 'static,
+    cx: &mut Context<Reader>,
+) -> gpui_base::Radio {
+    let label = label.into();
+    let p = colors(cx);
+    let reader = cx.weak_entity();
+    gpui_base::Radio::new(id)
+        .checked(checked)
+        .accessibility_label(label.clone())
+        .on_change(move |_, _, _, cx| {
+            let _ = reader.update(cx, &activate);
+        })
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(|style| style.border_color(p.accent))
+        .hover(|style| style.bg(p.selected))
+        .cursor_pointer()
+        .text_sm()
+        .child(
+            div()
+                .size(px(16.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(if checked { p.accent } else { p.muted })
+                .when(checked, |indicator| {
+                    indicator.child(div().size(px(8.)).rounded_full().bg(p.accent))
+                }),
+        )
+        .child(label)
+}

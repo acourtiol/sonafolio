@@ -228,41 +228,30 @@ impl Reader {
                     ))
                 };
             }
-            let startup = if updates.settings.check_at_startup {
-                t("Check at startup · On", "Recherche au démarrage · Activée")
-            } else {
-                t(
-                    "Check at startup · Off",
-                    "Recherche au démarrage · Désactivée",
-                )
-            };
             section = section.child(actions).child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(button(
+                    .child(crate::controls::switch(
                         "check-app-update-at-startup",
-                        startup.into(),
-                        |reader, cx| reader.toggle_update_preference(false, cx),
+                        t(
+                            "Check for updates at startup",
+                            "Rechercher les mises à jour au démarrage",
+                        ),
+                        updates.settings.check_at_startup,
+                        |reader, _, cx| reader.toggle_update_preference(false, cx),
                         cx,
                     ))
                     .when(updates.installed.is_some(), |panel| {
-                        let download = if updates.settings.download_automatically {
-                            t(
-                                "Automatic downloads · On",
-                                "Téléchargements automatiques · Activés",
-                            )
-                        } else {
-                            t(
-                                "Automatic downloads · Off",
-                                "Téléchargements automatiques · Désactivés",
-                            )
-                        };
-                        panel.child(button(
+                        panel.child(crate::controls::switch(
                             "automatic-app-update-download",
-                            download.into(),
-                            |reader, cx| reader.toggle_update_preference(true, cx),
+                            t(
+                                "Download updates automatically",
+                                "Télécharger les mises à jour automatiquement",
+                            ),
+                            updates.settings.download_automatically,
+                            |reader, _, cx| reader.toggle_update_preference(true, cx),
                             cx,
                         ))
                     }),

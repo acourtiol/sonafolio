@@ -206,6 +206,8 @@ where
     let p = colors(cx);
     action(id, label.clone(), activate, cx)
         .flex()
+        .self_start()
+        .max_w_full()
         .items_center()
         .justify_center()
         .gap_2()

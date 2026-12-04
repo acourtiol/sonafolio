@@ -173,7 +173,12 @@ impl Reader {
             "Applies to new recordings and imports. Transcript only saves the transcript without a playback track.",
             "S’applique aux nouveaux enregistrements et imports. Le mode transcription uniquement enregistre le texte sans piste audio de lecture.",
         );
-        let mut choices = div().flex().flex_wrap().gap_2();
+        let mut choices = gpui_base::RadioGroup::new("audio-retention-options")
+            .aria_label(heading)
+            .axis(gpui::Axis::Horizontal)
+            .flex()
+            .flex_wrap()
+            .gap_2();
         for (index, (retention, label)) in [
             (
                 AudioRetention::Flac,
@@ -197,7 +202,7 @@ impl Reader {
         .into_iter()
         .enumerate()
         {
-            choices = choices.child(option(
+            choices = choices.child(crate::controls::radio(
                 ("audio-retention", index),
                 label,
                 selected == retention,
@@ -238,7 +243,12 @@ impl Reader {
         let appearance_title = t("Appearance", "Apparence");
         let light = t("Light", "Clair");
         let dark = t("Dark", "Sombre");
-        let mut languages = div().flex().flex_wrap().gap_2();
+        let mut languages = gpui_base::RadioGroup::new("language-options")
+            .aria_label(language_title)
+            .axis(gpui::Axis::Horizontal)
+            .flex()
+            .flex_wrap()
+            .gap_2();
         for (index, (choice, label)) in [
             (UiLanguage::System, system),
             (UiLanguage::English, "English"),
@@ -247,7 +257,7 @@ impl Reader {
         .into_iter()
         .enumerate()
         {
-            languages = languages.child(option(
+            languages = languages.child(crate::controls::radio(
                 ("ui-language", index),
                 label,
                 self.appearance.language == choice,
@@ -258,7 +268,12 @@ impl Reader {
                 cx,
             ));
         }
-        let mut themes = div().flex().flex_wrap().gap_2();
+        let mut themes = gpui_base::RadioGroup::new("appearance-options")
+            .aria_label(appearance_title)
+            .axis(gpui::Axis::Horizontal)
+            .flex()
+            .flex_wrap()
+            .gap_2();
         for (index, (choice, label)) in [
             (UiTheme::System, system),
             (UiTheme::Light, light),
@@ -267,7 +282,7 @@ impl Reader {
         .into_iter()
         .enumerate()
         {
-            themes = themes.child(option(
+            themes = themes.child(crate::controls::radio(
                 ("ui-theme", index),
                 label,
                 self.appearance.theme == choice,
@@ -423,12 +438,14 @@ impl Reader {
                         .gap_2()
                         .child(t("Motion", "Animations"))
                         .child(
-                            div()
+                            gpui_base::RadioGroup::new("motion-options")
+                                .aria_label(t("Motion", "Animations"))
+                                .axis(gpui::Axis::Horizontal)
                                 .flex()
                                 .flex_wrap()
                                 .gap_2()
-                                .child(option(
-                                    ("motion", 0),
+                                .child(crate::controls::radio(
+                                    ("motion", 0usize),
                                     t("Follow system", "Suivre le système"),
                                     self.appearance.reduce_motion.is_none(),
                                     |reader, cx| {
@@ -437,8 +454,8 @@ impl Reader {
                                     },
                                     cx,
                                 ))
-                                .child(option(
-                                    ("motion", 1),
+                                .child(crate::controls::radio(
+                                    ("motion", 1usize),
                                     t("Animated", "Animées"),
                                     self.appearance.reduce_motion == Some(false),
                                     |reader, cx| {
@@ -447,8 +464,8 @@ impl Reader {
                                     },
                                     cx,
                                 ))
-                                .child(option(
-                                    ("motion", 2),
+                                .child(crate::controls::radio(
+                                    ("motion", 2usize),
                                     t("Reduced motion", "Animations réduites"),
                                     self.appearance.reduce_motion == Some(true),
                                     |reader, cx| {
@@ -498,25 +515,16 @@ impl Reader {
                             cx,
                         ))
                         .child(self.recording.live_caption_option(cx))
-                        .child(
-                            div().flex().child(button(
-                                "toggle-automatic-speakers",
-                                if self.speakers.automatic {
-                                    t(
-                                        "Automatic speaker detection · On",
-                                        "Détection automatique des intervenants · Activée",
-                                    )
-                                } else {
-                                    t(
-                                        "Automatic speaker detection · Off",
-                                        "Détection automatique des intervenants · Désactivée",
-                                    )
-                                }
-                                .into(),
-                                Reader::toggle_automatic_speakers,
-                                cx,
-                            )),
-                        ),
+                        .child(crate::controls::switch(
+                            "toggle-automatic-speakers",
+                            t(
+                                "Automatic speaker detection",
+                                "Détection automatique des intervenants",
+                            ),
+                            self.speakers.automatic,
+                            |reader, _, cx| reader.toggle_automatic_speakers(cx),
+                            cx,
+                        )),
                 )
                 .child(self.render_audio_retention(cx))
                 .when_some(self.render_capture_privacy(cx), |panel, privacy| {
@@ -560,19 +568,13 @@ impl Reader {
                         .render_settings(self.recording.custom_whisper(), cx),
                 )
                 .child(self.recording.model_guide.render_calibration(cx))
-                .child(
-                    div().flex().child(button(
-                        "toggle-assistant",
-                        if self.assistant.enabled {
-                            t("Assistant · On", "Assistant · Activé")
-                        } else {
-                            t("Assistant · Off", "Assistant · Désactivé")
-                        }
-                        .into(),
-                        Reader::toggle_assistant,
-                        cx,
-                    )),
-                )
+                .child(crate::controls::switch(
+                    "toggle-assistant",
+                    t("Assistant", "Assistant"),
+                    self.assistant.enabled,
+                    |reader, _, cx| reader.toggle_assistant(cx),
+                    cx,
+                ))
                 .when(self.local_setup.installing(), |panel| {
                     panel.child(self.local_setup.render_transfer(cx))
                 })
@@ -658,7 +660,12 @@ impl Reader {
     fn render_transcript_timestamps(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = language(cx);
         let title = locale.pick("Transcript timestamps", "Horodatage des transcriptions");
-        let mut choices = div().flex().flex_wrap().gap_2();
+        let mut choices = gpui_base::RadioGroup::new("timestamp-options")
+            .aria_label(title)
+            .axis(gpui::Axis::Horizontal)
+            .flex()
+            .flex_wrap()
+            .gap_2();
         for (index, (style, label)) in [
             (
                 TimestampStyle::Elapsed,
@@ -673,7 +680,7 @@ impl Reader {
         .into_iter()
         .enumerate()
         {
-            choices = choices.child(option(
+            choices = choices.child(crate::controls::radio(
                 ("reader-timestamp-style", index),
                 label,
                 style == self.transcript_timestamps,
@@ -715,21 +722,14 @@ impl Reader {
                 .child(heading),
         );
         if crate::window_privacy::available() {
-            let label = if self.exclude_app_windows_from_capture {
-                locale.pick(
-                    "Hide app windows during screen sharing · On",
-                    "Masquer les fenêtres pendant le partage d’écran · Activé",
-                )
-            } else {
-                locale.pick(
-                    "Hide app windows during screen sharing · Off",
-                    "Masquer les fenêtres pendant le partage d’écran · Désactivé",
-                )
-            };
-            section = section.child(button(
+            section = section.child(crate::controls::switch(
                 "toggle-capture-privacy",
-                label.into(),
-                Reader::toggle_capture_privacy,
+                locale.pick(
+                    "Hide app windows during screen sharing",
+                    "Masquer les fenêtres pendant le partage d’écran",
+                ),
+                self.exclude_app_windows_from_capture,
+                |reader, _, cx| reader.toggle_capture_privacy(cx),
                 cx,
             ));
         } else {

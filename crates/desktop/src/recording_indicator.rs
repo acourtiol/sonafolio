@@ -1,7 +1,6 @@
 use crate::{
     Reader,
     appearance::{Language, colors, language},
-    button,
     meeting_mute::MeetingMuteReminder,
     recording_indicator_native, timestamp,
 };
@@ -786,83 +785,58 @@ impl Reader {
             "Commandes d’enregistrement flottantes",
         );
         let settings = self.recording_indicator.settings;
-        let state = |enabled| {
-            if enabled {
-                locale.pick("On", "Activé")
-            } else {
-                locale.pick("Off", "Désactivé")
-            }
-        };
-        let setting = |label, enabled| format!("{label} · {}", state(enabled));
-        let mut controls = div().flex().flex_wrap().gap_2().child(button(
-            "indicator-enabled",
-            setting(
+        let mut controls = div()
+            .flex()
+            .flex_wrap()
+            .gap_3()
+            .child(crate::controls::switch(
+                "indicator-enabled",
                 locale.pick("Show while recording", "Afficher pendant l’enregistrement"),
                 settings.enabled,
-            ),
-            |reader, cx| {
-                reader.change_indicator(|settings| settings.enabled = !settings.enabled, cx)
-            },
-            cx,
-        ));
+                |reader, checked, cx| {
+                    reader.change_indicator(|settings| settings.enabled = checked, cx)
+                },
+                cx,
+            ));
         if supports_compact_console() {
-            controls = controls.child(button(
+            controls = controls.child(crate::controls::switch(
                 "compact-console-on-start",
-                setting(
-                    locale.pick("Start in compact mode", "Ouvrir en mode compact"),
-                    settings.compact_on_start,
-                ),
-                |reader, cx| {
-                    reader.change_indicator(
-                        |settings| settings.compact_on_start = !settings.compact_on_start,
-                        cx,
-                    )
+                locale.pick("Start in compact mode", "Ouvrir en mode compact"),
+                settings.compact_on_start,
+                |reader, checked, cx| {
+                    reader.change_indicator(|settings| settings.compact_on_start = checked, cx)
                 },
                 cx,
             ));
         }
         if settings.enabled {
             controls = controls
-                .child(button(
+                .child(crate::controls::switch(
                     "indicator-levels",
-                    setting(
-                        locale.pick("Audio levels", "Niveaux audio"),
-                        settings.show_level_meter,
-                    ),
-                    |reader, cx| {
-                        reader.change_indicator(
-                            |settings| settings.show_level_meter = !settings.show_level_meter,
-                            cx,
-                        )
+                    locale.pick("Audio levels", "Niveaux audio"),
+                    settings.show_level_meter,
+                    |reader, checked, cx| {
+                        reader.change_indicator(|settings| settings.show_level_meter = checked, cx)
                     },
                     cx,
                 ))
-                .child(button(
+                .child(crate::controls::switch(
                     "indicator-name",
-                    setting(
-                        locale.pick("Recording name", "Nom de l’enregistrement"),
-                        settings.show_session_name,
-                    ),
-                    |reader, cx| {
-                        reader.change_indicator(
-                            |settings| settings.show_session_name = !settings.show_session_name,
-                            cx,
-                        )
+                    locale.pick("Recording name", "Nom de l’enregistrement"),
+                    settings.show_session_name,
+                    |reader, checked, cx| {
+                        reader.change_indicator(|settings| settings.show_session_name = checked, cx)
                     },
                     cx,
                 ));
             if cfg!(windows) {
-                controls = controls.child(button(
+                controls = controls.child(crate::controls::switch(
                     "indicator-hide-in-share",
-                    setting(
-                        locale.pick("Hide in screen capture", "Masquer dans la capture d’écran"),
-                        settings.exclude_from_capture,
-                    ),
-                    |reader, cx| {
+                    locale.pick("Hide in screen capture", "Masquer dans la capture d’écran"),
+                    settings.exclude_from_capture,
+                    |reader, checked, cx| {
                         reader.change_indicator(
-                            |settings| {
-                                settings.exclude_from_capture = !settings.exclude_from_capture
-                            },
+                            |settings| settings.exclude_from_capture = checked,
                             cx,
                         )
                     },

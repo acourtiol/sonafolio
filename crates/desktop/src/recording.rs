@@ -147,7 +147,6 @@ pub(super) struct RecordingPanel {
     matter_ids: Vec<String>,
     microphone: Option<String>,
     microphone_inventory: Option<MicrophoneInventory>,
-    microphone_menu: bool,
     scanning_microphones: bool,
     microphone_error: Option<String>,
     live_captions: bool,
@@ -282,64 +281,31 @@ fn render_audio_choices(
     cx: &mut Context<Reader>,
 ) -> impl IntoElement {
     let locale = language(cx);
-    let palette = colors(cx);
-    let mut row = div()
-        .id(id)
-        .role(Role::RadioGroup)
-        .aria_label(locale.pick("Recording source", "Source audio"))
-        .flex()
-        .flex_wrap()
-        .gap_1();
-    for (index, choice) in AudioPreference::ALL.into_iter().enumerate() {
-        let selected = current == Some(choice);
-        let label = choice.label(locale);
-        let control = if choice.supports_platform() {
-            let select = select.clone();
-            crate::workspace::action(
-                (id, index),
-                label.into(),
-                move |r, cx| select(r, choice, cx),
-                cx,
-            )
-            .hover(|s| s.bg(palette.selected))
-            .focus_visible(|s| s.border_color(palette.text))
-            .child(label)
-        } else {
-            let reason = locale.pick("Requires Windows or macOS", "Nécessite Windows ou macOS");
-            div()
-                .id((id, index))
-                .aria_label(format!("{label} · {reason}"))
-                .text_color(palette.muted)
-                .child(label)
-                .child(div().text_xs().child(reason))
-        };
-        row = row.child(
-            control
-                .role(Role::RadioButton)
-                .aria_toggled(if selected {
-                    gpui::Toggled::True
+    crate::controls::select(
+        id,
+        locale.pick("Recording source", "Source audio"),
+        current,
+        AudioPreference::ALL
+            .into_iter()
+            .map(|choice| {
+                let enabled = choice.supports_platform();
+                let label = if enabled {
+                    choice.label(locale).into()
                 } else {
-                    gpui::Toggled::False
-                })
-                .flex()
-                .flex_col()
-                .justify_center()
-                .text_sm()
-                .rounded_md()
-                .px_3()
-                .py_2()
-                .border_1()
-                .border_color(if selected {
-                    palette.accent
-                } else {
-                    palette.border
-                })
-                .when(selected, |s| {
-                    s.bg(palette.selected).font_weight(FontWeight::SEMIBOLD)
-                }),
-        );
-    }
-    row
+                    locale
+                        .pick(
+                            format!("{} · unavailable on this device", choice.label(locale)),
+                            format!("{} · indisponible sur cet appareil", choice.label(locale)),
+                        )
+                        .into()
+                };
+                (choice, label, enabled)
+            })
+            .collect(),
+        None,
+        select,
+        cx,
+    )
 }
 
 fn audio_source_status(id: &'static str, source: String) -> AnyElement {
@@ -599,59 +565,31 @@ impl RecordingPanel {
                 || default.to_owned(),
                 |device| format!("{default} · {}", device.name),
             );
-        let selected = match &self.microphone {
-            Some(id) => inventory
-                .and_then(|devices| devices.microphones.iter().find(|device| &device.id == id))
-                .map_or_else(
-                    || {
-                        locale
-                            .pick("Saved microphone", "Microphone enregistré")
-                            .to_owned()
-                    },
-                    |device| device.display_name.clone(),
-                ),
-            None => system_default.clone(),
-        };
-        let mut panel = div().flex().flex_col().gap_2().child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child("Microphone")
-                .child(button(
-                    "choose-microphone",
-                    selected,
-                    Reader::toggle_microphone_menu,
-                    cx,
-                )),
-        );
-        if !self.microphone_menu {
-            return panel;
+        let mut options = vec![(None, system_default.into(), true)];
+        if let Some(inventory) = inventory {
+            options.extend(inventory.microphones.iter().map(|device| {
+                (
+                    Some(device.id.clone()),
+                    device.display_name.clone().into(),
+                    true,
+                )
+            }));
         }
-        let mut choices = div().flex().flex_wrap().gap_2();
-        if self.microphone.is_some() {
-            choices = choices.child(button(
-                "microphone-default",
-                system_default,
-                |reader, cx| reader.set_microphone(None, cx),
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(locale.pick("Microphone", "Microphone"))
+            .child(crate::controls::select(
+                "choose-microphone",
+                "Microphone",
+                Some(self.microphone.clone()),
+                options,
+                Some(Reader::refresh_microphones),
+                Reader::set_microphone,
                 cx,
             ));
-        }
-        if let Some(inventory) = inventory {
-            for (index, device) in inventory.microphones.iter().enumerate() {
-                if self.microphone.as_ref() == Some(&device.id) {
-                    continue;
-                }
-                let id = device.id.clone();
-                choices = choices.child(button(
-                    ("microphone-device", index),
-                    device.display_name.clone(),
-                    move |reader, cx| reader.set_microphone(Some(id.clone()), cx),
-                    cx,
-                ));
-            }
-        }
+        let mut choices = div().flex().flex_wrap().items_center().gap_2();
         if self.scanning_microphones {
             choices = choices.child(
                 div()
@@ -702,18 +640,11 @@ impl RecordingPanel {
 
     pub fn live_caption_option(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
-        let label = if self.live_captions {
-            locale.pick("Live captions on", "Sous-titres en direct activés")
-        } else {
-            locale.pick(
-                "Transcribe after recording",
-                "Transcrire après l’enregistrement",
-            )
-        };
-        button(
+        crate::controls::switch(
             "toggle-live-captions",
-            label.into(),
-            Reader::toggle_live_captions,
+            locale.pick("Live captions", "Sous-titres en direct"),
+            self.live_captions,
+            |reader, _, cx| reader.toggle_live_captions(cx),
             cx,
         )
     }
@@ -749,13 +680,10 @@ impl RecordingPanel {
                 .overflow_y_scroll();
             for (index, collection) in self.collection_choices.iter().enumerate() {
                 let id = collection.id.clone();
-                let mut label = collection.name.clone();
-                if self.matter_ids.contains(&id) {
-                    label.push_str(t.pick(" · Selected", " · Sélectionnée"));
-                }
-                list = list.child(button(
+                list = list.child(crate::controls::checkbox(
                     ("capture-collection-choice", index),
-                    label,
+                    collection.name.clone(),
+                    self.matter_ids.contains(&id),
                     move |reader, cx| reader.toggle_recording_collection(&id, cx),
                     cx,
                 ));
@@ -1039,21 +967,31 @@ impl RecordingPanel {
                         "Lancez la lecture du son dans l’application à enregistrer, puis relancez la recherche.",
                     ) }));
                 }
-                for choice in &choices.isolated {
-                    let process = &choice.process;
-                    let pid = process.pid;
-                    apps = apps.child(button(
-                        ("capture-app", pid),
-                        format!(
-                            "{}{} · {} {}",
-                            process.name,
-                            choice
-                                .window_title()
-                                .map_or_else(String::new, |title| format!(" · {title}")),
-                            locale.pick("process", "processus"),
-                            pid
-                        ),
-                        move |reader, cx| reader.choose_capture_app(pid, cx),
+                if !choices.isolated.is_empty() {
+                    let options = choices
+                        .isolated
+                        .iter()
+                        .map(|choice| {
+                            let process = &choice.process;
+                            let label = format!(
+                                "{}{} · {} {}",
+                                process.name,
+                                choice
+                                    .window_title()
+                                    .map_or_else(String::new, |title| format!(" · {title}")),
+                                locale.pick("process", "processus"),
+                                process.pid,
+                            );
+                            (process.pid, label.into(), true)
+                        })
+                        .collect();
+                    apps = apps.child(crate::controls::select(
+                        "capture-app",
+                        locale.pick("Playback app", "Application de lecture"),
+                        self.meeting_audio.process().map(|process| process.pid),
+                        options,
+                        None,
+                        Reader::choose_capture_app,
                         cx,
                     ));
                 }
@@ -2613,18 +2551,9 @@ impl Reader {
         .detach();
     }
 
-    fn toggle_microphone_menu(&mut self, cx: &mut Context<Self>) {
-        self.recording.microphone_menu = !self.recording.microphone_menu;
-        if self.recording.microphone_menu {
-            self.refresh_microphones(cx);
-        }
-        cx.notify();
-    }
-
     fn set_microphone(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if self.recording.active.is_none() && !self.recording.starting {
             self.recording.microphone = id;
-            self.recording.microphone_menu = false;
             self.status.clear();
             self.save_preferences();
             cx.notify();
