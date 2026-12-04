@@ -564,7 +564,9 @@ impl Reader {
                         move |r, c| r.navigate(d, c),
                         cx,
                     )
-                    .aria_selected(current)
+                    .when(current, |control| {
+                        control.aria_description(l.pick("Current page", "Page actuelle"))
+                    })
                     .when(compact, |control| {
                         control.tooltip(move |_, cx| cx.new(|_| Tooltip(label.into())).into())
                     })
