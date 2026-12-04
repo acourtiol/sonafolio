@@ -379,7 +379,7 @@ Native capture and MLX inference require a hardware run on the target Mac.
 ## App updates
 
 The Windows and macOS release packages have their own update feeds under the
-`Sonafolio` package ID. In **Settings → App updates**, choose a release
+`SonafolioDesktop` package ID. In **Settings → App updates**, choose a release
 folder or HTTPS directory you trust, then choose **Check for updates**.
 The default feed filenames are `releases.win-x64.json` and
 `releases.osx-arm64.json`. A named channel such as `preview` uses

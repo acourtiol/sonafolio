@@ -120,7 +120,7 @@ try {
         New-Item -ItemType Directory -Path $vpkOutput -Force | Out-Null
         $vpkArgs = @(
             'pack',
-            '--packId', 'Sonafolio',
+            '--packId', 'SonafolioDesktop',
             '--packTitle', 'Sonafolio',
             '--packAuthors', 'Sonafolio',
             '--packVersion', $ReleaseVersion,

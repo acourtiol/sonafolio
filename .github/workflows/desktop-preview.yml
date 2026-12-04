@@ -131,7 +131,7 @@ jobs:
         run: |
           ./packaging/windows/package-preview.ps1 -ReleaseDirectory target/release -OutputZip target/Sonafolio-Preview-windows-x64.zip -VpkOutputDirectory target/Sonafolio-Velopack-windows-x64
           New-Item -ItemType Directory -Force target/installers | Out-Null
-          Copy-Item -LiteralPath 'target/Sonafolio-Velopack-windows-x64/Sonafolio-win-x64-Setup.exe' -Destination 'target/installers/Sonafolio-Windows-Setup.exe'
+          Copy-Item -LiteralPath 'target/Sonafolio-Velopack-windows-x64/SonafolioDesktop-win-x64-Setup.exe' -Destination 'target/installers/Sonafolio-Windows-Setup.exe'
       - if: runner.os == 'macOS'
         run: |
           python3 packaging/build-whisper.py --backend metal --output target/release/runtimes/whisper/metal

@@ -27,7 +27,7 @@ use velopack::{
 pub mod components;
 pub mod runtimes;
 
-const PACKAGE_ID: &str = "Sonafolio";
+const PACKAGE_ID: &str = "SonafolioDesktop";
 const MAX_SOURCE_LENGTH: usize = 2_048;
 const MAX_FEED_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PACKAGE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -1027,7 +1027,11 @@ mod tests {
         let current = Version::parse("1.2.0").unwrap();
         assert!(
             latest_upgrade(
-                vec![asset(PACKAGE_ID, "1.1.0", "Sonafolio-1.1.0-full.nupkg")],
+                vec![asset(
+                    PACKAGE_ID,
+                    "1.1.0",
+                    "SonafolioDesktop-1.1.0-full.nupkg"
+                )],
                 &current
             )
             .unwrap()
@@ -1043,14 +1047,22 @@ mod tests {
         );
         assert!(
             latest_upgrade(
-                vec![asset(PACKAGE_ID, "1.3.0", "../Sonafolio-1.3.0-full.nupkg")],
+                vec![asset(
+                    PACKAGE_ID,
+                    "1.3.0",
+                    "../SonafolioDesktop-1.3.0-full.nupkg"
+                )],
                 &current
             )
             .is_err()
         );
         assert_eq!(
             latest_upgrade(
-                vec![asset(PACKAGE_ID, "1.3.0", "Sonafolio-1.3.0-full.nupkg")],
+                vec![asset(
+                    PACKAGE_ID,
+                    "1.3.0",
+                    "SonafolioDesktop-1.3.0-full.nupkg"
+                )],
                 &current
             )
             .unwrap()
@@ -1064,7 +1076,7 @@ mod tests {
     fn malformed_feed_and_hash_are_rejected() {
         assert!(parse_assets(b"[]").is_err());
         assert!(parse_assets(br#"{"Assets":{}}"#).is_err());
-        let mut invalid_hash = asset(PACKAGE_ID, "1.3.0", "Sonafolio-1.3.0-full.nupkg");
+        let mut invalid_hash = asset(PACKAGE_ID, "1.3.0", "SonafolioDesktop-1.3.0-full.nupkg");
         invalid_hash.SHA256 = "bad".into();
         assert!(validate_asset(&invalid_hash).is_err());
     }
@@ -1090,10 +1102,10 @@ mod tests {
     #[test]
     fn package_bytes_must_match_declared_size_and_sha256() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("Sonafolio-1.3.0-full.nupkg");
+        let path = directory.path().join("SonafolioDesktop-1.3.0-full.nupkg");
         let bytes = b"synthetic package bytes";
         fs::write(&path, bytes).unwrap();
-        let mut pinned = asset(PACKAGE_ID, "1.3.0", "Sonafolio-1.3.0-full.nupkg");
+        let mut pinned = asset(PACKAGE_ID, "1.3.0", "SonafolioDesktop-1.3.0-full.nupkg");
         pinned.Size = bytes.len() as u64;
         pinned.SHA256 = hex_lower(&Sha256::digest(bytes));
         assert!(verify_file(&path, &pinned, &AtomicBool::new(false)).is_ok());
@@ -1104,7 +1116,7 @@ mod tests {
     #[test]
     fn local_package_copy_is_cancellable_and_bounded_by_asset_validation() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("Sonafolio-1.3.0-full.nupkg");
+        let path = directory.path().join("SonafolioDesktop-1.3.0-full.nupkg");
         fs::write(&path, b"local full package").unwrap();
         let mut copied = Vec::new();
         let cancelled = AtomicBool::new(false);

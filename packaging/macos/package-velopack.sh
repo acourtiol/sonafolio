@@ -62,7 +62,7 @@ if [ -n "${SONAFOLIO_MAC_SIGN_IDENTITY:-}${SONAFOLIO_MAC_INSTALLER_IDENTITY:-}${
     set -- --signAppIdentity "$SONAFOLIO_MAC_SIGN_IDENTITY" --signInstallIdentity "$SONAFOLIO_MAC_INSTALLER_IDENTITY" --notaryProfile "$SONAFOLIO_MAC_NOTARY_PROFILE"
 fi
 dotnet tool run vpk --allow-roll-forward pack \
-    --packId Sonafolio \
+    --packId SonafolioDesktop \
     --packTitle 'Sonafolio' \
     --packAuthors Sonafolio \
     --packVersion "$release_version" \
