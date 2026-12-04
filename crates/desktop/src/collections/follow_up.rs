@@ -95,8 +95,8 @@ impl FollowUp {
             .flex()
             .flex_col()
             .min_h_0()
+            .flex_1()
             .gap_3()
-            .overflow_y_scroll()
             .child(button(
                 "follow-up-close",
                 locale
@@ -108,6 +108,7 @@ impl FollowUp {
         if self.review_clips.is_some() {
             return self.render_review(view, cx);
         }
+        view = view.overflow_y_scroll();
         if self.review_job.is_some() {
             view = view.child(
                 div()
@@ -229,26 +230,35 @@ impl FollowUp {
 
     fn render_review(
         &self,
-        mut view: gpui::Stateful<gpui::Div>,
+        view: gpui::Stateful<gpui::Div>,
         cx: &mut Context<Reader>,
     ) -> gpui::Stateful<gpui::Div> {
         let locale = language(cx);
-        view = view.child(
-            div()
-                .id("follow-up-review-intro")
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().id("follow-up-review-heading").role(gpui::Role::Heading).aria_level(3).child(locale.pick("Review selected moments", "Relire les moments sélectionnés")))
-                .child(div().text_sm().child(locale.pick("These transcript excerpts are source-timed around each selected moment. Audio can be added as an explicit ZIP option when retained audio is available.", "Ces extraits de transcription sont horodatés autour de chaque moment sélectionné. L’audio peut être ajouté dans une archive ZIP si un enregistrement est disponible."))),
-        );
+        let palette = crate::appearance::colors(cx);
+        let heading = locale.pick("Review selected moments", "Relire les moments sélectionnés");
+        let mut content = div()
+            .id("follow-up-reviewed-clips")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .id("follow-up-review-heading")
+                    .role(gpui::Role::Heading)
+                    .aria_level(3)
+                    .aria_label(heading)
+                    .child(heading),
+            );
         let mut index = 0usize;
         let reviewed = self.review_clips.as_deref().unwrap_or_default();
         let mut current_meeting = None::<PathBuf>;
         for clip_data in reviewed {
             if current_meeting.as_deref() != Some(clip_data.session_path()) {
                 current_meeting = Some(clip_data.session_path().to_path_buf());
-                view = view.child(
+                content = content.child(
                     div()
                         .flex()
                         .flex_col()
@@ -267,8 +277,6 @@ impl FollowUp {
                         ),
                 );
             }
-            let session_path = clip_data.session_path().to_path_buf();
-            let moment_id = clip_data.moment_id().to_owned();
             let mut clip = div()
                 .id(("follow-up-reviewed-moment", index))
                 .role(gpui::Role::Group)
@@ -289,19 +297,16 @@ impl FollowUp {
                 .rounded_md()
                 .border_1()
                 .border_color(crate::appearance::colors(cx).border)
-                .child(crate::controls::checkbox(
-                    ("follow-up-review-select", index),
-                    format!(
-                        "{} · {}",
-                        elapsed_stamp(clip_data.elapsed_ms()),
-                        clip_data.kind()
-                    ),
-                    true,
-                    move |reader, cx| {
-                        reader.toggle_follow_up_moment(session_path.clone(), moment_id.clone(), cx)
-                    },
-                    cx,
-                ))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child(format!(
+                            "{} · {}",
+                            elapsed_stamp(clip_data.elapsed_ms()),
+                            clip_data.kind()
+                        )),
+                )
                 .child(div().text_sm().child(clip_data.text().to_owned()));
             let (from_ms, to_ms) = clip_data.context_bounds();
             let mut context = div().flex().flex_col().gap_1().child(
@@ -340,19 +345,28 @@ impl FollowUp {
                 }));
             }
             clip = clip.child(context);
-            view = view.child(clip);
+            content = content.child(clip);
             index += 1;
         }
-        view = view.child(div().text_sm().child(locale.pick(
-            "The export contains the selected moments and transcript excerpts. Your private notepad stays in the notebook.",
-            "L’export contient les moments sélectionnés et les extraits de transcription. Votre bloc-notes privé reste dans le carnet.",
-        )));
+        let mut footer = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .items_start()
+            .gap_2()
+            .pt_3()
+            .border_t_1()
+            .border_color(palette.border)
+            .child(div().text_xs().text_color(palette.muted).child(locale.pick(
+                "Your private notepad stays in the notebook.",
+                "Votre bloc-notes privé reste dans le carnet.",
+            )));
         if self.audio_available {
-            view = view.child(crate::controls::switch(
+            footer = footer.child(crate::controls::switch(
                 "follow-up-include-audio",
                 locale.pick(
-                    "Include saved microphone and meeting audio for these timestamps (ZIP)",
-                    "Inclure l’audio enregistré du micro et de la réunion pour ces passages (ZIP)",
+                    "Include microphone and meeting clips (ZIP)",
+                    "Inclure les extraits du micro et de la réunion (ZIP)",
                 ),
                 self.include_audio,
                 Reader::set_follow_up_audio,
@@ -360,45 +374,50 @@ impl FollowUp {
             ));
         }
         if self.export_job.is_some() {
-            view = view.child(
+            let progress = locale.pick(
+                "Preparing the reviewed clips…",
+                "Préparation des extraits relus…",
+            );
+            footer = footer.child(
                 div()
                     .id("follow-up-export-progress")
                     .role(gpui::Role::Status)
-                    .child(locale.pick(
-                        "Preparing the reviewed clips…",
-                        "Préparation des extraits relus…",
-                    )),
+                    .aria_label(progress)
+                    .child(progress),
             );
         } else if !self.export_message.is_empty() {
-            view = view.child(
+            footer = footer.child(
                 div()
                     .id("follow-up-export-message")
                     .role(gpui::Role::Status)
+                    .aria_label(self.export_message.clone())
                     .child(self.export_message.clone()),
             );
         }
-        view.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .child(
-                    button(
-                        "follow-up-save-clips",
-                        locale
-                            .pick("Export reviewed clips…", "Exporter les extraits relus…")
-                            .into(),
-                        Reader::export_follow_up_moments,
-                        cx,
+        view.child(content).child(
+            footer.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        crate::workspace::primary(
+                            "follow-up-save-clips",
+                            locale
+                                .pick("Export reviewed clips…", "Exporter les extraits relus…")
+                                .into(),
+                            Reader::export_follow_up_moments,
+                            cx,
+                        )
+                        .disabled(self.export_job.is_some()),
                     )
-                    .disabled(self.export_job.is_some()),
-                )
-                .child(button(
-                    "follow-up-back-to-moments",
-                    locale.pick("Back to moments", "Retour aux moments").into(),
-                    Reader::close_follow_up_review,
-                    cx,
-                )),
+                    .child(button(
+                        "follow-up-back-to-moments",
+                        locale.pick("Back to moments", "Retour aux moments").into(),
+                        Reader::close_follow_up_review,
+                        cx,
+                    )),
+            ),
         )
     }
 }
@@ -412,7 +431,7 @@ fn meeting_identity(
     let date = started_at_utc
         .and_then(|date| date.get(..10))
         .map(str::to_owned);
-    let short_id = session_id.chars().take(8).collect::<String>();
+    let short_id = session_id.chars().take(12).collect::<String>();
     let distinct_folder = session_path
         .file_name()
         .and_then(|name| name.to_str())
