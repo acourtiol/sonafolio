@@ -1,26 +1,56 @@
 use super::*;
 use gpui::Subscription;
+use sonafolio_notebook::RichNotes;
+use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, BufWriter, Read, Write},
     sync::{Mutex, atomic::AtomicU64},
 };
 
-const LIMIT: u64 = 400_000;
+const MAX_NOTE_UNITS: usize = 100_000;
+const MAX_DRAFT_BYTES: u64 = 32 * 1024 * 1024;
+// Legacy drafts are UTF-8 text. This prefix distinguishes the envelope from any literal note.
+const RICH_DRAFT_HEADER: &[u8] = b"\x89SonafolioNotes\n";
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DraftDocument<Text, Formatting> {
+    schema_version: u8,
+    notes: Text,
+    notes_rich: Formatting,
+}
+
+fn check_note_length(text: &str) -> io::Result<()> {
+    if text.encode_utf16().count() > MAX_NOTE_UNITS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "The saved notepad is too large.",
+        ));
+    }
+    Ok(())
+}
 
 struct DraftFile {
     path: PathBuf,
     previous: String,
+    previous_formatting: sonafolio_notebook::RichNotes,
 }
 
 impl DraftFile {
     fn load(path: PathBuf) -> io::Result<Self> {
-        let previous = read_draft(&path)?;
-        Ok(Self { path, previous })
+        let (previous, previous_formatting) = read_draft(&path)?;
+        Ok(Self {
+            path,
+            previous,
+            previous_formatting,
+        })
     }
 
-    fn save(&mut self, text: &str) -> io::Result<()> {
-        if self.previous == text {
+    fn save(&mut self, text: &str, formatting: &sonafolio_notebook::RichNotes) -> io::Result<()> {
+        check_note_length(text)?;
+        formatting.validate(text)?;
+        if self.previous == text && self.previous_formatting == *formatting {
             return Ok(());
         }
         let dir = self
@@ -34,49 +64,90 @@ impl DraftFile {
             .write(true)
             .open(self.path.with_extension("lock"))?;
         lock.lock()?;
-        if read_draft(&self.path)? != self.previous {
+        if read_draft(&self.path)? != (self.previous.clone(), self.previous_formatting.clone()) {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "Another window changed the saved notepad. Your text remains in this window.",
             ));
         }
-        if text.is_empty() {
+        if text.is_empty() && formatting.spans.is_empty() && formatting.blocks.is_empty() {
             match fs::remove_file(&self.path) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => (),
                 result => result?,
             }
         } else {
             let mut file = tempfile::NamedTempFile::new_in(dir)?;
-            file.write_all(text.as_bytes())?;
+            {
+                let mut writer = BufWriter::new(file.as_file_mut());
+                writer.write_all(RICH_DRAFT_HEADER)?;
+                serde_json::to_writer(
+                    &mut writer,
+                    &DraftDocument {
+                        schema_version: 1,
+                        notes: text,
+                        notes_rich: formatting,
+                    },
+                )?;
+                writer.flush()?;
+            }
+            if file.as_file().metadata()?.len() > MAX_DRAFT_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "The saved notepad is too large.",
+                ));
+            }
             file.as_file().sync_all()?;
             file.persist(&self.path).map_err(|e| e.error)?;
         }
         self.previous.clear();
         self.previous.push_str(text);
+        self.previous_formatting = formatting.clone();
         Ok(())
     }
 }
 
-fn read_draft(path: &Path) -> io::Result<String> {
+fn read_draft(path: &Path) -> io::Result<(String, sonafolio_notebook::RichNotes)> {
     let file = match File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok((String::new(), Default::default()));
+        }
         Err(error) => return Err(error),
     };
-    let mut buffer = String::new();
-    file.take(LIMIT + 1).read_to_string(&mut buffer)?;
-    if buffer.len() as u64 > LIMIT || buffer.encode_utf16().count() > 100_000 {
+    let mut bytes = Vec::new();
+    file.take(MAX_DRAFT_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_DRAFT_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "The saved notepad is too large.",
         ));
     }
-    Ok(buffer)
+    let (text, formatting) = match bytes.strip_prefix(RICH_DRAFT_HEADER) {
+        Some(json) => {
+            let saved: DraftDocument<String, RichNotes> = serde_json::from_slice(json)?;
+            if saved.schema_version != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Unsupported saved notepad version.",
+                ));
+            }
+            (saved.notes, saved.notes_rich)
+        }
+        None => (
+            String::from_utf8(bytes)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
+            RichNotes::default(),
+        ),
+    };
+    check_note_length(&text)?;
+    formatting.validate(&text)?;
+    Ok((text, formatting))
 }
 
 pub(super) struct CapturePad {
     input: Entity<MultilineTextInput>,
     text: String,
+    formatting: sonafolio_notebook::RichNotes,
     saved: Option<Arc<Mutex<DraftFile>>>,
     pending: Option<Task<()>>,
     generation: Arc<AtomicU64>,
@@ -92,7 +163,7 @@ impl CapturePad {
     pub(super) fn suggested_title(&self) -> Option<String> {
         suggested_title(&self.text)
     }
-    pub(super) fn render(&self, cx: &Context<Reader>) -> impl IntoElement {
+    pub(super) fn render(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let l = language(cx);
         div()
             .flex()
@@ -103,6 +174,10 @@ impl CapturePad {
                     .text_lg()
                     .child(l.pick("Private notepad", "Notes privées")),
             )
+            .child(super::super::notebook_actions::note_formatting_toolbar(
+                self.input.clone(),
+                cx,
+            ))
             .child(self.input.clone())
             .when(!self.status.is_empty(), |p| {
                 p.child(
@@ -121,7 +196,7 @@ impl CapturePad {
             saved
                 .lock()
                 .map_err(|_| io::Error::other("Could not save the notepad."))?
-                .save(&self.text)?;
+                .save(&self.text, &self.formatting)?;
         }
         Ok(())
     }
@@ -129,7 +204,19 @@ impl CapturePad {
 
 fn suggested_title(notes: &str) -> Option<String> {
     let first = notes.lines().map(str::trim).find(|line| !line.is_empty())?;
-    let first = first.trim_start_matches(['#', '-', '*', ' ']).trim();
+    let first = first
+        .strip_prefix("- [ ] ")
+        .or_else(|| first.strip_prefix("- [x] "))
+        .or_else(|| first.strip_prefix("- "))
+        .or_else(|| first.strip_prefix("* "))
+        .or_else(|| first.strip_prefix("1. "))
+        .unwrap_or_else(|| first.trim_start_matches(['#', ' ']))
+        .trim();
+    let first = first
+        .strip_prefix("**")
+        .and_then(|text| text.strip_suffix("**"))
+        .unwrap_or(first)
+        .trim();
     if !first.chars().any(char::is_alphanumeric) {
         return None;
     }
@@ -322,22 +409,33 @@ impl Reader {
             .as_ref()
             .map(|s| s.previous.clone())
             .unwrap_or_default();
+        let initial_formatting = saved
+            .as_ref()
+            .map(|s| s.previous_formatting.clone())
+            .unwrap_or_default();
         let placeholder = language(cx).pick(
             "Write an agenda or your own meeting notes…",
             "Saisissez un ordre du jour ou vos notes de réunion…",
         );
         let input = cx.new(|cx| {
-            MultilineTextInput::with_value(cx.focus_handle(), placeholder, &initial)
-                .with_height(gpui::px(138.))
-                .with_limit(100_000)
+            MultilineTextInput::with_rich_value(
+                cx.focus_handle(),
+                placeholder,
+                &initial,
+                initial_formatting.clone(),
+            )
+            .with_height(gpui::px(138.))
+            .with_limit(MAX_NOTE_UNITS)
         });
         let observer = cx.observe(&input, |reader, entity, cx| {
             let text = entity.read(cx).value().to_owned();
-            reader.capture_pad_changed(text, cx);
+            let formatting = entity.read(cx).formatting().clone();
+            reader.capture_pad_changed(text, formatting, cx);
         });
         self.recording.notepad = Some(CapturePad {
             input,
             text: initial,
+            formatting: initial_formatting,
             saved: saved.map(|s| Arc::new(Mutex::new(s))),
             pending: None,
             generation: Arc::default(),
@@ -346,19 +444,25 @@ impl Reader {
         });
     }
 
-    fn capture_pad_changed(&mut self, text: String, cx: &mut Context<Self>) {
+    fn capture_pad_changed(
+        &mut self,
+        text: String,
+        formatting: sonafolio_notebook::RichNotes,
+        cx: &mut Context<Self>,
+    ) {
         let Some(pad) = self.recording.notepad.as_mut() else {
             return;
         };
-        if text == pad.text {
+        if text == pad.text && formatting == pad.formatting {
             return;
         }
         pad.text.clone_from(&text);
+        pad.formatting = formatting.clone();
         let recording_error = self
             .recording
             .active
             .as_ref()
-            .and_then(|active| active.set_private_notes(&text).err())
+            .and_then(|active| active.set_private_rich_notes(&text, &formatting).err())
             .map(|error| error.to_string());
         if let Some(message) = &recording_error {
             pad.status.clone_from(message);
@@ -380,7 +484,7 @@ impl Reader {
                         .lock()
                         .map_err(|_| io::Error::other("Could not save the notepad."))?;
                     if current.load(Ordering::SeqCst) == id {
-                        file.save(&text)?;
+                        file.save(&text, &formatting)?;
                     }
                     Ok::<_, io::Error>(())
                 })
@@ -406,20 +510,31 @@ impl Reader {
 
     pub(super) fn sync_capture_notes(&mut self, cx: &mut Context<Self>) {
         if let (Some(active), Some(pad)) = (&self.recording.active, &self.recording.notepad)
-            && let Err(error) = active.set_private_notes(pad.input.read(cx).value())
+            && let Err(error) = active
+                .set_private_rich_notes(pad.input.read(cx).value(), pad.input.read(cx).formatting())
         {
             self.status = error.to_string();
         }
     }
 
-    pub(super) fn finish_capture_notes(&mut self, stored: &str, cx: &mut Context<Self>) {
+    pub(super) fn finish_capture_notes(
+        &mut self,
+        stored: &str,
+        stored_formatting: Option<&sonafolio_notebook::RichNotes>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(pad) = &self.recording.notepad
             && pad.input.read(cx).value() == stored
+            && sonafolio_notebook::RichNotes::option_eq(
+                Some(pad.input.read(cx).formatting()),
+                stored_formatting,
+            )
             && let Some(mut pad) = self.recording.notepad.take()
         {
             pad.generation.fetch_add(1, Ordering::SeqCst);
             pad.pending.take();
             pad.text.clear();
+            pad.formatting = sonafolio_notebook::RichNotes::default();
             // Removing the draft is safe only once the completed notebook contains the same text.
             if let Err(error) = pad.persist() {
                 self.status = error.to_string();
@@ -495,16 +610,87 @@ mod tests {
         let path = dir.path().join("draft.txt");
         let mut first = DraftFile::load(path.clone()).unwrap();
         let mut other = DraftFile::load(path.clone()).unwrap();
-        first.save("Préparer\nNext item").unwrap();
+        first
+            .save("Préparer\nNext item", &Default::default())
+            .unwrap();
         assert_eq!(
-            other.save("Concurrent notes").unwrap_err().kind(),
+            other
+                .save("Concurrent notes", &Default::default())
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::WouldBlock
         );
         assert_eq!(
             DraftFile::load(path.clone()).unwrap().previous,
             "Préparer\nNext item"
         );
-        first.save("").unwrap();
+        first.save("", &Default::default()).unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn versioned_draft_round_trips_formatting_and_legacy_markers_as_plain_text() {
+        use sonafolio_notebook::{NoteInlineStyle, NoteSpan, RichNotes};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("draft.txt");
+        std::fs::write(&path, "# literal **markers**").unwrap();
+        let mut draft = DraftFile::load(path.clone()).unwrap();
+        assert_eq!(draft.previous, "# literal **markers**");
+        assert!(draft.previous_formatting.spans.is_empty());
+        let text = "**literal**";
+        let formatting = RichNotes {
+            spans: vec![NoteSpan {
+                start: 0,
+                end: text.len(),
+                style: NoteInlineStyle::Bold,
+            }],
+            ..RichNotes::default()
+        };
+        draft.save(text, &formatting).unwrap();
+        let reopened = DraftFile::load(path).unwrap();
+        assert_eq!(reopened.previous, text);
+        assert_eq!(reopened.previous_formatting, formatting);
+        let mut reopened = DraftFile::load(dir.path().join("draft.txt")).unwrap();
+        reopened.save("", &RichNotes::default()).unwrap();
+        assert!(!dir.path().join("draft.txt").exists());
+    }
+    #[test]
+    fn legacy_json_text_is_literal_and_large_formatted_drafts_reopen() {
+        use sonafolio_notebook::{NoteBlock, NoteBlockStyle};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("draft.txt");
+        let literal = r#"{"schemaVersion":1,"notes":"user JSON","notesRich":{}}"#;
+        fs::write(&path, literal).unwrap();
+        let mut draft = DraftFile::load(path.clone()).unwrap();
+        assert_eq!(draft.previous, literal);
+        let text = "a\n".repeat(12_000);
+        let formatting = RichNotes {
+            blocks: (0..text.len())
+                .step_by(2)
+                .map(|start| NoteBlock {
+                    start,
+                    end: start + 1,
+                    style: NoteBlockStyle::Checklist { checked: false },
+                })
+                .collect(),
+            ..RichNotes::default()
+        };
+        draft.save(&text, &formatting).unwrap();
+        assert!(fs::metadata(&path).unwrap().len() > 400_000);
+        let recovered = DraftFile::load(path.clone()).unwrap();
+        assert_eq!(
+            (recovered.previous, recovered.previous_formatting),
+            (text, formatting)
+        );
+        let future = [
+            RICH_DRAFT_HEADER,
+            br#"{"schemaVersion":2,"notes":"","notesRich":{}}"#,
+        ]
+        .concat();
+        fs::write(&path, future).unwrap();
+        assert_eq!(
+            read_draft(&path).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 }

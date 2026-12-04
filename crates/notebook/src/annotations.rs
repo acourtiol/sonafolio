@@ -1,4 +1,5 @@
 use super::{Notebook, Session, invalid, lock_session, read_json, stage_json};
+use crate::rich_notes::RichNotes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -145,6 +146,8 @@ pub struct NotebookAnnotations {
     #[serde(default = "schema_one")]
     pub schema_version: u32,
     pub notes: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes_rich: Option<RichNotes>,
     pub entries: Vec<NotebookMoment>,
     pub slides: Vec<NotebookSlide>,
     pub drafts: Vec<NotebookDraft>,
@@ -157,6 +160,7 @@ impl Default for NotebookAnnotations {
         Self {
             schema_version: 1,
             notes: String::new(),
+            notes_rich: None,
             entries: Vec::new(),
             slides: Vec::new(),
             drafts: Vec::new(),
@@ -440,6 +444,9 @@ fn update_annotations(
 fn validate_schema(annotations: &NotebookAnnotations) -> io::Result<()> {
     if annotations.schema_version != 1 {
         return Err(invalid("Unsupported notebook format"));
+    }
+    if let Some(notes) = &annotations.notes_rich {
+        notes.validate(&annotations.notes)?;
     }
     Ok(())
 }

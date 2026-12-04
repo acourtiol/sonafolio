@@ -4,7 +4,7 @@ use super::{
     write_json, write_manifest, write_notebook, write_transcript,
 };
 use crate::{recovery_legacy::recover_legacy_session, recovery_wav::repair_stage_wav};
-use sonafolio_notebook::{Notebook, NotebookMoment, matters, verify_integrity};
+use sonafolio_notebook::{Notebook, NotebookMoment, RichNotes, matters, verify_integrity};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -186,6 +186,8 @@ struct Checkpoint {
     markers: Vec<Line>,
     #[serde(default)]
     notes: String,
+    #[serde(default)]
+    notes_rich: Option<RichNotes>,
     moments: Vec<NotebookMoment>,
     slides: Vec<Value>,
     audio: [Option<AudioCheckpoint>; 2],
@@ -237,6 +239,7 @@ impl CheckpointWriter {
             microphone: writer.microphone.clone(),
             markers: writer.lines.clone(),
             notes: writer.notes.clone(),
+            notes_rich: writer.notes_rich.clone(),
             moments: writer.moments.clone(),
             slides: writer.slides.clone(),
             audio: [Some(&writer.local), writer.remote.as_ref()].map(|track| {
@@ -566,7 +569,10 @@ fn rebuild_stage(
         }
     }
     let has_moments = checkpoint.as_ref().is_some_and(|data| {
-        !data.notes.is_empty() || !data.moments.is_empty() || !data.slides.is_empty()
+        !data.notes.is_empty()
+            || data.notes_rich.is_some()
+            || !data.moments.is_empty()
+            || !data.slides.is_empty()
     });
     let elapsed = checkpoint.as_ref().map_or(0, |data| data.elapsed_ms);
     if (retained_sources.is_empty() && (!transcript_only || elapsed == 0))
@@ -644,7 +650,13 @@ fn rebuild_stage(
         && has_moments
         && !path_exists(&working.join("notebook/notebook.json"))?
     {
-        write_notebook(working, &data.notes, &data.moments, &data.slides)?;
+        write_notebook(
+            working,
+            &data.notes,
+            data.notes_rich.as_ref(),
+            &data.moments,
+            &data.slides,
+        )?;
     }
     let (segment_count, marker_count) =
         write_transcript(working, destination, title, &meta.matter_ids, &mut lines)?;
@@ -1102,6 +1114,14 @@ mod tests {
         let mut writer = SessionWriter::new(root.path(), true, Vec::new()).unwrap();
         writer.marker(Duration::ZERO, "Recording started.");
         writer.notes = "Mon agenda\nPrivate reflection".into();
+        writer.notes_rich = Some(RichNotes {
+            spans: vec![sonafolio_notebook::NoteSpan {
+                start: 0,
+                end: "Mon agenda".len(),
+                style: sonafolio_notebook::NoteInlineStyle::Bold,
+            }],
+            ..RichNotes::default()
+        });
         writer.mark_moment(NotebookMoment::new(25, MomentKind::Action, "Send the draft").unwrap());
         add_audio(&mut writer, AudioSource::Microphone, 1_600);
         add_audio(&mut writer, AudioSource::System, 480);
@@ -1113,6 +1133,7 @@ mod tests {
         );
         let stage = writer.stage.clone();
         let id = writer.session_id().to_owned();
+        let expected_rich_notes = writer.notes_rich.clone();
         sonafolio_notebook::speaker_hints::save(
             &stage,
             &[sonafolio_notebook::speaker_hints::SpeakerHint {
@@ -1205,6 +1226,7 @@ mod tests {
         let annotations = Notebook::read_annotations(&session).unwrap();
         assert_eq!(annotations.entries[0].text, "Send the draft");
         assert_eq!(annotations.notes, "Mon agenda\nPrivate reflection");
+        assert_eq!(annotations.notes_rich, expected_rich_notes);
         let hints = sonafolio_notebook::speaker_hints::load(&session).unwrap();
         assert_eq!(hints.len(), 1);
         assert_eq!(hints[0].name, "Morgan");

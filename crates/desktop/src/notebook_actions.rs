@@ -2,7 +2,7 @@ mod split_editor;
 mod transcript_batch;
 
 use super::{
-    Reader, button,
+    Activate, Reader, button,
     export_dialog::timestamp_input,
     settings::option,
     text_entry::{TextEntry, multiline::MultilineTextInput},
@@ -12,7 +12,8 @@ use crate::appearance::{Language, colors, language};
 use gpui::{Context, Div, Entity, Focusable, Window, div, prelude::*};
 use sonafolio_assistant::SummaryStore;
 use sonafolio_notebook::{
-    Notebook, SpeakerTarget, TextChange, TranscriptRow, apply_transcript_edits,
+    NoteBlockStyle, NoteInlineStyle, Notebook, SpeakerTarget, TextChange, TranscriptRow,
+    apply_transcript_edits,
     exports::parse_elapsed,
     verify_integrity,
     vocabulary::learning::{self, SpellingCandidate},
@@ -31,6 +32,7 @@ pub(super) use transcript_batch::TranscriptBatch;
 pub(super) struct NotesEditor {
     input: Entity<MultilineTextInput>,
     original: String,
+    original_formatting: Option<sonafolio_notebook::RichNotes>,
 }
 
 pub(super) struct TextDraft {
@@ -580,6 +582,7 @@ impl Reader {
         }
         if let Some(editor) = &self.notes_editor {
             return row
+                .child(note_formatting_toolbar(editor.input.clone(), cx))
                 .child(div().w_full().child(editor.input.clone()))
                 .child(button(
                     "notes-save",
@@ -1445,16 +1448,27 @@ impl Reader {
             format!("{}{separator}{}\n", book.notes, draft.trim())
         });
         let value = notes.as_deref().unwrap_or(&book.notes);
+        let notes_rich = book.notes_rich.clone();
+        let mut editor_formatting = notes_rich.clone().unwrap_or_default();
+        if value.len() > book.notes.len() && value.starts_with(&book.notes) {
+            editor_formatting.replace_range(
+                book.notes.len(),
+                book.notes.len(),
+                &value[book.notes.len()..],
+            );
+        }
         self.notes_editor = Some(NotesEditor {
             input: cx.new(|cx| {
-                MultilineTextInput::with_value(
+                MultilineTextInput::with_rich_value(
                     cx.focus_handle(),
                     language(cx).pick("Meeting notes", "Notes de réunion"),
                     value,
+                    editor_formatting,
                 )
                 .with_limit(100_000)
             }),
             original: book.notes.clone(),
+            original_formatting: notes_rich,
         });
         self.status.clear();
         cx.notify();
@@ -1468,11 +1482,20 @@ impl Reader {
             return;
         };
         let edited = editor.input.read(cx).value().to_owned();
-        let result = Notebook::save_notes(path, &editor.original, &edited).map(|()| edited);
+        let formatting = editor.input.read(cx).formatting().clone();
+        let result = Notebook::save_rich_notes(
+            path,
+            &editor.original,
+            editor.original_formatting.as_ref(),
+            &edited,
+            Some(&formatting),
+        )
+        .map(|()| (edited, formatting));
         match result {
-            Ok(notes) => {
+            Ok((notes, formatting)) => {
                 if let Some(book) = &mut self.notebook {
                     book.notes = notes;
+                    book.notes_rich = Some(formatting);
                 }
                 self.notes_editor = None;
                 self.status = language(cx)
@@ -1500,6 +1523,157 @@ impl Reader {
         self.notes_editor = None;
         self.status.clear();
         cx.notify();
+    }
+}
+
+pub(super) fn note_formatting_toolbar(
+    input: Entity<MultilineTextInput>,
+    cx: &mut Context<Reader>,
+) -> impl IntoElement {
+    let locale = language(cx);
+    let mut toolbar = div().flex().flex_wrap().gap_1().items_center().child(
+        div()
+            .text_xs()
+            .text_color(colors(cx).muted)
+            .child(locale.pick("Format", "Format")),
+    );
+    let controls = [
+        (
+            "note-bold",
+            locale.pick("Bold", "Gras"),
+            "B",
+            NoteToolbarAction::Inline(NoteInlineStyle::Bold),
+        ),
+        (
+            "note-italic",
+            locale.pick("Italic", "Italique"),
+            "I",
+            NoteToolbarAction::Inline(NoteInlineStyle::Italic),
+        ),
+        (
+            "note-underline",
+            locale.pick("Underline", "Souligné"),
+            "U̲",
+            NoteToolbarAction::Inline(NoteInlineStyle::Underline),
+        ),
+        (
+            "note-title",
+            locale.pick("Title", "Titre"),
+            "T",
+            NoteToolbarAction::Block(NoteBlockStyle::Title),
+        ),
+        (
+            "note-heading",
+            locale.pick("Heading", "En-tête"),
+            "H1",
+            NoteToolbarAction::Block(NoteBlockStyle::Heading),
+        ),
+        (
+            "note-subheading",
+            locale.pick("Subheading", "Sous-titre"),
+            "H2",
+            NoteToolbarAction::Block(NoteBlockStyle::Subheading),
+        ),
+        (
+            "note-bullets",
+            locale.pick("Bulleted list", "Liste à puces"),
+            "•",
+            NoteToolbarAction::Block(NoteBlockStyle::Bulleted),
+        ),
+        (
+            "note-numbered",
+            locale.pick("Numbered list", "Liste numérotée"),
+            "1.",
+            NoteToolbarAction::Block(NoteBlockStyle::Numbered { number: 1 }),
+        ),
+        (
+            "note-checklist",
+            locale.pick("Checklist", "Liste de tâches"),
+            "☐",
+            NoteToolbarAction::Block(NoteBlockStyle::Checklist { checked: false }),
+        ),
+        (
+            "note-check-state",
+            locale.pick("Toggle checked", "Cocher / décocher"),
+            "☑",
+            NoteToolbarAction::ToggleChecklist,
+        ),
+    ];
+    for (id, label, glyph, action) in controls {
+        toolbar = toolbar.child(note_toolbar_control(
+            id,
+            label.into(),
+            glyph,
+            input.clone(),
+            action,
+            cx,
+        ));
+    }
+    toolbar
+}
+
+#[derive(Clone, Copy)]
+enum NoteToolbarAction {
+    Inline(NoteInlineStyle),
+    Block(NoteBlockStyle),
+    ToggleChecklist,
+}
+
+fn note_toolbar_control(
+    id: &'static str,
+    accessible_label: String,
+    glyph: &'static str,
+    input: Entity<MultilineTextInput>,
+    action: NoteToolbarAction,
+    cx: &mut Context<Reader>,
+) -> gpui::Stateful<Div> {
+    let focus = input.focus_handle(cx);
+    let mouse_focus = focus.clone();
+    let click_focus = focus.clone();
+    let keyboard_focus = focus;
+    let click_input = input.clone();
+    let keyboard_input = input.clone();
+    let a11y_input = input;
+    let palette = colors(cx);
+    div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(accessible_label)
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .text_sm()
+        .hover(move |style| style.bg(palette.selected))
+        .focus(move |style| style.bg(palette.selected))
+        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+            window.focus(&mouse_focus, cx);
+        })
+        .on_click(cx.listener(move |_, _, window, cx| {
+            click_input.update(cx, |input, cx| apply_note_toolbar_action(input, cx, action));
+            window.focus(&click_focus, cx);
+        }))
+        .on_action(cx.listener(move |_, _: &Activate, window, cx| {
+            keyboard_input.update(cx, |input, cx| apply_note_toolbar_action(input, cx, action));
+            window.focus(&keyboard_focus, cx);
+        }))
+        .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
+            a11y_input.update(cx, |input, cx| apply_note_toolbar_action(input, cx, action));
+        })
+        .child(glyph)
+}
+
+fn apply_note_toolbar_action(
+    input: &mut MultilineTextInput,
+    cx: &mut Context<MultilineTextInput>,
+    action: NoteToolbarAction,
+) {
+    match action {
+        NoteToolbarAction::Inline(style) => input.format_inline(style, cx),
+        NoteToolbarAction::Block(style) => input.toggle_block(style, cx),
+        NoteToolbarAction::ToggleChecklist => input.toggle_checklist_state(cx),
     }
 }
 
