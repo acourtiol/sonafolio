@@ -6,8 +6,8 @@ use super::{
 };
 use chrono::Utc;
 use gpui::{AppContext, Context, Task};
-use sonafolio_notebook::Notebook;
 use sha2::{Digest, Sha256};
+use sonafolio_notebook::Notebook;
 use std::{
     fs,
     io::{self, Read, Seek},

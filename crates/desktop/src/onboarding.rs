@@ -11,11 +11,9 @@ use crate::{
 use gpui::{Context, Role, div, prelude::*};
 pub(crate) use journey::Progress;
 use journey::Step;
-use sonafolio_speech::catalog::{LanguagePreference, Priority};
-use sonafolio_speech::{
-    SpeechAccelerator, catalog::ModelCandidate, managed_runtime::RuntimeAsset,
-};
 use serde::{Deserialize, Serialize};
+use sonafolio_speech::catalog::{LanguagePreference, Priority};
+use sonafolio_speech::{SpeechAccelerator, catalog::ModelCandidate, managed_runtime::RuntimeAsset};
 use std::path::PathBuf;
 
 #[derive(Clone, Deserialize, Serialize)]

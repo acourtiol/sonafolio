@@ -1,7 +1,7 @@
+use serde::Deserialize;
 use sonafolio_mcp::{Client, Corpus, SemanticConfig, protocol};
 use sonafolio_notebook::vocabulary::store::user_settings_dir;
 use sonafolio_speech::catalog::EmbeddingModel;
-use serde::Deserialize;
 use std::{
     env, fs,
     io::{self, Read},

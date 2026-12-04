@@ -567,8 +567,8 @@ impl SummaryGenerator {
             })
         })?;
         if catalog.is_some()
-            && let Some(writer) = catalog_root
-                .and_then(|root| sonafolio_library_index::LibraryIndex::open(root).ok())
+            && let Some(writer) =
+                catalog_root.and_then(|root| sonafolio_library_index::LibraryIndex::open(root).ok())
         {
             let _ = writer.replace_working_notes(key, &used_notes);
         }

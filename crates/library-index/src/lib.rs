@@ -6,12 +6,12 @@
 mod derived;
 pub use derived::{DerivedKey, EmbeddingKey};
 
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter, types::Value};
+use sha2::{Digest, Sha256};
 use sonafolio_notebook::{
     Notebook, NotebookListing, NotebookMoment, Participant,
     search::{SearchQuery, SearchSession},
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter, types::Value};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,

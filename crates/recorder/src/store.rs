@@ -5,12 +5,12 @@ use crate::{
     teams_slides::{self, SaveSlide},
 };
 use hound::{SampleFormat, WavSpec, WavWriter};
-use sonafolio_capture::{AudioSource, CapturePacket, MicrophoneSelection, RemoteTarget};
-use sonafolio_notebook::{NotebookMoment, RichNotes};
-use sonafolio_speech::{Configuration, Transcriber};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use sonafolio_capture::{AudioSource, CapturePacket, MicrophoneSelection, RemoteTarget};
+use sonafolio_notebook::{NotebookMoment, RichNotes};
+use sonafolio_speech::{Configuration, Transcriber};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufWriter, Read, Write},

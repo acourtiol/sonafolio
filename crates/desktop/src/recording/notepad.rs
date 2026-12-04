@@ -1,7 +1,7 @@
 use super::*;
 use gpui::Subscription;
-use sonafolio_notebook::RichNotes;
 use serde::{Deserialize, Serialize};
+use sonafolio_notebook::RichNotes;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufWriter, Read, Write},

@@ -597,10 +597,7 @@ fn stage_projections(
     fs::create_dir_all(&projection_dir)?;
     let scratch = tempfile::tempdir()?;
     for (name, format) in [
-        (
-            "transcript.md",
-            sonafolio_notebook::ExportFormat::Markdown,
-        ),
+        ("transcript.md", sonafolio_notebook::ExportFormat::Markdown),
         ("transcript.txt", sonafolio_notebook::ExportFormat::Text),
     ] {
         let exported = scratch.path().join(name);

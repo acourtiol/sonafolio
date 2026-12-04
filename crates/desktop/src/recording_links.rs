@@ -25,6 +25,7 @@ pub(super) enum Invocation {
 pub(super) fn is_recording_url(input: &str) -> bool {
     input.trim().split_once("://").is_some_and(|(scheme, _)| {
         scheme.eq_ignore_ascii_case("sonafolio")
+            || scheme.eq_ignore_ascii_case("sonafolio")
             || scheme.eq_ignore_ascii_case("sonafolio-preview")
     })
 }
@@ -357,8 +358,8 @@ impl Reader {
                 "register-recording-links",
                 locale
                     .pick(
-                        "Use Preview for sonafolio:// links",
-                        "Ouvrir les liens sonafolio:// dans la version Preview",
+                        "Register sonafolio:// links",
+                        "Enregistrer les liens sonafolio://",
                     )
                     .into(),
                 |reader, cx| {
@@ -403,6 +404,7 @@ mod tests {
 
     #[test]
     fn parses_compatible_recording_shortcuts_and_sanitizes_the_first_name() {
+        assert_eq!(parse("sonafolio://record/stop"), Some(Invocation::Stop));
         assert_eq!(
             parse(
                 " Sonafolio://Record/Start/?n%61me=Cafe%CC%81%20M%C3%BCller+%E6%9D%B1%E4%BA%AC&name=ignored "

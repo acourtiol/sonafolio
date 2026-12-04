@@ -4,8 +4,8 @@
 //! stays in memory and never appears in process arguments, files, or logs.
 
 use crate::{SummaryError, inference::inference_server as server};
-use sonafolio_speech::{calibration::ProcessUsage, catalog::EmbeddingModel};
 use serde_json::{Value, json};
+use sonafolio_speech::{calibration::ProcessUsage, catalog::EmbeddingModel};
 use std::{
     collections::VecDeque,
     env,

@@ -972,8 +972,7 @@ impl Reader {
             .as_deref()
             .and_then(sonafolio_notebook::vocabulary::session_library)
         {
-            for collection in
-                sonafolio_notebook::vocabulary::collections(library, &book.matter_ids)
+            for collection in sonafolio_notebook::vocabulary::collections(library, &book.matter_ids)
             {
                 for member in collection
                     .roster

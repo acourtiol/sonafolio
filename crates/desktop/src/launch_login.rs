@@ -14,6 +14,11 @@ pub(super) enum LoginItem {
     Unavailable,
 }
 
+#[cfg(windows)]
+pub(super) fn refresh_windows_registration() {
+    let _ = native::status();
+}
+
 impl Reader {
     pub(super) fn refresh_login_item(&mut self) {
         self.login_item = native::status().unwrap_or_default();
@@ -94,7 +99,7 @@ impl Reader {
 #[cfg(windows)]
 mod native {
     use super::{LoginItem, io};
-    use std::{os::windows::ffi::OsStrExt, ptr};
+    use std::{os::windows::ffi::OsStrExt, path::Path, ptr};
     use windows::core::w;
     use windows_sys::{
         Win32::{
@@ -127,15 +132,28 @@ mod native {
             )
         };
         match result {
-            ERROR_SUCCESS if data.starts_with(&command()?) => Ok(LoginItem::Enabled),
-            ERROR_SUCCESS | ERROR_FILE_NOT_FOUND | ERROR_MORE_DATA => Ok(LoginItem::Disabled),
+            ERROR_SUCCESS => {
+                let executable = std::env::current_exe()?;
+                if data.starts_with(&command(&executable)?) {
+                    return Ok(LoginItem::Enabled);
+                }
+                // Only migrate a Run entry owned by this installation.
+                if data.starts_with(&command(
+                    &executable.with_file_name("sonafolio-desktop.exe"),
+                )?) {
+                    set_enabled(true)?;
+                    return Ok(LoginItem::Enabled);
+                }
+                Ok(LoginItem::Disabled)
+            }
+            ERROR_FILE_NOT_FOUND | ERROR_MORE_DATA => Ok(LoginItem::Disabled),
             error => Err(io::Error::from_raw_os_error(error as i32)),
         }
     }
 
     pub(super) fn set_enabled(enabled: bool) -> io::Result<()> {
         let result = if enabled {
-            let command = command()?;
+            let command = command(&std::env::current_exe()?)?;
             unsafe {
                 RegSetKeyValueW(
                     HKEY_CURRENT_USER,
@@ -160,8 +178,7 @@ mod native {
         }
     }
 
-    fn command() -> io::Result<Vec<u16>> {
-        let path = std::env::current_exe()?;
+    fn command(path: &Path) -> io::Result<Vec<u16>> {
         let quote = u16::from(b'"');
         let command = [quote]
             .into_iter()

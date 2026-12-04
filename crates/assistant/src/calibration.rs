@@ -1,10 +1,10 @@
 //! Local assistant measurements. The prompts contain fixture text only.
 
 use crate::{SummaryError, SummaryRuntime, embeddings, inference, sha256_file};
+use serde::{Deserialize, Serialize};
 use sonafolio_speech::{
     calibration::ProcessUsage, catalog::EmbeddingModel, verify_embedding_model,
 };
-use serde::{Deserialize, Serialize};
 use std::{io, path::Path, process::Child, sync::atomic::AtomicBool, time::Instant};
 
 pub const CONTEXT: u32 = 8192;

@@ -3,6 +3,7 @@
 //! The desktop owns index creation and maintenance. MCP can load the same vector sidecars, but it
 //! never creates the namespace, embeds passages, or prunes entries.
 
+use serde_json::{Value, json};
 use sonafolio_assistant::{
     SummaryError,
     embeddings::{Flavor, InputKind, Session},
@@ -12,7 +13,6 @@ use sonafolio_notebook::{
     semantic_search::{self, Chunk, ScoredHit, VectorCache},
 };
 use sonafolio_speech::{catalog::EmbeddingModel, verify_embedding_model};
-use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},

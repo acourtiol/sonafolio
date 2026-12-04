@@ -1,9 +1,9 @@
 //! Opt-in bilingual qualification through the same meeting workflows used by the desktop.
+use serde_json::json;
 use sonafolio_assistant::{
     SummaryGenerator, SummaryRequest, SummaryRuntime, TranscriptLine, question, recap,
 };
 use sonafolio_notebook::Notebook;
-use serde_json::json;
 use std::{
     fs,
     path::PathBuf,

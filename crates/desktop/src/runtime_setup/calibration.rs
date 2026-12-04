@@ -9,6 +9,7 @@ use crate::{
     button,
 };
 use gpui::{AnyElement, Context, Role, div, prelude::*};
+use serde::{Deserialize, Serialize};
 use sonafolio_assistant::{
     SummaryError, SummaryRuntime,
     calibration::{
@@ -20,7 +21,6 @@ use sonafolio_speech::{
     catalog::{AssistantModel, EmbeddingModel},
     managed_runtime::Compute,
 };
-use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions},

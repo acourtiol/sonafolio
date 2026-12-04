@@ -497,11 +497,11 @@ fn cancel_if_requested(cancelled: &AtomicBool) -> io::Result<()> {
 mod tests {
     use super::*;
     use hound::{WavSpec, WavWriter};
+    use serde_json::{Value, json};
     use sonafolio_notebook::{
         Notebook,
         matters::{self, MatterDetails},
     };
-    use serde_json::{Value, json};
     use std::{fs, path::PathBuf};
 
     #[test]

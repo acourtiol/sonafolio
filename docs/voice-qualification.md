@@ -5,7 +5,7 @@ Saved voices remain suggestions until a manually labelled evaluation passes. A q
 Run the app's local evaluation command with a JSON dataset and an output path.
 
 ```powershell
-Sonafolio.App.exe --evaluate-voices .\voice-holdouts.json 'C:\your-storage-root\voice-match-qualification.json'
+sonafolio-desktop.exe --evaluate-voices .\voice-holdouts.json 'C:\your-storage-root\voice-match-qualification.json'
 ```
 
 The repository also includes `tools/evaluate-voices.ps1`. Its `AppPath`, `DatasetPath` and `ReportPath` parameters run the GUI executable as a headless child, wait for completion and return its exit code in PowerShell.

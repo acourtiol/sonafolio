@@ -1,7 +1,7 @@
 use super::{Invocation, QueuedInvocation, enqueue, sanitize_name};
 use crate::preferences::preference_file;
-use sonafolio_browser_bridge::desktop_ipc;
 use sha2::{Digest, Sha256};
+use sonafolio_browser_bridge::desktop_ipc;
 use std::{io, path::PathBuf, sync::mpsc::SyncSender};
 
 const PATH_REQUEST: u8 = 0;

@@ -10,8 +10,8 @@ use gpui::{
     WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
     prelude::*, px, relative, rgb, size,
 };
-use sonafolio_recorder::{Caption, CaptionSource, CaptionStatus, Phase, Progress, Recording};
 use serde::{Deserialize, Serialize};
+use sonafolio_recorder::{Caption, CaptionSource, CaptionStatus, Phase, Progress, Recording};
 use std::io;
 
 const WIDTH: f32 = 404.;

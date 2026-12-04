@@ -107,8 +107,7 @@ impl Scan {
             downloads.retain(|model| model.family != Family::Parakeet);
         }
         if matches!(compute, Compute::OpenVinoNpu | Compute::OpenVinoGpu) {
-            downloads
-                .retain(|model| !sonafolio_speech::openvino::model_is_installed(&model.path));
+            downloads.retain(|model| !sonafolio_speech::openvino::model_is_installed(&model.path));
         } else if compute == Compute::Npu || compute == Compute::CoreMl {
             let accelerator = if compute == Compute::Npu {
                 sonafolio_speech::SpeechAccelerator::VitisAi

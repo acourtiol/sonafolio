@@ -2,9 +2,9 @@ use super::{OpenedFolder, Reader, recording};
 use crate::appearance::language;
 use chrono::{SecondsFormat, Utc};
 use gpui::{AppContext, Context};
-use sonafolio_notebook::Notebook;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use sonafolio_notebook::Notebook;
 use std::{
     fs::{self, OpenOptions},
     io::{self, Write},

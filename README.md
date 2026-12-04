@@ -128,10 +128,9 @@ Use **Full notebook backup** and **Restore backup** to move one meeting and its 
   completed recording.
 - `sonafolio://record/start?name=Meeting` opens recording setup with a
   suggested title. `sonafolio://record/stop` asks before stopping a recording.
-  Both actions also accept the `sonafolio-preview://` scheme.
   The Apple Silicon app registers these links through macOS. On Windows,
-  select **Use Preview for sonafolio:// links** in **Settings → Recording
-  shortcuts** to associate them with the preview. That section also lets you
+  select **Register sonafolio:// links** in **Settings → Recording
+  shortcuts** to associate them with Sonafolio. That section also lets you
   allow start links to begin recording automatically.
 - Recording checks free space before starting and warns below 1 GiB. If a
   native input stops delivering audio, Sonafolio attempts to reopen the

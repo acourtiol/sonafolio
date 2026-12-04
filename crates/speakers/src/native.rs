@@ -1,9 +1,9 @@
 //! The small part of the pinned Sherpa-ONNX C ABI used by the helper.
 
 use libloading::Library;
-use sonafolio_speakers::{Runtime, SAMPLE_RATE, SpeakerSpan, TimeRange};
 #[cfg(windows)]
 use sha2::{Digest, Sha256};
+use sonafolio_speakers::{Runtime, SAMPLE_RATE, SpeakerSpan, TimeRange};
 use std::{
     ffi::{CStr, CString, c_char, c_void},
     io,

@@ -27,11 +27,11 @@ mod view;
 
 use crate::Reader;
 use gpui::{Context, prelude::*};
+use serde::{Deserialize, Serialize};
 use sonafolio_app_updates::{
     components,
     runtimes::{self, GithubRuntimeProvider, RuntimePlatform, RuntimeUpdate},
 };
-use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -661,8 +661,8 @@ mod tests {
     #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
     fn first_background_check_finds_cuda_in_the_onboarding_store() {
-        use sonafolio_speech::managed_runtime::{self, Compute};
         use sha2::{Digest, Sha256};
+        use sonafolio_speech::managed_runtime::{self, Compute};
         let win = RuntimePlatform::WindowsX86_64;
         let root = tempfile::tempdir().unwrap();
         let mut ids = BTreeSet::new();

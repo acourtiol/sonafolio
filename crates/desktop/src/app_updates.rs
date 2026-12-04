@@ -1,7 +1,7 @@
 use crate::{Reader, appearance::language, button, text_entry::TextEntry};
 use gpui::{AnyElement, Context, Entity, PathPromptOptions, Role, div, prelude::*};
-use sonafolio_app_updates::{Check, Offer};
 use serde::{Deserialize, Serialize};
+use sonafolio_app_updates::{Check, Offer};
 use std::{
     io,
     sync::{

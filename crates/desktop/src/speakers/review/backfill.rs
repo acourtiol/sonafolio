@@ -707,8 +707,8 @@ fn save_selected(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sonafolio_speakers::profiles::VoiceProfileStore;
     use serde_json::json;
+    use sonafolio_speakers::profiles::VoiceProfileStore;
 
     #[test]
     fn scan_limits_each_sample_to_a_reviewable_confirmed_cluster() {

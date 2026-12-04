@@ -4,9 +4,9 @@ use super::{
     write_json, write_manifest, write_notebook, write_transcript,
 };
 use crate::{recovery_legacy::recover_legacy_session, recovery_wav::repair_stage_wav};
-use sonafolio_notebook::{Notebook, NotebookMoment, RichNotes, matters, verify_integrity};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use sonafolio_notebook::{Notebook, NotebookMoment, RichNotes, matters, verify_integrity};
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},

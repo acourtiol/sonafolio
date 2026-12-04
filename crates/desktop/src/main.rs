@@ -1690,7 +1690,10 @@ fn main() {
         match recording_links::listen(&profile, link_sender.clone()) {
             Ok(service) => {
                 #[cfg(windows)]
-                recording_links::refresh_registration(&profile);
+                {
+                    recording_links::refresh_registration(&profile);
+                    launch_login::refresh_windows_registration();
+                }
                 Some(service)
             }
             Err(error) if error.kind() == io::ErrorKind::AddrInUse => {

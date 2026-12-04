@@ -1,8 +1,8 @@
 use super::{OpenedFolder, Reader, SharedLibrary, button, open_folder, recording};
 use crate::appearance::language;
 use gpui::{AppContext, Context, PathPromptOptions, Role, div, prelude::*};
-use sonafolio_library_sync::Library;
 use serde::{Deserialize, Serialize};
+use sonafolio_library_sync::Library;
 use std::{
     io,
     path::{Path, PathBuf},

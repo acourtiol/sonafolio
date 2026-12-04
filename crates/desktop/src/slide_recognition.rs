@@ -1,9 +1,7 @@
 use super::{Reader, appearance::language, button, model_guide::default_models, settings::option};
 use gpui::{AnyElement, Context, PathPromptOptions, Role, div, prelude::*};
 use sonafolio_notebook::{Notebook, Slide};
-use sonafolio_slide_ocr::{
-    Availability, Backend, Engine, Languages, ModelData, Runtime, Settings,
-};
+use sonafolio_slide_ocr::{Availability, Backend, Engine, Languages, ModelData, Runtime, Settings};
 use std::{
     collections::{HashSet, VecDeque},
     io,

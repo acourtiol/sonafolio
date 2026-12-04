@@ -2,6 +2,7 @@ use super::{
     Reader, appearance::AppearanceSettings, meeting_advisories, recording::AudioPreference,
     recording_indicator::IndicatorSettings, remote_inference, sharing::SharedFolder,
 };
+use serde::{Deserialize, Serialize};
 use sonafolio_notebook::{
     exports::{ExportOptions, TimestampStyle},
     vocabulary::store::user_settings_dir,
@@ -11,7 +12,6 @@ use sonafolio_speech::{
     catalog::{AssistantModel, EmbeddingModel, LanguagePreference, ModelChoice, Priority},
     managed_runtime::Compute,
 };
-use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
     io::{self, Write},

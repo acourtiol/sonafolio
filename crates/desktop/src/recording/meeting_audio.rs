@@ -1,8 +1,8 @@
 use crate::appearance::Language;
+use serde::{Deserialize, Serialize};
 use sonafolio_recorder::{
     AudioActivity, ProcessChoice, RemoteTarget, playback_activity, running_processes,
 };
-use serde::{Deserialize, Serialize};
 #[cfg(any(not(windows), test))]
 use std::collections::BTreeMap;
 use std::{collections::BTreeSet, io};

@@ -1,8 +1,8 @@
 use crate::{
     Consent, canonical_root, ensure_child_dir, invalid, open_regular_file, validate_existing_file,
 };
-use sonafolio_notebook::Notebook;
 use serde::{Deserialize, de::DeserializeOwned};
+use sonafolio_notebook::Notebook;
 use std::{
     fs,
     io::{self, Read},

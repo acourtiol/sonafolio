@@ -426,9 +426,8 @@ fn require_installed_for_update() -> io::Result<VelopackLocator> {
             "This platform cannot stage or apply Sonafolio app updates.",
         ));
     }
-    let locator = installed_locator()?.ok_or_else(|| {
-        invalid("Only an installed Sonafolio build can stage or apply updates.")
-    })?;
+    let locator = installed_locator()?
+        .ok_or_else(|| invalid("Only an installed Sonafolio build can stage or apply updates."))?;
     if !can_stage(&locator) {
         return Err(invalid(
             "Updates can only be staged by the installed Sonafolio app.",

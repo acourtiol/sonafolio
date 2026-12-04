@@ -3,10 +3,10 @@ mod clustering;
 mod native;
 mod parakeet;
 
+use native::SpeakerEngine;
 use sonafolio_speakers::{
     Analysis, Job, Request, Response, Runtime, SpeakerSpan, TimeRange, overlapping_speech,
 };
-use native::SpeakerEngine;
 use std::{
     env,
     fs::File,

@@ -831,8 +831,7 @@ impl Reader {
             let token = cancelled.clone();
             let matches = cx
                 .background_spawn(async move {
-                    let catalog =
-                        sonafolio_library_index::LibraryIndex::open_read_only(&root).ok();
+                    let catalog = sonafolio_library_index::LibraryIndex::open_read_only(&root).ok();
                     let filter = sonafolio_notebook::search::SearchQuery {
                         text: query.clone(),
                         ..Default::default()

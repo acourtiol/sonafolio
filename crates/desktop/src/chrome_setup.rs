@@ -238,10 +238,10 @@ fn register_host(_host: PathBuf) -> io::Result<()> {
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 fn install_host_manifest(host: &Path, destination: &Path) -> io::Result<()> {
+    use serde_json::Value;
     use sonafolio_browser_bridge::{
         EXTENSION_ID, HOST_NAME, companion_origins, write_host_manifest,
     };
-    use serde_json::Value;
 
     let parent = destination
         .parent()

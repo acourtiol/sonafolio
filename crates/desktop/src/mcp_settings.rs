@@ -1,8 +1,8 @@
 use crate::{Reader, appearance::language, button, preferences::preference_file, recording};
 use gpui::{AppContext, ClipboardItem, Context, Role, div, prelude::*};
+use serde_json::json;
 use sonafolio_mcp::{Client, Consent, audit};
 use sonafolio_notebook::matters::{MatterIndexEntry, list};
-use serde_json::json;
 use std::{io, path::PathBuf};
 
 #[derive(Default)]

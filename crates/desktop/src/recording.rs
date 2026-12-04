@@ -3835,9 +3835,7 @@ impl Reader {
                         reader.note_io_error(crate::diagnostics::Operation::Retranscribe, &error);
                         let detail = error
                             .get_ref()
-                            .and_then(|source| {
-                                source.downcast_ref::<sonafolio_inference::Error>()
-                            })
+                            .and_then(|source| source.downcast_ref::<sonafolio_inference::Error>())
                             .map_or_else(
                                 || error.to_string(),
                                 |error| remote_inference::transport_error(error, locale),
@@ -3904,8 +3902,7 @@ impl Reader {
         match sonafolio_recorder::retranscribe::automatic_refinement_needed(&path, &config) {
             Ok(true) => self.start_automatic_refinement(path, notebook, config, cx),
             Ok(false) => {
-                let _ =
-                    sonafolio_recorder::retranscribe::clear_automatic_refinement_pending(&path);
+                let _ = sonafolio_recorder::retranscribe::clear_automatic_refinement_pending(&path);
             }
             Err(_) => {}
         }
@@ -3960,9 +3957,8 @@ impl Reader {
                     Err(error) => (None, false, Some(error.to_string())),
                 };
                 if clear_pending {
-                    let _ = sonafolio_recorder::retranscribe::clear_automatic_refinement_pending(
-                        &path,
-                    );
+                    let _ =
+                        sonafolio_recorder::retranscribe::clear_automatic_refinement_pending(&path);
                 }
                 let selected = notebook.as_ref().unwrap_or(&original);
                 reader.queue_new_slide_recognition(&path, selected, cx);

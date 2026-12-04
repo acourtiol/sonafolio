@@ -1,12 +1,12 @@
 //! One low-priority index writer for the local library currently open in the desktop app.
 use crate::{Reader, appearance::language, button};
 use gpui::{Context, Role, div, prelude::*};
+use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use sonafolio_library_index::LibraryIndex;
 use sonafolio_notebook::{
     Notebook, NotebookListing,
     search::{SearchQuery, SearchSession},
 };
-use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
     collections::HashSet,
     io,
