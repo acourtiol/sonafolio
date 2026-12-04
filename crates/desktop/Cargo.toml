@@ -19,6 +19,8 @@ gpui-platform = { package = "gpui-pre-platform", version = "0.3.15", features = 
 image = { version = "=0.25.10", default-features = false }
 localscribe-app-updates = { path = "../app-updates" }
 localscribe-assistant = { path = "../assistant" }
+localscribe-library-index = { path = "../library-index" }
+notify = "8.2"
 localscribe-browser-bridge = { path = "../browser-bridge" }
 localscribe-capture = { path = "../capture" }
 localscribe-google = { path = "../google" }

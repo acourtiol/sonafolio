@@ -17,6 +17,7 @@ mod cuda_driver;
 mod diagnostics;
 mod export_dialog;
 mod launch_login;
+mod library_catalog;
 mod library_tools;
 mod live_speakers;
 mod local_identity;
@@ -139,6 +140,7 @@ struct Reader {
     runtime_updates: runtime_updates::Manager,
     diagnostics: diagnostics::Diagnostics,
     projection_maintenance: projection_maintenance::ProjectionMaintenance,
+    catalog_monitor: Option<library_catalog::Monitor>,
     login_item: launch_login::LoginItem,
     mcp_settings: mcp_settings::McpSettings,
     _observe_appearance: Subscription,
@@ -336,6 +338,7 @@ impl Reader {
             app_updates: app_updates::AppUpdates::new(preferences.app_updates.clone()),
             diagnostics: diagnostics::Diagnostics::load(),
             projection_maintenance: Default::default(),
+            catalog_monitor: None,
             login_item: Default::default(),
             mcp_settings: Default::default(),
             _observe_appearance: observe_appearance,
@@ -897,6 +900,7 @@ impl Reader {
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_library_catalog(cx);
         self.prepare_onboarding_name(cx);
         self.sync_overview(cx);
         self.focus_correction(window, cx);

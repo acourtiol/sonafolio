@@ -1,10 +1,13 @@
 //! Local related-passage search. A worker owns the warm model and serializes requests.
+pub(super) use localscribe_assistant::retrieval::fuse_ask;
 use localscribe_assistant::{
     SummaryError,
     embeddings::{InputKind, Session},
 };
+use localscribe_library_index::{LibraryIndex, RankedPassage};
 use localscribe_notebook::{
-    search::{SearchHit, SearchQuery, SearchSession},
+    NotebookListing,
+    search::{SearchHit, SearchQuery},
     semantic_search::{self, Chunk, ScoredHit, VectorCache},
 };
 use localscribe_speech::{catalog::EmbeddingModel, verify_embedding_model};
@@ -22,7 +25,6 @@ use std::{
 };
 
 const IDLE_RELEASE: Duration = Duration::from_secs(90);
-const BATCH_SIZE: usize = 8;
 pub(super) const RESULT_LIMIT: usize = 40;
 const MAX_QUERY_BYTES: usize = 1800;
 
@@ -33,15 +35,10 @@ pub(super) struct Configuration {
     pub model: EmbeddingModel,
 }
 
-pub(super) struct ProjectedSession {
-    pub path: PathBuf,
-    pub search: SearchSession,
-}
-
 pub(super) struct Material {
     pub library: PathBuf,
     pub known_paths: Vec<PathBuf>,
-    pub sessions: Vec<ProjectedSession>,
+    pub sessions: Vec<NotebookListing>,
     pub query: SearchQuery,
     pub exact: HashMap<String, Vec<SearchHit>>,
 }
@@ -225,9 +222,15 @@ fn run(loaded: &mut Option<Loaded>, work: &Work) -> Result<Output, SummaryError>
     let mut ranked = Vec::<(usize, ScoredHit)>::new();
     let mut indexed = 0;
     let mut rebuild_failed = false;
+    let catalog =
+        localscribe_library_index::LibraryIndex::open_read_only(&work.material.library).ok();
     for (index, candidate) in work.material.sessions.iter().enumerate() {
         check(&work.cancel)?;
-        let chunks = semantic_search::chunks(&candidate.search);
+        let Ok(search) = crate::library_catalog::projected(catalog.as_ref(), candidate) else {
+            work.progress.completed.store(index + 1, Relaxed);
+            continue;
+        };
+        let chunks = semantic_search::chunks(&search);
         if chunks.is_empty() {
             indexed += 1;
         } else {
@@ -237,7 +240,7 @@ fn run(loaded: &mut Option<Loaded>, work: &Work) -> Result<Output, SummaryError>
             {
                 Some(saved) => Some(saved),
                 None if rebuild_failed => None,
-                None => match embed_passages(loaded, work, &chunks) {
+                None => match embed_passages(loaded, work, catalog.as_ref(), candidate, &chunks) {
                     Ok(vectors) => {
                         if let Some(cache) = &cache {
                             let _ = cache.save(&candidate.path, &chunks, &vectors);
@@ -256,18 +259,12 @@ fn run(loaded: &mut Option<Loaded>, work: &Work) -> Result<Output, SummaryError>
                 let exact = work
                     .material
                     .exact
-                    .get(&candidate.search.session_id)
+                    .get(&search.session_id)
                     .map_or(&[][..], Vec::as_slice);
                 ranked.extend(
-                    semantic_search::related(
-                        &query_vector,
-                        &candidate.search,
-                        &chunks,
-                        &vectors,
-                        exact,
-                    )
-                    .into_iter()
-                    .map(|hit| (index, hit)),
+                    semantic_search::related(&query_vector, &search, &chunks, &vectors, exact)
+                        .into_iter()
+                        .map(|hit| (index, hit)),
                 );
                 if ranked.len() > RESULT_LIMIT * 2 {
                     keep_best(&mut ranked);
@@ -285,7 +282,7 @@ fn run(loaded: &mut Option<Loaded>, work: &Work) -> Result<Output, SummaryError>
             let candidate = &work.material.sessions[index];
             let position = groups.len();
             groups.push(RelatedResult {
-                title: candidate.search.title.clone(),
+                title: candidate.title.clone(),
                 path: candidate.path.clone(),
                 hits: Vec::new(),
             });
@@ -303,17 +300,27 @@ fn run(loaded: &mut Option<Loaded>, work: &Work) -> Result<Output, SummaryError>
 fn embed_passages(
     loaded: &mut Option<Loaded>,
     work: &Work,
+    catalog: Option<&LibraryIndex>,
+    listing: &NotebookListing,
     chunks: &[Chunk],
 ) -> Result<Vec<Vec<f32>>, SummaryError> {
-    let session = connection(loaded, &work.config, &work.cancel)?;
-    let mut vectors = Vec::with_capacity(chunks.len());
-    for batch in chunks.chunks(BATCH_SIZE) {
-        check(&work.cancel)?;
-        let texts: Vec<_> = batch.iter().map(|chunk| chunk.text.as_str()).collect();
-        vectors.extend(session.embed(InputKind::Passage, &texts, &work.cancel)?);
-    }
-    check(&work.cancel)?;
-    Ok(vectors)
+    let dimensions = work.config.model.dimensions();
+    let recipe =
+        localscribe_assistant::retrieval::embedding_recipe(work.config.model.sha256(), dimensions);
+    localscribe_assistant::retrieval::transcript_vectors(
+        catalog,
+        listing,
+        &recipe,
+        chunks,
+        &work.cancel,
+        |texts| {
+            connection(loaded, &work.config, &work.cancel)?.embed(
+                InputKind::Passage,
+                texts,
+                &work.cancel,
+            )
+        },
+    )
 }
 
 fn keep_best(ranked: &mut Vec<(usize, ScoredHit)>) {
@@ -372,4 +379,68 @@ fn check(cancel: &AtomicBool) -> Result<(), SummaryError> {
     } else {
         Ok(())
     }
+}
+
+pub(super) fn ask_ranks(
+    config: &Configuration,
+    library: &Path,
+    listings: &[NotebookListing],
+    question: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<RankedPassage>, SummaryError> {
+    let Ok(catalog) = LibraryIndex::open_read_only(library) else {
+        return Ok(Vec::new());
+    };
+    let dimensions = config.model.dimensions();
+    let recipe =
+        localscribe_assistant::retrieval::embedding_recipe(config.model.sha256(), dimensions);
+    let mut loaded = None;
+    let query = &question[..question.floor_char_boundary(MAX_QUERY_BYTES)];
+    localscribe_assistant::retrieval::semantic_ranks(
+        &catalog,
+        listings,
+        false,
+        &recipe,
+        cancel,
+        RESULT_LIMIT,
+        || {
+            connection(&mut loaded, config, cancel)?
+                .embed(InputKind::Query, &[query], cancel)?
+                .pop()
+                .ok_or_else(|| {
+                    SummaryError::Generation(
+                        "The local search model did not return a query vector.".into(),
+                    )
+                })
+        },
+    )
+}
+
+pub(super) fn prepare_catalog_embeddings(
+    config: &Configuration,
+    catalog: &LibraryIndex,
+    listings: &[NotebookListing],
+    cancel: &AtomicBool,
+) -> Result<(), SummaryError> {
+    let dimensions = config.model.dimensions();
+    let recipe =
+        localscribe_assistant::retrieval::embedding_recipe(config.model.sha256(), dimensions);
+    let legacy = crate::preferences::preference_file().and_then(|path| {
+        localscribe_assistant::retrieval::cache_for_existing_transcript_vectors(
+            &path.parent()?.join("semantic-search"),
+            catalog.root(),
+            config.model.component_id(),
+            config.model.sha256(),
+            dimensions,
+        )
+    });
+    let mut loaded = None;
+    localscribe_assistant::retrieval::prepare_vectors(
+        catalog,
+        listings,
+        &recipe,
+        legacy.as_ref(),
+        cancel,
+        |texts| connection(&mut loaded, config, cancel)?.embed(InputKind::Passage, texts, cancel),
+    )
 }

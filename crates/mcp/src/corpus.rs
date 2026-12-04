@@ -84,7 +84,7 @@ impl Corpus {
                     .map_err(|_| UNAVAILABLE.to_owned())?;
                 let labels = self.labels(consent);
                 if name == "search_transcripts" {
-                    Self::lexical(catalog, &query, limit, &labels, cancelled)
+                    self.lexical(catalog, &query, limit, &labels, cancelled)
                 } else {
                     let (candidates, unreadable) = semantic_candidates(catalog, &query, cancelled)?;
                     let (mut value, ids, count) = semantic::search(
@@ -263,6 +263,7 @@ impl Corpus {
     }
 
     fn lexical(
+        &self,
         catalog: Catalog,
         query: &SearchQuery,
         limit: usize,
@@ -272,8 +273,25 @@ impl Corpus {
         let mut unreadable = catalog.unreadable;
         let mut total = 0usize;
         let mut ranked = Vec::<RankedHit>::new();
+        // The authorized catalog precedes index lookup. Only a fresh negative can skip a notebook.
+        // Hits and snippets still come from the bounded, revalidated transcript reader.
+        let permitted: Vec<_> = catalog
+            .entries
+            .iter()
+            .map(|e| (e.id(), e.path.as_path()))
+            .collect();
+        let candidates = localscribe_library_index::LibraryIndex::open_read_only(&self.root)
+            .ok()
+            .and_then(|i| i.exact_transcript_candidates(&query.text, &permitted).ok())
+            .map(|ids| ids.into_iter().collect::<BTreeSet<_>>());
         for entry in catalog.entries {
             check_cancelled(cancelled).map_err(|error| error.to_string())?;
+            if candidates
+                .as_ref()
+                .is_some_and(|ids| !ids.contains(entry.id()))
+            {
+                continue;
+            }
             let Ok(book) = entry.transcript() else {
                 unreadable += usize::from(entry.attributable());
                 continue;

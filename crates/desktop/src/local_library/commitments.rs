@@ -1,7 +1,12 @@
 use super::*;
 use crate::workspace::{self, DISPLAY};
 use gpui::{AnyElement, FontWeight};
-use localscribe_notebook::{NotebookMoment, Participant, exports::elapsed_stamp};
+#[cfg(test)]
+use localscribe_notebook::Participant;
+use localscribe_notebook::{
+    NotebookMoment, action_owner_key as name_key, exports::elapsed_stamp,
+    personal_action_owner as self_name,
+};
 use std::collections::BTreeSet;
 
 #[derive(Clone)]
@@ -25,48 +30,13 @@ pub(super) struct CommitmentList {
     unavailable: usize,
 }
 
-fn name_key(name: &str) -> String {
-    name.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
-}
-
-fn self_name(participants: &[Participant], configured: &str) -> Option<String> {
-    let own: Vec<_> = participants
-        .iter()
-        .filter(|p| p.is_self && !p.name.trim().is_empty())
-        .collect();
-    if own.len() > 1 {
-        return None;
-    }
-    let name = own
-        .first()
-        .map(|p| p.name.as_str())
-        .unwrap_or(configured)
-        .trim();
-    if name.is_empty() {
-        return None;
-    }
-    let key = name_key(name);
-    let matching: Vec<_> = participants
-        .iter()
-        .filter(|p| name_key(&p.name) == key)
-        .collect();
-    if matching.len() > 1
-        || (own.is_empty()
-            && matching
-                .first()
-                .is_some_and(|p| !p.side.eq_ignore_ascii_case("Local")))
-    {
-        return None;
-    }
-    Some(key)
-}
-
 impl CommitmentList {
     fn load(sessions: Vec<NotebookListing>, configured: String, cancelled: &AtomicBool) -> Self {
         let mut list = Self::default();
+        let index = sessions
+            .first()
+            .and_then(|item| localscribe_notebook::vocabulary::session_library(&item.path))
+            .and_then(|root| localscribe_library_index::LibraryIndex::open_read_only(root).ok());
         for session in sessions
             .into_iter()
             .filter(|s| !s.archived && !s.matter_ids.is_empty())
@@ -74,23 +44,27 @@ impl CommitmentList {
             if cancelled.load(Ordering::Relaxed) {
                 break;
             }
-            let notes = match Notebook::read_annotations(&session.path) {
-                Ok(notes) => notes,
-                Err(_) => {
-                    list.unavailable += 1;
-                    continue;
-                }
+            let indexed = index
+                .as_ref()
+                .and_then(|i| i.current_actions(&session).ok().flatten());
+            let (people, entries) = match indexed {
+                Some((people, entries)) => (Some(people), entries),
+                None => match Notebook::read_annotations(&session.path) {
+                    Ok(notes) => (None, notes.entries),
+                    Err(_) => {
+                        list.unavailable += 1;
+                        continue;
+                    }
+                },
             };
             let mut ids = BTreeSet::new();
-            let duplicates: BTreeSet<String> = notes
-                .entries
+            let duplicates: BTreeSet<String> = entries
                 .iter()
                 .filter(|m| m.kind == "Action")
                 .filter(|m| m.id.trim().is_empty() || !ids.insert(m.id.as_str()))
                 .map(|m| m.id.clone())
                 .collect();
-            let open: Vec<_> = notes
-                .entries
+            let open: Vec<_> = entries
                 .into_iter()
                 .filter(|moment| {
                     moment.kind == "Action" && !moment.completed() && moment.owner().is_some()
@@ -99,14 +73,17 @@ impl CommitmentList {
             if open.is_empty() {
                 continue;
             }
-            let book = match Notebook::open_transcript(&session.path) {
-                Ok(book) => book,
-                Err(_) => {
-                    list.unavailable += 1;
-                    continue;
-                }
+            let people = match people {
+                Some(people) => people,
+                None => match Notebook::open_transcript(&session.path) {
+                    Ok(book) => book.participants,
+                    Err(_) => {
+                        list.unavailable += 1;
+                        continue;
+                    }
+                },
             };
-            let Some(name) = self_name(&book.participants, &configured) else {
+            let Some(name) = self_name(&people, &configured) else {
                 list.needs_identity = true;
                 continue;
             };

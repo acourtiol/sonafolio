@@ -411,12 +411,17 @@ impl Reader {
         cx.spawn(async move |reader, cx| {
             let result = cx.background_spawn(async move {
                 let listings = Notebook::discover(&root)?;
+                let sessions: Vec<_> = listings.iter().filter(|l| search::listing_passes_facets(l, &query)).cloned().collect();
+                let catalog = localscribe_library_index::LibraryIndex::open_read_only(&root).ok();
+                let candidates = crate::library_catalog::candidates(catalog.as_ref(), &sessions, &query, false);
                 let mut projected = Vec::<SearchSession>::new();
-                let mut paths = Vec::new();
                 let mut skipped = 0usize;
-                for listing in &listings {
-                    match Notebook::open(&listing.path) {
-                        Ok(book) => { paths.push(listing.path.clone()); projected.push(SearchSession::from(&book)); }
+                for listing in &sessions {
+                    if candidates.as_ref().is_some_and(|ids| !ids.contains(&listing.id)) {
+                        continue;
+                    }
+                    match crate::library_catalog::projected(catalog.as_ref(), listing) {
+                        Ok(session) => projected.push(session),
                         Err(_) => skipped += 1,
                     }
                 }
@@ -424,8 +429,7 @@ impl Reader {
                 let material = semantic_search::Material {
                     library: root,
                     known_paths: listings.iter().map(|listing| listing.path.clone()).collect(),
-                    sessions: paths.into_iter().zip(projected).filter(|(_, session)| search::passes_facets(session, &query))
-                        .map(|(path, search)| semantic_search::ProjectedSession { path, search }).collect(),
+                    sessions,
                     exact: results.iter().map(|result| (result.session.session_id.clone(), result.hits.clone())).collect(),
                     query,
                 };
