@@ -907,27 +907,30 @@ mod tests {
         )
         .unwrap();
 
-        let pdf = fs::read(&output).unwrap();
-        assert!(pdf.starts_with(b"%PDF-"));
+        fn page_size(pdf: &lopdf::Document) -> (f32, f32) {
+            let first_page = pdf.get_pages()[&1];
+            let page = pdf.get_dictionary(first_page).unwrap();
+            let dimensions = page.get(b"MediaBox").unwrap().as_array().unwrap();
+            (
+                dimensions[2].as_float().unwrap(),
+                dimensions[3].as_float().unwrap(),
+            )
+        }
+
+        let pdf = lopdf::Document::load(&output).unwrap();
         assert!(
-            pdf.windows(b"/ToUnicode".len())
-                .any(|part| part == b"/ToUnicode")
+            pdf.get_pages().len() > 1,
+            "long transcript should produce multiple pages"
         );
+        assert_eq!(page_size(&pdf), (612.0, 792.0));
+        assert!(pdf.extract_text(&[1]).unwrap().contains("Élodie: déjà vu"));
+        let page = pdf.get_pages()[&1];
         assert!(
-            pdf.windows(b"/FontFile2".len())
-                .any(|part| part == b"/FontFile2")
-        );
-        let pages = pdf
-            .windows(b"/Type/Page/".len())
-            .filter(|part| *part == b"/Type/Page/")
-            .count();
-        assert!(
-            pages > 1,
-            "long transcript should produce multiple pages (found {pages})"
-        );
-        assert!(
-            pdf.windows(b"/MediaBox[0 0 612.28 790.87".len())
-                .any(|part| part == b"/MediaBox[0 0 612.28 790.87")
+            pdf.get_page_fonts(page)
+                .unwrap()
+                .values()
+                .any(|font| font.has(b"ToUnicode")),
+            "the export should preserve a Unicode map for text selection"
         );
 
         let a4_output = temp.path().join("transcript-a4.pdf");
@@ -943,12 +946,10 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap();
-        let a4_pdf = fs::read(&a4_output).unwrap();
-        assert!(
-            a4_pdf
-                .windows(b"/MediaBox[0 0 595.28 841.89".len())
-                .any(|part| part == b"/MediaBox[0 0 595.28 841.89")
-        );
+        let a4_pdf = lopdf::Document::load(&a4_output).unwrap();
+        let (width, height) = page_size(&a4_pdf);
+        assert!((width - 595.28).abs() < 0.02);
+        assert!((height - 841.89).abs() < 0.02);
 
         let cancelled_output = temp.path().join("cancelled.pdf");
         assert_eq!(
@@ -1024,16 +1025,11 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap();
-        let pdf = fs::read(pdf_path).unwrap();
-        assert!(pdf.starts_with(b"%PDF-"));
-        assert!(
-            pdf.windows(b"/ToUnicode".len())
-                .any(|part| part == b"/ToUnicode")
-        );
-        assert!(
-            pdf.windows(b"/Type/Page/".len())
-                .any(|part| part == b"/Type/Page/")
-        );
+        let pdf = lopdf::Document::load(&pdf_path).unwrap();
+        let text = pdf.extract_text(&[1]).unwrap();
+        assert!(text.contains("Compte rendu — réunion café"));
+        assert!(text.contains("Échéance confirmée"));
+        assert!(!text.contains("Private notebook note"));
     }
 
     #[test]
