@@ -73,24 +73,19 @@ pub fn signature(
                 b"8fb97604bf5762ee26efa696cfc9eb70724110358c7b4ca628a7973bf8a16291",
             );
         }
-        crate::Runtime::WhisperCpp { .. }
-        | crate::Runtime::WhisperCppCoreMl
-        | crate::Runtime::WhisperCppVitisAi => {
+        crate::Runtime::WhisperCpp { .. } | crate::Runtime::WhisperCppCoreMl => {
             let runtime_name = match &config.runtime {
                 crate::Runtime::WhisperCppCoreMl => b"whisper-cpp-coreml".as_slice(),
-                crate::Runtime::WhisperCppVitisAi => b"whisper-cpp-vitisai".as_slice(),
                 _ => b"whisper-cpp".as_slice(),
             };
             let cpu_only = matches!(
                 config.runtime,
-                crate::Runtime::WhisperCpp { cpu_only: true } | crate::Runtime::WhisperCppVitisAi
+                crate::Runtime::WhisperCpp { cpu_only: true }
             );
             hash_field(&mut hash, runtime_name);
             hash_field(&mut hash, &[u8::from(cpu_only)]);
             stamp_required(&mut hash, "whisper-executable", &config.executable)?;
             stamp_required(&mut hash, "whisper-model", &config.model)?;
-            let sidecar = encoder_sidecar(&config.model);
-            stamp_optional(&mut hash, "whisper-encoder-sidecar", &sidecar)?;
             #[cfg(target_os = "macos")]
             stamp_coreml_encoder(&mut hash, &config.model)?;
             stamp_runtime_libraries(
@@ -544,17 +539,6 @@ fn is_shared_library(path: &Path) -> bool {
     name.ends_with(".dll") || name.ends_with(".dylib") || name.contains(".so")
 }
 
-fn encoder_sidecar(model: &Path) -> PathBuf {
-    let stem = model.file_stem().unwrap_or_default().to_string_lossy();
-    let stem = ["-q8_0", "-q5_1", "-q5_0", "-q4_1", "-q4_0"]
-        .iter()
-        .find_map(|suffix| stem.strip_suffix(suffix))
-        .unwrap_or(&stem);
-    let mut name: std::ffi::OsString = stem.into();
-    name.push("-encoder-vitisai.rai");
-    model.with_file_name(name)
-}
-
 #[cfg(target_os = "macos")]
 fn stamp_coreml_encoder(hash: &mut Sha256, model: &Path) -> io::Result<()> {
     let stem = model.file_stem().unwrap_or_default();
@@ -815,17 +799,6 @@ mod tests {
         assert_ne!(first, signature(&config, Some("fr"), "device-b").unwrap());
         fs::write(&model, b"changed weights").unwrap();
         assert_ne!(first, signature(&config, Some("fr"), "device-a").unwrap());
-        fs::write(
-            directory.path().join("ggml-model-encoder-vitisai.rai"),
-            b"encoder",
-        )
-        .unwrap();
-        let with_encoder = signature(&config, Some("fr"), "device-a").unwrap();
-        fs::remove_file(directory.path().join("ggml-model-encoder-vitisai.rai")).unwrap();
-        assert_ne!(
-            with_encoder,
-            signature(&config, Some("fr"), "device-a").unwrap()
-        );
     }
 
     #[test]

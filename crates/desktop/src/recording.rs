@@ -30,7 +30,7 @@ use sonafolio_recorder::{
 use sonafolio_speech::{
     Configuration,
     catalog::{Family, LanguagePreference, ModelChoice, model_family},
-    has_coreml_encoder, has_vitisai_encoder,
+    has_coreml_encoder,
     managed_runtime::Compute,
     supports_mlx,
 };
@@ -815,12 +815,6 @@ impl RecordingPanel {
                 )
                 .to_owned()
         })?;
-        if engine.backend == Compute::Npu && !has_vitisai_encoder(&model) {
-            return Err(locale.pick(
-                "Choose Whisper weights with the matching Ryzen AI encoder file alongside them.",
-                "Choisissez des poids Whisper accompagnés du fichier d’encodeur Ryzen AI correspondant.",
-            ).into());
-        }
         if engine.backend == Compute::CoreMl && !has_coreml_encoder(&model) {
             return Err(locale.pick(
                 "Download the matching Core ML encoder for these Whisper weights, or choose another transcription engine.",
@@ -863,7 +857,6 @@ impl RecordingPanel {
         }
         let required_backend = match &configuration.runtime {
             sonafolio_speech::Runtime::WhisperCppCoreMl => Some(Compute::CoreMl),
-            sonafolio_speech::Runtime::WhisperCppVitisAi => Some(Compute::Npu),
             sonafolio_speech::Runtime::FastFlowLmWhisper => Some(Compute::FastFlowLmNpu),
             sonafolio_speech::Runtime::WhisperOpenVino { device } => Some(match device {
                 sonafolio_speech::openvino::OpenVinoDevice::Npu => Compute::OpenVinoNpu,
@@ -888,9 +881,6 @@ impl RecordingPanel {
             return false;
         }
         match &configuration.runtime {
-            sonafolio_speech::Runtime::WhisperCppVitisAi => {
-                sonafolio_speech::has_vitisai_encoder(&configuration.model)
-            }
             sonafolio_speech::Runtime::WhisperCppCoreMl => {
                 sonafolio_speech::has_coreml_encoder(&configuration.model)
             }

@@ -163,7 +163,6 @@ fn automatic_refinement_safe(
         Runtime::MlxWhisper => Some(std::ffi::OsStr::new("model.safetensors")),
         Runtime::WhisperCpp { .. }
         | Runtime::WhisperCppCoreMl
-        | Runtime::WhisperCppVitisAi
         | Runtime::WhisperOpenVino { .. } => config.model.file_name(),
     }
     .map(|name| name.to_string_lossy());

@@ -16,7 +16,7 @@ use sonafolio_speech::{
         Family, HardwareBudget, LanguagePreference, ModelCandidate, ModelChoice, ModelPreferences,
         Priority, choose_model, recommendation_rank,
     },
-    has_coreml_encoder, has_vitisai_encoder,
+    has_coreml_encoder,
     managed_runtime::Compute,
 };
 use std::{
@@ -138,9 +138,7 @@ impl Benchmarks {
                 .iter()
                 .filter(|model| model.family != Family::Parakeet)
             {
-                if engine.backend == Compute::Npu && !has_vitisai_encoder(&model.path)
-                    || engine.backend == Compute::CoreMl && !has_coreml_encoder(&model.path)
-                {
+                if engine.backend == Compute::CoreMl && !has_coreml_encoder(&model.path) {
                     continue;
                 }
                 register(
@@ -340,8 +338,6 @@ pub(crate) fn whisper_configuration(
             Runtime::MlxWhisper
         } else if engine.backend == Compute::CoreMl {
             Runtime::WhisperCppCoreMl
-        } else if engine.backend == Compute::Npu {
-            Runtime::WhisperCppVitisAi
         } else if engine.backend == Compute::FastFlowLmNpu {
             Runtime::FastFlowLmWhisper
         } else if engine.backend == Compute::OpenVinoNpu {

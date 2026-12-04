@@ -69,8 +69,6 @@ def sources():
          lambda: release("k2-fsa/sherpa-onnx")),
         ("FastFlowLM", "v" + pin("crates/speech/src/managed_runtime/fastflowlm.rs", r'VERSION: &str = "([\d.]+)"'),
          lambda: release("FastFlowLM/FastFlowLM")),
-        ("Lemonade Ryzen NPU", pin("crates/speech/src/managed_runtime.rs", r'whisper\.cpp-builds/releases/download/(v[\d.]+)'),
-         lambda: build("lemonade-sdk/whisper.cpp-builds", r"v[\d.]+", r"whisper-v[\d.]+-windows-npu-x64.zip")),
         ("AMD Windows ROCm", amd["version"], lambda: numeric_latest(re.findall(
             r'rocm_sdk_libraries-([\d.]+)-py3-none-win_amd64\.whl', get(amd["libraries"]["url"].rsplit("/", 1)[0] + "/")))),
         ("OpenVINO GenAI", intel["version"].split("+")[0], lambda: json_at("https://pypi.org/pypi/openvino-genai/json")["info"]["version"]),

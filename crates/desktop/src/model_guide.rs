@@ -16,7 +16,7 @@ use sonafolio_speech::{
         Priority, catalog_models, choose_model, installed_models, model_family,
         recommendation_rank,
     },
-    download_model_with_accelerator, has_vitisai_encoder,
+    download_model_with_accelerator,
     managed_runtime::Compute,
 };
 use std::{
@@ -58,7 +58,6 @@ pub(super) struct ModelGuide {
     download: Option<Arc<Download>>,
     calibration: calibration::CalibrationUi,
     onboarding_downloads: VecDeque<ModelCandidate>,
-    onboarding_npu: bool,
 }
 
 impl Scan {
@@ -75,9 +74,6 @@ impl Scan {
         system.refresh_memory();
         let available_ram = system.available_memory();
         let mut models = directory.map_or_else(Vec::new, |path| installed_models(path, mlx));
-        if compute == Compute::Npu {
-            models.retain(|model| has_vitisai_encoder(&model.path));
-        }
         if matches!(compute, Compute::OpenVinoNpu | Compute::OpenVinoGpu) {
             models.retain(|model| {
                 matches!(
@@ -108,22 +104,11 @@ impl Scan {
         }
         if matches!(compute, Compute::OpenVinoNpu | Compute::OpenVinoGpu) {
             downloads.retain(|model| !sonafolio_speech::openvino::model_is_installed(&model.path));
-        } else if compute == Compute::Npu || compute == Compute::CoreMl {
-            let accelerator = if compute == Compute::Npu {
-                sonafolio_speech::SpeechAccelerator::VitisAi
-            } else {
-                sonafolio_speech::SpeechAccelerator::CoreMl
-            };
+        } else if compute == Compute::CoreMl {
             downloads.retain(|model| {
-                sonafolio_speech::accelerator_download_bytes(model, accelerator)
+                accelerator_download_bytes(model, SpeechAccelerator::CoreMl)
                     > model.download_bytes().unwrap_or_default()
-                    && match accelerator {
-                        SpeechAccelerator::VitisAi => !has_vitisai_encoder(&model.path),
-                        SpeechAccelerator::CoreMl => {
-                            !sonafolio_speech::has_coreml_encoder(&model.path)
-                        }
-                        SpeechAccelerator::OpenVino => true,
-                    }
+                    && !sonafolio_speech::has_coreml_encoder(&model.path)
             });
         }
         let hardware = HardwareBudget {
@@ -210,11 +195,9 @@ impl ModelGuide {
         &mut self,
         language: LanguagePreference,
         priority: Priority,
-        onboarding_npu: bool,
     ) {
         self.language = language;
         self.priority = priority;
-        self.onboarding_npu = onboarding_npu;
     }
 
     fn selected_by_estimate(&self, family: Option<Family>) -> Option<&ModelCandidate> {
@@ -300,10 +283,9 @@ impl ModelGuide {
 
     fn automatic_candidate(&self, live: bool, include_downloads: bool) -> Option<ModelCandidate> {
         let scan = self.scan.as_ref()?;
-        if !self.onboarding_npu
-            && let Some(target) = self
-                .measured_choice(live)
-                .filter(|target| target.is_current(self.language, &scan.benchmarks.device))
+        if let Some(target) = self
+            .measured_choice(live)
+            .filter(|target| target.is_current(self.language, &scan.benchmarks.device))
         {
             return Some(target.model.clone());
         }
@@ -910,7 +892,6 @@ pub(super) fn speech_model_download_bytes(
         .is_ok_and(|metadata| metadata.is_file() && metadata.len() == model.file_bytes());
     let auxiliary_present = match accelerator {
         Some(SpeechAccelerator::CoreMl) => sonafolio_speech::has_coreml_encoder(&model.path),
-        Some(SpeechAccelerator::VitisAi) => has_vitisai_encoder(&model.path),
         Some(SpeechAccelerator::OpenVino) => {
             sonafolio_speech::openvino::model_is_installed(&model.path)
         }
@@ -1088,10 +1069,6 @@ impl Reader {
             return;
         }
         let Some(model) = self.recording.model_guide.onboarding_downloads.pop_front() else {
-            if self.recording.model_guide.onboarding_npu {
-                self.recording.model_guide.onboarding_npu = false;
-                self.scan_models(cx);
-            }
             self.finish_pending_setup_if_ready();
             return;
         };
@@ -1118,7 +1095,6 @@ impl Reader {
             .map(|engine| engine.backend)
         {
             Some(Compute::CoreMl) => Some(SpeechAccelerator::CoreMl),
-            Some(Compute::Npu) => Some(SpeechAccelerator::VitisAi),
             Some(Compute::OpenVinoNpu | Compute::OpenVinoGpu) => Some(SpeechAccelerator::OpenVino),
             _ => None,
         };
@@ -1172,7 +1148,6 @@ impl Reader {
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                         if onboarding {
                             reader.recording.model_guide.onboarding_downloads.clear();
-                            reader.recording.model_guide.onboarding_npu = false;
                             reader.scan_models(cx);
                         }
                         reader.status = language(cx)
@@ -1186,7 +1161,6 @@ impl Reader {
                         if onboarding {
                             reader.mark_pending_setup_failed();
                             reader.recording.model_guide.onboarding_downloads.clear();
-                            reader.recording.model_guide.onboarding_npu = false;
                             reader.scan_models(cx);
                         }
                         reader.status =
@@ -1338,10 +1312,7 @@ impl Reader {
     }
 
     fn scan_models_inner(&mut self, keep_current: bool, cx: &mut Context<Self>) {
-        let (mlx, mut compute) = self.recording.model_runtime();
-        if !mlx && self.recording.model_guide.onboarding_npu {
-            compute = Compute::Npu;
-        }
+        let (mlx, compute) = self.recording.model_runtime();
         let allow_parakeet = !mlx
             && matches!(
                 self.recording.engines.preference,
@@ -1413,56 +1384,6 @@ mod tests {
     }
 
     const GIB: u64 = 1024 * 1024 * 1024;
-
-    #[test]
-    fn npu_setup_estimate_counts_only_missing_weights_and_encoder_and_deduplicates() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut candidate = catalog_models(directory.path())
-            .into_iter()
-            .find(|model| model.family == Family::Base)
-            .unwrap();
-        candidate.path = directory.path().join("ggml-base.bin");
-        let total = accelerator_download_bytes(&candidate, SpeechAccelerator::VitisAi);
-        let base = candidate.download_bytes().unwrap();
-        let encoder_bytes = total - base;
-        assert!(encoder_bytes > 0);
-        assert_eq!(
-            speech_model_download_bytes(&candidate, Some(SpeechAccelerator::VitisAi)),
-            total
-        );
-        assert_eq!(
-            planned_speech_downloads(
-                vec![candidate.clone(), candidate.clone()],
-                Some(SpeechAccelerator::VitisAi),
-            )
-            .len(),
-            1
-        );
-
-        std::fs::File::create(&candidate.path)
-            .unwrap()
-            .set_len(candidate.file_bytes())
-            .unwrap();
-        assert_eq!(
-            speech_model_download_bytes(&candidate, Some(SpeechAccelerator::VitisAi)),
-            encoder_bytes
-        );
-        let encoder = candidate
-            .path
-            .with_file_name("ggml-base-encoder-vitisai.rai");
-        std::fs::File::create(encoder)
-            .unwrap()
-            .set_len(encoder_bytes)
-            .unwrap();
-        assert_eq!(
-            speech_model_download_bytes(&candidate, Some(SpeechAccelerator::VitisAi)),
-            0
-        );
-        assert!(
-            planned_speech_downloads(vec![candidate.clone()], Some(SpeechAccelerator::VitisAi))
-                .is_empty()
-        );
-    }
 
     #[test]
     fn migrates_known_english_weights_and_keeps_custom_models() {

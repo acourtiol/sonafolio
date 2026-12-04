@@ -475,33 +475,6 @@
       "sha256": "84bedfe895bd7b5de6e8e89a0803dfc5addf8c0c5bc4c937451716bf7cf7988a",
       "bytes": 1173393014,
       "license": "MIT"
-    },
-    {
-      "id": "whisper-vitisai-base",
-      "name": "Whisper base Ryzen AI encoder",
-      "file": "ggml-base-encoder-vitisai.rai",
-      "url": "https://huggingface.co/amd/whisper-base-onnx-npu/resolve/53b319489a56d56927b98d3855a26158f64b6507/ggml-base-encoder-vitisai.rai",
-      "sha256": "adf0c707d29cf8e53fa08f9c0fb7d5fa5a337b216e8cbb3c6f66ea2aab00a145",
-      "bytes": 25399508,
-      "license": "MIT"
-    },
-    {
-      "id": "whisper-vitisai-small",
-      "name": "Whisper small Ryzen AI encoder",
-      "file": "ggml-small-encoder-vitisai.rai",
-      "url": "https://huggingface.co/amd/whisper-small-onnx-npu/resolve/066b086723c5da7f18d4838e88448ec81321fd81/ggml-small-encoder-vitisai.rai",
-      "sha256": "03ee01732e2b6c46ebf3f5913703368b91eb3aef838b95babdc5a3ac98e1f161",
-      "bytes": 123362428,
-      "license": "MIT"
-    },
-    {
-      "id": "whisper-vitisai-large-v3-turbo",
-      "name": "Whisper large-v3-turbo Ryzen AI encoder",
-      "file": "ggml-large-v3-turbo-encoder-vitisai.rai",
-      "url": "https://huggingface.co/amd/whisper-large-v3-turbo-onnx-npu/resolve/12ee7b646f266e00b9122541fe0a9edead6c1bf9/ggml-large-v3-turbo-encoder-vitisai.rai",
-      "sha256": "adf25e28c92846396b7eb61d781573780fff974b2a9bc6f21006d753c24d2c8b",
-      "bytes": 762081844,
-      "license": "MIT"
     }
   ]
 }

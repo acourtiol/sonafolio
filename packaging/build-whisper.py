@@ -82,7 +82,7 @@ def main() -> None:
     parser.add_argument(
         "--backend",
         required=True,
-        choices=("metal", "coreml", "vulkan", "rocm", "npu", "cpu"),
+        choices=("metal", "coreml", "vulkan", "rocm", "cpu"),
     )
     parser.add_argument(
         "--output",
@@ -151,8 +151,6 @@ def main() -> None:
             options.extend(("-DGGML_HIP=ON", "-DGGML_HIP_GRAPHS=OFF"))
             if args.amdgpu_targets:
                 options.append(f"-DAMDGPU_TARGETS={args.amdgpu_targets}")
-        else:
-            options.append("-DWHISPER_VITISAI=ON")
         if args.cmake_prefix_path:
             options.append(f"-DCMAKE_PREFIX_PATH={args.cmake_prefix_path}")
 

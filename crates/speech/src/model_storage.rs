@@ -58,15 +58,12 @@ impl CatalogModel {
                     .collect();
                 let accelerator_ids: &[&str] = match family {
                     Family::TinyEnglish => &["whisper-coreml-tiny.en"],
-                    Family::Base => &["whisper-coreml-base", "whisper-vitisai-base"],
+                    Family::Base => &["whisper-coreml-base"],
                     Family::BaseEnglish => &["whisper-coreml-base.en"],
-                    Family::Small => &["whisper-coreml-small", "whisper-vitisai-small"],
+                    Family::Small => &["whisper-coreml-small"],
                     Family::SmallEnglish => &["whisper-coreml-small.en"],
                     Family::MediumEnglish => &["whisper-coreml-medium.en"],
-                    Family::Turbo => &[
-                        "whisper-coreml-large-v3-turbo",
-                        "whisper-vitisai-large-v3-turbo",
-                    ],
+                    Family::Turbo => &["whisper-coreml-large-v3-turbo"],
                     _ => &[],
                 };
                 files.extend(
@@ -302,11 +299,6 @@ mod tests {
             files
                 .iter()
                 .any(|(filename, _)| *filename == "ggml-base-encoder.mlmodelc.zip")
-        );
-        assert!(
-            files
-                .iter()
-                .any(|(filename, _)| *filename == "ggml-base-encoder-vitisai.rai")
         );
         let model_bytes = catalog_models(Path::new("/models"))
             .into_iter()

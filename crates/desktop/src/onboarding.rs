@@ -31,18 +31,6 @@ fn quoted_size(bytes: u64, locale: Language) -> String {
     )
 }
 
-fn onboarding_vitis_ai_model_accelerator(ryzen_ai_300_series: bool) -> Option<SpeechAccelerator> {
-    ryzen_ai_300_series.then_some(SpeechAccelerator::VitisAi)
-}
-
-fn onboarding_speech_accelerator(
-    ryzen_ai_300_series: bool,
-    openvino_hardware: bool,
-) -> Option<SpeechAccelerator> {
-    onboarding_vitis_ai_model_accelerator(ryzen_ai_300_series)
-        .or_else(|| openvino_hardware.then_some(SpeechAccelerator::OpenVino))
-}
-
 #[derive(Default)]
 pub(super) struct Onboarding {
     pub requested: Option<PathBuf>,
@@ -55,8 +43,6 @@ pub(super) struct Onboarding {
     estimated_models: Vec<ModelCandidate>,
     stages: [Option<ModelCandidate>; 2],
     estimated_resources: Vec<Resource>,
-    npu_recommended: bool,
-    estimated_npu_runtime: Option<&'static RuntimeAsset>,
     fastflowlm_recommended: bool,
     estimated_fastflowlm_runtime: Option<&'static RuntimeAsset>,
     openvino_recommended: bool,
@@ -240,11 +226,10 @@ impl Reader {
                         draft.estimated_resources.clear();
                         draft.estimated_device = None;
                         if draft.setup_requested {
-                            reader.recording.model_guide.set_initial_preferences(
-                                draft.language,
-                                draft.priority,
-                                draft.npu_recommended,
-                            );
+                            reader
+                                .recording
+                                .model_guide
+                                .set_initial_preferences(draft.language, draft.priority);
                             reader.scan_models(cx);
                             reader.refresh_local_setup(cx);
                         }
@@ -279,11 +264,10 @@ impl Reader {
                         draft.estimated_resources.clear();
                         draft.estimated_device = None;
                         if draft.setup_requested {
-                            reader.recording.model_guide.set_initial_preferences(
-                                draft.language,
-                                draft.priority,
-                                draft.npu_recommended,
-                            );
+                            reader
+                                .recording
+                                .model_guide
+                                .set_initial_preferences(draft.language, draft.priority);
                             reader.scan_models(cx);
                             reader.refresh_local_setup(cx);
                         }
@@ -387,12 +371,6 @@ impl Reader {
                         display_size(bytes)
                     ),
                 ));
-            if draft.estimated_npu_runtime.is_some() {
-                quote = quote.child(locale.pick(
-                    "Ryzen AI 300 series · AMD NPU driver .280+ · runtime publisher: Lemonade on GitHub",
-                    "Ryzen AI série 300 · pilote AMD NPU .280+ · moteur publié par Lemonade sur GitHub",
-                ));
-            }
             if draft.estimated_fastflowlm_runtime.is_some() {
                 quote = quote.child(locale.pick(
                     "Experimental AMD XDNA2 NPU path · FastFlowLM · verified local Whisper model",
@@ -420,7 +398,9 @@ impl Reader {
                 {
                     display_size(crate::model_guide::speech_model_download_bytes(
                         download,
-                        draft.npu_recommended.then_some(SpeechAccelerator::VitisAi),
+                        draft
+                            .openvino_recommended
+                            .then_some(SpeechAccelerator::OpenVino),
                     ))
                 } else {
                     locale.pick("installed", "installé").into()
@@ -501,11 +481,9 @@ impl Reader {
 
     fn accept_onboarding(&mut self, cx: &mut Context<Self>) -> Option<Onboarding> {
         let draft = self.onboarding.take()?;
-        self.recording.model_guide.set_initial_preferences(
-            draft.language,
-            draft.priority,
-            draft.setup_requested && draft.npu_recommended,
-        );
+        self.recording
+            .model_guide
+            .set_initial_preferences(draft.language, draft.priority);
         self.recording
             .set_default_meeting_audio(draft.meeting_audio);
         let previous_name = self.local_identity.name.clone();
@@ -563,7 +541,6 @@ impl Reader {
 
     pub(super) fn start_onboarding_setup(&mut self, cx: &mut Context<Self>) {
         self.recording.engines.refresh(cx);
-        let npu_recommended = self.recording.engines.supports_ryzen_ai_300_series();
         let fastflowlm_recommended = self.recording.engines.supports_amd_fastflowlm_device();
         let openvino_recommended = self.recording.engines.supports_openvino_hardware();
         let Some(draft) = &mut self.onboarding else {
@@ -574,14 +551,11 @@ impl Reader {
         draft.estimated_models.clear();
         draft.estimated_resources.clear();
         draft.estimated_device = None;
-        draft.npu_recommended = npu_recommended;
         draft.fastflowlm_recommended = fastflowlm_recommended;
         draft.openvino_recommended = openvino_recommended;
-        self.recording.model_guide.set_initial_preferences(
-            draft.language,
-            draft.priority,
-            draft.npu_recommended,
-        );
+        self.recording
+            .model_guide
+            .set_initial_preferences(draft.language, draft.priority);
         self.status = language(cx)
             .pick(
                 "Checking this computer for recommended local tools and models…",
@@ -604,34 +578,24 @@ impl Reader {
             return;
         }
         let stages = self.recording.model_guide.onboarding_stages();
-        let ryzen_ai_300_series = self
-            .onboarding
-            .as_ref()
-            .is_some_and(|draft| draft.npu_recommended);
         let openvino_hardware = self
             .onboarding
             .as_ref()
             .is_some_and(|draft| draft.openvino_recommended);
-        let npu_accelerator = onboarding_speech_accelerator(ryzen_ai_300_series, openvino_hardware);
+        let npu_accelerator = openvino_hardware.then_some(SpeechAccelerator::OpenVino);
         let accelerator_models_recommended = npu_accelerator.is_some();
         let models = self
             .recording
             .model_guide
             .onboarding_download_models(&stages, npu_accelerator);
-        let npu_asset = self
-            .onboarding
-            .as_ref()
-            .filter(|draft| draft.npu_recommended)
-            .and_then(|_| self.recording.engines.onboarding_npu_asset());
         let fastflowlm_asset = self
             .onboarding
             .as_ref()
             .filter(|draft| draft.fastflowlm_recommended)
             .and_then(|_| self.recording.engines.onboarding_fastflowlm_asset());
-        let speech_assets = npu_asset.or(fastflowlm_asset);
         let resources = self
             .local_setup
-            .onboarding_download_resources(speech_assets);
+            .onboarding_download_resources(fastflowlm_asset);
         let device = self
             .recording
             .model_guide
@@ -656,7 +620,6 @@ impl Reader {
         draft.estimated_models = models;
         draft.estimated_resources = resources;
         draft.estimated_device = Some(device);
-        draft.estimated_npu_runtime = npu_asset;
         draft.estimated_fastflowlm_runtime = fastflowlm_asset;
         self.local_setup
             .set_onboarding_speech_models(if accelerator_models_recommended {
@@ -674,7 +637,7 @@ impl Reader {
         };
         let open_sample = draft.opens_sample_during_setup();
         self.request_recommended_runtime_packs(cx);
-        if draft.estimated_npu_runtime.is_none() && draft.estimated_fastflowlm_runtime.is_none() {
+        if draft.estimated_fastflowlm_runtime.is_none() {
             self.start_onboarding_model_downloads(draft.estimated_models, cx);
         }
         self.local_setup_recommended(draft.estimated_resources, cx);
@@ -715,19 +678,8 @@ mod tests {
     }
 
     #[test]
-    fn ryzen_ai_400_setup_uses_its_own_model_without_300_series_rai_sidecars() {
-        assert_eq!(onboarding_vitis_ai_model_accelerator(false), None);
-        assert_eq!(
-            onboarding_vitis_ai_model_accelerator(true),
-            Some(SpeechAccelerator::VitisAi)
-        );
+    fn fastflowlm_setup_counts_the_runtime_and_turbo_model() {
         let flm = &sonafolio_speech::managed_runtime::fastflowlm::ASSET;
-        assert_eq!(Resource::WhisperRuntime(flm).bytes(), flm.bytes);
-        assert_eq!(flm.bytes, 694_716_521);
-        assert_eq!(
-            onboarding_speech_accelerator(false, true),
-            Some(SpeechAccelerator::OpenVino)
-        );
-        assert_eq!(onboarding_speech_accelerator(false, false), None);
+        assert_eq!(Resource::WhisperRuntime(flm).bytes(), 694_716_521);
     }
 }

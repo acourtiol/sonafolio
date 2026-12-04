@@ -54,8 +54,7 @@ Recommended setup downloads the Sherpa speaker models on both platforms. Windows
 | Windows x64 with supported Radeon hardware | Vulkan and CPU, with optional ROCm | Verify backend selection on a compatible device |
 | Windows 11 x64 with NVIDIA graphics | CUDA transcription on a driver exposing CUDA 12.4+ with 4 GiB available VRAM, CUDA assistant when the model fits, Vulkan and CPU fallback | Both publisher CUDA packages were downloaded and verified. Driver rejection was exercised on Radeon hardware. Physical NVIDIA inference and throughput remain open |
 | Intel Core Ultra 200V | OpenVINO NPU or Intel GPU, Vulkan and CPU fallback | Native Windows adapter and model execution on CPU. Physical Intel NPU and GPU tests remain open |
-| Supported Ryzen AI 300 laptops | Ryzen AI NPU encoder, Radeon GPU and CPU | Publisher runtime launched on Windows. Physical NPU and APU qualification remains open |
-| Ryzen AI 400 laptops | FastFlowLM Whisper Turbo on the XDNA2 NPU, Radeon GPU and CPU | Pinned runtime and model verified. Positive device attribution requires a physical 400-series laptop |
+| Supported AMD XDNA2 laptops | FastFlowLM Whisper Turbo on the XDNA2 NPU, Radeon GPU and CPU | Pinned runtime and model verified. Positive device attribution requires a physical 400-series laptop |
 | Apple Silicon M2–M5 | Core ML encoder with CPU decoder, Metal GPU, standalone CPU | All three ARM64 helpers packaged. Physical Mac transcription, scheduling and thermal qualification remain open |
 | Ubuntu 24.04 and Fedora 44 on x86-64 | CPU transcription and CPU assistant | Native Linux package installation and desktop startup qualified |
 
@@ -83,27 +82,7 @@ or whose model has no matching Core ML encoder.
 
 ## Ryzen AI NPU setup
 
-Ryzen AI 400 laptops use an independent FastFlowLM path. Setup downloads about 695 MB for the runtime and Whisper Turbo. Sonafolio checks the files and starts a private local process for transcription. A transcript receives an NPU label only when the runtime reports active NPU use by its own process. [400-series driver requirements and qualification](../docs/accelerators/ryzen-ai-400-fastflowlm.md)
-
-The Ryzen AI 300 encoder supports Strix Point and Strix Halo with AMD NPU driver
-version `.280` or newer. The client downloads the publisher's
-pinned Windows NPU helper v1.8.4 directly after the user chooses **Install**.
-The archive is SHA-256 verified before extraction, and only its CLI and runtime
-DLLs are installed into the user's local runtime folder. No vendor runtime is
-bundled in Sonafolio. Version 1.8.4 is the last available pinned NPU archive;
-its compatible-but-older whisper.cpp engine is shown as such in settings.
-
-The user also downloads a matching `.rai` encoder beside the weights from AMD's
-commit-pinned Hugging Face repositories, verifying its SHA-256. Base, Small
-and Large v3 Turbo have pinned Ryzen AI encoder artifacts. Driver/runtime
-availability and inference are checked at execution; failed acceleration falls
-back to Vulkan or CPU. A transcript reports `npu` only when the Vitis AI
-encoder-load log is observed. The helper is from [Lemonade's published Windows
-NPU build](https://github.com/lemonade-sdk/whisper.cpp-builds/releases/tag/v1.8.4)
-(MIT source at [whisper.cpp-amd](https://github.com/lemonade-sdk/whisper.cpp-amd));
-users should review AMD's [Ryzen AI license terms](https://ryzenai.docs.amd.com/en/latest/licenses.html).
-No Ryzen AI hardware is available in this build environment, so this route
-remains unqualified on physical NPU hardware.
+Compatible AMD XDNA2 devices use FastFlowLM. Setup downloads about 695 MB for the runtime and Whisper Turbo. Sonafolio checks the files and starts a private local process for transcription. A transcript receives an NPU label only when the runtime reports active NPU use by its own process. [400-series driver requirements and qualification](../docs/accelerators/ryzen-ai-400-fastflowlm.md)
 
 ## Media imports and local assistant
 

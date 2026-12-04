@@ -63,8 +63,6 @@ pub enum Runtime {
     /// Metal remains available for decoder/GPU work; this variant requires a matching
     /// Core ML encoder artifact and only reports `coreml` when whisper.cpp loads it.
     WhisperCppCoreMl,
-    /// Ryzen AI's Vitis AI encoder path; decoder execution stays on the CPU.
-    WhisperCppVitisAi,
     /// FastFlowLM's isolated Windows Whisper service for AMD XDNA2.
     FastFlowLmWhisper,
     /// Intel OpenVINO GenAI Whisper pipeline on an explicitly selected Intel device.
@@ -79,25 +77,6 @@ pub enum Runtime {
 
 pub const fn supports_mlx() -> bool {
     cfg!(all(target_os = "macos", target_arch = "aarch64"))
-}
-
-/// A VitisAI build looks for an encoder cache beside the exact Whisper weights file.
-pub fn has_vitisai_encoder(weights: &Path) -> bool {
-    let Some(stem) = normalized_whisper_stem(weights) else {
-        return false;
-    };
-    let mut name = stem.to_os_string();
-    name.push("-encoder-vitisai.rai");
-    let path = weights.with_file_name(&name);
-    let Some(expected_bytes) = catalog::artifacts()
-        .iter()
-        .find(|artifact| artifact.file == name.to_string_lossy())
-        .map(|artifact| artifact.bytes)
-    else {
-        return false;
-    };
-    fs::symlink_metadata(path)
-        .is_ok_and(|metadata| metadata.file_type().is_file() && metadata.len() == expected_bytes)
 }
 
 /// A Core ML bundle is associated by its canonical model name, independent of
@@ -695,9 +674,7 @@ fn observed_backend(runtime: &Runtime, log: &str) -> &'static str {
     if *runtime == Runtime::MlxWhisper {
         return "mlx";
     }
-    let mut backend = if *runtime == (Runtime::WhisperCpp { cpu_only: true })
-        || *runtime == Runtime::WhisperCppVitisAi
-    {
+    let mut backend = if *runtime == (Runtime::WhisperCpp { cpu_only: true }) {
         "cpu"
     } else {
         "unknown"
@@ -714,8 +691,7 @@ fn observed_backend(runtime: &Runtime, log: &str) -> &'static str {
     for line in log.lines() {
         let line = line.trim_start();
         if line.starts_with("whisper_init_state: ANEForge encoder loaded")
-            || line.starts_with("whisper_init_state: Vitis AI encoder")
-                && line.ends_with("model loaded")
+            && line.ends_with("model loaded")
         {
             return "npu";
         }
@@ -750,7 +726,6 @@ impl Runtime {
         match self {
             Self::WhisperCpp { .. } => "Whisper.cpp",
             Self::WhisperCppCoreMl => "Whisper.cpp Core ML",
-            Self::WhisperCppVitisAi => "Whisper.cpp Ryzen AI",
             Self::FastFlowLmWhisper => "FastFlowLM Whisper (Ryzen AI 400 NPU)",
             Self::WhisperOpenVino {
                 device: OpenVinoDevice::Npu,
@@ -788,7 +763,7 @@ fn command_for(
         .unwrap_or_default()
         .to_string_lossy();
     match &config.runtime {
-        Runtime::WhisperCpp { .. } | Runtime::WhisperCppCoreMl | Runtime::WhisperCppVitisAi => {
+        Runtime::WhisperCpp { .. } | Runtime::WhisperCppCoreMl => {
             command
                 .arg("-m")
                 .arg(&config.model)
@@ -801,10 +776,7 @@ fn command_for(
             if let Some(prompt) = &config.prompt {
                 command.arg("--prompt").arg(prompt);
             }
-            if matches!(
-                config.runtime,
-                Runtime::WhisperCpp { cpu_only: true } | Runtime::WhisperCppVitisAi
-            ) {
+            if matches!(config.runtime, Runtime::WhisperCpp { cpu_only: true }) {
                 command.arg("-ng");
             }
             let (weights, model) = whisper_model_identity(&config.model);
@@ -916,21 +888,9 @@ mod accelerator_tests {
     use super::*;
 
     #[test]
-    fn encoder_sidecars_normalize_quantized_model_names() {
+    fn coreml_sidecars_normalize_quantized_model_names() {
         let directory = tempfile::tempdir().unwrap();
         let weights = directory.path().join("ggml-base-q8_0.bin");
-        let rai = directory.path().join("ggml-base-encoder-vitisai.rai");
-        let file = File::create(&rai).unwrap();
-        file.set_len(
-            catalog::artifacts()
-                .iter()
-                .find(|artifact| artifact.id == "whisper-vitisai-base")
-                .unwrap()
-                .bytes,
-        )
-        .unwrap();
-        assert!(has_vitisai_encoder(&weights));
-        fs::remove_file(rai).unwrap();
         let coreml = directory.path().join("ggml-base-encoder.mlmodelc");
         fs::create_dir(&coreml).unwrap();
         File::create(coreml.join("model.mil")).unwrap();
@@ -947,13 +907,6 @@ mod accelerator_tests {
                 "whisper_init_state: Core ML model loaded"
             ),
             "coreml"
-        );
-        assert_eq!(
-            observed_backend(
-                &Runtime::WhisperCppVitisAi,
-                "whisper_init_state: Vitis AI encoder /models/ggml-base-encoder-vitisai.rai model loaded"
-            ),
-            "npu"
         );
     }
 }

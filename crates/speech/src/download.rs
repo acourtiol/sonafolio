@@ -97,7 +97,6 @@ pub fn download_model(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SpeechAccelerator {
     CoreMl,
-    VitisAi,
     OpenVino,
 }
 
@@ -183,16 +182,11 @@ pub fn download_model_with_accelerator(
     })?;
     let already_installed = match accelerator {
         SpeechAccelerator::CoreMl => crate::has_coreml_encoder(&model.path),
-        SpeechAccelerator::VitisAi => crate::has_vitisai_encoder(&model.path),
         SpeechAccelerator::OpenVino => {
             unreachable!("OpenVINO installs its converted model directory.")
         }
     };
-    // Core ML's archive is extracted and the ZIP removed; a valid model bundle is
-    // checked by its compiled-model markers. VitisAI keeps the pinned `.rai` file,
-    // so still run download_artifact's SHA-256 verification before treating it as
-    // installed (a same-size corrupt file must not enable an NPU route).
-    if already_installed && accelerator == SpeechAccelerator::CoreMl {
+    if already_installed {
         received.store(artifact.bytes, Ordering::Relaxed);
         return Ok(());
     }
@@ -224,7 +218,6 @@ fn accelerator_artifact(
     };
     let id = match accelerator {
         SpeechAccelerator::CoreMl => format!("whisper-coreml-{slug}"),
-        SpeechAccelerator::VitisAi => format!("whisper-vitisai-{slug}"),
         SpeechAccelerator::OpenVino => return None,
     };
     artifacts().iter().find(|artifact| artifact.id == id)

@@ -133,15 +133,12 @@ impl Resource {
             Self::Package(_) => locale.pick("assistant engine", "moteur de l’assistant"),
             Self::WhisperRuntime(asset) if asset.backend == Compute::FastFlowLmNpu => locale.pick(
                 "Experimental FastFlowLM 1.0.14 · Ryzen AI 400 NPU + Whisper model",
-                "FastFlowLM expérimental 1.0.14 · NPU Ryzen AI 400 + modèle Whisper",
+                "FastFlowLM expérimental 1.0.14 · NPU AMD XDNA2 + modèle Whisper",
             ),
             Self::WhisperRuntime(asset) if asset.backend == Compute::Cuda => {
                 locale.pick("NVIDIA CUDA transcription", "Transcription NVIDIA CUDA")
             }
-            Self::WhisperRuntime(_) => locale.pick(
-                "Lemonade Ryzen AI 300 NPU runtime v1.8.4",
-                "Moteur NPU Ryzen AI 300 Lemonade v1.8.4",
-            ),
+            Self::WhisperRuntime(_) => locale.pick("Whisper engine", "Moteur Whisper"),
             Self::Model(model) => model.label(),
             Self::EmbeddingModel(model) => model.label(),
             Self::SlideText(model) => crate::model_library::slide_model_label(model, locale),
@@ -1396,7 +1393,6 @@ fn backend_label(backend: Compute, locale: Language) -> &'static str {
         Compute::Cuda => "CUDA (NVIDIA)",
         Compute::Metal => "Metal (Apple Silicon)",
         Compute::CoreMl => "Core ML (Apple Neural Engine)",
-        Compute::Npu => "NPU",
         Compute::FastFlowLmNpu => "FastFlowLM NPU (Ryzen AI 400 experimental)",
         Compute::OpenVinoNpu => "Intel OpenVINO NPU",
         Compute::OpenVinoGpu => "OpenVINO GPU",

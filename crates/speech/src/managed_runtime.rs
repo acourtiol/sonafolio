@@ -23,11 +23,6 @@ const CPU_URL: &str =
 const CUDA_BYTES: u64 = 735_571_214;
 const CUDA_SHA256: &str = "34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039";
 const CUDA_URL: &str = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip";
-// Lemonade's last published Windows Ryzen AI package is version 1.8.4. The newer
-// whisper.cpp-amd repository has no downloadable releases, so keep this pin explicit.
-const NPU_BYTES: u64 = 2_975_633;
-const NPU_SHA256: &str = "d21330f246323d4b3e33cea9ba9565f309a5a77cfddcc4b7e170f719a214930a";
-const NPU_URL: &str = "https://github.com/lemonade-sdk/whisper.cpp-builds/releases/download/v1.8.4/whisper-v1.8.4-windows-npu-x64.zip";
 const MAX_EXPANDED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_MEMBERS: usize = 4096;
 const MANIFEST: &str = "sonafolio-runtime.json";
@@ -36,6 +31,7 @@ const MANIFEST: &str = "sonafolio-runtime.json";
 #[serde(rename_all = "lowercase")]
 pub enum Compute {
     #[default]
+    #[serde(alias = "npu")]
     Automatic,
     Cpu,
     Vulkan,
@@ -43,7 +39,6 @@ pub enum Compute {
     Rocm,
     Metal,
     CoreMl,
-    Npu,
     OpenVinoNpu,
     OpenVinoGpu,
     FastFlowLmNpu,
@@ -59,7 +54,6 @@ impl Compute {
             Self::Rocm => "rocm",
             Self::Metal => "metal",
             Self::CoreMl => "coreml",
-            Self::Npu => "npu",
             Self::OpenVinoNpu => "openvino-npu",
             Self::OpenVinoGpu => "openvino-gpu",
             Self::FastFlowLmNpu => "fastflowlm-npu",
@@ -93,24 +87,14 @@ const CUDA: RuntimeAsset = RuntimeAsset {
     sha256: CUDA_SHA256,
     url: CUDA_URL,
 };
-const NPU: RuntimeAsset = RuntimeAsset {
-    backend: Compute::Npu,
-    version: "1.8.4",
-    bytes: NPU_BYTES,
-    archive: "whisper-v1.8.4-windows-npu-x64.zip",
-    sha256: NPU_SHA256,
-    url: NPU_URL,
-};
-
 static ASSETS: OnceLock<Vec<RuntimeAsset>> = OnceLock::new();
 
-/// Available managed packages for this host. Windows x64 has CPU, CUDA 12.4 and
-/// Lemonade's pinned Ryzen AI 300-series NPU helper.
+/// Available managed packages for this host. Windows x64 has CPU, CUDA 12.4 and FastFlowLM.
 pub fn available() -> &'static [RuntimeAsset] {
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
         ASSETS.get_or_init(|| {
-            [CPU, CUDA, NPU, fastflowlm::ASSET]
+            [CPU, CUDA, fastflowlm::ASSET]
                 .into_iter()
                 .chain(rocm::available_assets().iter().copied())
                 .collect()
@@ -251,7 +235,7 @@ pub fn install(
         })?;
         return rocm::install(root, rocm_asset, None, cancelled, received);
     }
-    if ![CPU, CUDA, NPU].contains(asset) {
+    if ![CPU, CUDA].contains(asset) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Unknown whisper runtime pin.",
@@ -490,8 +474,6 @@ fn extract_payload(
             }
             continue;
         }
-        // Upstream ggml.org archives use Release/, while Lemonade's verified NPU
-        // archive intentionally contains its binaries at the archive root.
         let leaf = name.strip_prefix("Release/").unwrap_or(&name);
         if !is_archive_member(leaf) {
             return Err(io::Error::new(
@@ -788,46 +770,6 @@ mod tests {
     }
 
     #[test]
-    fn extracts_the_pinned_root_level_ryzen_ai_archive() {
-        assert_eq!(NPU.version, "1.8.4");
-        assert_eq!(NPU.bytes, 2_975_633);
-        assert_eq!(
-            NPU.sha256,
-            "d21330f246323d4b3e33cea9ba9565f309a5a77cfddcc4b7e170f719a214930a"
-        );
-
-        let root = tempfile::tempdir().unwrap();
-        let bytes = archive(&[
-            ("whisper-cli.exe", b"cli"),
-            ("flexmlrt.dll", b"runtime"),
-            ("whisper.dll", b"whisper"),
-            ("whisper-server.exe", b"ignore"),
-        ]);
-        let mut asset = synthetic_asset(&bytes);
-        asset.backend = Compute::Npu;
-        let zip_path = root.path().join("amd-npu.zip");
-        fs::write(&zip_path, &bytes).unwrap();
-        let executable = publish_archive(
-            root.path(),
-            &asset,
-            File::open(zip_path).unwrap(),
-            &AtomicBool::new(false),
-        )
-        .unwrap();
-        assert_eq!(fs::read(executable).unwrap(), b"cli");
-        assert_eq!(
-            fs::read(runtime_dir(root.path(), &asset).join("flexmlrt.dll")).unwrap(),
-            b"runtime"
-        );
-        assert!(
-            !runtime_dir(root.path(), &asset)
-                .join("whisper-server.exe")
-                .exists()
-        );
-        assert!(installed_executable(root.path(), &asset).is_some());
-    }
-
-    #[test]
     fn full_install_verification_detects_same_size_dll_tampering() {
         let root = tempfile::tempdir().unwrap();
         let bytes = archive(&[
@@ -984,28 +926,5 @@ mod tests {
         let exe = publish_archive(root.path(), &CPU, archive, &AtomicBool::new(false)).unwrap();
         assert!(exe.is_file());
         assert!(runtime_dir(root.path(), &CPU).join("ggml.dll").is_file());
-    }
-
-    #[test]
-    fn validates_real_ryzen_ai_archive_when_a_scratch_path_is_supplied() {
-        let Some(path) = std::env::var_os("SONAFOLIO_RYZEN_AI_RUNTIME_ZIP") else {
-            return;
-        };
-        let root = tempfile::tempdir().unwrap();
-        let mut archive = File::open(path).unwrap();
-        verify_contents_with_progress(
-            &mut archive,
-            NPU.bytes,
-            NPU.sha256,
-            &AtomicBool::new(false),
-            None,
-        )
-        .unwrap();
-        let exe = publish_archive(root.path(), &NPU, archive, &AtomicBool::new(false)).unwrap();
-        assert!(exe.is_file());
-        let installed = runtime_dir(root.path(), &NPU);
-        assert!(installed.join("flexmlrt.dll").is_file());
-        assert!(installed.join("whisper.dll").is_file());
-        assert!(!installed.join("whisper-server.exe").exists());
     }
 }

@@ -36,14 +36,13 @@ struct AmdGfxArchitectureCache {
 }
 
 const GIB: u64 = 1024 * 1024 * 1024;
-const BUNDLED: [Compute; 8] = [
+const BUNDLED: [Compute; 7] = [
     Compute::Cpu,
     Compute::Vulkan,
     Compute::Cuda,
     Compute::Rocm,
     Compute::Metal,
     Compute::CoreMl,
-    Compute::Npu,
     Compute::FastFlowLmNpu,
 ];
 
@@ -80,7 +79,7 @@ pub(super) struct SpeechEngines {
     graphics: Graphics,
     transfer: Option<Arc<Transfer>>,
     openvino_probe_request: u64,
-    ryzen_ai_300_series: bool,
+
     amd_npu_present: bool,
     intel_npu_present: bool,
     fastflowlm_ready: bool,
@@ -118,7 +117,7 @@ impl SpeechEngines {
                 amd_probe = Some((request, fingerprint.clone()));
             }
         }
-        self.ryzen_ai_300_series = detect_ryzen_ai_300_series();
+
         self.amd_npu_present = detect_amd_npu_device();
         self.intel_npu_present = detect_intel_npu_device();
         self.fastflowlm_ready = false;
@@ -290,7 +289,6 @@ impl SpeechEngines {
         automatic_order(
             &self.graphics,
             sonafolio_speech::supports_mlx(),
-            self.ryzen_ai_engine_available(),
             self.fastflowlm_engine_available(),
             self.engine(Compute::OpenVinoNpu).is_some(),
             self.engine(Compute::OpenVinoGpu).is_some(),
@@ -326,7 +324,6 @@ impl SpeechEngines {
         automatic_order(
             &self.graphics,
             sonafolio_speech::supports_mlx(),
-            self.ryzen_ai_engine_available(),
             self.fastflowlm_engine_available(),
             self.engine(Compute::OpenVinoNpu).is_some(),
             self.engine(Compute::OpenVinoGpu).is_some(),
@@ -359,15 +356,10 @@ impl SpeechEngines {
             return false;
         }
         match expected.backend {
-            Compute::Npu => self.ryzen_ai_engine_available(),
             Compute::FastFlowLmNpu => self.fastflowlm_engine_available(),
             Compute::OpenVinoNpu | Compute::OpenVinoGpu => true,
             _ => true,
         }
-    }
-
-    fn ryzen_ai_engine_available(&self) -> bool {
-        self.ryzen_ai_300_series && self.engine(Compute::Npu).is_some()
     }
 
     fn fastflowlm_engine_available(&self) -> bool {
@@ -378,24 +370,8 @@ impl SpeechEngines {
                 .is_some_and(|root| managed_runtime::fastflowlm::model_is_available(&root))
     }
 
-    pub fn supports_ryzen_ai_300_series(&self) -> bool {
-        self.ryzen_ai_300_series
-    }
-
     pub fn supports_openvino_hardware(&self) -> bool {
         self.intel_npu_present || self.graphics.intel.is_some()
-    }
-
-    pub fn onboarding_npu_asset(&self) -> Option<&'static RuntimeAsset> {
-        if !npu_runtime_needed(
-            self.ryzen_ai_300_series,
-            self.engine(Compute::Npu).is_some(),
-        ) {
-            return None;
-        }
-        managed_runtime::available()
-            .iter()
-            .find(|asset| asset.backend == Compute::Npu)
     }
 
     pub fn supports_amd_fastflowlm_device(&self) -> bool {
@@ -464,9 +440,6 @@ impl SpeechEngines {
         if sonafolio_speech::supports_mlx() {
             candidates.extend([Compute::CoreMl, Compute::Metal]);
         }
-        if self.ryzen_ai_300_series {
-            candidates.push(Compute::Npu);
-        }
         if self.amd_npu_present {
             candidates.push(Compute::FastFlowLmNpu);
         }
@@ -485,7 +458,6 @@ impl SpeechEngines {
         automatic_order(
             &self.graphics,
             sonafolio_speech::supports_mlx(),
-            self.ryzen_ai_engine_available(),
             self.fastflowlm_engine_available(),
             self.engine(Compute::OpenVinoNpu).is_some(),
             self.engine(Compute::OpenVinoGpu).is_some(),
@@ -504,7 +476,6 @@ impl SpeechEngines {
                 automatic_order(
                     &self.graphics,
                     sonafolio_speech::supports_mlx(),
-                    self.ryzen_ai_engine_available(),
                     self.fastflowlm_engine_available(),
                     false,
                     false,
@@ -539,10 +510,7 @@ impl SpeechEngines {
                 .find(|engine| {
                     !matches!(
                         engine.backend,
-                        Compute::Npu
-                            | Compute::FastFlowLmNpu
-                            | Compute::OpenVinoNpu
-                            | Compute::OpenVinoGpu
+                        Compute::FastFlowLmNpu | Compute::OpenVinoNpu | Compute::OpenVinoGpu
                     ) && engine.path.is_file()
                 })
                 .cloned()
@@ -680,7 +648,6 @@ impl SpeechEngines {
             Compute::Vulkan,
             Compute::Metal,
             Compute::CoreMl,
-            Compute::Npu,
             Compute::FastFlowLmNpu,
             Compute::OpenVinoNpu,
             Compute::OpenVinoGpu,
@@ -744,9 +711,7 @@ impl SpeechEngines {
                     .flex_wrap()
                     .gap_2()
                     .when(
-                        self.recommended_asset() != Some(asset)
-                            || self.resolve(external).is_some()
-                            || asset.backend == Compute::Npu,
+                        self.recommended_asset() != Some(asset) || self.resolve(external).is_some(),
                         |row| row.child(install_button(asset, cx)),
                     )
                     .child(button(
@@ -875,7 +840,7 @@ fn backend_label(backend: Compute, locale: Language) -> &'static str {
         Compute::Vulkan => "Vulkan",
         Compute::Metal => "Metal",
         Compute::CoreMl => "Core ML encoder · CPU decoder",
-        Compute::Npu => "Ryzen AI NPU · v1.8.4",
+
         Compute::FastFlowLmNpu => "AMD XDNA2 NPU · FastFlowLM experimental",
         Compute::OpenVinoNpu => "Intel OpenVINO NPU",
         Compute::OpenVinoGpu => "OpenVINO GPU",
@@ -884,7 +849,6 @@ fn backend_label(backend: Compute, locale: Language) -> &'static str {
 
 fn engine_supports_model(backend: Compute, model: &Path) -> bool {
     match backend {
-        Compute::Npu => sonafolio_speech::has_vitisai_encoder(model),
         Compute::CoreMl => sonafolio_speech::has_coreml_encoder(model),
         Compute::OpenVinoNpu | Compute::OpenVinoGpu => {
             sonafolio_speech::openvino::model_is_installed(model)
@@ -922,7 +886,7 @@ fn runtime_update_id(backend: Compute, graphics: &Graphics) -> Option<String> {
         Compute::Cuda => "speech-cuda".to_owned(),
         Compute::Metal => "speech-metal".to_owned(),
         Compute::CoreMl => "speech-coreml".to_owned(),
-        Compute::Npu => "speech-vitisai".to_owned(),
+
         Compute::FastFlowLmNpu => "speech-fastflowlm".to_owned(),
         Compute::OpenVinoNpu | Compute::OpenVinoGpu => "speech-openvino".to_owned(),
         Compute::Rocm => {
@@ -982,24 +946,6 @@ fn external_whisper() -> Option<PathBuf> {
             let path = own_executable.parent()?.join(cli_name());
             path.is_file().then_some(path)
         })
-}
-
-fn detect_ryzen_ai_300_series() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        let Ok(mut system) = sysinfo::System::new_all() else {
-            return false;
-        };
-        system.refresh_cpu_list(sysinfo::CpuRefreshKind::everything());
-        let brand = system
-            .cpus()
-            .first()
-            .map(|cpu| cpu.brand())
-            .unwrap_or_default();
-        is_ryzen_ai_300_series(brand)
-    }
-    #[cfg(not(target_os = "windows"))]
-    false
 }
 
 fn detect_amd_npu_device() -> bool {
@@ -1098,19 +1044,6 @@ fn npu_runtime_needed(compatible_hardware: bool, runtime_installed: bool) -> boo
     compatible_hardware && !runtime_installed
 }
 
-#[cfg(any(target_os = "windows", test))]
-fn is_ryzen_ai_300_series(brand: &str) -> bool {
-    let lower = brand.to_ascii_lowercase();
-    lower.contains("ryzen ai")
-        && lower
-            .split(|character: char| !character.is_ascii_alphanumeric())
-            .any(|part| {
-                part.len() == 3
-                    && part.starts_with('3')
-                    && part.bytes().all(|byte| byte.is_ascii_digit())
-            })
-}
-
 fn needs_cuda_download(preference: Compute, budget: Option<u64>, installed: bool) -> bool {
     matches!(preference, Compute::Automatic | Compute::Cuda)
         && budget.is_some_and(|bytes| bytes >= 4 * GIB)
@@ -1120,7 +1053,7 @@ fn needs_cuda_download(preference: Compute, budget: Option<u64>, installed: bool
 fn automatic_order(
     graphics: &Graphics,
     apple_silicon: bool,
-    ryzen_ai_npu: bool,
+
     fastflowlm_npu: bool,
     openvino_npu: bool,
     openvino_gpu: bool,
@@ -1131,9 +1064,6 @@ fn automatic_order(
     let mut order = Vec::new();
     if openvino_npu {
         order.push(Compute::OpenVinoNpu);
-    }
-    if ryzen_ai_npu {
-        order.push(Compute::Npu);
     }
     if fastflowlm_npu {
         order.push(Compute::FastFlowLmNpu);
@@ -1167,7 +1097,7 @@ fn rocm_asset_for_graphics(graphics: &Graphics) -> Option<managed_runtime::rocm:
 
 pub(super) fn graphics_memory(available_ram: u64, backend: Compute) -> Option<u64> {
     match backend {
-        Compute::Cpu | Compute::Npu | Compute::FastFlowLmNpu | Compute::OpenVinoNpu => None,
+        Compute::Cpu | Compute::FastFlowLmNpu | Compute::OpenVinoNpu => None,
         Compute::OpenVinoGpu => graphics().available,
         Compute::Metal | Compute::CoreMl => sonafolio_speech::supports_mlx()
             .then(|| available_ram.saturating_sub(512 * 1024 * 1024)),
@@ -1476,14 +1406,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_ryzen_ai_300_series_is_eligible_for_the_pinned_vitis_runtime() {
-        assert!(is_ryzen_ai_300_series("AMD Ryzen AI 9 HX 370"));
-        assert!(is_ryzen_ai_300_series("AMD Ryzen AI MAX+ 395"));
-        assert!(!is_ryzen_ai_300_series("AMD Ryzen AI 9 HX 270"));
-        assert!(!is_ryzen_ai_300_series("AMD Ryzen 7 9800X3D"));
-    }
-
-    #[test]
     fn amd_manufacturer_matching_is_conservative_for_compute_devices() {
         assert!(is_amd_manufacturer("Advanced Micro Devices, Inc."));
         assert!(is_amd_manufacturer("AMD"));
@@ -1612,16 +1534,10 @@ mod tests {
     #[test]
     fn automatic_prefers_platform_acceleration_when_sufficient_memory_is_available() {
         assert_eq!(
-            automatic_order(&Graphics::default(), true, false, false, false, false),
+            automatic_order(&Graphics::default(), true, false, false, false),
             [Compute::CoreMl, Compute::Metal]
         );
-        assert!(
-            automatic_order(&Graphics::default(), false, false, false, false, false).is_empty()
-        );
-        assert_eq!(
-            automatic_order(&Graphics::default(), false, true, false, false, false),
-            [Compute::Npu]
-        );
+        assert!(automatic_order(&Graphics::default(), false, false, false, false).is_empty());
         let amd = Graphics {
             available: Some(12 * GIB),
             amd: Some(12 * GIB),
@@ -1630,7 +1546,7 @@ mod tests {
             ..Graphics::default()
         };
         assert_eq!(
-            automatic_order(&amd, false, false, false, false, false),
+            automatic_order(&amd, false, false, false, false),
             [Compute::Vulkan, Compute::Rocm]
         );
         let unsupported_amd = Graphics {
@@ -1641,7 +1557,7 @@ mod tests {
         };
         assert_eq!(rocm_memory_budget(&unsupported_amd), None);
         assert_eq!(
-            automatic_order(&unsupported_amd, false, false, false, false, false),
+            automatic_order(&unsupported_amd, false, false, false, false),
             [Compute::Vulkan]
         );
         assert_eq!(rocm_memory_budget(&amd), Some(12 * GIB));
@@ -1652,7 +1568,7 @@ mod tests {
             ..Graphics::default()
         };
         assert_eq!(
-            automatic_order(&nvidia, false, false, false, false, false),
+            automatic_order(&nvidia, false, false, false, false),
             [Compute::Cuda, Compute::Vulkan]
         );
         let low_memory = Graphics {
@@ -1662,7 +1578,7 @@ mod tests {
             ..Graphics::default()
         };
         assert_eq!(
-            automatic_order(&low_memory, false, false, false, false, false),
+            automatic_order(&low_memory, false, false, false, false),
             [Compute::Vulkan]
         );
         assert_eq!(
@@ -1673,18 +1589,17 @@ mod tests {
                 },
                 false,
                 false,
-                false,
                 true,
                 true,
             ),
             [Compute::OpenVinoNpu, Compute::OpenVinoGpu, Compute::Vulkan]
         );
         assert_eq!(
-            automatic_order(&amd, false, false, false, false, true),
+            automatic_order(&amd, false, false, false, true),
             [Compute::Vulkan, Compute::Rocm]
         );
         assert_eq!(
-            automatic_order(&Graphics::default(), false, false, true, false, false),
+            automatic_order(&Graphics::default(), false, true, false, false),
             [Compute::FastFlowLmNpu]
         );
     }
