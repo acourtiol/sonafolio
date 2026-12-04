@@ -22,6 +22,7 @@ fn fixture_notebook(root: &Path) -> NotebookListing {
     fs::write(path.join("transcript.jsonl"), r#"{"seq":0,"kind":"segment","source":"Local","startMs":1000,"endMs":2000,"text":"Pour Boréalys, Maëlle Le Guen a confirmé une livraison pour le 19 juin. Idriss transmettra le devis le 16 juin."}"#).unwrap();
     NotebookListing {
         id: "synthetic-borealys-previous".into(),
+        calendar_series_id: None,
         path,
         title: "Boréalys — réunion de préparation précédente".into(),
         started_at_utc: Some("2026-06-10T09:00:00Z".into()),

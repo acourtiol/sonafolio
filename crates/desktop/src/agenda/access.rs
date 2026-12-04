@@ -5,6 +5,7 @@ use super::{
 use crate::credential_store;
 use chrono::{TimeDelta, Utc};
 use gpui::{AppContext, Context, PathPromptOptions};
+use sha2::Digest;
 use sonafolio_google::{DriveBackup, Error as GoogleError, GoogleClient, OAuthTokens};
 use sonafolio_notebook::calendar_import::feed::FeedWindow;
 use std::{
@@ -220,6 +221,10 @@ fn oauth_events(google: &GoogleClient, token: &str, cancel: &AtomicBool) -> io::
     let meetings = events
         .into_iter()
         .map(|e| Meeting {
+            series_id: e
+                .recurring_event_id
+                .as_deref()
+                .map(|id| hex::encode(sha2::Sha256::digest(format!("google\0{id}")))),
             id: e.id,
             title: e.summary,
             start: e.start,

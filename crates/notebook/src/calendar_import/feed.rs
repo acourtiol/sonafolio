@@ -22,6 +22,10 @@ pub struct Meeting {
     pub time_zone: String,
     pub description: String,
     pub attendees: Vec<String>,
+    /// Opaque stable identity shared by occurrences of a recurring event.
+    /// Provider identifiers are hashed before persistence to avoid retaining raw calendar IDs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_id: Option<String>,
 }
 
 const MAX_COMPONENTS: usize = 50_000;
@@ -438,6 +442,12 @@ pub fn window(
                 None => uid.clone(),
             };
             let id = hex::encode(Sha256::digest(key));
+            let recurring = original.is_some()
+                || event
+                    .0
+                    .iter()
+                    .any(|p| matches!(p.name.as_str(), "RRULE" | "RDATE"));
+            let series_id = recurring.then(|| hex::encode(Sha256::digest(format!("ical\0{uid}"))));
             let mut seen = BTreeSet::new();
             let participants =
                 if event.get("ATTENDEE").is_none() && event.get("ORGANIZER").is_none() {
@@ -477,6 +487,7 @@ pub fn window(
                         time_zone: at.timezone().name().into(),
                         description: field("DESCRIPTION").chars().take(4000).collect(),
                         attendees,
+                        series_id,
                     },
                 ),
             );
@@ -525,6 +536,8 @@ mod tests {
         assert!(meetings[0].start.starts_with("2026-03-23T09:00:00+01:00"));
         assert!(meetings[1].start.starts_with("2026-03-31T10:30:00+02:00"));
         assert_eq!(meetings[1].attendees, ["Lou: Product; Europe"]);
+        assert!(meetings[0].series_id.is_some());
+        assert_eq!(meetings[0].series_id, meetings[1].series_id);
         let before = parse(
             body.split("BEGIN:VEVENT\nUID:atlas\nRECURRENCE-ID")
                 .next()
@@ -534,6 +547,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(meetings[1].id, before[1].id);
+        assert_eq!(meetings[0].series_id, before[0].series_id);
+    }
+
+    #[test]
+    fn standalone_events_have_no_series_identity() {
+        let meetings = parse(
+            "BEGIN:VEVENT\nUID:one-off\nDTSTART:20260323T090000Z\nDTEND:20260323T100000Z\nSUMMARY:One off\nEND:VEVENT\n",
+            "2026-03-20T00:00:00Z",
+            "2026-03-25T00:00:00Z",
+        )
+        .unwrap();
+        assert_eq!(meetings.len(), 1);
+        assert_eq!(meetings[0].series_id, None);
     }
 
     #[test]

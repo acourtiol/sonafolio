@@ -70,6 +70,7 @@ fn bilingual_outcomes_and_follow_up_on_a_real_model() {
             model_path: &model,
             model_sha256: None,
             model_context: 8192,
+            previous_structure: &[],
         },
         &runtime,
         cancelled.clone(),

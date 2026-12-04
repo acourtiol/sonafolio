@@ -384,12 +384,14 @@ impl Reader {
         &mut self,
         title: &str,
         notes: &str,
+        series_id: Option<&str>,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.loading || self.recording.busy_with_audio() || self.editing_notebook() {
             return false;
         }
         self.show_recording_from_link(Some(title), cx);
+        self.recording.pending_calendar_series_id = series_id.map(str::to_owned);
         if !self.recording.visible
             || !self.recording.is_configuring()
             || !matches!(self.recording.setup, super::AudioSetup::Record)

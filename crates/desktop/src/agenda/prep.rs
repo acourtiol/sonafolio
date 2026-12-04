@@ -29,6 +29,23 @@ pub(super) fn invitation(event: &Meeting, l: Language) -> String {
 }
 
 impl Agenda {
+    fn prep_sources_for(&self, event: &Meeting) -> Vec<NotebookListing> {
+        select_prep_sources(
+            event,
+            &self.source_list,
+            &self.selected_sources,
+            Utc::now().timestamp(),
+        )
+    }
+    pub(super) fn included_series_count(&self, event: &Meeting) -> usize {
+        let Some(series_id) = &event.series_id else {
+            return 0;
+        };
+        self.prep_sources_for(event)
+            .iter()
+            .filter(|notebook| notebook.calendar_series_id.as_ref() == Some(series_id))
+            .count()
+    }
     pub(super) fn sources_for(&self, event: &Meeting) -> Vec<&NotebookListing> {
         let before = event_instant(event, false)
             .unwrap_or(i64::MAX)
@@ -59,6 +76,60 @@ impl Agenda {
             .get(&event.id)
             .filter(|b| b.library == library_key(root))
     }
+}
+
+fn select_prep_sources(
+    event: &Meeting,
+    source_list: &[NotebookListing],
+    selected_sources: &[String],
+    now: i64,
+) -> Vec<NotebookListing> {
+    let before = event_instant(event, false).unwrap_or(now).min(now);
+    let mut selected: Vec<_> = source_list
+        .iter()
+        .filter(|notebook| {
+            selected_sources.contains(&notebook.id)
+                && !notebook.archived
+                && notebook
+                    .started_at_utc
+                    .as_deref()
+                    .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                    .is_none_or(|started| started.timestamp() < before)
+        })
+        .collect();
+    selected.sort_by_cached_key(|notebook| {
+        (
+            Reverse(meeting_prep::relevance(&event.title, &notebook.title)),
+            Reverse(notebook.started_at_utc.as_deref()),
+        )
+    });
+    let mut sources: Vec<_> = selected.into_iter().take(MAX_SOURCES).cloned().collect();
+    if sources.len() < MAX_SOURCES
+        && let Some(series_id) = &event.series_id
+    {
+        let mut same_series: Vec<_> = source_list
+            .iter()
+            .filter(|notebook| {
+                !notebook.archived
+                    && notebook.calendar_series_id.as_ref() == Some(series_id)
+                    && !sources.iter().any(|source| source.id == notebook.id)
+            })
+            .filter_map(|notebook| {
+                let started =
+                    DateTime::parse_from_rfc3339(notebook.started_at_utc.as_deref()?).ok()?;
+                (started.timestamp() < before).then_some((Reverse(started), notebook))
+            })
+            .collect();
+        same_series.sort_by_key(|(started, _)| *started);
+        let remaining = MAX_SOURCES - sources.len();
+        sources.extend(
+            same_series
+                .into_iter()
+                .take(remaining)
+                .map(|(_, notebook)| notebook.clone()),
+        );
+    }
+    sources
 }
 
 impl Reader {
@@ -107,6 +178,9 @@ impl Reader {
         let Some(root) = self.agenda.source_root.clone() else {
             return;
         };
+        if self.local_recordings_path().as_ref() != Some(&root) {
+            return;
+        }
         let Ok(path) = self.agenda.path() else {
             return;
         };
@@ -124,14 +198,7 @@ impl Reader {
             cx.notify();
             return;
         };
-        let sources: Vec<_> = self
-            .agenda
-            .sources_for(&event)
-            .into_iter()
-            .filter(|n| self.agenda.selected_sources.contains(&n.id))
-            .take(MAX_SOURCES)
-            .cloned()
-            .collect();
+        let sources = self.agenda.prep_sources_for(&event);
         let french = match self.assistant.requested_language() {
             Some("French") => true,
             Some("English") => false,
@@ -279,8 +346,87 @@ impl Reader {
             }
         }
         let title = event.title.clone();
-        if self.open_calendar_recording(&title, &notes, cx) && quick {
+        let series_id = event.series_id.clone();
+        if self.open_calendar_recording(&title, &notes, series_id.as_deref(), cx) && quick {
             self.start_prepared_quick_recording(cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notebook(id: &str, series: Option<&str>, started: &str) -> NotebookListing {
+        NotebookListing {
+            id: id.into(),
+            calendar_series_id: series.map(str::to_owned),
+            path: id.into(),
+            title: id.into(),
+            started_at_utc: Some(started.into()),
+            utc_offset_minutes: None,
+            duration_ms: 60_000,
+            app: "test".into(),
+            imported_format: None,
+            system_audio: false,
+            matter_ids: Vec::new(),
+            tags: Vec::new(),
+            unassigned_speakers: 0,
+            archived: false,
+            recovered: false,
+            edited: false,
+            diarised: false,
+        }
+    }
+
+    #[test]
+    fn next_series_event_uses_the_previous_occurrence_from_the_same_library() {
+        let series = "ab".repeat(32);
+        let current = Meeting {
+            id: "event-two".into(),
+            title: "Project follow-up".into(),
+            start: "2026-12-10T10:00:00Z".into(),
+            series_id: Some(series.clone()),
+            ..Default::default()
+        };
+        let library = vec![
+            notebook("event-one-notebook", Some(&series), "2026-12-03T10:00:00Z"),
+            notebook(
+                "other-series-notebook",
+                Some(&"cd".repeat(32)),
+                "2026-12-04T10:00:00Z",
+            ),
+            notebook("future-notebook", Some(&series), "2026-12-11T10:00:00Z"),
+        ];
+
+        let now = event_instant(&current, false).unwrap();
+        let sources = select_prep_sources(&current, &library, &[], now);
+        assert_eq!(
+            sources
+                .iter()
+                .map(|source| source.id.as_str())
+                .collect::<Vec<_>>(),
+            ["event-one-notebook"]
+        );
+    }
+
+    #[test]
+    fn explicitly_selected_sources_precede_automatic_series_context() {
+        let series = "ab".repeat(32);
+        let event = Meeting {
+            id: "event-two".into(),
+            title: "Project follow-up".into(),
+            start: "2026-12-10T10:00:00Z".into(),
+            series_id: Some(series.clone()),
+            ..Default::default()
+        };
+        let library = vec![
+            notebook("manual", None, "2026-12-01T10:00:00Z"),
+            notebook("previous-series", Some(&series), "2026-12-03T10:00:00Z"),
+        ];
+        let now = event_instant(&event, false).unwrap();
+        let sources = select_prep_sources(&event, &library, &["manual".into()], now);
+        assert_eq!(sources[0].id, "manual");
+        assert_eq!(sources[1].id, "previous-series");
     }
 }

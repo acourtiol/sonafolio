@@ -126,6 +126,7 @@ impl TranscriptRow {
 #[derive(Clone, Debug)]
 pub struct NotebookListing {
     pub id: String,
+    pub calendar_series_id: Option<String>,
     pub path: PathBuf,
     pub title: String,
     pub started_at_utc: Option<String>,
@@ -169,6 +170,8 @@ struct Session {
     active_version: Option<String>,
     #[serde(default)]
     versions: Vec<Version>,
+    #[serde(default)]
+    calendar_series_id: Option<String>,
     #[serde(default)]
     app: String,
     #[serde(default)]
@@ -373,6 +376,9 @@ impl Notebook {
             };
             notebooks.push(NotebookListing {
                 id: session.id.clone(),
+                calendar_series_id: session
+                    .calendar_series_id
+                    .filter(|value| valid_series_id(value)),
                 path,
                 title: if metadata.title.trim().is_empty() {
                     session.id
@@ -692,6 +698,64 @@ impl Notebook {
             meeting_cues,
             slides,
         })
+    }
+
+    /// Read the opaque recurring-calendar identity attached to a completed notebook.
+    pub fn calendar_series_id(path: &Path) -> io::Result<Option<String>> {
+        let session: Session = read_json(&path.join("session.json"))?;
+        Ok(session
+            .calendar_series_id
+            .filter(|value| valid_series_id(value)))
+    }
+
+    /// Associate a completed calendar recording with its recurring series and refresh seals.
+    pub fn set_calendar_series_id(path: &Path, series_id: &str) -> io::Result<Option<String>> {
+        if !valid_series_id(series_id) {
+            return Err(invalid("Invalid recurring calendar identity."));
+        }
+        let _lock = lock_session(path)?;
+        let file = path.join("session.json");
+        let previous = std::fs::read(&file)?;
+        let mut session: serde_json::Value =
+            serde_json::from_slice(&previous).map_err(io::Error::other)?;
+        if session["schemaVersion"]
+            .as_u64()
+            .is_none_or(|v| !(1..=4).contains(&v))
+            || session["id"].as_str().is_none_or(str::is_empty)
+            || session["endedAtUtc"].as_str().is_none_or(str::is_empty)
+        {
+            return Err(invalid("Invalid completed notebook session."));
+        }
+        if session["calendarSeriesId"].as_str() == Some(series_id) {
+            return Ok(None);
+        }
+        if session["calendarSeriesId"].as_str().is_some() {
+            return Err(invalid(
+                "This notebook already belongs to another calendar series.",
+            ));
+        }
+        let parsed: Session = serde_json::from_slice(&previous).map_err(io::Error::other)?;
+        let mut versions = vec!["v1".to_owned()];
+        versions.extend(parsed.versions.into_iter().map(|version| version.id));
+        versions.sort();
+        versions.dedup();
+        if versions.iter().any(|version| !portable_component(version)) {
+            return Err(invalid("Invalid transcript version in session metadata."));
+        }
+        session["calendarSeriesId"] = serde_json::json!(series_id);
+        let temporary = stage_json(&file, &session)?;
+        if std::fs::read(&file)? != previous {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Session metadata changed while saving.",
+            ));
+        }
+        temporary.persist(&file).map_err(|error| error.error)?;
+        Ok(
+            refresh_seals(path, &versions, Path::new("session.json"), Some(&previous))
+                .err()
+                .map(|error| format!("Could not refresh all transcript seals. {error}")),
+        )
     }
 
     /// Set which transcript opens by default while preserving each version's content.
@@ -1221,6 +1285,10 @@ fn stage_json(path: &Path, value: &serde_json::Value) -> io::Result<tempfile::Na
     Ok(temporary)
 }
 
+fn valid_series_id(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -1281,6 +1349,75 @@ fn session_lock_path(session: &Path) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_series_metadata_is_backward_compatible_and_refreshes_integrity_seal() {
+        use sha2::Digest;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        let session = path.join("session.json");
+        let meta = path.join("meta.json");
+        let transcript = path.join("transcript.jsonl");
+        fs::write(
+            &session,
+            r#"{"schemaVersion":4,"id":"meeting","endedAtUtc":"2026-12-01T10:00:00Z","activeVersion":"v1"}"#,
+        )
+        .unwrap();
+        fs::write(&meta, "{}").unwrap();
+        fs::write(&transcript, "").unwrap();
+        let files = [&session, &meta, &transcript]
+            .into_iter()
+            .map(|file| {
+                let bytes = fs::read(file).unwrap();
+                serde_json::json!({
+                    "name": file.file_name().unwrap().to_string_lossy(),
+                    "sizeBytes": bytes.len(),
+                    "sha256": hex::encode(sha2::Sha256::digest(&bytes)),
+                    "modifiedUtc": "2026-12-01T10:00:00Z"
+                })
+            })
+            .collect::<Vec<_>>();
+        fs::write(
+            path.join("manifest.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 1,
+                "sessionId": "meeting",
+                "versionId": "v1",
+                "writtenAtUtc": "2026-12-01T10:00:00Z",
+                "files": files
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(Notebook::calendar_series_id(path).unwrap(), None);
+        assert!(
+            verify_integrity(path, "meeting", "v1")
+                .unwrap()
+                .unwrap()
+                .changed
+                .is_empty()
+        );
+        let series = "ab".repeat(32);
+        assert!(
+            Notebook::set_calendar_series_id(path, &series)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            Notebook::calendar_series_id(path).unwrap().as_deref(),
+            Some(series.as_str())
+        );
+        assert!(
+            verify_integrity(path, "meeting", "v1")
+                .unwrap()
+                .unwrap()
+                .changed
+                .is_empty()
+        );
+        assert!(Notebook::set_calendar_series_id(path, &"cd".repeat(32)).is_err());
+    }
     use std::fs;
 
     #[test]

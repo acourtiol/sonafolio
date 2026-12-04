@@ -78,6 +78,7 @@ mod tests {
     fn listing(path: PathBuf) -> NotebookListing {
         NotebookListing {
             id: "meeting".into(),
+            calendar_series_id: None,
             path,
             title: "Meeting".into(),
             started_at_utc: None,

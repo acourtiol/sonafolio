@@ -18,6 +18,8 @@ pub struct DraftRequest<'a> {
     pub model_path: &'a Path,
     pub model_sha256: Option<&'a str>,
     pub model_context: u32,
+    /// Section headings from the most recent recap in the same recurring series.
+    pub previous_structure: &'a [String],
 }
 
 pub fn generate_and_append(
@@ -40,7 +42,19 @@ pub fn generate_and_append(
     let output_tokens = (context / 4).min(1600);
     progress(SummaryPhase::ReadingTranscript);
     let annotations = Notebook::read_annotations(request.session_dir)?;
-    let evidence = prepare(book, &annotations, &language, context, output_tokens)?;
+    let previous_structure = if runtime.is_remote() {
+        &[]
+    } else {
+        request.previous_structure
+    };
+    let evidence = prepare(
+        book,
+        &annotations,
+        &language,
+        context,
+        output_tokens,
+        previous_structure,
+    )?;
     if !runtime.is_remote()
         && let Some(expected) = request.model_sha256
     {
@@ -138,9 +152,18 @@ fn prepare(
     language: &str,
     context: usize,
     output_tokens: usize,
+    previous_structure: &[String],
 ) -> Result<Evidence, SummaryError> {
+    let structure = if previous_structure.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " For this recurring meeting, treat the previous section headings as a layout reference and reuse relevant headings in their prior order where appropriate. Translate them to the requested language as needed. Do not copy previous meeting content. Previous recap headings (JSON data): {}\n",
+            serde_json::to_string(previous_structure).map_err(std::io::Error::other)?
+        )
+    };
     let prefix = format!(
-        "{}\n{}\n{language}\nWrite the finished recap as Markdown. Finish with this exact final line: {COMPLETE}\n\nMy notes\n",
+        "{}\n{}\n{language}\nWrite the finished recap as Markdown.{structure} Finish with this exact final line: {COMPLETE}\n\nMy notes\n",
         writing::RECAP,
         writing::STYLE
     );
@@ -290,7 +313,8 @@ mod tests {
             }],
             ..Default::default()
         };
-        let evidence = prepare(&notebook, &annotations, "Write in French.", 4096, 1024).unwrap();
+        let evidence =
+            prepare(&notebook, &annotations, "Write in French.", 4096, 1024, &[]).unwrap();
         assert!(evidence.excerpted);
         assert_eq!(evidence.total, 91);
         assert!((2..evidence.total).contains(&evidence.included));
@@ -303,6 +327,31 @@ mod tests {
                 .contains("[00:01:39] Slide text · Livraison confirmée")
         );
         assert!(evidence.prompt.len() <= (4096 * 4 / 5 - 1024) * 2);
+    }
+
+    #[test]
+    fn recurring_recap_reuses_prior_headings_without_passing_prior_meeting_content() {
+        let session = tempfile::tempdir().unwrap();
+        fs::write(
+            session.path().join("session.json"),
+            r#"{"schemaVersion":4,"id":"recap-next","activeVersion":"v1","endedAtUtc":"2026-12-01T10:00:20Z"}"#,
+        )
+        .unwrap();
+        fs::write(session.path().join("transcript.jsonl"), "").unwrap();
+        let notebook = Notebook::open(session.path()).unwrap();
+        let annotations = NotebookAnnotations {
+            notes: "Current meeting notes.".into(),
+            ..Default::default()
+        };
+        let structure = vec!["Decisions".to_owned(), "Actions".to_owned()];
+        let evidence = prepare(&notebook, &annotations, "English", 4096, 1024, &structure).unwrap();
+        assert!(
+            evidence
+                .prompt
+                .contains("section headings as a layout reference")
+        );
+        assert!(evidence.prompt.contains("[\"Decisions\",\"Actions\"]"));
+        assert!(!evidence.prompt.contains("Prior meeting private details"));
     }
 
     #[test]
@@ -324,7 +373,7 @@ mod tests {
                 "kind":"Action", "elapsedMs": 37300, "text":"Send quote", "owner":"Nora", "completed":true
             })).unwrap()], ..Default::default()
         };
-        let evidence = prepare(&book, &annotations, "English", 4096, 1024).unwrap();
+        let evidence = prepare(&book, &annotations, "English", 4096, 1024, &[]).unwrap();
         assert!(evidence.excerpted && evidence.included < evidence.total);
         assert!(
             evidence

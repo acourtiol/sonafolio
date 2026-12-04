@@ -706,6 +706,22 @@ impl Reader {
             panel = panel.child(card);
         }
         let candidates = self.agenda.sources_for(event);
+        let previous_series_count = self.agenda.included_series_count(event);
+        if previous_series_count > 0 {
+            panel = panel.child(div().text_sm().text_color(p.muted).child(l.pick(
+                format!(
+                    "{} previous meeting{} in this series will inform preparation.",
+                    previous_series_count,
+                    if previous_series_count == 1 { "" } else { "s" }
+                ),
+                format!(
+                    "{} réunion{} précédente{} de cette série peuvent aider à préparer.",
+                    previous_series_count,
+                    if previous_series_count == 1 { "" } else { "s" },
+                    if previous_series_count == 1 { "" } else { "s" }
+                ),
+            )));
+        }
         if self.agenda.prep_job.is_none() && !candidates.is_empty() {
             panel = panel.child(button(
                 "agenda-choose-sources",

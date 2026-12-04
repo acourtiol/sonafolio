@@ -493,6 +493,7 @@ mod tests {
         .unwrap();
         NotebookListing {
             id: id.into(),
+            calendar_series_id: None,
             path,
             title: id.into(),
             started_at_utc: None,
