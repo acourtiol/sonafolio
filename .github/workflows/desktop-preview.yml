@@ -46,6 +46,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake pkg-config libasound2-dev libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-xkb-dev libxrandr-dev libxi-dev libxfixes-dev
+          docker pull ubuntu:24.04
+          image=$(docker image inspect --format '{{.Id}}' ubuntu:24.04)
+          echo "SONAFOLIO_LINUX_BUILD_IMAGE=$image" >> "$GITHUB_ENV"
       - run: rustup toolchain install stable --profile minimal
       - if: runner.os == 'macOS'
         name: Target Apple Silicon macOS 15 and later
@@ -74,6 +77,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK installer exited with $LASTEXITCODE" }
           "VULKAN_SDK=$sdkRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "$sdkRoot\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cmd-format: '{0} +stable'
+          key: ${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('packaging/linux/build-release.sh') }}
+          env-vars: ImageOS ImageVersion MACOSX_DEPLOYMENT_TARGET SONAFOLIO_LINUX_BUILD_IMAGE VULKAN_SDK
+          cache-bin: 'false'
+          cache-workspace-crates: 'false'
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - run: cargo +stable test --locked --workspace
       - run: python -c "import shutil; shutil.rmtree('target/debug')"
       - if: runner.os != 'Linux'
