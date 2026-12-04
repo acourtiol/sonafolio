@@ -228,6 +228,7 @@ pub(super) fn run(
         remote_model: None,
         transcript: sse.answer.trim().to_owned(),
         backend: observed_backend(runtime, &diagnostic),
+        local_natural_stop: sse.natural_stop,
     })
 }
 
@@ -358,6 +359,7 @@ struct SseAccumulator {
     pending: Vec<u8>,
     answer: String,
     done: bool,
+    natural_stop: bool,
 }
 
 impl SseAccumulator {
@@ -399,10 +401,13 @@ impl SseAccumulator {
         let Some(choices) = value.get("choices").and_then(Value::as_array) else {
             return Ok(());
         };
-        let Some(delta) = choices.first().and_then(|choice| choice.get("delta")) else {
+        let Some(choice) = choices.first() else {
             return Ok(());
         };
-        if let Some(content) = delta.get("content").and_then(Value::as_str) {
+        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+            self.natural_stop = reason == "stop";
+        }
+        if let Some(content) = choice.pointer("/delta/content").and_then(Value::as_str) {
             if self.answer.len().saturating_add(content.len()) as u64 > MAX_TRANSCRIPT_OUTPUT {
                 return Err(SummaryError::Generation(
                     "The local model returned too much output.".into(),
@@ -477,8 +482,18 @@ mod tests {
             .unwrap();
         assert_eq!(stream.answer, "hello");
         assert!(!stream.done);
+        assert!(!stream.natural_stop);
+        stream
+            .event(r#"{"choices":[{"finish_reason":"stop"}]}"#)
+            .unwrap();
+        assert!(stream.natural_stop);
         stream.feed(b"data: [DONE]\n").unwrap();
         assert!(stream.done);
+        let mut capped = SseAccumulator::default();
+        capped
+            .feed(b"data: {\"choices\":[{\"finish_reason\":\"length\"}]}\ndata: [DONE]\n")
+            .unwrap();
+        assert!(capped.done && !capped.natural_stop);
     }
 
     #[test]

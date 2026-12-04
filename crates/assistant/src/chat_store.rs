@@ -63,6 +63,10 @@ pub struct ChatTurn {
     pub transcript_coverage: Option<TranscriptCoverage>,
     pub included_session_ids: Vec<String>,
     pub omitted_session_ids: Vec<String>,
+    /// Notebook IDs searched by a scoped retrieval pass, including results not supplied to the model.
+    pub searched_session_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub searched_collection: Option<String>,
     pub missing_summary_session_ids: Vec<String>,
     pub unverifiable_claims: u32,
     pub cuda_fell_to_cpu: bool,
@@ -117,6 +121,20 @@ pub struct EvidenceReference {
     pub start_ms: u64,
     pub end_ms: u64,
     pub text_fingerprint: String,
+    /// Primary source family. Empty values in older chats denote transcript rows.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source_kind: String,
+    /// Stable source identifier for notes, moments, or slides.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source_id: String,
+    /// Fingerprint of the current primary source text or slide snapshot.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source_fingerprint: String,
+    /// UTF-8 byte range for a note passage. All boundaries are validated when opened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_offset: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_length: Option<usize>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
