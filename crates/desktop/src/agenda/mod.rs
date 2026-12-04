@@ -1,4 +1,5 @@
 mod access;
+mod automatic;
 mod drive;
 mod prep;
 mod store;
@@ -26,6 +27,7 @@ use store::{Cache, Connection, Method};
 struct Operation {
     flag: Arc<AtomicBool>,
     label: String,
+    automatic_backup: bool,
 }
 impl Drop for Operation {
     fn drop(&mut self) {
@@ -50,7 +52,9 @@ pub(super) struct Agenda {
     prep_job: Option<JobHandle>,
     calendar_message: String,
     drive_message: String,
+    google_profile_name: Option<String>,
     timer: Option<Task<()>>,
+    backup_timer: Option<Task<()>>,
     last_refresh_attempt: Option<std::time::Instant>,
     backups: Vec<DriveBackup>,
     upload: Option<(PathBuf, String)>,
@@ -125,7 +129,9 @@ impl Agenda {
             prep_job: None,
             calendar_message: message,
             drive_message: String::new(),
+            google_profile_name: None,
             timer: None,
+            backup_timer: None,
             last_refresh_attempt: None,
             backups: vec![],
             upload: None,
@@ -141,12 +147,14 @@ impl Agenda {
         match scope {
             Scope::Calendar => self.cache.calendar,
             Scope::Drive => self.cache.drive,
+            Scope::Profile => None,
         }
     }
     fn operation(&mut self, scope: Scope) -> &mut Option<Operation> {
         match scope {
             Scope::Calendar => &mut self.calendar_op,
             Scope::Drive => &mut self.drive_op,
+            Scope::Profile => &mut self.drive_op,
         }
     }
     fn begin(&mut self, scope: Scope, label: &str) -> Option<Arc<AtomicBool>> {
@@ -158,6 +166,20 @@ impl Agenda {
         *self.operation(scope) = Some(Operation {
             flag: flag.clone(),
             label: label.into(),
+            automatic_backup: false,
+        });
+        Some(flag)
+    }
+    fn begin_automatic_backup(&mut self, label: &str) -> Option<Arc<AtomicBool>> {
+        if self.drive_op.is_some() {
+            return None;
+        }
+        self.message(Scope::Drive, String::new());
+        let flag = Arc::new(AtomicBool::new(false));
+        self.drive_op = Some(Operation {
+            flag: flag.clone(),
+            label: label.into(),
+            automatic_backup: true,
         });
         Some(flag)
     }
@@ -177,6 +199,7 @@ impl Agenda {
         match scope {
             Scope::Calendar => self.calendar_message = text,
             Scope::Drive => self.drive_message = text,
+            Scope::Profile => self.calendar_message = text,
         }
     }
     fn event(&self) -> Option<&Meeting> {
@@ -205,6 +228,19 @@ impl Agenda {
         }
         if self.cache.drive != cache.drive {
             self.backups.clear();
+            if cache.drive.is_none() {
+                self.backup_timer = None;
+                if let Some(operation) = self
+                    .drive_op
+                    .as_ref()
+                    .filter(|operation| operation.automatic_backup)
+                {
+                    operation.flag.store(true, Ordering::Release);
+                }
+            }
+        }
+        if !cache.automatic_drive_backups {
+            self.backup_timer = None;
         }
         self.cache = cache;
     }
@@ -338,7 +374,7 @@ impl Reader {
         }
     }
 
-    fn cancel_google(&mut self, scope: Scope, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_google(&mut self, scope: Scope, cx: &mut Context<Self>) {
         if let Some(op) = self.agenda.operation(scope).as_ref() {
             op.flag.store(true, Ordering::Release);
         }

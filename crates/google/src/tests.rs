@@ -10,6 +10,7 @@ fn test_server() -> (TcpListener, GoogleClient, String) {
         calendar_events: Url::parse(&format!("{origin}/calendar/events")).unwrap(),
         drive_files: Url::parse(&format!("{origin}/drive/v3/files")).unwrap(),
         drive_upload: Url::parse(&format!("{origin}/upload/drive/v3/files")).unwrap(),
+        userinfo: Url::parse(&format!("{origin}/userinfo")).unwrap(),
         google_origin: origin.clone(),
     };
     let credentials = ClientCredentials::new("test-client-id", "test-client-secret").unwrap();
@@ -174,10 +175,76 @@ fn authorization_uses_one_scope_pkce_s256_and_a_bound_loopback_redirect() {
 }
 
 #[test]
-fn authorization_callback_exchanges_code_with_pkce_and_redacts_tokens() {
+fn onboarding_requests_profile_name_separately_and_reads_only_the_display_name() {
+    let (listener, client, _) = test_server();
+    let pending = client
+        .begin_authorization_for_onboarding(Scope::Calendar, Duration::from_secs(30), true)
+        .unwrap();
+    let authorization = Url::parse(pending.authorization_url()).unwrap();
+    let scope = authorization
+        .query_pairs()
+        .find(|(name, _)| name == "scope")
+        .unwrap()
+        .1;
+    assert_eq!(scope, format!("{CALENDAR_SCOPE} {PROFILE_SCOPE}"));
+
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = read_request(&mut stream);
+        assert_eq!(request_target(&request), "/userinfo");
+        assert_eq!(
+            request_header(&request, "Authorization").as_deref(),
+            Some("Bearer short-lived-token")
+        );
+        respond(
+            &mut stream,
+            200,
+            &[("Content-Type", "application/json")],
+            br#"{"name":"Alex Example","email":"must-not-be-read@example.test"}"#,
+        );
+    });
+    let cancel = AtomicBool::new(false);
+    assert_eq!(
+        client
+            .user_profile_name("short-lived-token", &cancel)
+            .unwrap(),
+        "Alex Example"
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn drive_backup_identity_marks_automatic_notebooks_without_marking_manual_copies() {
+    let response = json!({
+        "id": "drive-file",
+        "name": "Notebook.sonafolio.zip",
+        "mimeType": BACKUP_MIME_TYPE,
+        "size": "100",
+        "createdTime": "2026-01-01T00:00:00Z",
+        "modifiedTime": "2026-01-01T00:00:00Z",
+        "appProperties": { BACKUP_ID_PROPERTY: "abcdef", AUTOMATIC_NOTEBOOK_PROPERTY: "session_123" }
+    });
+    let backup = parse_drive_backup(&response).unwrap().unwrap();
+    assert_eq!(backup.automatic_notebook_id.as_deref(), Some("session_123"));
+
+    let manual = json!({
+        "id": "manual-file",
+        "name": "Notebook.sonafolio.zip",
+        "mimeType": BACKUP_MIME_TYPE,
+        "size": "100",
+        "createdTime": "2026-01-01T00:00:00Z",
+        "modifiedTime": "2026-01-01T00:00:00Z",
+        "appProperties": { BACKUP_ID_PROPERTY: "abcdef" }
+    });
+    let backup = parse_drive_backup(&manual).unwrap().unwrap();
+    assert_eq!(backup.automatic_notebook_id, None);
+}
+
+#[test]
+fn onboarding_callback_accepts_calendar_without_profile_and_redacts_tokens() {
     let (token_server, client, _) = test_server();
     let pending = client
-        .begin_authorization(Scope::Calendar, Duration::from_secs(30))
+        .begin_authorization_for_onboarding(Scope::Calendar, Duration::from_secs(30), true)
         .unwrap();
     let auth_url = Url::parse(pending.authorization_url()).unwrap();
     let query: HashMap<_, _> = auth_url.query_pairs().into_owned().collect();
@@ -217,7 +284,7 @@ fn authorization_callback_exchanges_code_with_pkce_and_redacts_tokens() {
                 "access_token":"access-secret",
                 "refresh_token":"refresh-secret",
                 "expires_in":3600,
-                "scope":CALENDAR_SCOPE
+                "scope":format!("{CALENDAR_SCOPE} openid")
             }))
             .unwrap(),
         );
@@ -419,7 +486,7 @@ fn calendar_failure_does_not_return_a_partial_window() {
 }
 
 #[test]
-fn drive_upload_is_resumable_and_marks_the_immutable_backup_identity() {
+fn drive_upload_is_resumable_and_marks_the_immutable_automatic_backup_identity() {
     let (listener, client, origin) = test_server();
     let server = thread::spawn(move || {
         let (mut list, _) = listener.accept().unwrap();
@@ -436,6 +503,10 @@ fn drive_upload_is_resumable_and_marks_the_immutable_backup_identity() {
         let metadata: Value = serde_json::from_slice(request_body(&begin_request)).unwrap();
         assert_eq!(metadata["parents"][0], "appDataFolder");
         assert_eq!(metadata["appProperties"][BACKUP_ID_PROPERTY], "backup-123");
+        assert_eq!(
+            metadata["appProperties"][AUTOMATIC_NOTEBOOK_PROPERTY],
+            "local-owner"
+        );
         let session = format!("{origin}/upload/drive/v3/files?upload_id=test-session");
         respond(&mut begin, 200, &[("Location", &session)], b"");
         let (mut upload, _) = listener.accept().unwrap();
@@ -457,12 +528,15 @@ fn drive_upload_is_resumable_and_marks_the_immutable_backup_identity() {
     let mut reader = io::Cursor::new(bytes.clone());
     let cancel = AtomicBool::new(false);
     let backup = client
-        .upload_drive_backup(
+        .upload_backup_archive(
             "access-token",
-            "backup-123",
-            "backup.zip",
+            BackupArchive {
+                id: "backup-123",
+                name: "backup.zip",
+                size: bytes.len() as u64,
+                automatic_owner: Some("local-owner"),
+            },
             &mut reader,
-            bytes.len() as u64,
             &cancel,
         )
         .unwrap();
@@ -474,6 +548,43 @@ fn drive_upload_is_resumable_and_marks_the_immutable_backup_identity() {
         backup.md5_checksum.as_deref(),
         Some("0123456789abcdef0123456789abcdef")
     );
+}
+
+#[test]
+fn automatic_backup_reuses_identical_manual_archive_and_keeps_it_protected() {
+    let (listener, client, _) = test_server();
+    let data = b"PK synthetic";
+    let server = thread::spawn(move || {
+        let (mut list, _) = listener.accept().unwrap();
+        assert!(request_target(&read_request(&mut list)).contains("spaces=appDataFolder"));
+        let body = json!({"files":[drive_file("same-bytes", data)]});
+        respond(
+            &mut list,
+            200,
+            &[("Content-Type", "application/json")],
+            &serde_json::to_vec(&body).unwrap(),
+        );
+    });
+    let cancel = AtomicBool::new(false);
+    let backup = client
+        .upload_backup_archive(
+            "access-token",
+            BackupArchive {
+                id: "same-bytes",
+                name: "backup.zip",
+                size: data.len() as u64,
+                automatic_owner: Some("this-notebook"),
+            },
+            &mut io::Cursor::new(data),
+            &cancel,
+        )
+        .unwrap();
+    server.join().unwrap();
+    assert_eq!(backup.automatic_notebook_id, None);
+    assert!(matches!(
+        client.delete_automatic_drive_backup("access-token", &backup, "this-notebook", &cancel),
+        Err(Error::InvalidInput(_))
+    ));
 }
 
 #[test]
