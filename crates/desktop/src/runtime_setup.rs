@@ -8,7 +8,7 @@ use super::{
     speech_engines::graphics_memory,
 };
 use gpui::{AnyElement, Context, Role, div, prelude::*};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sonafolio_assistant::SummaryRuntime;
 use sonafolio_speech::{
     catalog::{AssistantModel, EmbeddingModel, ModelCandidate, Priority},
@@ -38,7 +38,6 @@ pub(super) struct LocalSetup {
     compute: Compute,
     model: Option<AssistantModel>,
     priority: Priority,
-    summary_model: SummaryModel,
     semantic: SemanticPreferences,
     inventory: Inventory,
     scanning: bool,
@@ -81,9 +80,9 @@ pub(super) enum AssistantTask {
     Summary,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum SummaryModel {
+pub(super) enum LegacySummaryModel {
     #[default]
     FollowQuestions,
     Automatic,
@@ -275,9 +274,13 @@ impl LocalSetup {
             custom: preferences.summary.clone(),
             custom_media: preferences.ffmpeg.clone(),
             compute: preferences.assistant_compute.unwrap_or_default(),
-            model: preferences.assistant_model,
+            model: preferences
+                .assistant_model
+                .or(match preferences.legacy_summary_model {
+                    LegacySummaryModel::Model(model) => Some(model),
+                    _ => None,
+                }),
             priority: preferences.assistant_priority,
-            summary_model: preferences.summary_model,
             semantic: preferences.semantic_search,
             inventory: Inventory::default(),
             scanning: false,
@@ -298,7 +301,6 @@ impl LocalSetup {
             (self.compute != Compute::Automatic).then_some(self.compute);
         preferences.assistant_model = self.model;
         preferences.assistant_priority = self.priority;
-        preferences.summary_model = self.summary_model;
         preferences.semantic_search = self.semantic;
         preferences.local_setup_pending = self.onboarding_pending;
     }
@@ -350,15 +352,10 @@ impl LocalSetup {
         {
             resources.push(Resource::Package(package));
         }
-        for task in [AssistantTask::Question, AssistantTask::Summary] {
-            if self.model(task).is_none()
-                && let Some(model) = self.model_order(task).into_iter().next()
-                && !resources
-                    .iter()
-                    .any(|resource| matches!(resource, Resource::Model(queued) if *queued == model))
-            {
-                resources.push(Resource::Model(model));
-            }
+        if self.model().is_none()
+            && let Some(model) = self.model_order().into_iter().next()
+        {
+            resources.push(Resource::Model(model));
         }
         if self.semantic.enabled
             && self.embedding_model().is_none()
@@ -605,7 +602,7 @@ impl LocalSetup {
     }
 
     pub(super) fn library_assistant_rank(&self, model: AssistantModel) -> usize {
-        self.model_order(AssistantTask::Question)
+        self.model_order()
             .iter()
             .position(|candidate| *candidate == model)
             .unwrap_or(AssistantModel::ALL.len())
@@ -702,22 +699,8 @@ impl LocalSetup {
         })
     }
 
-    fn inherits_question_model(&self, task: AssistantTask) -> bool {
-        task == AssistantTask::Question || self.summary_model == SummaryModel::FollowQuestions
-    }
-
-    fn pinned_model(&self, task: AssistantTask) -> Option<AssistantModel> {
-        if self.inherits_question_model(task) {
-            self.model
-        } else if let SummaryModel::Model(model) = self.summary_model {
-            Some(model)
-        } else {
-            None
-        }
-    }
-
-    fn model_order(&self, task: AssistantTask) -> Vec<AssistantModel> {
-        if let Some(model) = self.pinned_model(task) {
+    fn model_order(&self) -> Vec<AssistantModel> {
+        if let Some(model) = self.model {
             return vec![model];
         }
         let engine = self
@@ -739,11 +722,7 @@ impl LocalSetup {
         if self.priority == Priority::Speed
             && let Some(engine) = engine
         {
-            let task = if self.inherits_question_model(task) {
-                AssistantTask::Question
-            } else {
-                task
-            };
+            let task = AssistantTask::Question;
             calibration::order_measured(&mut order, |model| {
                 if self.compute == Compute::Automatic && engine != Compute::Automatic {
                     self.fastest_engine(model, task).map(|(_, elapsed)| elapsed)
@@ -757,13 +736,11 @@ impl LocalSetup {
         order
     }
 
-    fn model(&self, task: AssistantTask) -> Option<(Option<AssistantModel>, &Path)> {
-        if self.inherits_question_model(task)
-            && let Some(path) = self.custom.model.as_deref().filter(|path| valid(path))
-        {
+    fn model(&self) -> Option<(Option<AssistantModel>, &Path)> {
+        if let Some(path) = self.custom.model.as_deref().filter(|path| valid(path)) {
             return Some((None, path));
         }
-        self.model_order(task).into_iter().find_map(|model| {
+        self.model_order().into_iter().find_map(|model| {
             let (_, path) = self
                 .inventory
                 .models
@@ -775,7 +752,7 @@ impl LocalSetup {
 
     pub fn assistant(&self, task: AssistantTask) -> Option<AssistantEngine> {
         let default = self.engine()?;
-        let (choice, model) = self.model(task)?;
+        let (choice, model) = self.model()?;
         let route = self.assistant_route(default, (choice, model), task);
         let mut runtime = assistant_runtime(route.primary.0, route.primary.1);
         if let Some((backend, executable)) = route.fallback {
@@ -788,8 +765,8 @@ impl LocalSetup {
         })
     }
 
-    pub fn ready(&self, task: AssistantTask) -> bool {
-        self.engine().is_some() && self.model(task).is_some()
+    pub fn ready(&self) -> bool {
+        self.engine().is_some() && self.model().is_some()
     }
 
     pub fn decoder(&self) -> Option<PathBuf> {
@@ -833,14 +810,14 @@ impl LocalSetup {
         if self.installing() {
             return panel.child(self.render_transfer(cx));
         }
-        if self.scanning && !self.ready(task) {
+        if self.scanning && !self.ready() {
             return panel.child(locale.pick(
                 "Checking installed tools and models…",
                 "Vérification des outils et modèles installés…",
             ));
         }
         let engine = self.engine();
-        let model = self.model(task);
+        let model = self.model();
         if let Some(default) = engine {
             let backend = model.map_or(default.0, |model| {
                 self.assistant_route(default, model, task).primary.0
@@ -888,10 +865,10 @@ impl LocalSetup {
             );
             panel = panel.child(locale.pick(format!("Model · {name}"), format!("Modèle · {name}")));
         } else if !busy && (engine.is_some() || advanced) {
-            let choice = self.model_order(task)[0];
+            let choice = self.model_order()[0];
             let size = size_label(choice.bytes(), locale);
             let name = choice.label();
-            let label = if self.pinned_model(task).is_none() {
+            let label = if self.model.is_none() {
                 locale.pick(
                     format!("Download recommended model · {name} · {size}"),
                     format!("Télécharger le modèle recommandé · {name} · {size}"),
@@ -976,12 +953,12 @@ impl LocalSetup {
                 true,
             )
         }));
-        let question_label = locale.pick("Question model", "Modèle pour les questions");
+        let model_label = locale.pick("Assistant model", "Modèle de l’assistant");
         let models = crate::controls::field(
-            question_label,
+            model_label,
             crate::controls::select(
                 "assistant-model-choice",
-                question_label,
+                model_label,
                 self.custom.model.is_none().then_some(self.model),
                 model_options,
                 None,
@@ -1023,70 +1000,7 @@ impl LocalSetup {
                 self.model.filter(|_| self.custom.model.is_none()),
                 |panel, model| panel.child(div().text_sm().child(model_description(model, locale))),
             )
-            .child(self.render_summary_model(cx))
             .child(priority)
-    }
-
-    fn render_summary_model(&self, cx: &mut Context<Reader>) -> impl IntoElement {
-        let locale = language(cx);
-        let options = [SummaryModel::FollowQuestions, SummaryModel::Automatic]
-            .into_iter()
-            .chain(AssistantModel::ALL.map(SummaryModel::Model))
-            .map(|choice| {
-                let label = match choice {
-                    SummaryModel::FollowQuestions => locale.pick(
-                        "Use question model",
-                        "Utiliser le modèle pour les questions",
-                    ),
-                    SummaryModel::Automatic => locale.pick("Automatic", "Automatique"),
-                    SummaryModel::Model(model) => model.label(),
-                };
-                (choice, label.into(), true)
-            })
-            .collect();
-        let task = AssistantTask::Summary;
-        let label = locale.pick("Summary model", "Modèle pour les résumés");
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(crate::controls::field(
-                label,
-                crate::controls::select(
-                    "summary-model-choice",
-                    label,
-                    Some(self.summary_model),
-                    options,
-                    None,
-                    |reader, choice, cx| {
-                        reader.local_setup.summary_model = choice;
-                        reader.save_preferences();
-                        cx.notify();
-                    },
-                    cx,
-                ),
-            ));
-        if self.summary_model != SummaryModel::FollowQuestions {
-            if let Some((Some(model), _)) = self.model(task) {
-                let name = model.label();
-                panel =
-                    panel.child(locale.pick(format!("Model · {name}"), format!("Modèle · {name}")));
-            } else {
-                let model = self.model_order(task)[0];
-                let name = model.label();
-                let size = size_label(model.bytes(), locale);
-                panel = panel.child(div().flex().child(button(
-                    "summary-download-model",
-                    locale.pick(
-                        format!("Download {name} · {size}"),
-                        format!("Télécharger {name} · {size}"),
-                    ),
-                    move |reader, cx| reader.install_local(Resource::Model(model), cx),
-                    cx,
-                )));
-            }
-        }
-        panel
     }
 
     pub fn render_media(&self, cx: &mut Context<Reader>) -> impl IntoElement {
@@ -1253,7 +1167,7 @@ fn preferred_models(accelerated: u64, ram: u64, priority: Priority) -> Vec<Assis
         .collect()
 }
 
-fn assistant_memory(bytes: u64) -> u64 {
+pub(super) fn assistant_memory(bytes: u64) -> u64 {
     bytes.saturating_add(bytes / 4).saturating_add(3 * GIB / 2)
 }
 
@@ -1411,7 +1325,7 @@ impl Reader {
             ));
         if self.recording.model_guide.scan_ready()
             && !self.local_setup.scanning()
-            && (!self.local_setup.ready(AssistantTask::Summary)
+            && (!self.local_setup.ready()
                 || !self
                     .recording
                     .speech_configuration(l)
@@ -1445,7 +1359,7 @@ impl Reader {
         {
             ready.push(locale.pick("transcription", "transcription"));
         }
-        if self.assistant.enabled && self.local_setup.ready(AssistantTask::Summary) {
+        if self.assistant.enabled && self.local_setup.ready() {
             ready.push(locale.pick("local summaries", "résumés locaux"));
         }
         if self.local_setup.semantic_configuration().is_some() {
@@ -1873,58 +1787,51 @@ mod tests {
     }
 
     #[test]
-    fn writing_model_can_follow_questions_or_resolve_separately() {
-        let models = tempfile::tempdir().unwrap();
-        let compact = models.path().join("compact.gguf");
-        let detailed = models.path().join("detailed.gguf");
-        let custom = models.path().join("custom.gguf");
-        for path in [&compact, &detailed, &custom] {
-            std::fs::write(path, b"fixture").unwrap();
-        }
-        let legacy: Preferences = serde_json::from_str("{}").unwrap();
-        let mut setup = LocalSetup::from_preferences(&legacy);
-        assert_eq!(setup.summary_model, SummaryModel::FollowQuestions);
-        setup.model = Some(AssistantModel::Gemma12B);
-        setup.inventory.available_ram = 24 * GIB;
-        setup.inventory.models = vec![
-            (AssistantModel::Qwen4B, compact.clone()),
-            (AssistantModel::Gemma12B, detailed.clone()),
-        ];
-        assert_eq!(setup.model(AssistantTask::Summary).unwrap().1, detailed);
+    fn legacy_summary_model_migrates_to_the_shared_assistant_choice() {
+        let legacy = serde_json::json!({"summaryModel": {"model": AssistantModel::Gemma12B}});
+        let preferences = serde_json::from_value(legacy.clone()).unwrap();
+        let fallback = LocalSetup::from_preferences(&preferences);
+        assert_eq!(fallback.model, Some(AssistantModel::Gemma12B));
 
-        setup.summary_model = SummaryModel::Automatic;
-        assert_eq!(setup.model(AssistantTask::Summary).unwrap().1, compact);
-        assert_eq!(setup.model(AssistantTask::Question).unwrap().1, detailed);
+        let mut both = legacy;
+        both["assistantModel"] = serde_json::to_value(AssistantModel::Qwen4B).unwrap();
+        let preferences = serde_json::from_value(both).unwrap();
+        let preferred = LocalSetup::from_preferences(&preferences);
+        assert_eq!(preferred.model, Some(AssistantModel::Qwen4B));
 
-        setup.summary_model = SummaryModel::Model(AssistantModel::Qwen4B);
-        setup.custom.model = Some(custom.clone());
-        setup.priority = Priority::Detail;
-        assert_eq!(setup.model(AssistantTask::Question).unwrap().1, custom);
-        assert_eq!(setup.model(AssistantTask::Summary).unwrap().1, compact);
-
-        let mut saved = Preferences::default();
-        setup.save_to(&mut saved);
-        let encoded = serde_json::to_string(&saved).unwrap();
-        let reloaded = LocalSetup::from_preferences(&serde_json::from_str(&encoded).unwrap());
-        assert_eq!(
-            reloaded.summary_model,
-            SummaryModel::Model(AssistantModel::Qwen4B)
-        );
-        assert_eq!(reloaded.priority, Priority::Detail);
+        let mut saved = preferences;
+        fallback.save_to(&mut saved);
+        let serialized = serde_json::to_value(&saved).unwrap();
+        assert!(serialized.get("summaryModel").is_none());
+        let reloaded = LocalSetup::from_preferences(&serde_json::from_value(serialized).unwrap());
+        assert_eq!(reloaded.model, Some(AssistantModel::Gemma12B));
     }
 
     #[test]
-    fn unavailable_writing_pin_does_not_change_question_order() {
+    fn both_tasks_use_the_same_installed_or_custom_model() {
+        let fixture = tempfile::tempdir().unwrap();
+        let executable = fixture.path().join("llama-server");
+        let managed = fixture.path().join("managed.gguf");
+        let custom = fixture.path().join("custom.gguf");
+        for file in [&executable, &managed, &custom] {
+            std::fs::write(file, b"fixture").unwrap();
+        }
         let mut setup = LocalSetup::from_preferences(&Preferences::default());
-        setup.summary_model = SummaryModel::Model(AssistantModel::Gemma12B);
-        assert_eq!(
-            setup.model_order(AssistantTask::Summary),
-            [AssistantModel::Gemma12B]
-        );
-        assert!(setup.model(AssistantTask::Summary).is_none());
-        assert_eq!(
-            setup.model_order(AssistantTask::Question),
-            [AssistantModel::Qwen4B]
-        );
+        setup.model = Some(AssistantModel::Qwen4B);
+        setup.inventory.models = vec![(AssistantModel::Qwen4B, managed.clone())];
+        setup.custom.executable = Some(executable);
+        let assert_tasks = |expected: &Path, setup: &LocalSetup| {
+            assert_eq!(
+                setup.assistant(AssistantTask::Question).unwrap().model,
+                expected
+            );
+            assert_eq!(
+                setup.assistant(AssistantTask::Summary).unwrap().model,
+                expected
+            );
+        };
+        assert_tasks(&managed, &setup);
+        setup.custom.model = Some(custom.clone());
+        assert_tasks(&custom, &setup);
     }
 }

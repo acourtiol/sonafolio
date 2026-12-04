@@ -256,7 +256,7 @@ impl NotebookExtras {
                 ));
         } else if !assistant.enabled {
             panel = panel.child(super::assistant::disabled_notice(cx));
-        } else if (!remote.enabled && !setup.ready(AssistantTask::Summary)) || setup.installing() {
+        } else if (!remote.enabled && !setup.ready()) || setup.installing() {
             panel = panel.child(setup.render_assistant(AssistantTask::Summary, false, false, cx));
         } else {
             if remote.enabled {

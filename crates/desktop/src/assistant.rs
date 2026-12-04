@@ -305,8 +305,7 @@ impl AssistantPanel {
                         cx,
                     ))
                     .when(
-                        (setup.ready(AssistantTask::Summary) || remote.enabled)
-                            && !setup.installing(),
+                        (setup.ready() || remote.enabled) && !setup.installing(),
                         |actions| {
                             actions.child(button(
                                 "summary-generate",

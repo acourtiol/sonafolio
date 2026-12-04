@@ -59,7 +59,8 @@ pub(super) struct Preferences {
     pub assistant_compute: Option<Compute>,
     pub assistant_model: Option<AssistantModel>,
     pub assistant_priority: Priority,
-    pub summary_model: super::runtime_setup::SummaryModel,
+    #[serde(rename = "summaryModel", skip_serializing)]
+    pub legacy_summary_model: super::runtime_setup::LegacySummaryModel,
     pub semantic_search: SemanticPreferences,
     pub summary_language: Option<String>,
     pub export: ExportOptions,

@@ -2,7 +2,6 @@ use super::{Meeting, Reader, Scope, event_instant, event_time, language, store::
 use crate::{
     appearance::{Language, colors},
     button,
-    runtime_setup::AssistantTask,
     workspace::{self, DISPLAY, glyph, icon},
 };
 use chrono::{DateTime, Local, Utc};
@@ -805,7 +804,7 @@ impl Reader {
                         cx,
                     ));
         } else if self.assistant.enabled
-            && self.local_setup.ready(AssistantTask::Summary)
+            && self.local_setup.ready()
             && self.agenda.source_root.is_some()
         {
             let label = if brief.is_some() {

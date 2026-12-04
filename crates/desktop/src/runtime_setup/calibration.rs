@@ -308,13 +308,7 @@ struct AutomaticCandidate {
 }
 
 fn automatic_calibration_model(setup: &LocalSetup) -> Option<AssistantModel> {
-    setup
-        .model
-        .or(match setup.summary_model {
-            super::SummaryModel::Model(model) => Some(model),
-            _ => None,
-        })
-        .or_else(|| setup.model_order(AssistantTask::Question).first().copied())
+    setup.model_order().first().copied()
 }
 
 fn automatic_backend_calibration_allowed(setup: &LocalSetup) -> bool {
@@ -893,10 +887,7 @@ fn describe(result: &Measurement, locale: Language) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        preferences::Preferences,
-        runtime_setup::{GIB, SummaryModel},
-    };
+    use crate::{preferences::Preferences, runtime_setup::GIB};
 
     #[test]
     fn measured_order_uses_the_matching_workload_and_engine() {
@@ -982,16 +973,14 @@ mod tests {
     fn automatic_calibration_uses_explicit_model_before_recommendations() {
         let mut setup = LocalSetup::from_preferences(&Preferences::default());
         setup.model = Some(AssistantModel::Gemma12B);
-        setup.summary_model = SummaryModel::Automatic;
         assert_eq!(
             automatic_calibration_model(&setup),
             Some(AssistantModel::Gemma12B)
         );
         setup.model = None;
-        setup.summary_model = SummaryModel::Model(AssistantModel::Qwen35);
         assert_eq!(
             automatic_calibration_model(&setup),
-            Some(AssistantModel::Qwen35)
+            Some(AssistantModel::Qwen4B)
         );
     }
 
@@ -1059,7 +1048,7 @@ mod tests {
 
         let route = |setup: &LocalSetup, task| {
             let default = setup.engine().unwrap();
-            let route = setup.assistant_route(default, setup.model(task).unwrap(), task);
+            let route = setup.assistant_route(default, setup.model().unwrap(), task);
             (route.primary.0, route.fallback.map(|(engine, _)| engine))
         };
         assert_eq!(

@@ -1241,7 +1241,7 @@ impl ChatPanel {
             if !assistant_enabled {
                 return panel.child(super::assistant::disabled_notice(cx));
             }
-            if (!remote.enabled && !setup.ready(AssistantTask::Question)) || setup.installing() {
+            if (!remote.enabled && !setup.ready()) || setup.installing() {
                 return panel.child(setup.render_assistant(
                     AssistantTask::Question,
                     false,
@@ -1613,8 +1613,7 @@ impl Reader {
                 || (self.assistant.enabled
                     && panel.can_ask()
                     && !self.local_setup.installing()
-                    && (self.remote_inference.assistant.enabled
-                        || self.local_setup.ready(AssistantTask::Question)))
+                    && (self.remote_inference.assistant.enabled || self.local_setup.ready()))
             {
                 window.focus(&input.focus_handle(cx), cx);
             }
