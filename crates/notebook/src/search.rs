@@ -148,22 +148,45 @@ pub fn first_hit(session: &SearchSession, text: &str) -> Option<SearchHit> {
 }
 
 pub fn passes_facets(session: &SearchSession, query: &SearchQuery) -> bool {
+    matches_metadata(
+        &session.matter_ids,
+        session.started_at_utc.as_deref(),
+        &session.app,
+        query,
+    )
+}
+
+pub fn listing_passes_facets(listing: &crate::NotebookListing, query: &SearchQuery) -> bool {
+    matches_metadata(
+        &listing.matter_ids,
+        listing.started_at_utc.as_deref(),
+        &listing.app,
+        query,
+    )
+}
+
+fn matches_metadata(
+    matter_ids: &[String],
+    started_at_utc: Option<&str>,
+    app: &str,
+    query: &SearchQuery,
+) -> bool {
     if query
         .matter_id
         .as_ref()
-        .is_some_and(|id| !session.matter_ids.iter().any(|m| m == id))
+        .is_some_and(|id| !matter_ids.iter().any(|m| m == id))
     {
         return false;
     }
     if query.from_utc.as_ref().is_some_and(|from| {
-        session.started_at_utc.as_ref().is_none_or(|date| {
+        started_at_utc.is_none_or(|date| {
             compare_instants(date, from).is_none_or(|order| order == std::cmp::Ordering::Less)
         })
     }) {
         return false;
     }
     if query.to_utc.as_ref().is_some_and(|to| {
-        session.started_at_utc.as_ref().is_none_or(|date| {
+        started_at_utc.is_none_or(|date| {
             compare_instants(date, to).is_none_or(|order| order != std::cmp::Ordering::Less)
         })
     }) {
@@ -172,7 +195,7 @@ pub fn passes_facets(session: &SearchSession, query: &SearchQuery) -> bool {
     if query
         .app
         .as_ref()
-        .is_some_and(|app| !session.app.eq_ignore_ascii_case(app))
+        .is_some_and(|filter| !app.eq_ignore_ascii_case(filter))
     {
         return false;
     }
