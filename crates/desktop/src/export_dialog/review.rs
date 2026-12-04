@@ -200,6 +200,18 @@ impl MinutesReview {
                     Reader::show_export,
                     cx,
                 ))
+                .when(self.writable, |s| {
+                    s.child(button(
+                        "minutes-drive-backup",
+                        l.pick(
+                            "Back up notebook to Google Drive…",
+                            "Sauvegarder le carnet sur Google Drive…",
+                        )
+                        .into(),
+                        Reader::drive_export,
+                        cx,
+                    ))
+                })
             });
         panel.child(button(
             "minutes-back",

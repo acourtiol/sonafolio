@@ -210,18 +210,80 @@ impl Drop for LocalLibrary {
 }
 
 pub(super) fn restore_into(archive: &Path, library: &Path) -> io::Result<PathBuf> {
+    match std::fs::create_dir_all(library) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    if !std::fs::symlink_metadata(library)?.file_type().is_dir()
+        || library.join("session.json").try_exists()?
+        || library.join("library-id").try_exists()?
+    {
+        return Err(io::Error::other(
+            "Choose a local notebook library to restore this backup.",
+        ));
+    }
     let sessions = library.join("sessions");
-    match std::fs::symlink_metadata(&sessions) {
-        Ok(metadata) if metadata.file_type().is_dir() => {}
-        Ok(_) => {
-            return Err(io::Error::other(
-                "The library sessions path is not a directory.",
-            ));
+    match std::fs::create_dir(&sessions) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if !std::fs::symlink_metadata(&sessions)?.file_type().is_dir() {
+                return Err(io::Error::other(
+                    "The library sessions path is not a directory.",
+                ));
+            }
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => std::fs::create_dir(&sessions)?,
         Err(error) => return Err(error),
     }
     sonafolio_notebook::backup::restore_backup(archive, &sessions)
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn restores_to_a_fresh_local_library() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(
+            source.join("session.json"),
+            br#"{"schemaVersion":4,"id":"meeting","endedAtUtc":"2026-12-01T10:00:00Z"}"#,
+        )
+        .unwrap();
+        fs::write(source.join("transcript.jsonl"), b"").unwrap();
+        let archive = temp.path().join("backup.zip");
+        sonafolio_notebook::backup::export_backup(&source, &archive).unwrap();
+
+        let root = temp.path().join("notebooks/library");
+        let restored = restore_into(&archive, &root).unwrap();
+        assert_eq!(
+            restored,
+            root.join("sessions/meeting").canonicalize().unwrap()
+        );
+        assert_eq!(
+            restore_into(&archive, &root).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+    }
+
+    #[test]
+    fn rejects_a_notebook_or_shared_store_as_a_restore_root() {
+        let root = tempfile::tempdir().unwrap();
+        for marker in ["session.json", "library-id"] {
+            fs::write(root.path().join(marker), b"").unwrap();
+            let error = restore_into(&root.path().join("backup.zip"), root.path()).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("Choose a local notebook library")
+            );
+            assert!(!root.path().join("sessions").exists());
+            fs::remove_file(root.path().join(marker)).unwrap();
+        }
+    }
 }
 
 impl Reader {

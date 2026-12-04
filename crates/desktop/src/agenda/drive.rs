@@ -72,6 +72,12 @@ impl Reader {
         self.run_drive(DriveAction::List, cx);
     }
 
+    fn drive_restore_library(&self) -> Option<PathBuf> {
+        self.local_recordings_path()
+            .or_else(|| self.recording.library.clone())
+            .or_else(|| crate::recording::fallback_library(None))
+    }
+
     fn run_drive(&mut self, action: DriveAction, cx: &mut Context<Self>) {
         let Some(grant) = self.agenda.cache.drive else {
             return;
@@ -101,6 +107,7 @@ impl Reader {
                     let (client, token) = access(&path, Scope::Drive, grant, &cancel)?;
                     let token = &token.access_token;
                     let fail = io::Error::other;
+                    let mut restored = None;
                     let message = match action {
                         DriveAction::Upload(source, title) => {
                             let dir = tempfile::tempdir()?;
@@ -144,18 +151,22 @@ impl Reader {
                                 ));
                             }
                             let local = crate::local_library::restore_into(file.path(), &root)?;
-                            l.pick(
+                            let message = l.pick(
                                 format!("Restored a new local copy at {}.", local.display()),
                                 format!(
                                     "Nouvelle copie locale restaurée dans {}.",
                                     local.display()
                                 ),
-                            )
+                            );
+                            restored = Some(local);
+                            message
                         }
                         DriveAction::List => String::new(),
                     };
-                    let list = client.list_drive_backups(token, &cancel);
-                    Ok::<_, io::Error>((list, message))
+                    let list = restored
+                        .is_none()
+                        .then(|| client.list_drive_backups(token, &cancel));
+                    Ok::<_, io::Error>((list, message, restored))
                 })
                 .await;
             _ = reader.update(cx, |r, c| {
@@ -163,23 +174,31 @@ impl Reader {
                     return;
                 }
                 match result {
-                    Ok((list, mut message)) => {
+                    Ok((list, mut message, restored)) => {
                         if !message.is_empty() {
                             r.agenda.upload = None;
                         }
                         match list {
-                            Ok(mut entries) => {
+                            Some(Ok(mut entries)) => {
                                 entries.sort_by(|a, b| b.created_time.cmp(&a.created_time));
                                 r.agenda.backups = entries;
                             }
-                            Err(e) => {
+                            Some(Err(e)) => {
                                 if !message.is_empty() {
                                     message.push(' ');
                                 }
                                 message.push_str(&e.to_string());
                             }
+                            None => {}
                         }
                         r.agenda.drive_message = message;
+                        if let Some(local) = restored
+                            && matches!(r.tools, Some(LibraryTools::Drive))
+                            && !r.folder_context_busy()
+                            && !r.editing_notebook()
+                        {
+                            r.open_folder_from_launch(local, c);
+                        }
                     }
                     Err(e) => r.agenda.drive_message = e.to_string(),
                 }
@@ -217,41 +236,72 @@ impl Reader {
         }
         if self.agenda.cache.drive.is_none() {
             body = body.child(self.google_connection_card(Scope::Drive, false, cx));
-        } else if let Some(op) = &self.agenda.drive_op {
-            body = body.child(op.label.clone()).child(button(
-                "drive-cancel",
-                l.pick("Cancel", "Annuler").into(),
-                |r, c| r.cancel_google(Scope::Drive, c),
-                cx,
-            ));
         } else {
-            if self.agenda.upload.is_some() {
-                body = body.child(workspace::primary(
-                    "drive-upload",
-                    l.pick("Upload this notebook", "Envoyer ce carnet").into(),
-                    |r, c| {
-                        if let Some((source, title)) = r.agenda.upload.clone() {
-                            r.run_drive(DriveAction::Upload(source, title), c);
-                        }
-                    },
-                    cx,
-                ));
+            let busy = self.agenda.drive_op.is_some();
+            if let Some(op) = &self.agenda.drive_op {
+                body = body
+                    .child(
+                        div()
+                            .id("drive-progress")
+                            .role(gpui::Role::Status)
+                            .aria_label(op.label.clone())
+                            .child(op.label.clone()),
+                    )
+                    .child(button(
+                        "drive-cancel",
+                        l.pick("Cancel", "Annuler").into(),
+                        |r, c| r.cancel_google(Scope::Drive, c),
+                        cx,
+                    ));
             }
-            body = body.child(button(
-                "drive-refresh",
-                l.pick("Refresh backups", "Actualiser les sauvegardes")
-                    .into(),
-                Reader::refresh_drive,
-                cx,
-            ));
-            if self.agenda.backups.is_empty() {
+            if self.agenda.upload.is_some() {
+                body = body.child(
+                    workspace::primary(
+                        "drive-upload",
+                        l.pick("Upload this notebook", "Envoyer ce carnet").into(),
+                        |r, c| {
+                            if let Some((source, title)) = r.agenda.upload.clone() {
+                                r.run_drive(DriveAction::Upload(source, title), c);
+                            }
+                        },
+                        cx,
+                    )
+                    .disabled(busy),
+                );
+            }
+            body = body.child(
+                button(
+                    "drive-refresh",
+                    l.pick("Refresh backups", "Actualiser les sauvegardes")
+                        .into(),
+                    Reader::refresh_drive,
+                    cx,
+                )
+                .disabled(busy),
+            );
+            if !busy && self.agenda.backups.is_empty() {
                 body = body.child(div().text_sm().text_color(p.muted).child(l.pick(
-                    "To back up a meeting, open its Export menu.",
-                    "Pour sauvegarder une réunion, ouvrez son menu Exporter.",
+                    "No backups found. To restore from another device, connect the Google account that made the backup.",
+                    "Aucune sauvegarde trouvée. Pour restaurer un carnet depuis un autre appareil, connectez le compte Google qui a créé la sauvegarde.",
                 )));
             }
+            let destination = self.drive_restore_library();
+            if !self.agenda.backups.is_empty() {
+                let folder_text = match &destination {
+                    Some(folder) => l.pick(
+                        format!("Restore to {}", folder.display()),
+                        format!("Restaurer dans {}", folder.display()),
+                    ),
+                    None => l
+                        .pick(
+                            "Choose a local library to restore a backup.",
+                            "Choisissez une bibliothèque locale pour restaurer une sauvegarde.",
+                        )
+                        .into(),
+                };
+                body = body.child(div().text_sm().text_color(p.muted).child(folder_text));
+            }
             for (i, b) in self.agenda.backups.iter().enumerate() {
-                let backup = b.clone();
                 let mut row = div()
                     .w_full()
                     .flex()
@@ -270,18 +320,25 @@ impl Reader {
                             b.size as f64 / 1048576.0
                         )),
                     ));
-                if self.local_recordings_path().is_some() {
-                    row = row.child(button(
-                        ("drive-restore", i),
-                        l.pick("Restore to library", "Restaurer dans la bibliothèque")
-                            .into(),
-                        move |r, c| {
-                            if let Some(root) = r.local_recordings_path() {
-                                r.run_drive(DriveAction::Restore(backup.clone(), root), c);
-                            }
-                        },
-                        cx,
-                    ));
+                if let Some(root) = destination.clone() {
+                    let backup = b.clone();
+                    let label = l.pick(
+                        format!("Restore {} to the library", b.name),
+                        format!("Restaurer {} dans la bibliothèque", b.name),
+                    );
+                    row = row.child(
+                        button(
+                            ("drive-restore", i),
+                            l.pick("Restore to library", "Restaurer dans la bibliothèque")
+                                .into(),
+                            move |r, c| {
+                                r.run_drive(DriveAction::Restore(backup.clone(), root.clone()), c);
+                            },
+                            cx,
+                        )
+                        .accessibility_label(label)
+                        .disabled(busy),
+                    );
                 }
                 body = body.child(row);
             }
@@ -291,6 +348,7 @@ impl Reader {
                 div()
                     .id("drive-notice")
                     .role(gpui::Role::Status)
+                    .aria_label(self.agenda.drive_message.clone())
                     .child(self.agenda.drive_message.clone()),
             );
         }
