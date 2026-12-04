@@ -17,6 +17,26 @@ pub(super) enum Section {
     Connections,
 }
 
+impl Section {
+    const ALL: [Self; 5] = [
+        Self::General,
+        Self::Capture,
+        Self::Models,
+        Self::Library,
+        Self::Connections,
+    ];
+
+    fn label(self, locale: super::appearance::Language) -> &'static str {
+        match self {
+            Self::General => locale.pick("General", "Général"),
+            Self::Capture => locale.pick("Recording & presentations", "Capture et présentations"),
+            Self::Models => locale.pick("Models & hardware", "Modèles et matériel"),
+            Self::Library => locale.pick("Library & privacy", "Bibliothèque et confidentialité"),
+            Self::Connections => locale.pick("Connections", "Connexions"),
+        }
+    }
+}
+
 impl Reader {
     pub(super) fn show_settings(&mut self, cx: &mut Context<Self>) {
         if !self.loading
@@ -266,65 +286,84 @@ impl Reader {
         }
         let advanced_tab = matches!(self.settings_section, Section::Models | Section::Library);
         let advanced = self.settings_advanced || advanced_tab;
-        let mut sections = div().flex().flex_wrap().gap_1();
-        for (i, (section, label)) in [
-            (Section::General, t("General", "Général")),
-            (
-                Section::Capture,
-                t("Recording & presentations", "Capture et présentations"),
-            ),
-            (
-                Section::Models,
-                t("Models & hardware", "Modèles et matériel"),
-            ),
-            (
-                Section::Library,
-                t("Library & privacy", "Bibliothèque et confidentialité"),
-            ),
-            (Section::Connections, t("Connections", "Connexions")),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if !advanced && matches!(section, Section::Models | Section::Library) {
-                continue;
-            }
-            sections = sections.child(option(
-                ("settings-section", i),
-                label,
-                self.settings_section == section,
-                move |r, c| {
-                    r.settings_section = section;
+        let palette = colors(cx);
+        let mut sections = div()
+            .id("settings-tabs")
+            .role(Role::TabList)
+            .aria_label(title)
+            .flex()
+            .min_w_0()
+            .flex_shrink_0()
+            .overflow_x_scroll()
+            .track_scroll(&self.settings_tab_scroll)
+            .border_b_1()
+            .border_color(palette.border);
+        for (i, section) in Section::ALL.into_iter().enumerate() {
+            let label = section.label(locale);
+            let selected = section == self.settings_section;
+            sections = sections.child(
+                crate::workspace::action(
+                    ("settings-section", i),
+                    label.into(),
+                    move |r, c| {
+                        r.settings_section = section;
+                        r.settings_tab_scroll.scroll_to_item(i);
+                        c.notify();
+                    },
+                    cx,
+                )
+                .role(Role::Tab)
+                .aria_selected(selected)
+                .track_focus(&self.settings_tab_focus[i])
+                .tab_stop(selected)
+                .on_key_down(cx.listener(move |r, e: &gpui::KeyDownEvent, window, c| {
+                    let count = Section::ALL.len();
+                    let next = match e.keystroke.key.as_str() {
+                        "left" => (i + count - 1) % count,
+                        "right" => (i + 1) % count,
+                        "home" => 0,
+                        "end" => count - 1,
+                        _ => return,
+                    };
+                    r.settings_section = Section::ALL[next];
+                    r.settings_tab_scroll.scroll_to_item(next);
+                    window.focus(&r.settings_tab_focus[next], c);
+                    c.stop_propagation();
                     c.notify();
-                },
-                cx,
-            ));
+                }))
+                .flex_shrink_0()
+                .px_3()
+                .py_2()
+                .text_sm()
+                .whitespace_nowrap()
+                .font_weight(if selected {
+                    gpui::FontWeight::SEMIBOLD
+                } else {
+                    gpui::FontWeight::NORMAL
+                })
+                .text_color(if selected {
+                    palette.text
+                } else {
+                    palette.muted
+                })
+                .border_b_2()
+                .border_color(if selected {
+                    palette.accent
+                } else {
+                    palette.background
+                })
+                .hover(|s| s.bg(palette.surface))
+                .focus_visible(|s| s.border_color(palette.text))
+                .child(label),
+            );
         }
-        sections = sections.child(button(
-            "settings-advanced",
-            if advanced {
-                t("Hide advanced", "Masquer les réglages avancés")
-            } else {
-                t("Advanced…", "Réglages avancés…")
-            }
-            .into(),
-            move |r, c| {
-                r.settings_advanced = !advanced;
-                if advanced_tab {
-                    r.settings_section = Section::General;
-                }
-                c.notify();
-            },
-            cx,
-        ));
-        let panel = div()
-            .id("settings-panel")
+        let page = div()
             .flex()
             .flex_col()
             .flex_1()
+            .min_w_0()
             .min_h_0()
-            .overflow_y_scroll()
-            .gap_4()
+            .gap_3()
             .child(
                 div()
                     .flex()
@@ -334,7 +373,18 @@ impl Reader {
                     .child(button("close-settings", back, Reader::close_settings, cx)),
             )
             .child(sections);
-        match self.settings_section {
+        let panel = div()
+            .id(("settings-panel", self.settings_section as usize))
+            .role(Role::TabPanel)
+            .aria_label(self.settings_section.label(locale))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_4()
+            .pt_2();
+        let content = match self.settings_section {
             Section::General => panel
                 .child(
                     div()
@@ -411,12 +461,8 @@ impl Reader {
                 )
                 .child(button(
                     "general-device-setup",
-                    t(
-                        "Set up local features…",
-                        "Configurer les fonctions locales…",
-                    )
-                    .into(),
-                    Reader::review_device_setup,
+                    t("Reopen onboarding…", "Revoir la configuration initiale…").into(),
+                    Reader::reopen_onboarding,
                     cx,
                 ))
                 .child(self.render_local_identity(cx))
@@ -580,7 +626,25 @@ impl Reader {
                     .child(self.render_mcp_settings(cx))
                     .child(self.render_shared_folder_settings(cx))
                 }),
-        }
+        };
+        page.child(content.when(!advanced_tab, |s| {
+            s.child(
+                div().flex().child(super::secondary_button(
+                    "settings-advanced",
+                    if advanced {
+                        t("Fewer settings", "Moins de réglages")
+                    } else {
+                        t("More settings", "Plus de réglages")
+                    }
+                    .into(),
+                    |r, c| {
+                        r.settings_advanced = !r.settings_advanced;
+                        c.notify();
+                    },
+                    cx,
+                )),
+            )
+        }))
     }
 
     fn save_appearance(&mut self, cx: &mut Context<Self>) {

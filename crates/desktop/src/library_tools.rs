@@ -128,24 +128,23 @@ impl Reader {
             .gap_3()
             .min_h_0()
             .flex_1()
-            .child(
-                div()
-                    .id("search-heading")
-                    .role(Role::Heading)
-                    .aria_level(2)
-                    .text_2xl()
-                    .child(language(cx).pick(
-                        "Search local transcripts and slides",
-                        "Rechercher dans les transcriptions et les diapositives locales",
-                    )),
-            )
+            .child(crate::workspace::heading(
+                "search-heading",
+                language(cx).pick("Search meetings", "Rechercher dans les réunions"),
+            ))
             .child(
                 div()
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(tool.query.clone())
-                    .child(button(
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .min_w(gpui::px(160.))
+                            .flex_1()
+                            .child(tool.query.clone()),
+                    )
+                    .child(crate::workspace::primary(
                         "search-run",
                         language(cx).pick("Search", "Rechercher").into(),
                         Reader::run_local_search,
@@ -199,8 +198,10 @@ impl Reader {
             };
             hits_view = hits_view.child(
                 div()
-                    .mt_2()
-                    .text_base()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(crate::appearance::colors(cx).border)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(format!("{} · {count} {unit}", result.session.title,)),
             );
             for (hit_index, hit) in result.hits.iter().enumerate() {

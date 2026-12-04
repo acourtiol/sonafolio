@@ -73,13 +73,29 @@ impl MinutesReview {
                 cx,
             ));
         }
-        panel = panel
-            .child(
-                div()
-                    .text_lg()
-                    .child(l.pick("Outgoing preview", "Aperçu du partage")),
-            )
-            .child(div().child(self.preview.text(l.pick(false, true))));
+        let palette = crate::appearance::colors(cx);
+        let preview = l.pick("Outgoing preview", "Aperçu du partage");
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_4()
+                .rounded_lg()
+                .bg(palette.surface)
+                .border_1()
+                .border_color(palette.border)
+                .child(
+                    div()
+                        .id("minutes-preview-title")
+                        .role(Role::Heading)
+                        .aria_level(2)
+                        .font_family(crate::workspace::DISPLAY)
+                        .text_size(gpui::px(25.))
+                        .child(preview),
+                )
+                .child(div().child(self.preview.text(l.pick(false, true)))),
+        );
         if self.preview.has_content() {
             let mut formats = div().flex().flex_wrap().gap_2();
             for (i, kind) in [
@@ -104,7 +120,7 @@ impl MinutesReview {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(button(
+                    .child(crate::workspace::primary(
                         "minutes-copy",
                         l.pick(
                             "Copy for email or Google Docs",
