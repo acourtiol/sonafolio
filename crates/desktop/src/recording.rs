@@ -3709,6 +3709,10 @@ impl Reader {
                 let keep_workspace = std::mem::take(&mut reader.recording.keep_workspace);
                 match result {
                     Ok((path, notebook, notice)) => {
+                        if let Some(library) = reader.recording.library.clone() {
+                            reader.remember_backup_library(&library);
+                        }
+                        reader.refresh_drive_backup_jobs(cx);
                         reader.finish_capture_notes(
                             &notebook.notes,
                             notebook.notes_rich.as_ref(),

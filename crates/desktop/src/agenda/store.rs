@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use uuid::Uuid;
 
@@ -43,6 +43,11 @@ pub(super) struct Cache {
     pub client: Option<Uuid>,
     pub calendar: Option<Connection>,
     pub drive: Option<Connection>,
+    pub automatic_drive_backups: bool,
+    pub automatic_drive_backups_since: Option<i64>,
+    pub automatic_backups: BTreeMap<String, AutomaticBackupState>,
+    pub backup_libraries: BTreeSet<PathBuf>,
+    pub backup_device: Option<Uuid>,
     pub refreshed: Option<i64>,
     pub meetings: Vec<Meeting>,
     pub skipped: usize,
@@ -57,12 +62,26 @@ impl Default for Cache {
             client: None,
             calendar: None,
             drive: None,
+            automatic_drive_backups: false,
+            automatic_drive_backups_since: None,
+            automatic_backups: BTreeMap::new(),
+            backup_libraries: BTreeSet::new(),
+            backup_device: None,
             refreshed: None,
             meetings: vec![],
             skipped: 0,
             briefs: BTreeMap::new(),
         }
     }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct AutomaticBackupState {
+    pub library: String,
+    pub fingerprint: String,
+    pub backed_up_at: Option<String>,
+    pub retention_pending: bool,
 }
 
 pub(super) fn changed() -> io::Error {
@@ -172,6 +191,37 @@ pub(super) fn library_key(root: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_backup_opt_in_and_fingerprints_survive_cache_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agenda.json");
+        Cache::update(&file, |cache| {
+            cache.automatic_drive_backups = true;
+            cache.automatic_drive_backups_since = Some(1_800_000_000_000);
+            cache.automatic_backups.insert(
+                "library:notebook".into(),
+                AutomaticBackupState {
+                    library: "library".into(),
+                    fingerprint: "archive-fingerprint".into(),
+                    backed_up_at: Some("2026-12-04T10:00:00Z".into()),
+                    retention_pending: true,
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+
+        let cache = Cache::load(&file).unwrap();
+        assert!(cache.automatic_drive_backups);
+        assert_eq!(cache.automatic_drive_backups_since, Some(1_800_000_000_000));
+        let state = &cache.automatic_backups["library:notebook"];
+        assert_eq!(state.library, "library");
+        assert_eq!(state.fingerprint, "archive-fingerprint");
+        assert_eq!(state.backed_up_at.as_deref(), Some("2026-12-04T10:00:00Z"));
+        assert!(state.retention_pending);
+    }
+
     #[test]
     fn disconnect_wins_over_stale_jobs_and_failed_updates_preserve_the_snapshot() {
         let dir = tempfile::tempdir().unwrap();
