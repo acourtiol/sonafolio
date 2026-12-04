@@ -16,6 +16,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   SONAFOLIO_CHROME_STORE_ID: ${{ vars.SONAFOLIO_CHROME_STORE_ID }}
+  SONAFOLIO_VERIFY_GOOGLE_OAUTH: ${{ github.ref_type == 'tag' || (github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID != '' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET != '') }}
 
 concurrency:
   group: desktop-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
@@ -85,6 +86,10 @@ jobs:
         env:
           SONAFOLIO_GOOGLE_CLIENT_ID: ${{ github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID || '' }}
           SONAFOLIO_GOOGLE_CLIENT_SECRET: ${{ github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET || '' }}
+      - if: env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && runner.os != 'Linux'
+        name: Verify the packaged Google OAuth client
+        run: |
+          python -c "import subprocess, sys; binary = 'target/release/sonafolio-desktop' + ('.exe' if sys.platform == 'win32' else ''); subprocess.run([binary, '--verify-google-oauth'], check=True)"
       - if: runner.os == 'Windows'
         name: Qualify the on-demand Intel OpenVINO baseline
         shell: pwsh
@@ -143,6 +148,9 @@ jobs:
         env:
           SONAFOLIO_GOOGLE_CLIENT_ID: ${{ github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID || '' }}
           SONAFOLIO_GOOGLE_CLIENT_SECRET: ${{ github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET || '' }}
+      - if: env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && runner.os == 'Linux'
+        name: Verify the packaged Google OAuth client
+        run: target/release/sonafolio-desktop --verify-google-oauth
       - if: runner.os == 'Linux'
         name: Build and install-test the Debian and RPM packages
         run: |
