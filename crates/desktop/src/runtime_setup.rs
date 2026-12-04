@@ -342,26 +342,28 @@ impl LocalSetup {
     pub(super) fn onboarding_download_resources(
         &self,
         speech_assets: impl IntoIterator<Item = &'static RuntimeAsset>,
-        include_assistant: bool,
     ) -> Vec<Resource> {
         let mut resources: Vec<_> = speech_assets
             .into_iter()
             .map(Resource::WhisperRuntime)
             .collect();
-        if !include_assistant {
-            return resources;
-        }
         if self.engine().is_none()
             && let Some(package) = self.recommended_engine()
         {
             resources.push(Resource::Package(package));
         }
-        if self.model(AssistantTask::Question).is_none()
-            && let Some(model) = self.model_order(AssistantTask::Question).into_iter().next()
-        {
-            resources.push(Resource::Model(model));
+        for task in [AssistantTask::Question, AssistantTask::Summary] {
+            if self.model(task).is_none()
+                && let Some(model) = self.model_order(task).into_iter().next()
+                && !resources
+                    .iter()
+                    .any(|resource| matches!(resource, Resource::Model(queued) if *queued == model))
+            {
+                resources.push(Resource::Model(model));
+            }
         }
-        if self.embedding_model().is_none()
+        if self.semantic.enabled
+            && self.embedding_model().is_none()
             && let Some(model) = EmbeddingModel::ALL
                 .into_iter()
                 .find(|model| self.inventory.available_ram >= model.bytes() * 2 + GIB)
@@ -1790,6 +1792,23 @@ pub(super) fn connection_guidance(error: &io::Error, locale: Language) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recommended_setup_uses_one_assistant_model_for_questions_and_summaries() {
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.inventory.available_ram = 8 * GIB;
+        setup.semantic.enabled = false;
+        let resources = setup.onboarding_download_resources([]);
+        assert!(resources.iter().any(|resource| matches!(resource, Resource::Package(package) if package.tool == Tool::Assistant)));
+        let models = resources
+            .iter()
+            .filter_map(|resource| match resource {
+                Resource::Model(model) => Some(*model),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(models, [AssistantModel::Qwen4B]);
+    }
 
     #[test]
     fn automatic_skips_accelerators_without_a_host_assistant_package() {

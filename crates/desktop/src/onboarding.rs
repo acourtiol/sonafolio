@@ -2,7 +2,7 @@ mod journey;
 use crate::{
     Reader,
     appearance::{Language, colors, language},
-    controls::{field, select, switch},
+    controls::{field, select},
     model_guide::{family_label, size_label},
     recording::{AudioPreference, render_audio_preference},
     runtime_setup::Resource,
@@ -48,7 +48,6 @@ pub(super) struct Onboarding {
     openvino_recommended: bool,
     estimated_device: Option<String>,
     advanced: bool,
-    assistant_downloads: bool,
     step: Step,
     name: Option<String>,
     name_input: Option<gpui::Entity<crate::text_entry::TextEntry>>,
@@ -127,8 +126,8 @@ impl Reader {
                 l.pick("Set up Sonafolio", "Configurer Sonafolio"),
             ))
             .child(div().text_color(p.muted).child(l.pick(
-                "Sonafolio picks local transcription tools for your device. Let participants know before you record.",
-                "Sonafolio choisit les outils de transcription locale adaptés à cet appareil. Prévenez les participants avant d’enregistrer.",
+                "Let participants know before you record.",
+                "Prévenez les participants avant d’enregistrer.",
             )))
             .child(
                 div()
@@ -167,23 +166,10 @@ impl Reader {
                     .when_some(draft.estimated_bytes.filter(|_| draft.advanced), |card, bytes| {
                         card.child(self.onboarding_download_details(draft, bytes, l))
                     })
-                    .child(switch(
-                        "welcome-assistant-downloads",
-                        l.pick(
-                            "Include models for summaries, Q&A and related passages",
-                            "Inclure les modèles de résumé, de questions et de recherche de passages",
-                        ),
-                        draft.assistant_downloads,
-                        |reader, enabled, cx| {
-                            if let Some(draft) = &mut reader.onboarding {
-                                draft.assistant_downloads = enabled;
-                                reader.continue_onboarding_setup(cx);
-                                reader.save_preferences();
-                                cx.notify();
-                            }
-                        },
-                        cx,
-                    )),
+                    .child(div().text_sm().text_color(p.muted).child(l.pick(
+                        "Local transcription and an assistant for meeting prep, summaries, and questions.",
+                        "Transcription locale et assistant pour préparer les réunions, créer des résumés et poser des questions.",
+                    ))),
             )
             .child(
                 div()
@@ -198,12 +184,15 @@ impl Reader {
                             cx,
                         ))
                     })
-                    .child(secondary_button(
-                        "welcome-continue",
-                        l.pick("Set up later", "Configurer plus tard").into(),
-                        Reader::finish_onboarding,
-                        cx,
-                    )),
+                    .when(
+                        draft.return_to_workspace || draft.requested.is_some() || draft.estimated_bytes.is_none(),
+                        |actions| actions.child(secondary_button(
+                            "welcome-continue",
+                            l.pick("Set up later", "Configurer plus tard").into(),
+                            Reader::finish_onboarding,
+                            cx,
+                        )),
+                    ),
             )
             .child(
                 div()
@@ -539,13 +528,9 @@ impl Reader {
             .as_ref()
             .filter(|draft| draft.fastflowlm_recommended)
             .and_then(|_| self.recording.engines.onboarding_fastflowlm_asset());
-        let include_assistant = self
-            .onboarding
-            .as_ref()
-            .is_some_and(|draft| draft.assistant_downloads);
         let resources = self
             .local_setup
-            .onboarding_download_resources(fastflowlm_asset, include_assistant);
+            .onboarding_download_resources(fastflowlm_asset);
         let device = self
             .recording
             .model_guide

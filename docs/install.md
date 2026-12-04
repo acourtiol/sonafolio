@@ -39,7 +39,7 @@ These are standalone packages distributed by the Sonafolio project. If your orga
 
 ### First use
 
-The welcome screen checks your computer and shows the download size. On a fresh install, **Set up and open sample** starts the recommended downloads and opens a bilingual meeting you can explore immediately. Try its timestamped decision or action to hear the source. The setup panel shows which local features are ready and lets you resume an interrupted download. You can also open the sample on its own, start recording, or choose **Add to Chrome…**. **Customize setup** shows the individual models and sizes.
+On first launch, Sonafolio checks your hardware and shows the combined download size for transcription and the local assistant. **Download and open sample** starts those downloads and opens a bilingual meeting you can explore while they run. Setup automatically selects a model for meeting prep, summaries, and questions. Use **Advanced options** to review individual downloads and adjust transcription preferences. **Connections and name** is optional. **Try the sample** lets you explore without downloading models.
 
 Open **Today** for your next recording and recent meetings. Fresh installs use **Automatic** meeting audio. Review the source before your first recording. Once your setup is ready, you can start a current or imminent calendar meeting by name with one click. **Record another meeting** starts an unscheduled session. You can accept or edit a suggested title inside its notebook after saving.
 

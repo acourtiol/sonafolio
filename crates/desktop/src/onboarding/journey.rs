@@ -20,7 +20,6 @@ pub(crate) struct Progress {
     language: LanguagePreference,
     priority: Priority,
     audio: AudioPreference,
-    assistant_downloads: bool,
 }
 
 impl Onboarding {
@@ -31,7 +30,6 @@ impl Onboarding {
             language: self.language,
             priority: self.priority,
             audio: self.meeting_audio,
-            assistant_downloads: self.assistant_downloads,
         }
     }
 
@@ -42,7 +40,6 @@ impl Onboarding {
             language: progress.language,
             priority: progress.priority,
             meeting_audio: progress.audio,
-            assistant_downloads: progress.assistant_downloads,
             ..Self::default()
         }
     }
@@ -214,7 +211,6 @@ mod tests {
         let draft = Onboarding::resume(&progress);
         assert!(draft.device_step());
         assert_eq!(draft.name.as_deref(), Some("Alex"));
-        assert!(!draft.assistant_downloads);
     }
 
     #[test]
@@ -223,7 +219,6 @@ mod tests {
             step: Step::Connections,
             name: Some(String::new()),
             meeting_audio: AudioPreference::Browser,
-            assistant_downloads: true,
             ..Onboarding::default()
         };
         let json = serde_json::to_string(&draft.progress()).unwrap();
@@ -232,6 +227,5 @@ mod tests {
         assert_eq!(restored.name.as_deref(), Some(""));
         assert_eq!(restored.meeting_audio, AudioPreference::Browser);
         assert!(!restored.setup_requested);
-        assert!(restored.assistant_downloads);
     }
 }
