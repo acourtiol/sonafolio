@@ -143,6 +143,8 @@ The read-only iCal subscription works without a Google Cloud project. The user o
 
 Build the Windows x64 package on Windows and the Apple Silicon package on macOS. The desktop workflow builds Windows, Apple Silicon and Linux installers. Branch builds upload preview artifacts. A matching version tag signs and publishes the four installers. The product IDs retain the preview names so existing installations and notebook libraries can be discovered.
 
+CI runs on GitHub’s latest hosted images. The Linux release binaries build in Ubuntu 24.04 for the package’s minimum glibc version, with clean installs tested on Ubuntu 24.04 and Fedora. The Apple Silicon build targets macOS 15.
+
 | Pilot target | Evidence on 3 December 2026 | Remaining physical check |
 | --- | --- | --- |
 | Windows x64 with supported Radeon hardware | Vulkan and CPU, with optional ROCm | Verify backend selection on a compatible device |

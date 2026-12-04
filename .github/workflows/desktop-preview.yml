@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-15, ubuntu-24.04]
+        os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,6 +47,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake pkg-config libasound2-dev libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-xkb-dev libxrandr-dev libxi-dev libxfixes-dev
       - run: rustup toolchain install stable --profile minimal
+      - if: runner.os == 'macOS'
+        name: Target Apple Silicon macOS 15 and later
+        run: |
+          test "$(uname -m)" = arm64
+          echo 'MACOSX_DEPLOYMENT_TARGET=15.0' >> "$GITHUB_ENV"
       - if: runner.os != 'Linux'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -71,7 +76,8 @@ jobs:
           "$sdkRoot\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - run: cargo +stable test --locked --workspace
       - run: python -c "import shutil; shutil.rmtree('target/debug')"
-      - run: cargo +stable build --locked --release -p sonafolio-desktop -p sonafolio-browser-bridge -p sonafolio-speakers -p sonafolio-mcp
+      - if: runner.os != 'Linux'
+        run: cargo +stable build --locked --release -p sonafolio-desktop -p sonafolio-browser-bridge -p sonafolio-speakers -p sonafolio-mcp
         env:
           SONAFOLIO_GOOGLE_CLIENT_ID: ${{ github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID || '' }}
           SONAFOLIO_GOOGLE_CLIENT_SECRET: ${{ github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET || '' }}
@@ -159,12 +165,14 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent "target/Sonafolio.app" target/Sonafolio-Preview-macos-arm64.zip
           sh packaging/macos/package-dmg.sh target/Sonafolio.app target/installers/Sonafolio-macOS-Apple-Silicon.dmg
       - if: runner.os == 'Linux'
+        name: Build Linux binaries for Ubuntu 24.04 and later
+        run: bash packaging/linux/build-release.sh
+        env:
+          SONAFOLIO_GOOGLE_CLIENT_ID: ${{ github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID || '' }}
+          SONAFOLIO_GOOGLE_CLIENT_SECRET: ${{ github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET || '' }}
+      - if: runner.os == 'Linux'
         name: Build and install-test the Debian and RPM packages
         run: |
-          python3 packaging/build-whisper.py --backend cpu --output target/release/runtimes/whisper/cpu
-          target/release/runtimes/whisper/cpu/whisper-cli --help
-          python3 packaging/build-speakers.py --platform linux-x64 --output target/release/runtimes/speakers
-          target/release/sonafolio-speaker-helper --probe "$(realpath target/release/runtimes/speakers)"
           version=$(python3 packaging/release/assets.py)
           packaging/linux/build-rpm.sh "$version" target/installers
           packaging/linux/verify.sh "target/installers/sonafolio_${version}_amd64.deb" target/installers/sonafolio-*.x86_64.rpm
@@ -194,7 +202,7 @@ jobs:
     name: Sign, verify and publish
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write
