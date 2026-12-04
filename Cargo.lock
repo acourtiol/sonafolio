@@ -3493,310 +3493,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
-name = "sonafolio-app-updates"
-version = "0.1.0"
-dependencies = [
- "bzip2",
- "flate2",
- "futures-util",
- "hex",
- "pep440_rs",
- "reqwest",
- "ring",
- "rustls",
- "semver 1.0.28",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tar",
- "tempfile",
- "time 0.3.55",
- "tokio",
- "url",
- "velopack",
- "windows-sys 0.101.0",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "sonafolio-assistant"
-version = "0.1.0"
-dependencies = [
- "hex",
- "libc",
- "sonafolio-inference",
- "sonafolio-library-index",
- "sonafolio-notebook",
- "sonafolio-speech",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "time 0.3.55",
- "uuid",
- "windows 0.101.0",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "sonafolio-browser-bridge"
-version = "0.1.0"
-dependencies = [
- "base64",
- "hex",
- "image",
- "libc",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "url",
- "uuid",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "sonafolio-capture"
-version = "0.1.0"
-dependencies = [
- "block2 0.6.2",
- "cpal",
- "dispatch2",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-audio",
- "objc2-core-audio-types",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-foundation 0.3.2",
- "objc2-screen-capture-kit",
- "wasapi",
- "windows 0.101.0",
- "windows-core 0.101.0",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "sonafolio-desktop"
-version = "0.1.6"
-dependencies = [
- "arboard",
- "block2 0.6.2",
- "chrono",
- "chrono-tz",
- "embed-resource",
- "futures-lite",
- "gpui-pre",
- "gpui-pre-platform",
- "hex",
- "image",
- "libloading 0.9.1",
- "sonafolio-app-updates",
- "sonafolio-assistant",
- "sonafolio-browser-bridge",
- "sonafolio-capture",
- "sonafolio-google",
- "sonafolio-inference",
- "sonafolio-library-index",
- "sonafolio-library-sync",
- "sonafolio-mcp",
- "sonafolio-notebook",
- "sonafolio-recorder",
- "sonafolio-slide-ocr",
- "sonafolio-speakers",
- "sonafolio-speech",
- "notify",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "oo7",
- "percent-encoding",
- "raw-window-handle",
- "rodio",
- "security-framework",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "sys-locale",
- "sysinfo 0.40.5",
- "tempfile",
- "time 0.3.55",
- "tray-icon",
- "unicode-properties",
- "unicode-segmentation",
- "uuid",
- "windows 0.101.0",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "sonafolio-google"
-version = "0.1.0"
-dependencies = [
- "base64",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "time 0.3.55",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "sonafolio-inference"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "reqwest",
- "rustls",
- "serde_json",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "sonafolio-library-index"
-version = "0.1.0"
-dependencies = [
- "hex",
- "sonafolio-notebook",
- "rusqlite",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "sonafolio-library-sync"
-version = "0.1.0"
-dependencies = [
- "hex",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "uuid",
- "walkdir",
-]
-
-[[package]]
-name = "sonafolio-mcp"
-version = "0.1.0"
-dependencies = [
- "hex",
- "sonafolio-assistant",
- "sonafolio-library-index",
- "sonafolio-notebook",
- "sonafolio-speech",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "time 0.3.55",
-]
-
-[[package]]
-name = "sonafolio-notebook"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "chrono-tz",
- "genpdf",
- "hex",
- "regex",
- "rrule",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "time 0.3.55",
- "unicode-normalization",
- "uuid",
- "walkdir",
- "windows-timezones",
- "zip 9.9.0",
-]
-
-[[package]]
-name = "sonafolio-recorder"
-version = "0.1.0"
-dependencies = [
- "flacenc",
- "hex",
- "hound",
- "iana-time-zone",
- "image",
- "libc",
- "sonafolio-browser-bridge",
- "sonafolio-capture",
- "sonafolio-inference",
- "sonafolio-notebook",
- "sonafolio-speakers",
- "sonafolio-speech",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "symphonia 0.6.1",
- "tempfile",
- "time 0.3.55",
- "uuid",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "sonafolio-slide-ocr"
-version = "0.1.0"
-dependencies = [
- "hex",
- "image",
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
- "objc2-vision",
- "serde",
- "sha2 0.11.3",
- "sys-locale",
- "tempfile",
- "windows 0.101.0",
- "windows-future 0.101.0",
-]
-
-[[package]]
-name = "sonafolio-speakers"
-version = "0.1.0"
-dependencies = [
- "hex",
- "libloading 0.9.1",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "symphonia 0.6.1",
- "tempfile",
- "time 0.3.55",
- "uuid",
-]
-
-[[package]]
-name = "sonafolio-speech"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "hex",
- "hound",
- "libc",
- "rustix",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tar",
- "tempfile",
- "windows-sys 0.101.0",
- "zip 9.9.0",
-]
-
-[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4165,9 +3861,9 @@ dependencies = [
 
 [[package]]
 name = "notify"
-version = "8.2.2"
+version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c41a04a5f59df9322cc657286dd2d79f90816119b22c5f847607c850110205ab"
+checksum = "5482d5bd11b91a337521980e5d52fe115bdccfb4c217099daaf0abd69159dc4e"
 dependencies = [
  "bitflags 2.13.2",
  "inotify",
@@ -4180,6 +3876,7 @@ dependencies = [
  "objc2-core-services",
  "walkdir",
  "windows-sys 0.61.2",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -6291,6 +5988,310 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sonafolio-app-updates"
+version = "0.1.0"
+dependencies = [
+ "bzip2",
+ "flate2",
+ "futures-util",
+ "hex",
+ "pep440_rs",
+ "reqwest",
+ "ring",
+ "rustls",
+ "semver 1.0.28",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tar",
+ "tempfile",
+ "time 0.3.55",
+ "tokio",
+ "url",
+ "velopack",
+ "windows-sys 0.101.0",
+ "zip 9.9.0",
+]
+
+[[package]]
+name = "sonafolio-assistant"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sonafolio-inference",
+ "sonafolio-library-index",
+ "sonafolio-notebook",
+ "sonafolio-speech",
+ "tempfile",
+ "time 0.3.55",
+ "uuid",
+ "windows 0.101.0",
+ "zip 9.9.0",
+]
+
+[[package]]
+name = "sonafolio-browser-bridge"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "hex",
+ "image",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "url",
+ "uuid",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "sonafolio-capture"
+version = "0.1.0"
+dependencies = [
+ "block2 0.6.2",
+ "cpal",
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-screen-capture-kit",
+ "wasapi",
+ "windows 0.101.0",
+ "windows-core 0.101.0",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "sonafolio-desktop"
+version = "0.1.6"
+dependencies = [
+ "arboard",
+ "block2 0.6.2",
+ "chrono",
+ "chrono-tz",
+ "embed-resource",
+ "futures-lite",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "hex",
+ "image",
+ "libloading 0.9.1",
+ "notify",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "oo7",
+ "percent-encoding",
+ "raw-window-handle",
+ "rodio",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sonafolio-app-updates",
+ "sonafolio-assistant",
+ "sonafolio-browser-bridge",
+ "sonafolio-capture",
+ "sonafolio-google",
+ "sonafolio-inference",
+ "sonafolio-library-index",
+ "sonafolio-library-sync",
+ "sonafolio-mcp",
+ "sonafolio-notebook",
+ "sonafolio-recorder",
+ "sonafolio-slide-ocr",
+ "sonafolio-speakers",
+ "sonafolio-speech",
+ "sys-locale",
+ "sysinfo 0.40.5",
+ "tempfile",
+ "time 0.3.55",
+ "tray-icon",
+ "unicode-properties",
+ "unicode-segmentation",
+ "uuid",
+ "windows 0.101.0",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "sonafolio-google"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "time 0.3.55",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "sonafolio-inference"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "reqwest",
+ "rustls",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "sonafolio-library-index"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.11.3",
+ "sonafolio-notebook",
+ "tempfile",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "sonafolio-library-sync"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "uuid",
+ "walkdir",
+]
+
+[[package]]
+name = "sonafolio-mcp"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sonafolio-assistant",
+ "sonafolio-library-index",
+ "sonafolio-notebook",
+ "sonafolio-speech",
+ "tempfile",
+ "time 0.3.55",
+]
+
+[[package]]
+name = "sonafolio-notebook"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "genpdf",
+ "hex",
+ "regex",
+ "rrule",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "time 0.3.55",
+ "unicode-normalization",
+ "uuid",
+ "walkdir",
+ "windows-timezones",
+ "zip 9.9.0",
+]
+
+[[package]]
+name = "sonafolio-recorder"
+version = "0.1.0"
+dependencies = [
+ "flacenc",
+ "hex",
+ "hound",
+ "iana-time-zone",
+ "image",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sonafolio-browser-bridge",
+ "sonafolio-capture",
+ "sonafolio-inference",
+ "sonafolio-notebook",
+ "sonafolio-speakers",
+ "sonafolio-speech",
+ "symphonia 0.6.1",
+ "tempfile",
+ "time 0.3.55",
+ "uuid",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "sonafolio-slide-ocr"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "image",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-vision",
+ "serde",
+ "sha2 0.11.3",
+ "sys-locale",
+ "tempfile",
+ "windows 0.101.0",
+ "windows-future 0.101.0",
+]
+
+[[package]]
+name = "sonafolio-speakers"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "libloading 0.9.1",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "symphonia 0.6.1",
+ "tempfile",
+ "time 0.3.55",
+ "uuid",
+]
+
+[[package]]
+name = "sonafolio-speech"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "hex",
+ "hound",
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tar",
+ "tempfile",
+ "windows-sys 0.101.0",
+ "zip 9.9.0",
 ]
 
 [[package]]
@@ -8762,6 +8763,12 @@ name = "xmlwriter"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "y4m"

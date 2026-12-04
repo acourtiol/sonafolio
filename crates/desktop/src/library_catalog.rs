@@ -430,3 +430,44 @@ impl Reader {
         panel
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notebook_write_requests_a_catalog_refresh() {
+        let directory = tempfile::tempdir().unwrap();
+        let session = directory.path().join("sessions/meeting");
+        std::fs::create_dir_all(&session).unwrap();
+        let transcript = session.join("transcript.jsonl");
+        std::fs::write(&transcript, "").unwrap();
+
+        let signal = Arc::new(Signal {
+            state: Mutex::new(State {
+                pending: None,
+                enabled: true,
+                paused: false,
+                stopped: false,
+                status: Status::Pending,
+                embedding: None,
+            }),
+            wake: Condvar::new(),
+            cancel: AtomicBool::new(false),
+            revision: AtomicU64::new(0),
+        });
+        let _watcher = watch(directory.path(), &signal).expect("watch local notebook library");
+        std::fs::write(&transcript, "updated").unwrap();
+        let state = signal.state.lock().unwrap();
+        let (state, _) = signal
+            .wake
+            .wait_timeout_while(state, Duration::from_secs(10), |state| {
+                state.pending.is_none()
+            })
+            .unwrap();
+        assert!(
+            state.pending == Some(Operation::Refresh),
+            "a transcript write should refresh the search catalog"
+        );
+    }
+}
