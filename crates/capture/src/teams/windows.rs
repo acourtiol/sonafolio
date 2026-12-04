@@ -143,7 +143,7 @@ fn collect_speaker_names(
         return Ok(());
     }
     let label = unsafe { root.CurrentName() }.map_err(win_error)?;
-    let label = label.to_string();
+    let label = String::from_utf16_lossy(&label);
     if super::is_speaking_label(&label) {
         if let Some(name) = super::parse_speaking_label(&label) {
             names.push(name);
@@ -579,7 +579,7 @@ impl Source {
         }
         let bgra = copied?;
         let captured_at = instant_from_system_relative_time(
-            frame.SystemRelativeTime().map_err(win_error)?.Duration,
+            frame.SystemRelativeTime().map_err(win_error)?.duration,
         )?;
         check_cancelled(cancelled)?;
         verify_target(
