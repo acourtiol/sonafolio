@@ -40,7 +40,6 @@ pub(super) struct LocalSetup {
     priority: Priority,
     summary_model: SummaryModel,
     semantic: SemanticPreferences,
-    semantic_choices: bool,
     inventory: Inventory,
     scanning: bool,
     transfer: Option<Arc<Transfer>>,
@@ -280,7 +279,6 @@ impl LocalSetup {
             priority: preferences.assistant_priority,
             summary_model: preferences.summary_model,
             semantic: preferences.semantic_search,
-            semantic_choices: false,
             inventory: Inventory::default(),
             scanning: false,
             transfer: None,
@@ -484,94 +482,54 @@ impl LocalSetup {
                 cx,
             ));
         }
-        let selected = match (self.semantic.model, self.embedding_model()) {
-            (None, Some((model, _))) => locale.pick(
+        let automatic = match self
+            .embedding_model()
+            .filter(|_| self.semantic.model.is_none())
+        {
+            Some((model, _)) => locale.pick(
                 format!("Automatic · {}", model.label()),
                 format!("Automatique · {}", model.label()),
             ),
-            (Some(model), _) => model.label().to_owned(),
-            (None, None) => locale
-                .pick(
-                    "Automatic · choose an installed model",
-                    "Automatique · choisir un modèle installé",
-                )
-                .into(),
+            None => locale.pick("Automatic", "Automatique").to_owned(),
         };
-        section = section
-            .child(
-                div()
-                    .id("semantic-search-model-status")
-                    .role(Role::Status)
-                    .aria_label(selected.clone())
-                    .text_sm()
-                    .child(selected),
-            )
-            .child(button(
-                "semantic-search-model-choices",
-                if self.semantic_choices {
-                    locale.pick("Hide search models", "Masquer les modèles de recherche")
+        let options = std::iter::once((None, automatic.into(), true))
+            .chain(EmbeddingModel::ALL.into_iter().map(|model| {
+                let detail = if self
+                    .inventory
+                    .embedding_models
+                    .iter()
+                    .any(|(installed, _)| *installed == model)
+                {
+                    locale.pick("Installed", "Installé").to_owned()
                 } else {
-                    locale.pick("Choose search model", "Choisir le modèle de recherche")
-                }
-                .into(),
-                |reader, cx| {
-                    reader.local_setup.semantic_choices = !reader.local_setup.semantic_choices;
-                    cx.notify();
-                },
+                    size_label(model.bytes(), locale)
+                };
+                (
+                    Some(model),
+                    format!("{} · {detail}", model.label()).into(),
+                    true,
+                )
+            }))
+            .collect();
+        let label = locale.pick("Search model", "Modèle de recherche");
+        section = section.child(crate::controls::field(
+            label,
+            crate::controls::select(
+                "semantic-search-model",
+                label,
+                Some(self.semantic.model),
+                options,
+                None,
+                Reader::select_semantic_model,
+                cx,
+            ),
+        ));
+        if self.embedding_model().is_none() {
+            section = section.child(embedding_download(
+                self.semantic.model.unwrap_or(EmbeddingModel::Gemma),
+                0,
                 cx,
             ));
-        if !self.semantic_choices {
-            if self.embedding_model().is_none() {
-                section = section.child(embedding_download(
-                    self.semantic.model.unwrap_or(EmbeddingModel::Gemma),
-                    3,
-                    cx,
-                ));
-            }
-            return section;
-        }
-        if self.semantic.model.is_some() {
-            section = section.child(button(
-                "automatic-semantic-search-model",
-                locale
-                    .pick(
-                        "Choose search model automatically",
-                        "Choisir automatiquement le modèle de recherche",
-                    )
-                    .into(),
-                |reader, cx| reader.select_semantic_model(None, cx),
-                cx,
-            ));
-        }
-        for (index, model) in EmbeddingModel::ALL.into_iter().enumerate() {
-            let description = search_model_description(model, locale);
-            let label = format!("{} · {description}", model.label());
-            let mut item = div()
-                .id(("semantic-model-option", index))
-                .role(Role::Group)
-                .aria_label(label.clone())
-                .child(label);
-            if self
-                .inventory
-                .embedding_models
-                .iter()
-                .any(|(installed, _)| *installed == model)
-            {
-                if self.semantic.model != Some(model) {
-                    item = item.child(button(
-                        ("use-semantic-model", index),
-                        locale.pick(
-                            format!("Use {}", model.label()),
-                            format!("Utiliser {}", model.label()),
-                        ),
-                        move |reader, cx| reader.select_semantic_model(Some(model), cx),
-                        cx,
-                    ));
-                }
-            } else {
-                item = item.child(embedding_download(model, index, cx));
-            }
-            section = section.child(item);
         }
         section
     }

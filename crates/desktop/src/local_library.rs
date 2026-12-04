@@ -3,10 +3,7 @@ mod today;
 
 use super::local_review::{self, ReviewItem, ReviewReason};
 use super::{OpenedFolder, Reader, assistant::SummaryOrigin, button};
-use crate::{
-    appearance::{Language, colors, language},
-    settings::option,
-};
+use crate::appearance::{Language, colors, language};
 use chrono::{DateTime, Local};
 use gpui::{Context, Role, div, prelude::*, px};
 use sonafolio_notebook::{
@@ -948,34 +945,25 @@ impl LocalLibrary {
             .iter()
             .flat_map(|item| item.tags.iter().cloned())
             .collect();
-        let mut row = div()
-            .id("library-tag-options")
-            .role(Role::Group)
-            .aria_label(locale.pick("Filter by tag", "Filtrer par étiquette"))
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .max_h(px(100.))
-            .overflow_y_scroll();
-        for (index, (choice, label)) in std::iter::once((
+        let options = std::iter::once((
             TagFilter::All,
-            locale.pick("All tags", "Toutes les étiquettes").to_owned(),
+            locale.pick("All tags", "Toutes les étiquettes").into(),
+            true,
         ))
         .chain(
             tags.into_iter()
-                .map(|tag| (TagFilter::Named(tag.clone()), tag)),
+                .map(|tag| (TagFilter::Named(tag.clone()), tag.into(), true)),
         )
-        .enumerate()
-        {
-            row = row.child(option(
-                ("local-tag-filter", index),
-                &label,
-                self.view.tag == choice,
-                move |reader, cx| reader.set_library_tag(choice.clone(), cx),
-                cx,
-            ));
-        }
-        row
+        .collect();
+        crate::controls::select(
+            "library-tag-options",
+            locale.pick("Filter by tag", "Filtrer par étiquette"),
+            Some(self.view.tag.clone()),
+            options,
+            None,
+            Reader::set_library_tag,
+            cx,
+        )
     }
 
     fn render_review_queue(&self, cx: &mut Context<Reader>) -> impl IntoElement {
@@ -1052,42 +1040,38 @@ impl LocalLibrary {
 
     fn render_collections(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
-        let mut row = div()
-            .id("library-collection-options")
-            .role(Role::Group)
-            .aria_label(locale.pick("Filter by collection", "Filtrer par collection"))
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .max_h(px(100.))
-            .overflow_y_scroll();
-        for (index, (choice, label)) in [
+        let options = [
             (
                 CollectionFilter::All,
-                locale.pick("All collections", "Toutes les collections"),
+                locale
+                    .pick("All collections", "Toutes les collections")
+                    .into(),
+                true,
             ),
             (
                 CollectionFilter::Unassigned,
-                locale.pick("No collection", "Sans collection"),
+                locale.pick("No collection", "Sans collection").into(),
+                true,
             ),
         ]
         .into_iter()
-        .chain(
-            self.collections
-                .iter()
-                .map(|(id, name)| (CollectionFilter::Named(id.clone()), name.as_str())),
+        .chain(self.collections.iter().map(|(id, name)| {
+            (
+                CollectionFilter::Named(id.clone()),
+                name.clone().into(),
+                true,
+            )
+        }))
+        .collect();
+        crate::controls::select(
+            "library-collection-options",
+            locale.pick("Filter by collection", "Filtrer par collection"),
+            Some(self.view.collection.clone()),
+            options,
+            None,
+            Reader::set_library_collection,
+            cx,
         )
-        .enumerate()
-        {
-            row = row.child(option(
-                ("local-collection-filter", index),
-                label,
-                self.view.collection == choice,
-                move |reader, cx| reader.set_library_collection(choice.clone(), cx),
-                cx,
-            ));
-        }
-        row
     }
 }
 

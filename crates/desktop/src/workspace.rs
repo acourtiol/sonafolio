@@ -1,13 +1,13 @@
 pub(crate) mod overview;
 
 use super::{
-    Activate, Reader,
+    Reader,
     appearance::{Language, colors, language},
     library_tools::LibraryTools,
 };
 use gpui::{
-    AccessibleAction, App, Context, Div, ElementId, FontWeight, Image, ImageFormat, IntoElement,
-    Role, Stateful, div, img, prelude::*, px, rgb, svg,
+    App, Context, Div, ElementId, FontWeight, Image, ImageFormat, IntoElement, Role, Stateful, div,
+    img, prelude::*, px, relative, rgb, svg,
 };
 use sonafolio_notebook::Notebook;
 use std::{
@@ -173,24 +173,19 @@ pub(super) fn action<F>(
     label: String,
     activate: F,
     cx: &mut Context<Reader>,
-) -> Stateful<Div>
+) -> gpui_base::Button
 where
     F: Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
 {
-    let weak = cx.entity().downgrade();
-    let click = activate.clone();
-    let keyboard = activate.clone();
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .focusable()
-        .tab_stop(true)
+    let reader = cx.weak_entity();
+    gpui_base::Button::new(id)
+        .accessibility_label(label)
+        .block()
+        .justify_start()
+        .line_height(relative(1.3))
         .cursor_pointer()
-        .on_click(cx.listener(move |reader, _, _, cx| click(reader, cx)))
-        .on_action(cx.listener(move |reader, _: &Activate, _, cx| keyboard(reader, cx)))
-        .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
-            let _ = weak.update(cx, |reader, cx| activate(reader, cx));
+        .on_click(move |_, _, cx| {
+            let _ = reader.update(cx, |reader, cx| activate(reader, cx));
         })
 }
 
@@ -199,7 +194,7 @@ pub(super) fn primary<F>(
     label: String,
     activate: F,
     cx: &mut Context<Reader>,
-) -> Stateful<Div>
+) -> gpui_base::Button
 where
     F: Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
 {

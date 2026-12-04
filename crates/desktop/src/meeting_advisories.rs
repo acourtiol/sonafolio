@@ -1,16 +1,16 @@
 mod policy;
 
 use super::{
-    Activate, Reader,
+    Reader,
     appearance::{colors, language, observe_style},
     button, recording_indicator_native,
     settings::option,
     text_entry::TextEntry,
 };
 use gpui::{
-    AccessibleAction, AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, Role,
-    Subscription, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div,
-    point, prelude::*, px, size,
+    AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, Role, Subscription, WeakEntity,
+    Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, prelude::*, px,
+    size,
 };
 pub(super) use policy::Settings;
 use policy::{Advisory, Policy};
@@ -468,14 +468,8 @@ fn advisory_button(
     cx: &App,
 ) -> impl IntoElement {
     let palette = colors(cx);
-    let keyboard = action.clone();
-    let accessibility = action.clone();
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .focusable()
-        .tab_stop(true)
+    gpui_base::Button::new(id)
+        .accessibility_label(label)
         .cursor_pointer()
         .rounded_md()
         .px_2()
@@ -486,8 +480,6 @@ fn advisory_button(
         .hover(|style| style.bg(palette.accent_hover))
         .focus_visible(|style| style.border_1().border_color(palette.text))
         .on_click(move |_, _, cx| action(cx))
-        .on_action(move |_: &Activate, _, cx| keyboard(cx))
-        .on_a11y_action(AccessibleAction::Click, move |_, _, cx| accessibility(cx))
         .child(label)
 }
 

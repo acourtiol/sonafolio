@@ -5,9 +5,9 @@ use crate::{
     recording_indicator_native, timestamp,
 };
 use gpui::{
-    AccessibleAction, App, Bounds, Context, DisplayId, MouseButton, Pixels, Point, Role, Size,
-    WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
-    prelude::*, px, relative, rgb, size,
+    App, Bounds, Context, DisplayId, MouseButton, Pixels, Point, Role, Size, WeakEntity, Window,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, prelude::*, px, relative,
+    rgb, size,
 };
 use serde::{Deserialize, Serialize};
 use sonafolio_recorder::{Caption, CaptionSource, CaptionStatus, Phase, Progress, Recording};
@@ -714,10 +714,9 @@ fn indicator_button(
     cx: &App,
 ) -> impl IntoElement {
     let palette = colors(cx);
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
+    gpui_base::Button::new(id)
+        .accessibility_label(label)
+        .disabled(action.is_none())
         .rounded_md()
         .px_2()
         .py_1()
@@ -733,16 +732,12 @@ fn indicator_button(
             palette.muted
         })
         .when_some(action, |button, action| {
-            let mouse = reader.clone();
-            let accessibility = reader.clone();
+            let reader = reader.clone();
             button
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.accent_hover))
                 .on_click(move |_, _, cx| {
-                    _ = mouse.update(cx, action);
-                })
-                .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
-                    _ = accessibility.update(cx, action);
+                    _ = reader.update(cx, action);
                 })
         })
         .child(label)

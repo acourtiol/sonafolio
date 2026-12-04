@@ -718,74 +718,54 @@ impl ModelGuide {
         if self.choice == ModelChoice::AudioOnly && !self.manual {
             return view;
         }
-        let mut languages = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .child(locale.pick("Language", "Langue"));
-        for (index, language) in [
-            LanguagePreference::Detect,
-            LanguagePreference::English,
-            LanguagePreference::French,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            languages = if self.language == language {
-                languages.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .bg(colors(cx).selected)
-                        .child(speech_language_label(language, locale)),
-                )
-            } else {
-                languages.child(button(
-                    ("speech-language", index),
-                    speech_language_label(language, locale).into(),
-                    move |reader, cx| reader.set_speech_language(language, cx),
-                    cx,
-                ))
-            };
-        }
-        view = view.child(languages);
-        if matches!(self.choice, ModelChoice::Automatic | ModelChoice::Family(_)) {
-            let mut priorities = div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .items_center()
-                .child(locale.pick("Preference", "Préférence"));
-            for (index, priority) in [Priority::Balanced, Priority::Speed, Priority::Detail]
+        let languages = locale.pick("Language", "Langue");
+        view = view.child(crate::controls::field(
+            languages,
+            crate::controls::select(
+                "speech-language",
+                languages,
+                Some(self.language),
+                [
+                    LanguagePreference::Detect,
+                    LanguagePreference::English,
+                    LanguagePreference::French,
+                ]
                 .into_iter()
-                .enumerate()
-            {
-                priorities = if self.priority == priority {
-                    priorities.child(
-                        div()
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(colors(cx).selected)
-                            .child(priority_label(priority, locale)),
+                .map(|language| {
+                    (
+                        language,
+                        speech_language_label(language, locale).into(),
+                        true,
                     )
-                } else {
-                    priorities.child(button(
-                        ("speech-priority", index),
-                        priority_label(priority, locale).into(),
-                        move |reader, cx| {
-                            reader.recording.model_guide.priority = priority;
-                            reader.status.clear();
-                            reader.save_preferences();
-                            cx.notify();
-                        },
-                        cx,
-                    ))
-                };
-            }
-            view = view.child(priorities);
+                })
+                .collect(),
+                None,
+                Reader::set_speech_language,
+                cx,
+            ),
+        ));
+        if matches!(self.choice, ModelChoice::Automatic | ModelChoice::Family(_)) {
+            let priority = locale.pick("Preference", "Préférence");
+            view = view.child(crate::controls::field(
+                priority,
+                crate::controls::select(
+                    "speech-priority",
+                    priority,
+                    Some(self.priority),
+                    [Priority::Balanced, Priority::Speed, Priority::Detail]
+                        .into_iter()
+                        .map(|choice| (choice, priority_label(choice, locale).into(), true))
+                        .collect(),
+                    None,
+                    |reader, choice, cx| {
+                        reader.recording.model_guide.priority = choice;
+                        reader.status.clear();
+                        reader.save_preferences();
+                        cx.notify();
+                    },
+                    cx,
+                ),
+            ));
         }
         let visible = self.manual;
         let candidate_family = match self.choice {

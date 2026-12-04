@@ -1539,7 +1539,7 @@ fn button<F>(
     label: String,
     activate: F,
     cx: &mut Context<Reader>,
-) -> gpui::Stateful<gpui::Div>
+) -> gpui_base::Button
 where
     F: Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
 {
@@ -1551,7 +1551,7 @@ fn secondary_button<F>(
     label: String,
     activate: F,
     cx: &mut Context<Reader>,
-) -> gpui::Stateful<gpui::Div>
+) -> gpui_base::Button
 where
     F: Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
 {
@@ -1564,7 +1564,7 @@ fn styled_button<F>(
     secondary: bool,
     activate: F,
     cx: &mut Context<Reader>,
-) -> gpui::Stateful<gpui::Div>
+) -> gpui_base::Button
 where
     F: Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
 {
