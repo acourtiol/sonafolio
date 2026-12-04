@@ -612,6 +612,7 @@ impl Reader {
                 .child(self.render_global_vocabulary(cx))
                 .child(self.render_export_filename_settings(cx))
                 .child(self.render_projection_maintenance(cx))
+                .child(self.render_library_catalog(cx))
                 .child(self.render_diagnostics(cx)),
             Section::Connections => panel
                 .child(self.google_connections(cx))

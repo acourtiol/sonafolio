@@ -399,6 +399,14 @@ impl Reader {
                         cx,
                     ))
                     .child(button(
+                        "ask-library",
+                        locale
+                            .pick("Ask library", "Interroger la bibliothèque")
+                            .into(),
+                        Reader::ask_library,
+                        cx,
+                    ))
+                    .child(button(
                         "library-collections",
                         locale.pick("Collections", "Collections").into(),
                         Reader::show_collections,
@@ -798,6 +806,8 @@ impl Reader {
         library.query.clone_from(&query);
         library.matches.clear();
         library.view.page = 0;
+        let scope = library.sessions.clone();
+        let root = library.root.clone();
         let paths: Vec<_> = if query.is_empty() {
             Vec::new()
         } else {
@@ -821,10 +831,31 @@ impl Reader {
             let token = cancelled.clone();
             let matches = cx
                 .background_spawn(async move {
+                    let catalog =
+                        sonafolio_library_index::LibraryIndex::open_read_only(&root).ok();
+                    let filter = sonafolio_notebook::search::SearchQuery {
+                        text: query.clone(),
+                        ..Default::default()
+                    };
+                    let candidates =
+                        crate::library_catalog::candidates(catalog.as_ref(), &scope, &filter, true);
                     paths
                         .into_iter()
                         .take_while(|_| !token.load(Ordering::Relaxed))
                         .filter_map(|(index, path)| {
+                            if candidates
+                                .as_ref()
+                                .is_some_and(|ids| !ids.contains(&scope[index].id))
+                            {
+                                return None;
+                            }
+                            if let Some(mut projected) = catalog
+                                .as_ref()
+                                .and_then(|i| i.projected_session(&scope[index]).ok().flatten())
+                            {
+                                projected.slides.clear();
+                                return first_hit(&projected, &query).map(|hit| (index, hit));
+                            }
                             let notebook = Notebook::open_transcript(&path).ok()?;
                             first_hit(&SearchSession::from(&notebook), &query)
                                 .map(|hit| (index, hit))

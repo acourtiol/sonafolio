@@ -52,6 +52,50 @@ pub struct NotebookMoment {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// An action owner is matched by its normalized name in the source meeting.
+pub fn action_owner_key(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Resolve the local person only when the meeting identity is unambiguous.
+pub fn personal_action_owner(
+    participants: &[super::Participant],
+    configured: &str,
+) -> Option<String> {
+    let own: Vec<_> = participants
+        .iter()
+        .filter(|p| p.is_self && !p.name.trim().is_empty())
+        .collect();
+    if own.len() > 1 {
+        return None;
+    }
+    let name = own
+        .first()
+        .map(|p| p.name.as_str())
+        .unwrap_or(configured)
+        .trim();
+    if name.is_empty() {
+        return None;
+    }
+    let key = action_owner_key(name);
+    let matching: Vec<_> = participants
+        .iter()
+        .filter(|p| action_owner_key(&p.name) == key)
+        .collect();
+    if matching.len() > 1
+        || (own.is_empty()
+            && matching
+                .first()
+                .is_some_and(|p| !p.side.eq_ignore_ascii_case("Local")))
+    {
+        return None;
+    }
+    Some(key)
+}
+
 impl NotebookMoment {
     pub fn owner(&self) -> Option<&str> {
         self.extra

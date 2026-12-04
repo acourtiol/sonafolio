@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 sonafolio-assistant = { path = "../assistant" }
+sonafolio-library-index = { path = "../library-index" }
 sonafolio-notebook = { path = "../notebook" }
 sonafolio-speech = { path = "../speech" }
 serde = { version = "1", features = ["derive"] }

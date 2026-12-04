@@ -21,6 +21,7 @@ mod trash;
 pub mod vocabulary;
 pub use annotations::{
     MomentKind, NotebookAnnotations, NotebookDraft, NotebookMoment, NotebookSlide,
+    action_owner_key, personal_action_owner,
 };
 pub use correction::{
     PartSpeakerEdit, TextChange, TranscriptEdit, TranscriptPartEdit, TranscriptSelection,
