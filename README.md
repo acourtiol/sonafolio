@@ -90,17 +90,15 @@ Use **Full notebook backup** and **Restore backup** to move one meeting and its 
 
 - **New recording** follows the system microphone or uses a microphone selected
   in the recording setup or Settings. The recording screen shows separate input
-  levels. On Windows and macOS, **Automatic meeting audio** checks playback
-  when you start and isolates Zoom or Webex when it can. It uses system audio
-  otherwise, which can include other apps. Setup previews the source, and the
-  recording screen shows what was selected. On Windows, system audio covers
-  all playback devices and excludes Sonafolio’s own output. Choose
-  **Microphone only**, **System audio**, or **Chrome meeting tab** directly.
-  On Linux, Automatic uses the default PulseAudio or PipeWire-Pulse playback
-  monitor alongside the microphone when available.
-  **Find apps playing audio** lets you isolate an individual app and identifies
-  shared playback that needs system audio or a paired tab. Use **Change meeting
-  audio** during a recording to switch sources. Sonafolio asks before switching
+  levels. **Automatic** records the microphone and system playback, including
+  other apps and notifications. Review this scope before your first start.
+  When playback is unavailable, you can retry or choose the microphone for
+  this meeting. On Linux, system playback uses the default PulseAudio or
+  PipeWire-Pulse monitor. On Windows it covers playback devices and excludes
+  Sonafolio’s own output. The same source picker also offers **Microphone only**,
+  **System audio**, **Chrome meeting tab**, **Teams desktop** and **Choose
+  another app**. Process capture is available on Windows and macOS.
+  You can switch sources during recording. Sonafolio asks before switching
   to system audio and keeps the current source if a replacement fails to open.
   A change selected while paused takes effect when you resume. Starting tab
   audio from a paired Chrome companion switches to that tab. The notebook marks
@@ -124,8 +122,8 @@ Use **Full notebook backup** and **Restore backup** to move one meeting and its 
   window. The full window also returns when the recording ends. Enable **Start
   in compact mode** under **Settings → Floating recording controls** to open
   each new recording this way.
-- While a recording runs or saves, use **Back to notebook** or **Browse
-  notebooks** to keep working and **Recording controls** to return to capture.
+- While a recording runs or saves, use the sidebar to browse. Choose **New
+  recording** or **Recording controls** to return to the active recording.
   If you stay in your workspace, **Open saved recording** takes you to the
   completed recording.
 - `sonafolio://record/start?name=Meeting` opens recording setup with a

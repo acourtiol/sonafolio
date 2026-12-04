@@ -32,6 +32,7 @@ pub(super) struct Preferences {
     pub microphone_id: Option<String>,
     pub live_captions: Option<bool>,
     pub recording_audio: Option<AudioPreference>,
+    pub audio_preference_version: u8,
     pub last_recording_audio: Option<AudioPreference>,
     pub accepted_system_audio: bool,
     pub local_setup_pending: bool,
@@ -223,8 +224,33 @@ mod tests {
     }
 
     #[test]
+    fn legacy_microphone_moves_to_automatic_once_and_requires_scope_review() {
+        for old in [AudioPreference::Microphone, AudioPreference::Automatic] {
+            let mut preferences = Preferences {
+                recording_audio: Some(old),
+                last_recording_audio: Some(old),
+                accepted_system_audio: true,
+                ..Preferences::default()
+            };
+            let mut panel = RecordingPanel::from_preferences(&preferences);
+            assert_eq!(panel.default_meeting_audio(), AudioPreference::Automatic);
+            panel.save_to(&mut preferences);
+            assert!(!preferences.accepted_system_audio);
+            assert!(preferences.last_recording_audio.is_none());
+            panel.set_default_meeting_audio(AudioPreference::Microphone);
+            panel.save_to(&mut preferences);
+            let restored = RecordingPanel::from_preferences(&preferences);
+            assert_eq!(
+                restored.default_meeting_audio(),
+                AudioPreference::Microphone
+            );
+        }
+    }
+
+    #[test]
     fn quick_record_scope_round_trips() {
         let preferences = Preferences {
+            audio_preference_version: 1,
             last_recording_audio: Some(AudioPreference::Automatic),
             accepted_system_audio: true,
             ..Preferences::default()

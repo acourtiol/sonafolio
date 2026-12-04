@@ -7,7 +7,7 @@ use crate::{
     appearance::{Language, colors, language},
     settings::option,
 };
-use chrono::{DateTime, FixedOffset, Local};
+use chrono::{DateTime, Local};
 use gpui::{Context, Role, div, prelude::*, px};
 use sonafolio_notebook::{
     Notebook, NotebookListing, matters,
@@ -512,7 +512,28 @@ impl Reader {
         let count = library.visible().count();
         let page_count = count.div_ceil(PAGE_SIZE);
         let page = library.page_index(count);
+        let today = Local::now().date_naive();
+        let mut previous_day = None;
         for (index, item) in library.page_rows(page) {
+            let time = listing_time(item);
+            let day = time.map(|t| t.date_naive());
+            if previous_day != Some(day) {
+                let label = today::day_label(day, today, locale);
+                entries = entries.child(
+                    div()
+                        .id(("meetings-day", index))
+                        .role(Role::Heading)
+                        .aria_level(2)
+                        .aria_label(label.clone())
+                        .pt_3()
+                        .pb_1()
+                        .text_sm()
+                        .text_color(palette.muted)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(label),
+                );
+                previous_day = Some(day);
+            }
             let shortcut = (!narrow)
                 .then(|| self.listing_summary_action(item, index, SummaryOrigin::Recordings, cx))
                 .flatten();
@@ -637,7 +658,11 @@ impl Reader {
             panel=panel.child(div().flex().flex_col().items_start().gap_3().p_5().rounded_lg().bg(palette.surface).border_1().border_color(palette.border)
                 .child(div().font_family(crate::workspace::DISPLAY).text_size(gpui::px(29.)).child(locale.pick("Start your first notebook","Créez votre premier carnet")))
                 .child(div().text_sm().text_color(palette.muted).child(locale.pick("Record a meeting, import audio, or explore a bilingual example.","Enregistrez une réunion, importez un fichier audio ou explorez un exemple bilingue.")))
-                .child(self.sample_notebook_button(cx)));
+                .child(div().flex().flex_wrap().gap_2()
+                    .when(!self.recording.busy_with_audio(), |actions| actions.child(crate::workspace::primary(
+                        "empty-library-record", locale.pick("New recording", "Nouvel enregistrement").into(),
+                        Reader::show_recording_setup, cx)))
+                    .child(self.sample_notebook_button(cx))));
         }
         panel.child(entries).when(page_count > 1, |panel| {
             let display_page = page + 1;
@@ -1036,29 +1061,16 @@ impl LocalLibrary {
     }
 }
 
+fn listing_time(item: &NotebookListing) -> Option<DateTime<Local>> {
+    DateTime::parse_from_rfc3339(item.started_at_utc.as_deref()?)
+        .ok()
+        .map(|date| date.with_timezone(&Local))
+}
+
 fn listing_details(item: &NotebookListing, locale: Language) -> Vec<String> {
     let mut details = Vec::new();
-    if let Some(date) = item
-        .started_at_utc
-        .as_deref()
-        .and_then(|date| DateTime::parse_from_rfc3339(date).ok())
-    {
-        if let Some(offset) = item
-            .utc_offset_minutes
-            .and_then(|minutes| FixedOffset::east_opt(minutes.saturating_mul(60)))
-        {
-            details.push(
-                date.with_timezone(&offset)
-                    .format("%Y-%m-%d %H:%M")
-                    .to_string(),
-            );
-        } else {
-            details.push(
-                date.with_timezone(&Local)
-                    .format("%Y-%m-%d %H:%M")
-                    .to_string(),
-            );
-        }
+    if let Some(time) = listing_time(item) {
+        details.push(time.format("%H:%M").to_string());
     }
     details.push(crate::timestamp(item.duration_ms));
     if let Some(format) = &item.imported_format {

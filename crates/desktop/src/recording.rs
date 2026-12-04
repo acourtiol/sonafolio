@@ -2,7 +2,6 @@ use super::{
     OpenedFolder, Reader,
     assistant_queue::Waiting,
     button,
-    meeting_advisories::{DetectedApp, app_key},
     model_guide::{ModelGuide, parakeet_configuration, whisper_configuration},
     notebook_extras::moment_action,
     open_folder,
@@ -26,7 +25,7 @@ use sonafolio_notebook::{
 use sonafolio_recorder::{
     AudioRetention, CaptionSnapshot, CaptionSource, CaptionStatus, ImportOptions,
     MicrophoneInventory, Phase, Recording, RecordingOptions, RemoteAudio, RemoteChange,
-    RemoteTarget, import_media_with_options, microphones, running_processes, supports_system_audio,
+    RemoteTarget, import_media_with_options, microphones,
 };
 use sonafolio_speech::{
     Configuration,
@@ -162,7 +161,9 @@ pub(super) struct RecordingPanel {
     today_scan: Option<Task<()>>,
     today_route: Option<AutomaticRoute>,
     app_scan: Option<Task<()>>,
-    show_audio_switch: bool,
+    choosing_process: Option<AudioPreference>,
+    retry_playback_audio_only: Option<bool>,
+    saved_setup: Option<RecordingDraft>,
     audio_change: Option<Task<()>>,
     confirm_system_audio: Option<AudioSwitch>,
     reported_remote: Option<RemoteAudio>,
@@ -195,6 +196,14 @@ pub(super) struct RecordingPanel {
 struct RemoteTranscriptionChoice {
     model: Entity<TextEntry>,
     language: LanguagePreference,
+}
+
+struct RecordingDraft {
+    title: Entity<TextEntry>,
+    audio: MeetingAudio,
+    library: Option<PathBuf>,
+    collections: Vec<String>,
+    companion: bool,
 }
 
 struct AudioSwitch {
@@ -252,7 +261,6 @@ pub(super) fn render_audio_preference(
     cx: &mut Context<Reader>,
 ) -> impl IntoElement {
     let locale = language(cx);
-    let current = current.available();
     div()
         .flex()
         .flex_col()
@@ -274,18 +282,62 @@ fn render_audio_choices(
     cx: &mut Context<Reader>,
 ) -> impl IntoElement {
     let locale = language(cx);
-    let mut row = div().flex().flex_wrap().gap_2();
+    let palette = colors(cx);
+    let mut row = div()
+        .id(id)
+        .role(Role::RadioGroup)
+        .aria_label(locale.pick("Recording source", "Source audio"))
+        .flex()
+        .flex_wrap()
+        .gap_1();
     for (index, choice) in AudioPreference::ALL.into_iter().enumerate() {
-        if choice.supports_platform() {
+        let selected = current == Some(choice);
+        let label = choice.label(locale);
+        let control = if choice.supports_platform() {
             let select = select.clone();
-            row = row.child(option(
+            crate::workspace::action(
                 (id, index),
-                choice.label(locale),
-                current == Some(choice),
-                move |reader, cx| select(reader, choice, cx),
+                label.into(),
+                move |r, cx| select(r, choice, cx),
                 cx,
-            ));
-        }
+            )
+            .hover(|s| s.bg(palette.selected))
+            .focus_visible(|s| s.border_color(palette.text))
+            .child(label)
+        } else {
+            let reason = locale.pick("Requires Windows or macOS", "Nécessite Windows ou macOS");
+            div()
+                .id((id, index))
+                .aria_label(format!("{label} · {reason}"))
+                .text_color(palette.muted)
+                .child(label)
+                .child(div().text_xs().child(reason))
+        };
+        row = row.child(
+            control
+                .role(Role::RadioButton)
+                .aria_toggled(if selected {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+                .flex()
+                .flex_col()
+                .justify_center()
+                .text_sm()
+                .rounded_md()
+                .px_3()
+                .py_2()
+                .border_1()
+                .border_color(if selected {
+                    palette.accent
+                } else {
+                    palette.border
+                })
+                .when(selected, |s| {
+                    s.bg(palette.selected).font_weight(FontWeight::SEMIBOLD)
+                }),
+        );
     }
     row
 }
@@ -321,20 +373,35 @@ impl RecordingPanel {
             } else {
                 Compute::Automatic
             });
+        let legacy = preferences.audio_preference_version == 0;
+        let migrated_microphone =
+            legacy && preferences.recording_audio == Some(AudioPreference::Microphone);
+        let review_new_scope = migrated_microphone
+            || (legacy
+                && matches!(
+                    preferences.recording_audio,
+                    None | Some(AudioPreference::Automatic)
+                ));
         Self {
             library: preferences.recording_library.clone(),
             microphone: preferences.microphone_id.clone(),
             live_captions: preferences.live_captions.unwrap_or(true),
             audio_retention: preferences.audio_retention,
-            default_meeting_audio: preferences.recording_audio.unwrap_or(
-                if preferences.prefer_browser_audio {
-                    AudioPreference::Browser
-                } else {
-                    AudioPreference::Automatic
-                },
-            ),
-            last_recording_audio: preferences.last_recording_audio,
-            accepted_system_audio: preferences.accepted_system_audio,
+            default_meeting_audio: if migrated_microphone {
+                AudioPreference::Automatic
+            } else {
+                preferences
+                    .recording_audio
+                    .unwrap_or(if preferences.prefer_browser_audio {
+                        AudioPreference::Browser
+                    } else {
+                        AudioPreference::Automatic
+                    })
+            },
+            last_recording_audio: preferences
+                .last_recording_audio
+                .filter(|_| !review_new_scope),
+            accepted_system_audio: !review_new_scope && preferences.accepted_system_audio,
             quick_start: false,
             executable: active.executable,
             model: active.model,
@@ -350,6 +417,7 @@ impl RecordingPanel {
         preferences.recording_library = self.library.clone();
         preferences.microphone_id = self.microphone.clone();
         preferences.live_captions = Some(self.live_captions);
+        preferences.audio_preference_version = 1;
         preferences.recording_audio = Some(self.default_meeting_audio);
         preferences.last_recording_audio = self.last_recording_audio;
         preferences.accepted_system_audio = self.accepted_system_audio;
@@ -487,6 +555,18 @@ impl RecordingPanel {
 
     pub(super) fn live_recording(&self) -> bool {
         matches!(&self.setup, AudioSetup::Record) && self.busy_with_audio()
+    }
+
+    pub(super) fn next_audio_choice(&self) -> AudioPreference {
+        self.saved_setup
+            .as_ref()
+            .map_or(self.default_meeting_audio, |draft| {
+                draft.audio.picker_choice()
+            })
+    }
+
+    pub(super) fn recording_page(&self) -> bool {
+        self.visible && matches!(self.setup, AudioSetup::Record)
     }
 
     pub(super) fn has_recording_controls(&self) -> bool {
@@ -830,7 +910,24 @@ impl RecordingPanel {
     }
 
     pub(super) fn set_default_meeting_audio(&mut self, preference: AudioPreference) {
+        let previous = self.default_meeting_audio;
         self.default_meeting_audio = preference;
+        if let Some(draft) = &mut self.saved_setup
+            && draft.audio.preference() == Some(previous)
+        {
+            draft.audio = MeetingAudio::Preferred(preference);
+            if preference == AudioPreference::Browser {
+                draft.companion = true;
+            }
+        }
+    }
+
+    pub(super) fn set_today_audio(&mut self, preference: AudioPreference) {
+        self.set_default_meeting_audio(preference);
+        if let Some(draft) = &mut self.saved_setup {
+            draft.audio = MeetingAudio::Preferred(preference);
+            draft.companion |= preference == AudioPreference::Browser;
+        }
     }
 
     fn render_meeting_audio_picker(
@@ -839,105 +936,89 @@ impl RecordingPanel {
         cx: &mut Context<Reader>,
     ) -> impl IntoElement {
         let locale = language(cx);
-        let preference = self.meeting_audio.preference();
-        let mut panel = div().flex().flex_col().gap_2().child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(locale.pick("Meeting audio", "Audio de la réunion"))
-                .child(render_audio_choices(
-                    "capture-source",
-                    preference,
-                    Reader::choose_meeting_audio,
-                    cx,
-                ))
-                .when_some(
-                    preference.and_then(|choice| {
-                        if live && choice == AudioPreference::Browser {
-                            Some(locale.pick(
-                                "Pair the Chrome meeting tab after switching.",
-                                "Associez l’onglet de réunion Chrome après le changement.",
-                            ))
-                        } else {
-                            choice.disclosure(locale)
-                        }
-                    }),
-                    |row, disclosure| {
-                        row.child(audio_source_status(
-                            "capture-source-disclosure",
-                            disclosure.to_owned(),
-                        ))
-                    },
-                )
-                .when(
-                    !live && preference == Some(AudioPreference::Automatic),
-                    |row| {
-                        let source = self.automatic_route.as_ref().map_or_else(
-                            || {
-                                locale
-                                    .pick(
-                                        "Checking playback apps…",
-                                        "Vérification des applications qui lisent du son…",
-                                    )
-                                    .into()
-                            },
-                            |route| {
-                                let source = route.description(locale);
-                                locale.pick(
-                                    format!("If you start now · {source}"),
-                                    format!("Si vous commencez maintenant · {source}"),
-                                )
-                            },
-                        );
-                        row.child(audio_source_status("capture-automatic-preview", source))
-                    },
-                ),
-        );
-        if supports_system_audio() {
-            let selected = self.meeting_audio.process().map(|process| {
-                format!(
-                    "{} · {} ({})",
-                    locale.pick("Recording app", "Application enregistrée"),
-                    process.name,
-                    process.pid
-                )
-            });
-            let mut apps = div().flex().flex_col().gap_2().child(button(
-                "capture-apps",
-                locale
-                    .pick(
-                        "Find apps playing audio",
-                        "Rechercher les applications qui lisent du son",
-                    )
-                    .into(),
-                Reader::find_meeting_apps,
+        let preference = self
+            .choosing_process
+            .unwrap_or_else(|| self.meeting_audio.picker_choice());
+        let palette = colors(cx);
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(locale.pick("Recording source", "Source audio")),
+            )
+            .child(render_audio_choices(
+                "capture-source",
+                Some(preference),
+                Reader::choose_meeting_audio,
                 cx,
-            ));
-            if cfg!(any(windows, target_os = "macos")) {
-                apps = apps.child(button(
-                    "capture-apps-teams",
-                    locale
-                        .pick("Find Teams desktop audio", "Rechercher l’audio de Teams")
-                        .into(),
-                    Reader::find_teams_audio,
-                    cx,
+            ))
+            .when_some(preference.disclosure(locale), |panel, text| {
+                panel.child(div().text_sm().text_color(palette.muted).child(text))
+            });
+        if !live && preference == AudioPreference::Automatic {
+            if let Some(route) = self.automatic_route {
+                panel = panel.child(audio_source_status(
+                    "capture-automatic-preview",
+                    route.description(locale).into(),
                 ));
             }
-            if let Some(selected) = selected {
-                apps = apps.child(
+            if self.automatic_route == Some(AutomaticRoute::Unavailable)
+                || self.retry_playback_audio_only.is_some()
+            {
+                panel = panel.child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap_2()
-                        .items_center()
-                        .child(audio_source_status("capture-selected-app", selected))
                         .child(button(
-                            "capture-clear-app",
-                            locale.pick("Clear app", "Effacer l’application").into(),
-                            Reader::clear_capture_app,
+                            "capture-retry-playback",
+                            locale
+                                .pick("Retry playback", "Réessayer le son système")
+                                .into(),
+                            |r, c| {
+                                if let Some(audio_only) = r.recording.retry_playback_audio_only {
+                                    r.start_recording_with_audio_only(audio_only, c);
+                                } else {
+                                    r.choose_meeting_audio(AudioPreference::Automatic, c);
+                                }
+                            },
+                            cx,
+                        ))
+                        .child(button(
+                            "capture-mic-once",
+                            locale
+                                .pick(
+                                    "Use microphone only for this meeting",
+                                    "Utiliser le micro seul pour cette réunion",
+                                )
+                                .into(),
+                            |r, c| r.choose_meeting_audio(AudioPreference::Microphone, c),
                             cx,
                         )),
                 );
+            }
+        }
+        if preference.needs_process() && preference.supports_platform() {
+            let mut apps = div().flex().flex_col().gap_2();
+            if let Some(choice) = self.meeting_audio.process() {
+                apps = apps.child(audio_source_status(
+                    "capture-selected-app",
+                    locale.pick(
+                        format!("Selected · {}", choice.name),
+                        format!("Sélection · {}", choice.name),
+                    ),
+                ));
+            }
+            if self.app_scan.is_none() {
+                apps = apps.child(button(
+                    "capture-refresh-apps",
+                    locale.pick("Refresh list", "Actualiser la liste").into(),
+                    move |r, c| r.scan_audio_processes(preference, c),
+                    cx,
+                ));
             }
             if self.app_scan.is_some() {
                 apps = apps.child(audio_source_status(
@@ -1012,6 +1093,8 @@ impl RecordingPanel {
             self.browser_companion = true;
         }
         self.meeting_audio = audio;
+        self.choosing_process = None;
+        self.retry_playback_audio_only = None;
         self.automatic_route = None;
         self.playback_scan = None;
         self.app_scan = None;
@@ -1020,7 +1103,11 @@ impl RecordingPanel {
 
     fn render_live_audio_switch(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
-        let panel = div().flex().flex_col().gap_2();
+        let panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(self.render_meeting_audio_picker(true, cx));
         if self.audio_change.is_some() {
             return panel.child(audio_source_status(
                 "capture-switching-audio",
@@ -1067,22 +1154,6 @@ impl RecordingPanel {
                 );
         }
         panel
-            .child(
-                div().child(button(
-                    "capture-change-audio-source",
-                    if self.show_audio_switch {
-                        locale.pick("Close audio choices", "Fermer le choix audio")
-                    } else {
-                        locale.pick("Change meeting audio", "Changer l’audio de réunion")
-                    }
-                    .into(),
-                    Reader::toggle_live_audio_picker,
-                    cx,
-                )),
-            )
-            .when(self.show_audio_switch, |panel| {
-                panel.child(self.render_meeting_audio_picker(true, cx))
-            })
     }
 
     pub fn render(&self, reader: &Reader, cx: &mut Context<Reader>) -> impl IntoElement {
@@ -1311,6 +1382,34 @@ impl RecordingPanel {
                 }
                 console = console.child(meters);
             }
+            if matches!(progress.phase, Phase::Recording | Phase::Paused) {
+                let source = meeting_audio::source_name(
+                    &progress.remote,
+                    self.automatic_route.as_ref(),
+                    locale,
+                );
+                console = console.child(audio_source_status(
+                    "capture-active-source",
+                    locale.pick(
+                        format!("Active audio · {source}"),
+                        format!("Audio actif · {source}"),
+                    ),
+                ));
+                if let Some(pending) = &progress.remote_on_resume {
+                    let source =
+                        meeting_audio::source_name(pending, self.automatic_route.as_ref(), locale);
+                    panel = panel.child(audio_source_status(
+                        "capture-source-on-resume",
+                        locale.pick(
+                            format!("On resume · {source}"),
+                            format!("À la reprise · {source}"),
+                        ),
+                    ));
+                }
+                if !self.stopping {
+                    panel = panel.child(self.render_live_audio_switch(cx));
+                }
+            }
             if !self.stopping
                 && progress.phase == Phase::Recording
                 && let Some(code) = recording.pairing_code()
@@ -1440,34 +1539,6 @@ impl RecordingPanel {
                 && sonafolio_recorder::supports_presentations()
             {
                 panel = panel.child(self.teams_slides.render(cx));
-            }
-            if matches!(progress.phase, Phase::Recording | Phase::Paused) {
-                let source = meeting_audio::source_name(
-                    &progress.remote,
-                    self.automatic_route.as_ref(),
-                    locale,
-                );
-                panel = panel.child(audio_source_status(
-                    "capture-active-source",
-                    locale.pick(
-                        format!("Recording source · {source}"),
-                        format!("Source d’enregistrement · {source}"),
-                    ),
-                ));
-                if let Some(pending) = &progress.remote_on_resume {
-                    let source =
-                        meeting_audio::source_name(pending, self.automatic_route.as_ref(), locale);
-                    panel = panel.child(audio_source_status(
-                        "capture-source-on-resume",
-                        locale.pick(
-                            format!("On resume · {source}"),
-                            format!("À la reprise · {source}"),
-                        ),
-                    ));
-                }
-                if !self.stopping {
-                    panel = panel.child(self.render_live_audio_switch(cx));
-                }
             }
             if let Some(notice) = progress.notice {
                 panel = panel.child(div().id("capture-notice").role(Role::Status).child(notice));
@@ -1703,166 +1774,28 @@ impl RecordingPanel {
             } else {
                 locale.pick("Recording options", "Options d’enregistrement")
             };
-            if !self.setup_options {
-                let palette = colors(cx);
-                let source = match &self.meeting_audio {
-                    MeetingAudio::Preferred(choice) => self
-                        .automatic_route
-                        .as_ref()
-                        .filter(|_| *choice == AudioPreference::Automatic)
-                        .map(|route| route.description(locale))
-                        .unwrap_or_else(|| choice.label(locale).into()),
-                    MeetingAudio::Process(choice) => locale.pick(
-                        format!("{} audio only", choice.process.name),
-                        format!("Audio de {} uniquement", choice.process.name),
-                    ),
-                };
-                let mut summary = div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(palette.border)
-                    .bg(palette.surface)
-                    .p_4()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(crate::workspace::glyph(
-                                crate::workspace::icon!("mic"),
-                                18.,
-                                palette.accent,
-                            ))
-                            .child(locale.pick("Recording sources", "Sources de l’enregistrement")),
-                    )
-                    .child(div().text_sm().child(source));
-                if let Some(disclosure) = self
-                    .meeting_audio
-                    .preference()
-                    .and_then(|choice| choice.disclosure(locale))
-                {
-                    summary =
-                        summary.child(div().text_sm().text_color(palette.muted).child(disclosure));
-                }
-                if cfg!(any(windows, target_os = "macos")) {
-                    summary = summary.child(button(
-                        "capture-find-teams",
-                        locale
-                            .pick("Use Teams desktop audio…", "Utiliser l’audio de Teams…")
-                            .into(),
-                        Reader::find_teams_audio,
-                        cx,
-                    ));
-                    summary = summary.child(div().text_sm().text_color(palette.muted).child(if cfg!(windows) { locale.pick(
-                        "Choose a Teams window. Audio from its Teams process and child processes, including other Teams sounds, may be recorded.",
-                        "Choisissez une fenêtre Teams. L’audio de son processus et de ses processus enfants, y compris d’autres sons Teams, peut être enregistré.",
-                    ) } else { locale.pick(
-                        "Choose an active Teams audio process. Its other sounds may also be recorded.",
-                        "Choisissez un processus audio Teams actif. Ses autres sons peuvent aussi être enregistrés.",
-                    ) }));
-                    if self.app_scan.is_some() {
-                        summary = summary.child(audio_source_status(
-                            "capture-teams-searching",
-                            locale
-                                .pick("Finding Teams audio…", "Recherche de l’audio Teams…")
-                                .into(),
-                        ));
-                    } else if let Some(choices) = &self.process_choices
-                        && choices.teams_search
-                    {
-                        let teams: Vec<_> = choices
-                            .isolated
-                            .iter()
-                            .filter(|choice| choice.process.name == "Teams")
-                            .collect();
-                        if teams.is_empty() {
-                            summary = summary.child(audio_source_status("capture-teams-unavailable", if cfg!(windows) { locale.pick("No visible Teams window found. Open Teams and try again.", "Aucune fenêtre Teams visible. Ouvrez Teams et réessayez.") } else { locale.pick("No separate Teams playback found. Play audio in Teams and try again. Shared browser audio cannot be isolated here.", "Aucun son Teams distinct détecté. Lancez une lecture dans Teams et réessayez. L’audio partagé du navigateur ne peut pas être isolé ici.") }.into()));
-                        }
-                        for choice in teams {
-                            let pid = choice.process.pid;
-                            summary = summary.child(button(
-                                ("capture-teams-process", pid),
-                                choice.window_title().map_or_else(
-                                    || {
-                                        locale.pick(
-                                            format!("Use Teams audio · process {pid}"),
-                                            format!("Utiliser l’audio Teams · processus {pid}"),
-                                        )
-                                    },
-                                    |title| {
-                                        locale.pick(
-                                            format!("Use Teams · {title} · process {pid}"),
-                                            format!("Utiliser Teams · {title} · processus {pid}"),
-                                        )
-                                    },
-                                ),
-                                move |reader, cx| reader.choose_capture_app(pid, cx),
-                                cx,
-                            ));
-                        }
-                    }
-                } else {
-                    summary = summary.child(div().text_sm().text_color(palette.muted).child(locale.pick("Separate Teams desktop audio and speaker cues are unavailable on this system.", "L’audio distinct de Teams et les indices de prise de parole ne sont pas disponibles sur ce système.")));
-                }
-                if self.model_guide.choice == ModelChoice::AudioOnly {
-                    summary = summary.child(div().text_sm().text_color(palette.muted).child(locale.pick(
-                        "Audio only. This meeting will be saved without live captions.",
-                        "Audio uniquement. Cette réunion sera enregistrée sans sous-titres en direct.")));
-                } else if self.speech_configuration(locale).is_err() {
-                    let message = if self.audio_retention == AudioRetention::TranscriptOnly {
-                        locale.pick(
-                            "Transcript-only storage requires a speech model.",
-                            "Le stockage de la transcription seule nécessite un modèle vocal.",
-                        )
-                    } else {
-                        locale.pick("You can record audio while setting up transcription.", "Vous pouvez enregistrer l’audio pendant la configuration de la transcription.")
-                    };
-                    summary =
-                        summary.child(div().text_sm().text_color(palette.muted).child(message));
-                }
-                let title_suggestion = self.render_title_suggestion(cx);
-                return panel
-                    .when_some(self.title_input.clone(), |s, input| s.child(input))
-                    .children(title_suggestion)
-                    .child(summary)
-                    .when(
-                        self.meeting_audio.preference() == Some(AudioPreference::Browser),
-                        |s| s.children(reader.render_chrome_setup(cx)),
-                    )
-                    .child(self.render_retention_summary(false, cx))
-                    .when(sonafolio_recorder::supports_presentations(), |s| {
-                        s.child(self.teams_slides.render(cx))
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .items_center()
-                            .child(self.render_audio_setup_actions(cx))
-                            .child(button(
-                                "capture-options",
-                                options.into(),
-                                Reader::toggle_capture_options,
-                                cx,
-                            )),
-                    )
-                    .when_some(self.notepad.as_ref(), |s, pad| s.child(pad.render(cx)));
-            }
             panel = panel
-                .when(sonafolio_recorder::supports_presentations(), |s| {
-                    s.child(self.teams_slides.render(cx))
-                })
+                .children(self.title_input.clone())
+                .children(self.render_title_suggestion(cx))
+                .child(self.render_meeting_audio_picker(false, cx))
+                .when(
+                    self.meeting_audio.preference() == Some(AudioPreference::Browser),
+                    |s| s.children(reader.render_chrome_setup(cx)),
+                )
+                .child(self.render_audio_setup_actions(cx))
+                .when_some(self.notepad.as_ref(), |s, pad| s.child(pad.render(cx)))
                 .child(div().flex().child(button(
                     "capture-options",
                     options.into(),
                     Reader::toggle_capture_options,
                     cx,
                 )));
+            if !self.setup_options {
+                return panel;
+            }
+            if sonafolio_recorder::supports_presentations() {
+                panel = panel.child(self.teams_slides.render(cx));
+            }
         }
         let library = self.library.as_ref().map_or_else(
             || {
@@ -1965,13 +1898,7 @@ impl RecordingPanel {
                     ),
             );
         } else if is_recording {
-            let title_suggestion = self.render_title_suggestion(cx);
             panel = panel
-                .when_some(self.title_input.clone(), |panel, input| panel.child(input))
-                .children(title_suggestion)
-                .when_some(self.notepad.as_ref(), |panel, pad| {
-                    panel.child(pad.render(cx))
-                })
                 .child(self.render_microphone(cx))
                 .child(reader.render_microphone_test(cx));
         } else {
@@ -1987,10 +1914,6 @@ impl RecordingPanel {
             }
         }
         if is_recording {
-            panel = panel.child(self.render_meeting_audio_picker(false, cx));
-            if self.meeting_audio.preference() == Some(AudioPreference::Browser) {
-                panel = panel.children(reader.render_chrome_setup(cx));
-            }
             panel = panel.child(
                 div().flex().flex_wrap().gap_3().child(button(
                     "capture-companion",
@@ -2107,7 +2030,9 @@ impl RecordingPanel {
                         )
                 }),
         );
-        panel.child(self.render_audio_setup_actions(cx))
+        panel.when(!is_recording, |s| {
+            s.child(self.render_audio_setup_actions(cx))
+        })
     }
 
     fn render_title_suggestion(&self, cx: &mut Context<Reader>) -> Option<gpui::AnyElement> {
@@ -2154,7 +2079,29 @@ impl RecordingPanel {
             .map(|actions| {
                 let speech_missing = matches!(self.setup, AudioSetup::Record)
                     && self.speech_configuration(locale).is_err();
-                if speech_missing {
+                let pending_process = matches!(self.setup, AudioSetup::Record)
+                    && self.meeting_audio.picker_choice().needs_process()
+                    && self.meeting_audio.process().is_none();
+                let missing_playback = matches!(self.setup, AudioSetup::Record)
+                    && self.meeting_audio.preference() == Some(AudioPreference::Automatic)
+                    && self.automatic_route == Some(AutomaticRoute::Unavailable);
+                if pending_process || missing_playback {
+                    let message = if pending_process {
+                        locale.pick(
+                            "Choose an available app to start recording.",
+                            "Choisissez une application disponible pour enregistrer.",
+                        )
+                    } else {
+                        locale.pick(
+                            "Connect a playback device or select another source.",
+                            "Connectez une sortie audio ou choisissez une autre source.",
+                        )
+                    };
+                    actions.child(audio_source_status(
+                        "capture-start-unavailable",
+                        message.into(),
+                    ))
+                } else if speech_missing {
                     let configure = locale
                         .pick("Set up transcription", "Configurer la transcription")
                         .to_owned();
@@ -2713,7 +2660,7 @@ impl Reader {
 
     pub(super) fn sync_today_source(&mut self, visible: bool, cx: &mut Context<Self>) {
         if !visible
-            || self.recording.default_meeting_audio != AudioPreference::Automatic
+            || self.recording.next_audio_choice() != AudioPreference::Automatic
             || self.recording.busy_with_audio()
         {
             self.recording.today_scan = None;
@@ -2744,21 +2691,10 @@ impl Reader {
         }));
     }
 
-    pub(super) fn quick_record_source(&self, cx: &gpui::App) -> String {
-        let preference = self.recording.default_meeting_audio.available();
-        let l = language(cx);
-        if preference == AudioPreference::Automatic
-            && let Some(route) = &self.recording.today_route
-        {
-            let (target, app) = route.target();
-            let source = match target {
-                RemoteTarget::None => l.pick("Microphone only", "Microphone uniquement").into(),
-                RemoteTarget::System => l.pick("Computer playback", "Son de l’ordinateur").into(),
-                _ => app.unwrap_or_else(|| l.pick("Meeting audio", "Audio de la réunion").into()),
-            };
-            return format!("{} · {source}", l.pick("Automatic", "Automatique"));
-        }
-        preference.label(l).into()
+    pub(super) fn today_playback_notice(&self, cx: &gpui::App) -> Option<&'static str> {
+        (self.recording.next_audio_choice() == AudioPreference::Automatic
+            && self.recording.today_route == Some(AutomaticRoute::Unavailable))
+        .then(|| AutomaticRoute::Unavailable.description(language(cx)))
     }
 
     pub(super) fn quick_record(&mut self, cx: &mut Context<Self>) {
@@ -2769,9 +2705,31 @@ impl Reader {
         self.start_prepared_quick_recording(cx);
     }
 
+    pub(super) fn start_from_enabled_link(&mut self, cx: &mut Context<Self>) {
+        if !self.recording.is_configuring() {
+            return;
+        }
+        let source = self.recording.meeting_audio.picker_choice();
+        if source.needs_process()
+            || matches!(source, AudioPreference::Automatic | AudioPreference::System)
+                && !(self.recording.accepted_system_audio
+                    && self.recording.last_recording_audio == Some(source))
+        {
+            return;
+        }
+        self.recording.quick_start = true;
+        self.start_recording(cx);
+    }
+
     pub(crate) fn start_prepared_quick_recording(&mut self, cx: &mut Context<Self>) {
-        let preference = self.recording.default_meeting_audio.available();
-        let ready = self.recording.last_recording_audio == Some(preference)
+        let preference = self.recording.default_meeting_audio;
+        let ready = self.recording.meeting_audio.preference() == Some(preference)
+            && !preference.needs_process()
+            && (!matches!(
+                preference,
+                AudioPreference::Automatic | AudioPreference::System
+            ) || self.recording.accepted_system_audio)
+            && self.recording.last_recording_audio == Some(preference)
             && !self.local_setup.installing()
             && !self.recording.downloading_tools()
             && self.recording.speech_configuration(language(cx)).is_ok();
@@ -2851,6 +2809,22 @@ impl Reader {
             cx.notify();
             return;
         }
+        let is_record = matches!(setup, AudioSetup::Record);
+        if is_record && self.recording.visible && matches!(self.recording.setup, AudioSetup::Record)
+        {
+            return;
+        }
+        if !is_record
+            && self.recording.visible
+            && matches!(self.recording.setup, AudioSetup::Record)
+        {
+            self.remember_recording_draft();
+        }
+        let draft = if is_record {
+            self.recording.saved_setup.take()
+        } else {
+            None
+        };
         self.clear_meeting_notice(cx);
         self.pause_runtime_install();
         self.cancel_speech_calibration(cx);
@@ -2872,31 +2846,46 @@ impl Reader {
         }
         self.recording.playback_scan = None;
         self.recording.app_scan = None;
-        self.recording.title_input = matches!(
+        self.recording.title_input = if let Some(draft) = &draft {
+            Some(draft.title.clone())
+        } else if matches!(
             self.recording.setup,
             AudioSetup::Record | AudioSetup::Import
-        )
-        .then(|| {
-            cx.new(|cx| {
+        ) {
+            let input = cx.new(|cx| {
                 TextEntry::localized(
                     cx.focus_handle(),
                     "Recording title (optional)",
                     "Titre de l’enregistrement (facultatif)",
                 )
-            })
-        });
-        if let Some(input) = &self.recording.title_input {
-            cx.observe(input, |_, _, cx| cx.notify()).detach();
-        }
+            });
+            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            Some(input)
+        } else {
+            None
+        };
         self.recording.import_details = matches!(self.recording.setup, AudioSetup::Import)
             .then(|| import_details::ImportDetails::new(cx));
-        if matches!(&self.recording.setup, AudioSetup::Record) {
-            let preference = self.recording.default_meeting_audio.available();
-            self.choose_meeting_audio(preference, cx);
+        if is_record {
+            if let Some(draft) = &draft {
+                self.recording.browser_companion = draft.companion;
+                if let MeetingAudio::Preferred(choice) = draft.audio {
+                    self.choose_meeting_audio(choice, cx);
+                } else {
+                    self.recording.set_meeting_audio(draft.audio.clone());
+                }
+            } else {
+                self.choose_meeting_audio(self.recording.default_meeting_audio, cx);
+            }
         }
         self.recording.remote_transcription = None;
         if !matches!(&self.recording.setup, AudioSetup::Retranscribe(_)) {
             self.scan_recording_collections(cx);
+        }
+        if let Some(draft) = draft
+            && draft.library == self.recording.library
+        {
+            self.recording.matter_ids = draft.collections;
         }
         if matches!(&self.recording.setup, AudioSetup::Retranscribe(_))
             && self.recording.model_guide.choice == ModelChoice::AudioOnly
@@ -2920,6 +2909,28 @@ impl Reader {
         cx.notify();
     }
 
+    fn remember_recording_draft(&mut self) {
+        if matches!(self.recording.setup, AudioSetup::Record)
+            && let Some(title) = self.recording.title_input.clone()
+        {
+            self.recording.saved_setup = Some(RecordingDraft {
+                title,
+                audio: self.recording.meeting_audio.clone(),
+                library: self.recording.library.clone(),
+                collections: self.recording.matter_ids.clone(),
+                companion: self.recording.browser_companion,
+            });
+        }
+    }
+
+    pub(super) fn leave_recording_page(&mut self, cx: &mut Context<Self>) {
+        if self.recording.live_recording() {
+            self.browse_during_recording(cx);
+        } else {
+            self.hide_recording_setup(cx);
+        }
+    }
+
     fn hide_recording_setup(&mut self, cx: &mut Context<Self>) {
         if !self.recording.is_configuring()
             || (self.local_setup.installing()
@@ -2927,6 +2938,7 @@ impl Reader {
         {
             return;
         }
+        self.remember_recording_draft();
         self.recording.remote_transcription = None;
         self.recording_links.cancel_automatic_start();
         self.stop_microphone_test(cx);
@@ -3034,6 +3046,24 @@ impl Reader {
     }
 
     fn choose_meeting_audio(&mut self, preference: AudioPreference, cx: &mut Context<Self>) {
+        if !preference.supports_platform()
+            || self.recording.audio_change.is_some()
+            || self.recording.confirm_system_audio.is_some()
+        {
+            return;
+        }
+        if preference.needs_process() {
+            if !self.recording.busy_with_audio() {
+                self.recording
+                    .set_meeting_audio(MeetingAudio::Preferred(preference));
+            }
+            self.recording.choosing_process = Some(preference);
+            self.scan_audio_processes(preference, cx);
+            return;
+        }
+        self.recording.choosing_process = None;
+        self.recording.app_scan = None;
+        self.recording.process_choices = None;
         if self.recording.active.is_some() {
             self.resolve_audio_switch(MeetingAudio::Preferred(preference), cx);
             return;
@@ -3068,14 +3098,13 @@ impl Reader {
         cx.notify();
     }
 
-    fn toggle_live_audio_picker(&mut self, cx: &mut Context<Self>) {
-        if self.recording.has_recording_controls() && self.recording.audio_change.is_none() {
-            self.recording.show_audio_switch = !self.recording.show_audio_switch;
-            if !self.recording.show_audio_switch {
-                self.recording.app_scan = None;
-                self.recording.process_choices = None;
-            }
-            cx.notify();
+    fn scan_audio_processes(&mut self, choice: AudioPreference, cx: &mut Context<Self>) {
+        self.recording.app_scan = None;
+        self.recording.process_choices = None;
+        if choice == AudioPreference::Teams {
+            self.find_teams_audio(cx);
+        } else {
+            self.find_meeting_apps(cx);
         }
     }
 
@@ -3164,7 +3193,6 @@ impl Reader {
                     Ok(RemoteChange::Applied | RemoteChange::OnResume) => {
                         reader.recording.set_meeting_audio(change.selection);
                         reader.recording.automatic_route = change.resolved.automatic;
-                        reader.recording.show_audio_switch = false;
                         reader.sync_reported_audio_source(cx);
                         cx.notify();
                     }
@@ -3299,34 +3327,6 @@ impl Reader {
                 self.recording.set_meeting_audio(selection);
                 cx.notify();
             }
-        }
-    }
-
-    fn clear_capture_app(&mut self, cx: &mut Context<Self>) {
-        self.choose_meeting_audio(AudioPreference::Microphone, cx);
-    }
-
-    pub(super) fn suggest_meeting_audio(&mut self, detected: &DetectedApp) {
-        if self.recording.meeting_audio.preference() != Some(AudioPreference::Microphone) {
-            return;
-        }
-        let isolated = running_processes().ok().and_then(|processes| {
-            let mut matching = processes
-                .into_iter()
-                .filter(|process| app_key(&process.name) == detected.key)
-                .peekable();
-            let first = matching.next()?;
-            if first.pid == detected.process.pid || matching.peek().is_none() {
-                return Some(first);
-            }
-            matching.find(|process| process.pid == detected.process.pid)
-        });
-        if let Some(process) = isolated {
-            self.recording
-                .set_meeting_audio(MeetingAudio::Process(process.into()));
-        } else if detected.key == "teams" && supports_system_audio() {
-            self.recording
-                .set_meeting_audio(MeetingAudio::Preferred(AudioPreference::System));
         }
     }
 
@@ -3608,6 +3608,9 @@ impl Reader {
                             == Some(AudioPreference::Automatic)
                         {
                             reader.choose_meeting_audio(AudioPreference::Automatic, cx);
+                            reader.recording.retry_playback_audio_only = error.get_ref()
+                                .is_some_and(|cause| cause.is::<sonafolio_recorder::PlaybackOpenError>())
+                                .then_some(audio_only);
                         }
                         reader.note_io_error(crate::diagnostics::Operation::StartRecording, &error);
                         reader.status = if error.kind() == std::io::ErrorKind::StorageFull {
@@ -3681,7 +3684,7 @@ impl Reader {
                 reader.recording.microphone_change.take();
                 reader.recording.audio_change.take();
                 reader.recording.confirm_system_audio = None;
-                reader.recording.show_audio_switch = false;
+                reader.recording.choosing_process = None;
                 reader.recording.reported_remote = None;
                 reader.recording.app_scan = None;
                 reader.recording.teams_slides.reset(cx);
@@ -4220,7 +4223,14 @@ impl Reader {
     }
 
     pub(super) fn show_recording_controls(&mut self, cx: &mut Context<Self>) {
+        if self.settings_open {
+            self.close_settings(cx);
+            if self.settings_open {
+                return;
+            }
+        }
         if self.recording.live_recording() {
+            self.recording.keep_workspace = false;
             self.recording.visible = true;
             self.expand_recording_console(cx);
         }

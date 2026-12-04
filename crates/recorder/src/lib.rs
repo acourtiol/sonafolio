@@ -25,7 +25,7 @@ use live::{LiveCaptions, LiveFeed};
 pub use live_voice::RememberedVoiceStatus;
 pub use power::PowerControl;
 use remote::{MeetingCapture, NativeInput};
-pub use remote::{RemoteAudio, RemoteChange};
+pub use remote::{PlaybackOpenError, RemoteAudio, RemoteChange};
 pub use speaker_hints::NativeCueProblem;
 pub use store::{RecoveryIssue, RecoveryReport, recover_library};
 pub use teams_slides::{TeamsSlidePreview, TeamsSlides, TeamsSlidesPhase, TeamsSlidesSnapshot};

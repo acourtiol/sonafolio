@@ -15,6 +15,22 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// A native playback input failed to open before capture began.
+#[derive(Debug)]
+pub struct PlaybackOpenError(io::Error);
+
+impl std::fmt::Display for PlaybackOpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for PlaybackOpenError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
 /// A resolved recording source. Process targets retain the OS identity used to select the PID.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteAudio {
@@ -119,7 +135,8 @@ impl MeetingCapture {
         commands: Sender<Control>,
         pairing_approval: Arc<sonafolio_browser_bridge::PairingApproval>,
     ) -> io::Result<Self> {
-        let native = Opening::open(&source, clock)?;
+        let native = Opening::open(&source, clock)
+            .map_err(|error| io::Error::new(error.kind(), PlaybackOpenError(error)))?;
         let browser = (companion || source.target == RemoteTarget::Browser)
             .then(|| {
                 BrowserSession::start(

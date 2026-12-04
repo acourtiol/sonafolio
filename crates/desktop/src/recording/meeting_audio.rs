@@ -15,36 +15,39 @@ pub(crate) enum AudioPreference {
     Automatic,
     System,
     Browser,
+    Teams,
+    App,
 }
 
 impl AudioPreference {
-    pub(crate) const ALL: [Self; 4] = [
-        Self::Microphone,
+    pub(crate) const ALL: [Self; 6] = [
         Self::Automatic,
+        Self::Microphone,
         Self::System,
         Self::Browser,
+        Self::Teams,
+        Self::App,
     ];
 
     pub(crate) fn supports_platform(self) -> bool {
-        !matches!(self, Self::Automatic | Self::System)
-            || sonafolio_recorder::supports_system_audio()
+        match self {
+            Self::Teams | Self::App => cfg!(any(windows, target_os = "macos")),
+            Self::System | Self::Automatic => sonafolio_recorder::supports_system_audio(),
+            Self::Microphone | Self::Browser => true,
+        }
     }
 
-    pub(super) fn available(self) -> Self {
-        if self.supports_platform() {
-            self
-        } else {
-            Self::Microphone
-        }
+    pub(super) fn needs_process(self) -> bool {
+        matches!(self, Self::Teams | Self::App)
     }
 
     pub(crate) fn label(self, locale: Language) -> &'static str {
         match self {
             Self::Microphone => locale.pick("Microphone only", "Microphone uniquement"),
-            Self::Automatic => {
-                locale.pick("Automatic meeting audio", "Audio de réunion automatique")
-            }
+            Self::Automatic => locale.pick("Automatic", "Automatique"),
             Self::System => locale.pick("System audio", "Audio système"),
+            Self::Teams => locale.pick("Teams desktop", "Application Teams"),
+            Self::App => locale.pick("Choose another app", "Choisir une autre application"),
             Self::Browser => locale.pick("Chrome meeting tab", "Onglet de réunion Chrome"),
         }
     }
@@ -52,16 +55,24 @@ impl AudioPreference {
     pub(crate) fn disclosure(self, locale: Language) -> Option<&'static str> {
         match self {
             Self::Automatic => Some(locale.pick(
-                "Automatic can use system audio, which may include sound from other apps.",
-                "Le mode automatique peut utiliser l’audio système, qui peut inclure le son d’autres applications.",
+                "Your microphone and computer playback, including other apps and notifications.",
+                "Votre micro et le son de l’ordinateur, y compris les autres applications et notifications.",
             )),
             Self::System => Some(locale.pick(
-                "System audio may include sound from other apps.",
-                "L’audio système peut inclure le son d’autres applications.",
+                "Requires computer playback. Your microphone is recorded alongside it.",
+                "Le son système est requis. Votre micro est enregistré en parallèle.",
             )),
             Self::Browser => Some(locale.pick(
                 "Pair the meeting tab when you start recording.",
                 "Associez l’onglet de réunion au début de l’enregistrement.",
+            )),
+            Self::Teams => Some(locale.pick(
+                "Choose a Teams window or audio process. Its other sounds may also be recorded.",
+                "Choisissez une fenêtre ou un processus audio Teams. Ses autres sons peuvent aussi être enregistrés.",
+            )),
+            Self::App => Some(locale.pick(
+                "Choose the app whose playback you want to record with your microphone.",
+                "Choisissez l’application dont vous souhaitez enregistrer le son avec votre micro.",
             )),
             Self::Microphone => None,
         }
@@ -119,6 +130,14 @@ impl MeetingAudio {
         }
     }
 
+    pub(super) fn picker_choice(&self) -> AudioPreference {
+        match self {
+            Self::Preferred(choice) => *choice,
+            Self::Process(choice) if choice.process.name == "Teams" => AudioPreference::Teams,
+            Self::Process(_) => AudioPreference::App,
+        }
+    }
+
     pub(super) fn process(&self) -> Option<&ProcessChoice> {
         match self {
             Self::Process(choice) => Some(&choice.process),
@@ -154,13 +173,13 @@ impl MeetingAudio {
             Self::Preferred(AudioPreference::System) => (RemoteTarget::System, None, None, None),
             Self::Preferred(AudioPreference::Automatic) => {
                 let route = scan();
-                let (target, app) = route.target();
-                (
-                    target,
-                    app,
-                    route.playback_identity().map(str::to_owned),
-                    Some(route),
-                )
+                (route.target()?, None, None, Some(route))
+            }
+            Self::Preferred(AudioPreference::Teams | AudioPreference::App) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Choose an audio process before starting.",
+                ));
             }
         };
         Ok(ResolvedAudio {
@@ -185,8 +204,7 @@ impl ResolvedAudio {
             target: self.target,
             app: self.app.clone(),
             playback_identity: self.playback_identity.clone(),
-            automatic_system_fallback: self.target == RemoteTarget::System
-                && self.automatic.is_some(),
+            automatic_system_fallback: false,
         }
     }
 
@@ -206,11 +224,8 @@ pub(super) fn source_name(
     automatic: Option<&AutomaticRoute>,
     locale: Language,
 ) -> String {
-    if source.automatic_system_fallback
-        && let Some(route) = automatic
-        && route.target() == (source.target, source.app.clone())
-    {
-        return route.description(locale);
+    if source.target == RemoteTarget::System && automatic == Some(&AutomaticRoute::Ready) {
+        return Language::pick(locale, "Computer playback", "Son de l’ordinateur").into();
     }
     match (source.target, source.app.as_deref()) {
         (RemoteTarget::None, _) => AudioPreference::Microphone.label(locale).into(),
@@ -226,115 +241,47 @@ pub(super) fn source_name(
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AutomaticRoute {
-    Isolated {
-        process: ProcessChoice,
-        playback_identity: String,
-    },
-    Shared(&'static str),
-    SharedBrowserProcess,
-    NoMeetingPlayback,
-    #[cfg(any(not(target_os = "linux"), test))]
-    PlaybackUnavailable,
-    #[cfg(target_os = "linux")]
-    LinuxPlayback(bool),
+    Ready,
+    Unavailable,
 }
 
 impl AutomaticRoute {
-    pub(super) fn target(&self) -> (RemoteTarget, Option<String>) {
+    fn target(self) -> io::Result<RemoteTarget> {
         match self {
-            Self::Isolated { process, .. } => (
-                RemoteTarget::Process(process.pid),
-                Some(process.name.clone()),
-            ),
-            Self::Shared(name) => (RemoteTarget::System, Some((*name).into())),
-            Self::SharedBrowserProcess => (RemoteTarget::System, Some("WebView2".into())),
-            #[cfg(target_os = "linux")]
-            Self::LinuxPlayback(available) => (
-                if *available {
-                    RemoteTarget::System
-                } else {
-                    RemoteTarget::None
-                },
-                None,
-            ),
-            Self::NoMeetingPlayback => (RemoteTarget::System, None),
-            #[cfg(any(not(target_os = "linux"), test))]
-            Self::PlaybackUnavailable => (RemoteTarget::System, None),
+            Self::Ready => Ok(RemoteTarget::System),
+            Self::Unavailable => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Computer playback is unavailable.",
+            )),
         }
     }
 
-    fn playback_identity(&self) -> Option<&str> {
+    pub(super) fn description(self, locale: Language) -> &'static str {
         match self {
-            Self::Isolated {
-                playback_identity, ..
-            } => Some(playback_identity),
-            _ => None,
-        }
-    }
-
-    pub(super) fn description(&self, locale: Language) -> String {
-        match self {
-            Self::Isolated { process, .. } => locale.pick(
-                format!("{} audio only", process.name),
-                format!("Audio de {} uniquement", process.name),
+            Self::Ready => locale.pick(
+                "Computer playback selected",
+                "Son de l’ordinateur sélectionné",
             ),
-            Self::Shared(name) => locale.pick(
-                format!("System audio · {name} playback cannot be isolated automatically"),
-                format!("Audio système · Impossible d’isoler automatiquement le son de {name}"),
+            Self::Unavailable => locale.pick(
+                "Computer playback unavailable",
+                "Son de l’ordinateur indisponible",
             ),
-            Self::SharedBrowserProcess => locale
-                .pick(
-                    "System audio · A shared browser process is playing audio",
-                    "Audio système · Un processus de navigateur partagé lit du son",
-                )
-                .into(),
-            Self::NoMeetingPlayback => locale
-                .pick(
-                    "System audio · No recognized meeting app is playing audio",
-                    "Audio système · Aucune application de réunion reconnue ne lit de son",
-                )
-                .into(),
-            #[cfg(target_os = "linux")]
-            Self::LinuxPlayback(true) => locale
-                .pick(
-                    "Computer playback · Includes audio from other apps",
-                    "Son de l’ordinateur · Inclut l’audio des autres applications",
-                )
-                .into(),
-            #[cfg(target_os = "linux")]
-            Self::LinuxPlayback(false) => locale
-                .pick(
-                    "Microphone only · No playback monitor available",
-                    "Microphone uniquement · Aucune source de son système disponible",
-                )
-                .into(),
-            #[cfg(any(not(target_os = "linux"), test))]
-            Self::PlaybackUnavailable => locale
-                .pick(
-                    "System audio · Playback apps could not be checked",
-                    "Audio système · Impossible de vérifier quelles applications lisent du son",
-                )
-                .into(),
         }
     }
 }
 
 pub(super) fn scan() -> AutomaticRoute {
-    playback_activity().as_deref().map_or_else(
-        |_| {
-            #[cfg(target_os = "linux")]
-            {
-                AutomaticRoute::LinuxPlayback(sonafolio_recorder::playback_monitor_available())
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                AutomaticRoute::PlaybackUnavailable
-            }
-        },
-        choose_automatic_route,
-    )
+    #[cfg(target_os = "linux")]
+    let available = sonafolio_recorder::playback_monitor_available();
+    #[cfg(not(target_os = "linux"))]
+    let available = sonafolio_recorder::supports_system_audio();
+    if available {
+        AutomaticRoute::Ready
+    } else {
+        AutomaticRoute::Unavailable
+    }
 }
 
 pub(super) struct AppChoices {
@@ -521,31 +468,6 @@ fn manual_choices(
     }
 }
 
-fn choose_automatic_route(activity: &[AudioActivity]) -> AutomaticRoute {
-    let best = activity
-        .iter()
-        .filter(|activity| activity.pid != 0)
-        .flat_map(|activity| {
-            activity
-                .app_ids
-                .iter()
-                .filter_map(|id| recognized_app(id).map(|app| (app, activity.pid, id)))
-        })
-        .min_by_key(|(app, pid, id)| (*app, *pid, *id));
-    match best {
-        Some((app, pid, id)) if app.can_isolate() => AutomaticRoute::Isolated {
-            process: ProcessChoice {
-                pid,
-                name: app.label().into(),
-            },
-            playback_identity: id.clone(),
-        },
-        Some((App::WebView, _, _)) => AutomaticRoute::SharedBrowserProcess,
-        Some((app, _, _)) => AutomaticRoute::Shared(app.label()),
-        None => AutomaticRoute::NoMeetingPlayback,
-    }
-}
-
 // Prefer Cisco's audio host if both Webex processes have active streams.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum App {
@@ -717,58 +639,15 @@ mod tests {
     }
 
     #[test]
-    fn prefers_dedicated_playback_and_targets_the_rendering_process() {
-        let active = [
-            playing(8, "com.microsoft.teams2"),
-            playing(2, "Webex"),
-            playing(44, "CiscoCollabHost"),
-            playing(1, "us.zoom.xos"),
-            playing(6, "ciscocollabhost"),
-        ];
-        let expected = (RemoteTarget::Process(6), Some("Webex".into()));
-        assert_eq!(choose_automatic_route(&active).target(), expected);
-        let mut reordered = active;
-        reordered.reverse();
-        assert_eq!(choose_automatic_route(&reordered).target(), expected);
-        let helper = choose_automatic_route(&[playing(21, "us.zoom.xos.helper")]);
+    fn automatic_requests_system_playback_or_requires_a_new_choice() {
         assert_eq!(
-            helper.target(),
-            (RemoteTarget::Process(21), Some("Zoom".into()))
+            AutomaticRoute::Ready.target().unwrap(),
+            RemoteTarget::System
         );
-        assert_eq!(helper.playback_identity(), Some("us.zoom.xos.helper"));
-    }
-
-    #[test]
-    fn shared_apps_get_system_audio_without_an_isolated_pid() {
-        let teams = choose_automatic_route(&[playing(3, "chrome"), playing(2, "ms-teams")]);
-        assert_eq!(teams.target(), (RemoteTarget::System, Some("Teams".into())));
-        let chrome = choose_automatic_route(&[playing(11, "com.google.Chrome.helper")]);
-        assert_eq!(
-            chrome.target(),
-            (RemoteTarget::System, Some("Chrome".into()))
-        );
-        let webview = choose_automatic_route(&[playing(12, "msedgewebview2")]);
-        assert_eq!(
-            webview.target(),
-            (RemoteTarget::System, Some("WebView2".into()))
-        );
-    }
-
-    #[test]
-    fn automatic_fallback_has_no_attribution_for_unknown_or_missing_playback() {
-        let active = [
-            playing(10, "zoomupdate"),
-            playing(5, "us.zoom.xos-test"),
-            playing(8, "com.microsoft.teams20"),
-            playing(0, "zoom"),
-        ];
-        let route = choose_automatic_route(&active);
-        assert_eq!(route, AutomaticRoute::NoMeetingPlayback);
-        assert_eq!(route.target(), (RemoteTarget::System, None));
-        assert_eq!(
-            AutomaticRoute::PlaybackUnavailable.target(),
-            (RemoteTarget::System, None)
-        );
+        assert!(AutomaticRoute::Unavailable.target().is_err());
+        for preference in [AudioPreference::Teams, AudioPreference::App] {
+            assert!(MeetingAudio::Preferred(preference).resolve().is_err());
+        }
     }
 
     #[test]
