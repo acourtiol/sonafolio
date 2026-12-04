@@ -44,36 +44,38 @@ impl Reader {
         let mut section=div().id("runtime-updates").flex().flex_col().gap_2()
             .child(div().id("runtime-updates-heading").role(Role::Heading).aria_level(3).child(heading))
             .child(div().text_sm().child(t("Download compatible engines directly from their publishers. Your recordings and notes stay on this device.","Téléchargez les moteurs compatibles auprès de leurs éditeurs. Vos enregistrements et vos notes restent sur cet appareil.")));
-        let mut policies = div().flex().flex_wrap().gap_2();
-        for (index, (mode, label)) in [
-            (
-                Mode::Automatic,
-                t("Install while idle", "Installer au repos"),
-            ),
-            (Mode::Notify, t("Notify me", "Me prévenir")),
-            (Mode::Manual, t("Check manually", "Vérifier manuellement")),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            policies = policies.child(crate::settings::option(
-                ("runtime-update-policy", index),
-                label,
-                updates.settings.mode == mode,
-                move |reader, cx| {
-                    reader.runtime_updates.settings.mode = mode;
-                    if let Some(job) = &reader.runtime_updates.job {
-                        job.cancel.store(true, Ordering::Release);
-                    }
-                    reader.runtime_updates.install_requested = false;
-                    reader.runtime_updates.retry_after = 0;
-                    reader.save_preferences();
-                    cx.notify();
-                },
-                cx,
-            ));
-        }
-        section = section.child(policies);
+        let policies = crate::controls::select(
+            "runtime-update-policy",
+            t("Update policy", "Politique de mise à jour"),
+            Some(updates.settings.mode),
+            [
+                (
+                    Mode::Automatic,
+                    t("Install while idle", "Installer au repos"),
+                ),
+                (Mode::Notify, t("Notify me", "Me prévenir")),
+                (Mode::Manual, t("Check manually", "Vérifier manuellement")),
+            ]
+            .into_iter()
+            .map(|(mode, label)| (mode, label.into(), true))
+            .collect(),
+            None,
+            move |reader, mode, cx| {
+                reader.runtime_updates.settings.mode = mode;
+                if let Some(job) = &reader.runtime_updates.job {
+                    job.cancel.store(true, Ordering::Release);
+                }
+                reader.runtime_updates.install_requested = false;
+                reader.runtime_updates.retry_after = 0;
+                reader.save_preferences();
+                cx.notify();
+            },
+            cx,
+        );
+        section = section.child(crate::controls::field(
+            t("Update policy", "Politique de mise à jour"),
+            policies,
+        ));
         let mut actions = div().flex().flex_wrap().gap_2();
         if let Some(job) = &updates.job {
             section = section.child(
@@ -167,28 +169,54 @@ impl Reader {
             );
             section = section.child(div().text_sm().child(label));
         }
-        for (index, item) in updates.installed.iter().enumerate() {
-            let mut row = div().flex().flex_wrap().gap_2().items_center().child(
-                div()
-                    .text_sm()
-                    .child(format!("{} · {}", name(&item.id), item.version)),
-            );
-            if updates.job.is_none()
-                && self.runtime_idle()
-                && let Some((revision, version)) = &item.previous
-            {
-                let id = item.id.clone();
-                let revision = *revision;
-                let label =
-                    locale.pick(format!("Restore {version}"), format!("Restaurer {version}"));
-                row = row.child(button(
-                    ("restore-runtime", index),
-                    label,
-                    move |reader, cx| reader.restore_runtime(id.clone(), revision, cx),
+        if !updates.installed.is_empty() {
+            let open = updates.installed_history_open;
+            section = section.child(
+                button(
+                    "runtime-installed-history",
+                    if open {
+                        t("Hide installed versions", "Masquer les versions installées").into()
+                    } else {
+                        t(
+                            "Installed versions and rollback",
+                            "Versions installées et restauration",
+                        )
+                        .into()
+                    },
+                    |reader, cx| {
+                        reader.runtime_updates.installed_history_open =
+                            !reader.runtime_updates.installed_history_open;
+                        cx.notify();
+                    },
                     cx,
-                ));
+                )
+                .aria_expanded(open),
+            );
+        }
+        if updates.installed_history_open {
+            for (index, item) in updates.installed.iter().enumerate() {
+                let mut row = div().flex().flex_wrap().gap_2().items_center().child(
+                    div()
+                        .text_sm()
+                        .child(format!("{} · {}", name(&item.id), item.version)),
+                );
+                if updates.job.is_none()
+                    && self.runtime_idle()
+                    && let Some((revision, version)) = &item.previous
+                {
+                    let id = item.id.clone();
+                    let revision = *revision;
+                    let label =
+                        locale.pick(format!("Restore {version}"), format!("Restaurer {version}"));
+                    row = row.child(button(
+                        ("restore-runtime", index),
+                        label,
+                        move |reader, cx| reader.restore_runtime(id.clone(), revision, cx),
+                        cx,
+                    ));
+                }
+                section = section.child(row);
             }
-            section = section.child(row);
         }
         for error in &updates.errors {
             section = section.child(div().text_sm().child(error.clone()));

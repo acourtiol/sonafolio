@@ -542,73 +542,7 @@ impl Reader {
                     s.child(self.render_slide_text_settings(cx))
                         .child(self.render_voice_settings(cx))
                 }),
-            Section::Models => panel
-                .when_some(self.render_runtime_updates(cx), |panel, updates| {
-                    panel.child(updates)
-                })
-                .child(button(
-                    "settings-recommended-setup",
-                    t(
-                        "Review recommended setup",
-                        "Voir la configuration recommandée",
-                    )
-                    .into(),
-                    Reader::review_device_setup,
-                    cx,
-                ))
-                .child(div().flex().child(button(
-                    "open-model-library",
-                    t("Open model library…", "Ouvrir la bibliothèque de modèles…").into(),
-                    Reader::open_model_library,
-                    cx,
-                )))
-                .child(
-                    self.recording
-                        .engines
-                        .render_settings(self.recording.custom_whisper(), cx),
-                )
-                .child(self.recording.model_guide.render_calibration(cx))
-                .child(crate::controls::switch(
-                    "toggle-assistant",
-                    t("Assistant", "Assistant"),
-                    self.assistant.enabled,
-                    |reader, _, cx| reader.toggle_assistant(cx),
-                    cx,
-                ))
-                .when(self.local_setup.installing(), |panel| {
-                    panel.child(self.local_setup.render_transfer(cx))
-                })
-                .when(!self.local_setup.installing(), |panel| {
-                    panel
-                        .child(self.local_setup.render_assistant(
-                            AssistantTask::Question,
-                            true,
-                            self.assistant.generating()
-                                || self.chat_working()
-                                || self.notebook_drafting()
-                                || self.assistant_testing(),
-                            cx,
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .id("media-settings-heading")
-                                        .role(Role::Heading)
-                                        .aria_level(3)
-                                        .child(
-                                            language(cx)
-                                                .pick("Media imports", "Imports multimédias"),
-                                        ),
-                                )
-                                .child(self.local_setup.render_media(cx)),
-                        )
-                })
-                .child(self.render_assistant_calibration(cx))
-                .child(self.local_setup.render_semantic_search(cx)),
+            Section::Models => panel.child(self.render_models_settings(cx)),
             Section::Library => panel
                 .child(self.render_transcript_timestamps(cx))
                 .child(self.render_global_vocabulary(cx))
@@ -648,6 +582,139 @@ impl Reader {
                 )),
             )
         }))
+    }
+
+    fn render_models_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let l = language(cx);
+        let p = colors(cx);
+        let divider = || {
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .pt_4()
+                .border_t_1()
+                .border_color(p.border)
+        };
+        let recording = &self.recording;
+        let setup = &self.local_setup;
+        let assistant_busy = self.assistant.generating()
+            || self.chat_working()
+            || self.notebook_drafting()
+            || self.assistant_testing();
+        let testing = recording.model_guide.testing_models() || self.assistant_testing();
+        let tools_open = self.models_tools_open || testing;
+        let mut page = div().flex().flex_col().gap_4().child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(crate::workspace::primary(
+                    "settings-recommended-setup",
+                    l.pick(
+                        "Review recommended setup",
+                        "Voir la configuration recommandée",
+                    )
+                    .into(),
+                    Reader::review_device_setup,
+                    cx,
+                ))
+                .child(button(
+                    "open-model-library",
+                    l.pick("Open model library…", "Ouvrir la bibliothèque de modèles…")
+                        .into(),
+                    Reader::open_model_library,
+                    cx,
+                )),
+        );
+        page = page.child(
+            divider()
+                .child(
+                    recording
+                        .engines
+                        .render_settings(recording.custom_whisper(), cx),
+                )
+                .child(crate::controls::field(
+                    l.pick("Transcription model", "Modèle de transcription"),
+                    recording.model_guide.render_model_picker(false, false, cx),
+                )),
+        );
+        let mut assistant = divider().child(crate::controls::switch(
+            "toggle-assistant",
+            l.pick("Enable local assistant", "Activer l’assistant local"),
+            self.assistant.enabled,
+            |reader, _, cx| reader.toggle_assistant(cx),
+            cx,
+        ));
+        if setup.installing() {
+            assistant = assistant.child(setup.render_transfer(cx));
+        } else if self.assistant.enabled {
+            assistant = assistant.child(setup.render_assistant(
+                AssistantTask::Question,
+                true,
+                assistant_busy,
+                cx,
+            ));
+        }
+        page = page.child(assistant);
+        if let Some(updates) = self.render_runtime_updates(cx) {
+            page = page.child(divider().child(updates));
+        }
+        if !testing {
+            page = page.child(
+                button(
+                    "models-advanced-tools",
+                    if tools_open {
+                        l.pick(
+                            "Hide model tests and tools",
+                            "Masquer les tests et outils des modèles",
+                        )
+                    } else {
+                        l.pick("Model tests and tools…", "Tests et outils des modèles…")
+                    }
+                    .into(),
+                    |reader, cx| {
+                        reader.models_tools_open = !reader.models_tools_open;
+                        cx.notify();
+                    },
+                    cx,
+                )
+                .aria_expanded(tools_open),
+            );
+        }
+        if tools_open {
+            page = page
+                .child(divider().child(recording.model_guide.render_calibration(cx)))
+                .child(self.render_assistant_calibration(cx))
+                .child(divider().child(setup.render_semantic_search(cx)))
+                .when(
+                    self.assistant.enabled && !assistant_busy && !setup.installing(),
+                    |page| {
+                        page.child(
+                            divider()
+                                .child(l.pick(
+                                    "Custom assistant files",
+                                    "Fichiers personnalisés de l’assistant",
+                                ))
+                                .child(setup.render_custom_assistant_files(cx)),
+                        )
+                    },
+                )
+                .when(!setup.installing(), |page| {
+                    page.child(
+                        divider()
+                            .child(
+                                div()
+                                    .id("media-settings-heading")
+                                    .role(Role::Heading)
+                                    .aria_level(3)
+                                    .child(l.pick("Media imports", "Imports multimédias")),
+                            )
+                            .child(setup.render_media(cx)),
+                    )
+                });
+        }
+        page
     }
 
     fn save_appearance(&mut self, cx: &mut Context<Self>) {

@@ -5,7 +5,6 @@ use super::{
     model_guide::{default_models, priority_label, size_label},
     preferences::{Preferences, RuntimeFiles, SemanticPreferences, preference_file},
     semantic_search,
-    settings::option,
     speech_engines::graphics_memory,
 };
 use gpui::{AnyElement, Context, PathPromptOptions, Role, div, prelude::*};
@@ -994,24 +993,19 @@ impl LocalSetup {
                 engine_options.push((backend, backend_label(backend, locale).into(), true));
             }
         }
-        let engines = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(crate::controls::select(
+        let engine_label = locale.pick("Assistant engine", "Moteur de l’assistant");
+        let engines = crate::controls::field(
+            engine_label,
+            crate::controls::select(
                 "assistant-engine-choice",
-                locale.pick("Assistant engine", "Moteur de l’assistant"),
+                engine_label,
                 self.custom.executable.is_none().then_some(self.compute),
                 engine_options,
                 None,
                 Reader::select_assistant_compute,
                 cx,
-            ))
-            .child(custom_button(
-                CustomResource::AssistantEngine,
-                self.custom.executable.as_deref(),
-                cx,
-            ));
+            ),
+        );
 
         let mut model_options = vec![(None, locale.pick("Automatic", "Automatique").into(), true)];
         model_options.extend(AssistantModel::ALL.into_iter().map(|model| {
@@ -1031,104 +1025,116 @@ impl LocalSetup {
                 true,
             )
         }));
-        let models = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(crate::controls::select(
+        let question_label = locale.pick("Question model", "Modèle pour les questions");
+        let models = crate::controls::field(
+            question_label,
+            crate::controls::select(
                 "assistant-model-choice",
-                locale.pick("Assistant model", "Modèle de l’assistant"),
+                question_label,
                 self.custom.model.is_none().then_some(self.model),
                 model_options,
                 None,
                 Reader::select_assistant_model,
                 cx,
-            ))
-            .when_some(
-                self.model.filter(|_| self.custom.model.is_none()),
-                |panel, model| panel.child(div().text_sm().child(model_description(model, locale))),
-            )
-            .child(custom_button(
-                CustomResource::AssistantModel,
-                self.custom.model.as_deref(),
+            ),
+        );
+        let priority_label_text = locale.pick(
+            "Automatic model preference",
+            "Préférence du modèle automatique",
+        );
+        let priority = crate::controls::field(
+            priority_label_text,
+            crate::controls::select(
+                "assistant-priority",
+                priority_label_text,
+                Some(self.priority),
+                [Priority::Balanced, Priority::Speed, Priority::Detail]
+                    .into_iter()
+                    .map(|choice| (choice, priority_label(choice, locale).into(), true))
+                    .collect(),
+                None,
+                |reader, choice, cx| {
+                    reader.stop_related_search(cx);
+                    reader.local_setup.priority = choice;
+                    reader.save_preferences();
+                    cx.notify();
+                },
                 cx,
-            ));
-        let priority = [Priority::Balanced, Priority::Speed, Priority::Detail]
-            .into_iter()
-            .enumerate()
-            .fold(div().flex().flex_wrap().gap_2(), |row, (index, choice)| {
-                row.child(option(
-                    ("assistant-priority", index),
-                    priority_label(choice, locale),
-                    self.priority == choice,
-                    move |reader, cx| {
-                        reader.stop_related_search(cx);
-                        reader.local_setup.priority = choice;
-                        reader.save_preferences();
-                        cx.notify();
-                    },
-                    cx,
-                ))
-            });
+            ),
+        );
         div()
             .flex()
             .flex_col()
             .gap_3()
             .child(engines)
-            .child(
-                div()
-                    .child(locale.pick(
-                        "Automatic model preference",
-                        "Préférence du modèle automatique",
-                    ))
-                    .child(priority),
-            )
-            .child(
-                div()
-                    .child(locale.pick("Question model", "Modèle pour les questions"))
-                    .child(models),
+            .child(models)
+            .when_some(
+                self.model.filter(|_| self.custom.model.is_none()),
+                |panel, model| panel.child(div().text_sm().child(model_description(model, locale))),
             )
             .child(self.render_summary_model(cx))
+            .child(priority)
+    }
+
+    pub(super) fn render_custom_assistant_files(
+        &self,
+        cx: &mut Context<Reader>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(custom_button(
+                CustomResource::AssistantEngine,
+                self.custom.executable.as_deref(),
+                cx,
+            ))
+            .child(custom_button(
+                CustomResource::AssistantModel,
+                self.custom.model.as_deref(),
+                cx,
+            ))
     }
 
     fn render_summary_model(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
-        let mut options = div().flex().flex_wrap().gap_2();
-        for (index, choice) in [SummaryModel::FollowQuestions, SummaryModel::Automatic]
+        let options = [SummaryModel::FollowQuestions, SummaryModel::Automatic]
             .into_iter()
             .chain(AssistantModel::ALL.map(SummaryModel::Model))
-            .enumerate()
-        {
-            let label = match choice {
-                SummaryModel::FollowQuestions => locale.pick(
-                    "Use question model",
-                    "Utiliser le modèle pour les questions",
-                ),
-                SummaryModel::Automatic => locale.pick("Automatic", "Automatique"),
-                SummaryModel::Model(model) => model.label(),
-            };
-            options = options.child(option(
-                ("summary-model-choice", index),
-                label,
-                self.summary_model == choice,
-                move |reader, cx| {
-                    reader.local_setup.summary_model = choice;
-                    reader.save_preferences();
-                    cx.notify();
-                },
-                cx,
-            ));
-        }
+            .map(|choice| {
+                let label = match choice {
+                    SummaryModel::FollowQuestions => locale.pick(
+                        "Use question model",
+                        "Utiliser le modèle pour les questions",
+                    ),
+                    SummaryModel::Automatic => locale.pick("Automatic", "Automatique"),
+                    SummaryModel::Model(model) => model.label(),
+                };
+                (choice, label.into(), true)
+            })
+            .collect();
         let task = AssistantTask::Summary;
+        let label = locale.pick("Summary model", "Modèle pour les résumés");
         let mut panel = div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(locale.pick(
-                "Summary and recap model",
-                "Modèle pour les résumés et comptes rendus",
-            ))
-            .child(options);
+            .child(crate::controls::field(
+                label,
+                crate::controls::select(
+                    "summary-model-choice",
+                    label,
+                    Some(self.summary_model),
+                    options,
+                    None,
+                    |reader, choice, cx| {
+                        reader.local_setup.summary_model = choice;
+                        reader.save_preferences();
+                        cx.notify();
+                    },
+                    cx,
+                ),
+            ));
         if self.summary_model != SummaryModel::FollowQuestions {
             if let Some((Some(model), _)) = self.model(task) {
                 let name = model.label();

@@ -20,7 +20,7 @@ struct State {
 }
 
 #[derive(IntoElement)]
-struct Select<T: Clone + Eq + 'static> {
+pub(crate) struct Select<T: Clone + Eq + 'static> {
     id: ElementId,
     label: SharedString,
     placeholder: SharedString,
@@ -39,7 +39,7 @@ pub(crate) fn select<T: Clone + Eq + 'static>(
     on_open: Option<fn(&mut Reader, &mut Context<Reader>)>,
     on_select: impl Fn(&mut Reader, T, &mut Context<Reader>) + 'static,
     cx: &mut Context<Reader>,
-) -> impl IntoElement {
+) -> Select<T> {
     let reader = cx.weak_entity();
     let open_reader = reader.clone();
     Select {

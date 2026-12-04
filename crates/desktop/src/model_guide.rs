@@ -570,6 +570,61 @@ impl ModelGuide {
             ))
     }
 
+    pub(super) fn render_model_picker(
+        &self,
+        allow_audio_only: bool,
+        live: bool,
+        cx: &mut Context<Reader>,
+    ) -> impl IntoElement {
+        let locale = language(cx);
+        let mut model_options = vec![(
+            ModelChoice::Automatic,
+            locale.pick("Automatic", "Automatique").into(),
+            true,
+        )];
+        model_options.extend(
+            Family::ALL
+                .into_iter()
+                .filter(|family| family.supports(self.language))
+                .filter(|family| {
+                    self.selected(Some(*family), live).is_some()
+                        || self.choice == ModelChoice::Family(*family)
+                })
+                .map(|family| {
+                    (
+                        ModelChoice::Family(family),
+                        family_label(family, locale).into(),
+                        self.selected(Some(family), live).is_some(),
+                    )
+                }),
+        );
+        if self.choice == ModelChoice::Custom {
+            model_options.push((
+                ModelChoice::Custom,
+                locale
+                    .pick("Custom local model", "Modèle local personnalisé")
+                    .into(),
+                true,
+            ));
+        }
+        if allow_audio_only || self.choice == ModelChoice::AudioOnly {
+            model_options.push((
+                ModelChoice::AudioOnly,
+                locale.pick("Audio only", "Audio uniquement").into(),
+                allow_audio_only,
+            ));
+        }
+        crate::controls::select(
+            "speech-model",
+            locale.pick("Transcription model", "Modèle de transcription"),
+            Some(self.choice),
+            model_options,
+            None,
+            Reader::set_model_choice,
+            cx,
+        )
+    }
+
     pub fn render(
         &self,
         allow_audio_only: bool,
@@ -623,43 +678,6 @@ impl ModelGuide {
                 .to_owned(),
             ModelChoice::AudioOnly => locale.pick("Audio only", "Audio uniquement").to_owned(),
         };
-        let mut model_options = vec![(
-            ModelChoice::Automatic,
-            locale.pick("Automatic", "Automatique").into(),
-            true,
-        )];
-        model_options.extend(
-            Family::ALL
-                .into_iter()
-                .filter(|family| family.supports(self.language))
-                .filter(|family| {
-                    self.selected(Some(*family), live).is_some()
-                        || self.choice == ModelChoice::Family(*family)
-                })
-                .map(|family| {
-                    (
-                        ModelChoice::Family(family),
-                        family_label(family, locale).into(),
-                        self.selected(Some(family), live).is_some(),
-                    )
-                }),
-        );
-        if self.choice == ModelChoice::Custom {
-            model_options.push((
-                ModelChoice::Custom,
-                locale
-                    .pick("Custom local model", "Modèle local personnalisé")
-                    .into(),
-                true,
-            ));
-        }
-        if allow_audio_only || self.choice == ModelChoice::AudioOnly {
-            model_options.push((
-                ModelChoice::AudioOnly,
-                locale.pick("Audio only", "Audio uniquement").into(),
-                allow_audio_only,
-            ));
-        }
         let mut view = div()
             .flex()
             .flex_col()
@@ -677,15 +695,7 @@ impl ModelGuide {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(crate::controls::select(
-                        "speech-model",
-                        locale.pick("Transcription model", "Modèle de transcription"),
-                        Some(self.choice),
-                        model_options,
-                        None,
-                        Reader::set_model_choice,
-                        cx,
-                    ))
+                    .child(self.render_model_picker(allow_audio_only, live, cx))
                     .child(
                         button(
                             "speech-manual",

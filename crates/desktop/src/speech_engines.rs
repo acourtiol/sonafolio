@@ -609,7 +609,7 @@ impl SpeechEngines {
                     .child(label),
             );
         } else if let Some(asset) = self.recommended_asset() {
-            details = details.child(install_button(asset, cx));
+            details = details.child(div().flex().child(install_button(asset, cx)));
         } else {
             details = details.child(div().text_sm().child(locale.pick(
                 "Choose a transcription engine first.",
@@ -635,9 +635,7 @@ impl SpeechEngines {
         if self.installing() {
             return panel.child(self.render_install_status(cx));
         }
-        panel = panel.child(self.render_setup(external, cx));
-        let mut choices = div().flex().flex_wrap().gap_2();
-        for backend in [
+        let backends = [
             Compute::Automatic,
             Compute::Cpu,
             Compute::Cuda,
@@ -648,39 +646,36 @@ impl SpeechEngines {
             Compute::FastFlowLmNpu,
             Compute::OpenVinoNpu,
             Compute::OpenVinoGpu,
-        ] {
-            if !matches!(backend, Compute::Automatic | Compute::Cpu)
-                && self.asset_for_backend(backend).is_none()
-                && !(backend == Compute::Rocm && self.rocm_runtime_id().is_some())
-                && self.engine(backend).is_none()
-            {
+        ];
+        let mut options = Vec::new();
+        for backend in backends {
+            let available = matches!(backend, Compute::Automatic | Compute::Cpu)
+                || self.asset_for_backend(backend).is_some()
+                || (backend == Compute::Rocm && self.rocm_runtime_id().is_some())
+                || self.engine(backend).is_some();
+            if !available && backend != self.preference {
                 continue;
             }
             let label = match backend {
                 Compute::Automatic => locale.pick("Automatic", "Automatique"),
                 backend => backend_label(backend, locale),
             };
-            choices = choices.child(if self.preference == backend {
-                div()
-                    .id(backend.as_str())
-                    .role(Role::Status)
-                    .rounded_md()
-                    .px_3()
-                    .py_2()
-                    .bg(super::appearance::colors(cx).selected)
-                    .child(label)
-                    .into_any_element()
-            } else {
-                button(
-                    backend.as_str(),
-                    label.into(),
-                    move |reader, cx| reader.set_speech_compute(backend, cx),
-                    cx,
-                )
-                .into_any_element()
-            });
+            options.push((backend, label.into(), available));
         }
-        panel = panel.child(choices);
+        let label = locale.pick("Compute", "Calcul");
+        panel = panel.child(crate::controls::field(
+            label,
+            crate::controls::select(
+                "speech-compute",
+                label,
+                Some(self.preference),
+                options,
+                None,
+                Reader::set_speech_compute,
+                cx,
+            ),
+        ));
+        panel = panel.child(self.render_setup(external, cx));
         if external.is_some() {
             panel = panel.child(button(
                 "clear-custom-whisper",
@@ -694,29 +689,27 @@ impl SpeechEngines {
                 cx,
             ));
         }
-        for asset in managed_runtime::available() {
-            if self.engine(asset.backend).is_none() {
-                let label = backend_label(asset.backend, locale);
-                let button_text = locale.pick(
-                    format!("Install {label} from file"),
-                    format!("Installer {label} depuis un fichier"),
-                );
-                let row = div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .when(
-                        self.recommended_asset() != Some(asset) || self.resolve(external).is_some(),
-                        |row| row.child(install_button(asset, cx)),
-                    )
-                    .child(button(
-                        ("runtime-install-file", asset.backend as usize),
-                        button_text,
-                        move |reader, cx| reader.pick_speech_engine_archive(asset, cx),
-                        cx,
-                    ));
-                panel = panel.child(row);
-            }
+        if let Some(asset) = managed_runtime::available()
+            .into_iter()
+            .find(|asset| asset.backend == self.preference && self.engine(asset.backend).is_none())
+        {
+            let row = div().flex().flex_wrap().gap_2();
+            let row = if self.recommended_asset() != Some(asset) || self.resolve(external).is_some()
+            {
+                row.child(install_button(asset, cx))
+            } else {
+                row
+            };
+            panel = panel.child(
+                row.child(button(
+                    ("runtime-install-file", asset.backend as usize),
+                    locale
+                        .pick("Import from file", "Importer depuis un fichier")
+                        .into(),
+                    move |reader, cx| reader.pick_speech_engine_archive(asset, cx),
+                    cx,
+                )),
+            );
         }
         panel
     }

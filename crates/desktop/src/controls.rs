@@ -4,6 +4,19 @@ use gpui::{Context, SharedString, div, prelude::*, px};
 mod select;
 pub(crate) use select::select;
 
+pub(super) fn field(label: impl Into<SharedString>, control: impl IntoElement) -> gpui::Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(div().text_sm().child(label.into()))
+        .child(control)
+}
+
 /// A controlled, branded switch for settings that take effect immediately.
 pub(crate) fn switch<F>(
     id: impl Into<gpui::ElementId>,
