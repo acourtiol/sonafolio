@@ -332,7 +332,11 @@ impl Reader {
         self.recommended_components()
             .iter()
             .filter_map(|id| match *id {
-                "speech-cpu" => Some(9_168_428),
+                "speech-cpu" => Some(if platform == RuntimePlatform::LinuxX86_64 {
+                    10_413_708
+                } else {
+                    9_168_428
+                }),
                 "speech-vulkan" => Some(26_500_000),
                 "speech-cuda" => Some(735_571_214),
                 _ => components::baseline_bytes(platform, id),
@@ -404,8 +408,7 @@ impl Reader {
         }
         self.recording.engines.refresh(cx);
         self.refresh_local_setup(cx);
-        if RuntimePlatform::current() == Some(RuntimePlatform::WindowsX86_64)
-            && self.runtime_updates.settings.mode == Mode::Automatic
+        if self.runtime_updates.settings.mode == Mode::Automatic
             && self
                 .recording
                 .engines
@@ -553,13 +556,12 @@ impl Reader {
             return;
         };
         let mut ids: BTreeSet<_> = self.local_setup.updatable_packages().into_iter().collect();
-        if RuntimePlatform::current() == Some(RuntimePlatform::WindowsX86_64)
-            && self
-                .recording
-                .engines
-                .suggested_runtime_pack_ids()
-                .iter()
-                .any(|id| id == "speech-cpu")
+        if self
+            .recording
+            .engines
+            .suggested_runtime_pack_ids()
+            .iter()
+            .any(|id| id == "speech-cpu")
         {
             ids.insert("speech-cpu".into());
         }

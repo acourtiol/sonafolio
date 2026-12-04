@@ -31,8 +31,6 @@ builder=(
 )
 "${builder[@]}" bash -es <<'BUILD'
 cargo build --locked --release -p sonafolio-desktop -p sonafolio-browser-bridge -p sonafolio-speakers -p sonafolio-mcp
-python3 packaging/build-whisper.py --backend cpu --output target/release/runtimes/whisper/cpu
-target/release/runtimes/whisper/cpu/whisper-cli --help
 python3 packaging/build-speakers.py --platform linux-x64 --output target/release/runtimes/speakers
 target/release/sonafolio-speaker-helper --probe "$(realpath target/release/runtimes/speakers)"
 BUILD

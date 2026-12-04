@@ -163,7 +163,9 @@ impl GithubRuntimeProvider {
                 && Spec::llama_revision(&release.tag_name).is_some())
                 || (matches!(
                     spec.assets,
-                    AssetPattern::WhisperCpu | AssetPattern::WhisperCuda
+                    AssetPattern::WhisperCpu
+                        | AssetPattern::WhisperLinuxCpu
+                        | AssetPattern::WhisperCuda
                 ) && Spec::whisper_revision(&release.tag_name).is_some());
             if release.draft || (release.prerelease && !nightly_build) {
                 continue;
@@ -626,6 +628,7 @@ enum AssetPattern {
     LlamaMac,
     LlamaLinux,
     WhisperCpu,
+    WhisperLinuxCpu,
     WhisperCuda,
     WhisperVulkan,
 }
@@ -667,12 +670,16 @@ impl Spec {
             AssetPattern::WhisperCpu if Self::whisper_revision(tag).is_some() => {
                 vec!["whisper-bin-x64.zip".to_owned()]
             }
+            AssetPattern::WhisperLinuxCpu if Self::whisper_revision(tag).is_some() => {
+                vec!["whisper-bin-ubuntu-x64.tar.gz".to_owned()]
+            }
             AssetPattern::WhisperVulkan if unsloth::revision(tag).is_some() => {
                 vec![unsloth::whisper_asset(tag)]
             }
-            AssetPattern::WhisperCpu | AssetPattern::WhisperCuda | AssetPattern::WhisperVulkan => {
-                Vec::new()
-            }
+            AssetPattern::WhisperCpu
+            | AssetPattern::WhisperLinuxCpu
+            | AssetPattern::WhisperCuda
+            | AssetPattern::WhisperVulkan => Vec::new(),
             AssetPattern::LlamaCpu
             | AssetPattern::LlamaVulkan
             | AssetPattern::LlamaCuda
@@ -690,7 +697,9 @@ impl Spec {
             | AssetPattern::LlamaRocm
             | AssetPattern::LlamaMac
             | AssetPattern::LlamaLinux => Self::llama_revision(tag),
-            AssetPattern::WhisperCpu | AssetPattern::WhisperCuda => Self::whisper_revision(tag),
+            AssetPattern::WhisperCpu
+            | AssetPattern::WhisperLinuxCpu
+            | AssetPattern::WhisperCuda => Self::whisper_revision(tag),
             AssetPattern::WhisperVulkan => unsloth::revision(tag),
             AssetPattern::VersionedFastFlow => {
                 let v = tag.strip_prefix('v').unwrap_or(tag);
@@ -808,6 +817,12 @@ fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
             repo: "whisper.cpp",
             assets: AssetPattern::WhisperCpu,
             entry: EntryPattern::Fixed("Release/whisper-cli.exe"),
+        }),
+        ("speech-cpu", RuntimePlatform::LinuxX86_64) => Some(Spec {
+            owner: "ggml-org",
+            repo: "whisper.cpp",
+            assets: AssetPattern::WhisperLinuxCpu,
+            entry: EntryPattern::Fixed("whisper-bin-ubuntu-x64/whisper-cli"),
         }),
         ("speech-vulkan", RuntimePlatform::WindowsX86_64) => Some(Spec {
             owner: "unslothai",

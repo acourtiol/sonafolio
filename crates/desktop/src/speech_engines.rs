@@ -442,7 +442,11 @@ impl SpeechEngines {
     /// UI labels or guessing from CPU model names.
     pub fn suggested_runtime_pack_ids(&self) -> Vec<String> {
         let mut candidates = Vec::new();
-        if cfg!(all(windows, target_arch = "x86_64")) && self.engine(Compute::Cpu).is_none() {
+        if cfg!(all(
+            any(windows, target_os = "linux"),
+            target_arch = "x86_64"
+        )) && self.engine(Compute::Cpu).is_none()
+        {
             candidates.push(Compute::Cpu);
         }
         if cfg!(all(windows, target_arch = "x86_64"))

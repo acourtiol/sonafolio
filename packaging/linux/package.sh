@@ -14,8 +14,7 @@ control="$build_root/control"
 rpmdir="$build_root/rpmbuild"
 mkdir -p "$build_root"
 rm -rf "$stage" "$control" "$rpmdir"
-mkdir -p "$stage/opt/sonafolio/bin/runtimes/whisper/cpu" \
-  "$stage/opt/sonafolio/bin/runtimes/speakers" "$stage/usr/bin" \
+mkdir -p "$stage/opt/sonafolio/bin/runtimes/speakers" "$stage/usr/bin" \
   "$stage/usr/share/applications" "$stage/usr/share/icons/hicolor/128x128/apps" "$out"
 
 for executable in sonafolio-desktop sonafolio-mcp sonafolio-browser-host sonafolio-speaker-helper; do
@@ -23,7 +22,6 @@ for executable in sonafolio-desktop sonafolio-mcp sonafolio-browser-host sonafol
   install -m755 "$release/$executable" "$stage/opt/sonafolio/bin/$executable"
 done
 python3 packaging/build-chrome.py --unpacked --output "$stage/opt/sonafolio/bin/browser/chrome"
-cp -a "$release/runtimes/whisper/cpu/." "$stage/opt/sonafolio/bin/runtimes/whisper/cpu/"
 cp -a "$release/runtimes/speakers/." "$stage/opt/sonafolio/bin/runtimes/speakers/"
 install -Dm755 packaging/linux/sonafolio "$stage/usr/bin/sonafolio"
 install -Dm644 packaging/linux/sonafolio.desktop "$stage/usr/share/applications/sonafolio.desktop"
@@ -33,7 +31,6 @@ mkdir -p "$stage/opt/sonafolio/share/licenses"
 install -Dm644 assets/fonts/LICENSE-DejaVu.txt "$stage/opt/sonafolio/share/licenses/LICENSE-DejaVu.txt"
 install -Dm644 assets/brand/OFL-InstrumentSans.txt "$stage/opt/sonafolio/share/licenses/OFL-InstrumentSans.txt"
 install -Dm644 assets/brand/OFL-InstrumentSerif.txt "$stage/opt/sonafolio/share/licenses/OFL-InstrumentSerif.txt"
-cp -a "$stage/opt/sonafolio/bin/runtimes/whisper/cpu/whisper.cpp-LICENSE" "$stage/opt/sonafolio/share/licenses/whisper.cpp-LICENSE"
 cp -a "$stage/opt/sonafolio/bin/runtimes/speakers"/*LICENSE* "$stage/opt/sonafolio/share/licenses/" 2>/dev/null || true
 find "$stage/opt/sonafolio" -type d -exec chmod 755 {} +
 find "$stage/opt/sonafolio" -type f -perm /111 -exec chmod 755 {} +

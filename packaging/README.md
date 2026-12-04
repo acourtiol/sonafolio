@@ -33,6 +33,7 @@ python3 packaging/build-whisper.py --backend cpu --output target/release/runtime
 ```
 
 Windows setup downloads the CPU and CUDA Whisper CLI builds from ggml.org.
+Linux setup downloads ggml.org’s x86-64 CPU build.
 Compatible Vulkan devices can use the paired Whisper server and GGML Vulkan
 builds from Unsloth releases. The Windows installer provisions the Visual C++
 runtime required by the publisher binaries. The portable ZIP needs that

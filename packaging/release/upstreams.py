@@ -54,6 +54,8 @@ def sources():
         ("Whisper source", "v" + pin("packaging/build-whisper.py", r'UPSTREAM_VERSION = "([\d.]+)"'),
          lambda: release("ggml-org/whisper.cpp")),
         ("Whisper Windows CPU", whisper, lambda: build("ggml-org/whisper.cpp", r"b\d+", r"whisper-bin-x64.zip")),
+        ("Whisper Linux x86-64 CPU", None,
+         lambda: build("ggml-org/whisper.cpp", r"b\d+", r"whisper-bin-ubuntu-x64\.tar\.gz")),
         ("Whisper Windows CUDA 12.4", whisper,
          lambda: build("ggml-org/whisper.cpp", r"b\d+", r"whisper-bin-win-cuda-12\.4\.0-x64\.zip")),
         ("Unsloth Whisper Windows Vulkan companion", None,

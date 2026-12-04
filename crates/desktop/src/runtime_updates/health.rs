@@ -41,7 +41,7 @@ pub(super) fn verify(
                 ));
             }
         }
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
         "speech-cpu" => {
             if !valid_whisper_cli_help(&run(Command::new(path).arg("--help"), cancel)?) {
                 return Err(failure(
@@ -249,7 +249,7 @@ fn has_backend(output: &str, backend: &str) -> bool {
         })
 }
 
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(test, all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
 fn valid_whisper_cli_help(help: &str) -> bool {
     help.contains("whisper-cli") && help.contains("-m") && help.contains("-f")
 }
