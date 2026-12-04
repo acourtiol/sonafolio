@@ -3,10 +3,9 @@ use super::{
     appearance::{Language, colors, language},
     button,
     model_guide::{default_models, family_description, family_label, size_label},
-    runtime_setup::{model_description, search_model_description},
-    settings::option,
+    runtime_setup::{assistant_memory, model_description, search_model_description},
 };
-use gpui::{Context, Div, Role, div, prelude::*};
+use gpui::{Context, Div, Role, div, prelude::*, px};
 use sonafolio_speech::{
     catalog::{AssistantModel, EmbeddingModel, Family, Priority, installed_models},
     model_storage::{CatalogModel, ManagedDownloads, SlideTextModel},
@@ -160,7 +159,7 @@ impl Inventory {
         Self {
             managed_root,
             rows,
-            speakers: sonafolio_speakers::local_helper_paths().is_ok(),
+            speakers: sonafolio_speakers::LocalSpeakers::discover().is_ok(),
         }
     }
 }
@@ -402,7 +401,7 @@ impl Reader {
         }
     }
 
-    pub(super) fn render_model_library(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_model_library(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let locale = language(cx);
         let t = |english, french| locale.pick(english, french);
         let state = &self.model_library;
@@ -439,35 +438,59 @@ impl Reader {
                 t("Working…", "Traitement en cours…"),
             ));
         }
-        let mut tabs = div().flex().flex_wrap().gap_2();
+        let palette = colors(cx);
+        let mut tabs = gpui_base::Tabs::new("model-library-categories")
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .p_1()
+            .rounded_lg()
+            .bg(palette.surface);
         for (index, task) in Task::ALL.into_iter().enumerate() {
-            tabs = tabs.child(option(
-                ("model-task", index),
-                task.label(locale),
-                state.task == task,
-                move |reader, cx| {
-                    reader.model_library.task = task;
-                    reader.model_library.removal = None;
-                    cx.notify();
-                },
-                cx,
-            ));
+            let reader = cx.weak_entity();
+            let selected = state.task == task;
+            tabs = tabs.child(
+                gpui_base::Tab::new(("model-task", index))
+                    .selected(selected)
+                    .set_position(index + 1, Task::ALL.len())
+                    .accessibility_label(task.label(locale))
+                    .on_click(move |_, _, app| {
+                        let _ = reader.update(app, |reader, cx| {
+                            reader.model_library.task = task;
+                            reader.model_library.removal = None;
+                            cx.notify();
+                        });
+                    })
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_sm()
+                    .when(selected, |tab| {
+                        tab.bg(palette.selected)
+                            .text_color(palette.text)
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                    })
+                    .when(!selected, |tab| {
+                        tab.text_color(palette.muted)
+                            .hover(|style| style.bg(palette.selected))
+                    })
+                    .child(task.label(locale)),
+            );
         }
         panel = panel.child(tabs);
         let mut actions = div()
             .flex()
             .flex_wrap()
-            .gap_2()
-            .child(button(
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(crate::controls::switch(
                 "installed-models-only",
-                if state.installed_only {
-                    t("Show all models", "Afficher tous les modèles")
-                } else {
-                    t("Installed only", "Modèles installés uniquement")
-                }
-                .into(),
-                |reader, cx| {
-                    reader.model_library.installed_only = !reader.model_library.installed_only;
+                t("Installed only", "Modèles installés uniquement"),
+                state.installed_only,
+                |reader, checked, cx| {
+                    reader.model_library.installed_only = checked;
                     reader.model_library.removal = None;
                     cx.notify();
                 },
@@ -484,18 +507,24 @@ impl Reader {
                 cx,
             ));
         if state.task != Task::Speakers {
-            for (index, order) in Order::ALL.into_iter().enumerate() {
-                actions = actions.child(option(
-                    ("sort-models", index),
-                    order.label(locale),
-                    state.order == order,
-                    move |reader, cx| {
+            actions = actions.child(crate::controls::field(
+                t("Sort by", "Trier par"),
+                crate::controls::select(
+                    "sort-models",
+                    t("Sort by", "Trier par"),
+                    Some(state.order),
+                    Order::ALL
+                        .into_iter()
+                        .map(|order| (order, order.label(locale).into(), true))
+                        .collect(),
+                    None,
+                    |reader, order, cx| {
                         reader.model_library.order = order;
                         cx.notify();
                     },
                     cx,
-                ));
-            }
+                ),
+            ));
         }
         panel = panel.child(actions);
         let Some(inventory) = &state.inventory else {
@@ -550,7 +579,7 @@ impl Reader {
             .flex()
             .flex_col()
             .overflow_y_scroll()
-            .gap_3();
+            .gap_2();
         if state.task == Task::Speakers {
             let summary = if inventory.speakers {
                 t(
@@ -563,7 +592,21 @@ impl Reader {
                     "Le moteur de reconnaissance des voix est indisponible.",
                 )
             };
-            return panel.child(scroll.child(status("speaker-runtime-library-status", summary)));
+            return panel.child(scroll
+                .child(heading("speaker-engine-name", "Sherpa-ONNX", 3))
+                .child(div().text_sm().child(t(
+                    "Separates speakers in retained audio and supports voice recognition when you approve a voice sample.",
+                    "Distingue les intervenants dans l’audio conservé et reconnaît les voix à partir des échantillons que vous approuvez.",
+                )))
+                .child(status("speaker-runtime-library-status", summary))
+                .when(!inventory.speakers && !state.installed_only, |scroll| {
+                    scroll.child(button(
+                        "download-speaker-runtime",
+                        t("Install speaker detection", "Installer la détection des intervenants").into(),
+                        Reader::request_speaker_runtime,
+                        cx,
+                    ))
+                }));
         }
         let mut scroll = scroll;
         let mut rows = inventory
@@ -585,9 +628,64 @@ impl Reader {
                 ),
             ));
         }
+        let mut table = div()
+            .id("model-library-table")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(!compact && !rows.is_empty(), |table| {
+                table
+                    .role(Role::Table)
+                    .aria_label(state.task.label(locale))
+                    .child(
+                        div()
+                            .id("model-library-table-heading")
+                            .role(Role::Row)
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .px_3()
+                            .py_2()
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child(
+                                div()
+                                    .id("column-model")
+                                    .role(Role::ColumnHeader)
+                                    .w(px(170.))
+                                    .flex_shrink_0()
+                                    .child(t("Model", "Modèle")),
+                            )
+                            .child(
+                                div()
+                                    .id("column-tradeoffs")
+                                    .role(Role::ColumnHeader)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(t("Strengths & trade-offs", "Atouts et compromis")),
+                            )
+                            .child(
+                                div()
+                                    .id("column-size")
+                                    .role(Role::ColumnHeader)
+                                    .w(px(96.))
+                                    .flex_shrink_0()
+                                    .child(t("Size", "Taille")),
+                            )
+                            .child(
+                                div()
+                                    .id("column-status")
+                                    .role(Role::ColumnHeader)
+                                    .w(px(152.))
+                                    .flex_shrink_0()
+                                    .child(t("Availability", "Disponibilité")),
+                            ),
+                    )
+            });
         for (index, row) in rows {
-            scroll = scroll.child(self.render_model_row(index, row, cx));
+            table = table.child(self.render_model_row(index, row, compact, cx));
         }
+        scroll = scroll.child(table);
         if state.task == Task::Speech {
             scroll = scroll.child(self.recording.model_guide.render_calibration(cx));
         } else if matches!(state.task, Task::Assistant | Task::Search) {
@@ -600,6 +698,7 @@ impl Reader {
         &self,
         index: usize,
         row: &Row,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let locale = language(cx);
@@ -624,66 +723,132 @@ impl Reader {
                 locale.pick("Not installed", "Non installé")
             });
         }
-        let mut details = labels.join(" · ");
-        if let Some(files) = &row.managed {
-            details.push_str(" · ");
-            details.push_str(&size_label(files.bytes(), locale));
-        }
         let palette = colors(cx);
-        let mut actions = div().flex().flex_wrap().gap_2();
-        if self.can_change_downloads() {
-            if !row.installed
-                && let Some(bytes) = self.model_offer_bytes(model)
-            {
-                let size = size_label(bytes, locale);
-                actions = actions.child(button(
-                    "download-catalog-model",
-                    locale.pick(
-                        format!("Download {name} · {size}"),
-                        format!("Télécharger {name} · {size}"),
-                    ),
-                    move |reader, cx| {
-                        if reader.can_change_downloads() {
-                            reader.download_library_model(model, cx);
-                        }
-                    },
-                    cx,
-                ));
-            }
-            if row.managed.is_some() {
-                actions = actions.child(button(
-                    "review-model-removal",
-                    locale.pick(
-                        format!("Remove {name} downloads…"),
-                        format!("Supprimer les téléchargements de {name}…"),
-                    ),
-                    move |reader, cx| {
-                        if reader.can_change_downloads() {
-                            reader.status.clear();
-                            reader.model_library.removal = Some(index);
-                            cx.notify();
-                        }
-                    },
-                    cx,
-                ));
-            }
-        }
-        div()
-            .id(("model-library-item", index))
-            .role(Role::Group)
-            .aria_label(name)
+        let mut availability = div()
+            .id("model-availability")
+            .when(!compact, |cell| {
+                cell.role(Role::Cell).w(px(152.)).flex_shrink_0()
+            })
             .flex()
             .flex_col()
-            .gap_2()
-            .p_3()
+            .items_start()
+            .gap_1()
+            .text_sm()
+            .child(labels.join(" · "));
+        if self.can_change_downloads() {
+            if !row.installed && self.model_offer_bytes(model).is_some() {
+                let download = locale.pick("Download", "Télécharger");
+                availability = availability.child(
+                    button(
+                        ("download-catalog-model", index),
+                        download.into(),
+                        move |reader, cx| {
+                            if reader.can_change_downloads() {
+                                reader.download_library_model(model, cx);
+                            }
+                        },
+                        cx,
+                    )
+                    .accessibility_label(format!("{download} {name}")),
+                );
+            } else if !row.installed {
+                availability = availability.child(
+                    div()
+                        .text_xs()
+                        .text_color(palette.muted)
+                        .child(locale.pick("Download unavailable", "Téléchargement indisponible")),
+                );
+            }
+            if row.managed.is_some() {
+                let remove = locale.pick("Remove downloads", "Supprimer les téléchargements");
+                availability = availability.child(
+                    button(
+                        ("review-model-removal", index),
+                        locale.pick("Remove…", "Supprimer…").into(),
+                        move |reader, cx| {
+                            if reader.can_change_downloads() {
+                                reader.status.clear();
+                                reader.model_library.removal = Some(index);
+                                cx.notify();
+                            }
+                        },
+                        cx,
+                    )
+                    .accessibility_label(format!("{remove} · {name}")),
+                );
+            }
+        }
+        let bytes = row
+            .managed
+            .as_ref()
+            .map(ManagedDownloads::bytes)
+            .or_else(|| self.model_offer_bytes(model))
+            .unwrap_or_else(|| model.download_bytes());
+        let detail = match model {
+            CatalogModel::Assistant(model) => {
+                let memory = size_label(assistant_memory(model.bytes()), locale);
+                Some(locale.pick(
+                    format!("Estimated memory · {memory}"),
+                    format!("Mémoire estimée · {memory}"),
+                ))
+            }
+            CatalogModel::Speech(family) => {
+                let (language_mismatch, _, _) =
+                    self.recording.model_guide.library_rank(family, None);
+                language_mismatch.then(|| {
+                    locale.pick(
+                        "Requires a different transcription language".into(),
+                        "Nécessite une autre langue de transcription".into(),
+                    )
+                })
+            }
+            _ => None,
+        };
+        div()
+            .id(("model-library-item", index))
+            .role(if compact { Role::Group } else { Role::Row })
+            .aria_label(name)
+            .flex()
+            .items_start()
+            .gap_3()
+            .px_3()
+            .py_3()
             .rounded_md()
             .bg(palette.surface)
             .border_1()
             .border_color(palette.border)
-            .child(heading("model-name", name, 3))
-            .child(div().text_sm().child(row_description(model, locale)))
-            .child(div().text_sm().text_color(palette.muted).child(details))
-            .child(actions)
+            .when(compact, |row| row.flex_col())
+            .child(
+                div()
+                    .id("model-name-cell")
+                    .when(!compact, |cell| {
+                        cell.role(Role::Cell).w(px(170.)).flex_shrink_0()
+                    })
+                    .child(heading("model-name", name, 3)),
+            )
+            .child(
+                div()
+                    .id("model-tradeoffs")
+                    .when(!compact, |cell| cell.role(Role::Cell).flex_1().min_w_0())
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .text_sm()
+                    .child(row_description(model, locale))
+                    .when_some(detail, |cell, detail| {
+                        cell.child(div().text_xs().text_color(palette.muted).child(detail))
+                    }),
+            )
+            .child(
+                div()
+                    .id("model-size")
+                    .when(!compact, |cell| {
+                        cell.role(Role::Cell).w(px(96.)).flex_shrink_0()
+                    })
+                    .text_sm()
+                    .child(size_label(bytes, locale)),
+            )
+            .child(availability)
     }
 }
 

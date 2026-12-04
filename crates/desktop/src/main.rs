@@ -990,7 +990,7 @@ impl Render for Reader {
             body = if self.app_updates.applying() {
                 body.child(self.render_update_status(cx))
             } else if self.model_library.open {
-                body.child(self.render_model_library(cx))
+                body.child(self.render_model_library(width < px(860.), cx))
             } else {
                 body.child(self.render_settings(cx))
             };
