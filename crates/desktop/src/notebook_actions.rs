@@ -2,7 +2,7 @@ mod split_editor;
 mod transcript_batch;
 
 use super::{
-    Activate, Reader, button,
+    Reader, button,
     export_dialog::timestamp_input,
     settings::option,
     text_entry::{TextEntry, multiline::MultilineTextInput},
@@ -1625,21 +1625,13 @@ fn note_toolbar_control(
     input: Entity<MultilineTextInput>,
     action: NoteToolbarAction,
     cx: &mut Context<Reader>,
-) -> gpui::Stateful<Div> {
+) -> gpui_base::Button {
     let focus = input.focus_handle(cx);
     let mouse_focus = focus.clone();
-    let click_focus = focus.clone();
-    let keyboard_focus = focus;
-    let click_input = input.clone();
-    let keyboard_input = input.clone();
-    let a11y_input = input;
     let palette = colors(cx);
-    div()
-        .id(id)
-        .role(gpui::Role::Button)
-        .aria_label(accessible_label)
-        .focusable()
-        .tab_stop(true)
+    gpui_base::Button::new(id)
+        .accessibility_label(accessible_label)
+        .line_height(gpui::relative(1.3))
         .cursor_pointer()
         .px_2()
         .py_1()
@@ -1649,17 +1641,11 @@ fn note_toolbar_control(
         .focus(move |style| style.bg(palette.selected))
         .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
             window.focus(&mouse_focus, cx);
+            window.prevent_default();
         })
-        .on_click(cx.listener(move |_, _, window, cx| {
-            click_input.update(cx, |input, cx| apply_note_toolbar_action(input, cx, action));
-            window.focus(&click_focus, cx);
-        }))
-        .on_action(cx.listener(move |_, _: &Activate, window, cx| {
-            keyboard_input.update(cx, |input, cx| apply_note_toolbar_action(input, cx, action));
-            window.focus(&keyboard_focus, cx);
-        }))
-        .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
-            a11y_input.update(cx, |input, cx| apply_note_toolbar_action(input, cx, action));
+        .on_click(move |_, window, cx| {
+            input.update(cx, |input, cx| apply_note_toolbar_action(input, cx, action));
+            window.focus(&focus, cx);
         })
         .child(glyph)
 }

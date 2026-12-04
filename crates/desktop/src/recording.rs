@@ -875,20 +875,23 @@ impl RecordingPanel {
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(locale.pick("Recording source", "Source audio")),
-            )
+            .when(!live, |panel| {
+                panel.child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(locale.pick("Recording source", "Source audio")),
+                )
+            })
             .child(render_audio_choices(
                 "capture-source",
                 Some(preference),
                 Reader::choose_meeting_audio,
                 cx,
             ))
-            .when_some(preference.disclosure(locale), |panel, text| {
-                panel.child(div().text_sm().text_color(palette.muted).child(text))
-            });
+            .when_some(
+                preference.disclosure(locale).filter(|_| !live),
+                |panel, text| panel.child(div().text_sm().text_color(palette.muted).child(text)),
+            );
         if !live && preference == AudioPreference::Automatic {
             if let Some(route) = self.automatic_route {
                 panel = panel.child(audio_source_status(
@@ -1399,12 +1402,8 @@ impl RecordingPanel {
                     );
                 }
             }
-            if !self.stopping
-                && matches!(progress.phase, Phase::Recording | Phase::Paused)
-                && let Some(pad) = &self.notepad
-            {
-                panel = panel.child(pad.render(cx));
-            }
+            let mut note_actions = None;
+            let mut marker_editor = None;
             if !self.stopping
                 && matches!(progress.phase, Phase::Recording | Phase::Paused)
                 && let Some(input) = &self.moment_text
@@ -1446,7 +1445,7 @@ impl RecordingPanel {
                         },
                         cx,
                     ));
-                panel = panel.child(quick_marks);
+                note_actions = Some(quick_marks.into_any_element());
                 if self.more_markers {
                     let mut moments = div().flex().flex_wrap().gap_2().items_center();
                     for (index, kind) in [
@@ -1465,15 +1464,23 @@ impl RecordingPanel {
                             cx,
                         ));
                     }
-                    panel = panel.child(
+                    marker_editor = Some(
                         div()
                             .flex()
                             .flex_col()
                             .gap_2()
                             .child(input.clone())
-                            .child(moments),
+                            .child(moments)
+                            .into_any_element(),
                     );
                 }
+            }
+            if !self.stopping && matches!(progress.phase, Phase::Recording | Phase::Paused) {
+                panel = if let Some(pad) = &self.notepad {
+                    panel.child(pad.render(note_actions, marker_editor, cx))
+                } else {
+                    panel.children(note_actions).children(marker_editor)
+                };
             }
             if !self.stopping
                 && progress.phase == Phase::Recording
@@ -1724,7 +1731,9 @@ impl RecordingPanel {
                     |s| s.children(reader.render_chrome_setup(cx)),
                 )
                 .child(self.render_audio_setup_actions(cx))
-                .when_some(self.notepad.as_ref(), |s, pad| s.child(pad.render(cx)))
+                .when_some(self.notepad.as_ref(), |s, pad| {
+                    s.child(pad.render(None, None, cx))
+                })
                 .child(div().flex().child(button(
                     "capture-options",
                     options.into(),
@@ -2213,7 +2222,11 @@ fn audio_meter(
     cx: &Context<Reader>,
 ) -> impl IntoElement {
     let palette = colors(cx);
-    let mut waveform = div().flex().items_center().gap_1().h(gpui::px(26.));
+    let mut waveform = div()
+        .flex()
+        .items_center()
+        .gap(gpui::px(2.))
+        .h(gpui::px(24.));
     let visual_level = if cx.reduce_motion() {
         0
     } else {
@@ -2223,7 +2236,7 @@ fn audio_meter(
         let height = 2.0 + f32::from(visual_level) * f32::from(weight) * 0.024;
         waveform = waveform.child(
             div()
-                .w(gpui::px(4.))
+                .w(gpui::px(3.))
                 .h(gpui::px(height))
                 .rounded_full()
                 .bg(palette.accent),
@@ -2234,9 +2247,8 @@ fn audio_meter(
         .role(Role::Meter)
         .aria_label(format!("{label} {level}%"))
         .flex()
-        .flex_col()
-        .gap_1()
-        .w(gpui::px(156.0))
+        .items_center()
+        .gap_2()
         .child(div().text_sm().child(label))
         .child(waveform)
 }
@@ -3463,6 +3475,9 @@ impl Reader {
                         reader.diagnostics.recording_changed(&progress);
                         reader.recording.reported_remote = Some(progress.remote);
                         reader.recording.active = Some(active);
+                        if let Some(pad) = &reader.recording.notepad {
+                            pad.set_recording_layout(true, cx);
+                        }
                         reader.start_preselected_presentation(cx);
                         reader.recording.automatic_route = automatic;
                         reader.begin_meeting_watch(call_target.as_ref(), cx);
@@ -3567,6 +3582,9 @@ impl Reader {
                 reader.recording.app_scan = None;
                 reader.recording.teams_slides.reset(cx);
                 reader.recording.speaker_cues.reset();
+                if let Some(pad) = &reader.recording.notepad {
+                    pad.set_recording_layout(false, cx);
+                }
                 if let Some(power) = &reader.system_power {
                     power.track(None);
                 }

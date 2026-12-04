@@ -88,6 +88,7 @@ pub struct MultilineTextInput {
     content: String,
     max_utf16: Option<usize>,
     preferred_height: Option<Pixels>,
+    viewport_height_fraction: Option<f32>,
     limit_hit: bool,
     history: super::history::History,
     placeholder: String,
@@ -178,6 +179,7 @@ impl MultilineTextInput {
             content,
             max_utf16: None,
             preferred_height: None,
+            viewport_height_fraction: None,
             limit_hit: false,
             history: Default::default(),
             placeholder: placeholder.into(),
@@ -203,9 +205,21 @@ impl MultilineTextInput {
     }
 
     fn content_height(&self, window: &Window) -> Pixels {
+        if let Some(fraction) = self.viewport_height_fraction {
+            return (window.viewport_size().height * fraction).max(px(120.));
+        }
         self.preferred_height.map_or(px(216.), |h| {
             h.min(window.viewport_size().height * 0.26).max(px(36.))
         })
+    }
+
+    pub(crate) fn set_viewport_height_fraction(
+        &mut self,
+        fraction: Option<f32>,
+        cx: &mut Context<Self>,
+    ) {
+        self.viewport_height_fraction = fraction;
+        cx.notify();
     }
 
     pub fn with_limit(mut self, max_utf16: usize) -> Self {

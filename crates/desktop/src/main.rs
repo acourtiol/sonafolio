@@ -90,7 +90,6 @@ actions!(
     notebook,
     [
         Open,
-        Activate,
         PlayPause,
         Previous,
         Next,
@@ -1764,7 +1763,6 @@ fn main() {
         cx.bind_keys([
             KeyBinding::new("tab", Tab, Some("Notebook")),
             KeyBinding::new("shift-tab", BackTab, Some("Notebook")),
-            KeyBinding::new("enter", Activate, Some("Notebook")),
             KeyBinding::new("space", PlayPause, Some("TranscriptReview")),
             KeyBinding::new("up", Previous, Some("TranscriptReview")),
             KeyBinding::new("down", Next, Some("TranscriptReview")),

@@ -163,17 +163,41 @@ impl CapturePad {
     pub(super) fn suggested_title(&self) -> Option<String> {
         suggested_title(&self.text)
     }
-    pub(super) fn render(&self, cx: &mut Context<Reader>) -> impl IntoElement {
+    pub(super) fn set_recording_layout(&self, live: bool, cx: &mut Context<Reader>) {
+        self.input.update(cx, |input, cx| {
+            input.set_viewport_height_fraction(live.then_some(0.56), cx);
+        });
+    }
+
+    pub(super) fn render(
+        &self,
+        actions: Option<AnyElement>,
+        marker_editor: Option<AnyElement>,
+        cx: &mut Context<Reader>,
+    ) -> impl IntoElement {
         let l = language(cx);
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_2()
             .child(
                 div()
-                    .text_lg()
-                    .child(l.pick("Private notepad", "Notes privées")),
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("capture-pad-heading")
+                            .role(Role::Heading)
+                            .aria_level(3)
+                            .text_lg()
+                            .child(l.pick("Private notepad", "Notes privées")),
+                    )
+                    .children(actions),
             )
+            .children(marker_editor)
             .child(super::super::notebook_actions::note_formatting_toolbar(
                 self.input.clone(),
                 cx,
