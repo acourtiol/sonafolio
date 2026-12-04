@@ -238,6 +238,7 @@ impl Reader {
                 )),
             );
         } else if !sources.is_empty() {
+            let runtime_missing = sonafolio_speakers::LocalSpeakers::discover().is_err();
             panel = panel
                 .child(
                     div()
@@ -247,7 +248,12 @@ impl Reader {
                         .when(speakers.is_empty() || self.speakers.options, |actions| {
                             actions.child(button(
                                 "speaker-detect",
-                                if speakers.is_empty() {
+                                if runtime_missing {
+                                    locale.pick(
+                                        "Install speaker detection",
+                                        "Installer la détection des intervenants",
+                                    )
+                                } else if speakers.is_empty() {
                                     locale.pick("Detect speakers", "Détecter les intervenants")
                                 } else {
                                     locale.pick(
@@ -256,7 +262,11 @@ impl Reader {
                                     )
                                 }
                                 .into(),
-                                Reader::detect_speakers,
+                                if runtime_missing {
+                                    Reader::request_speaker_runtime
+                                } else {
+                                    Reader::detect_speakers
+                                },
                                 cx,
                             ))
                         })

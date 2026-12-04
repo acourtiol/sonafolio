@@ -359,7 +359,7 @@ impl Reader {
     }
     fn recommended_components(&self) -> Vec<&'static str> {
         let mut ids = Vec::new();
-        if self.speakers.automatic && speaker_root().is_none() {
+        if self.speakers.automatic && sonafolio_speakers::LocalSpeakers::discover().is_err() {
             ids.push("speakers");
         }
         if RuntimePlatform::current() == Some(RuntimePlatform::MacosAarch64)
@@ -412,11 +412,20 @@ impl Reader {
     }
 
     pub(super) fn request_media_runtime(&mut self, cx: &mut Context<Self>) {
-        self.runtime_updates.requested_component = Some("media-ffmpeg");
+        self.request_runtime_component("media-ffmpeg", cx);
+    }
+
+    pub(super) fn request_speaker_runtime(&mut self, cx: &mut Context<Self>) {
+        self.request_runtime_component("speakers", cx);
+    }
+
+    fn request_runtime_component(&mut self, component: &'static str, cx: &mut Context<Self>) {
+        self.runtime_updates.requested_component = Some(component);
         self.runtime_updates.retry_after = 0;
         self.runtime_updates.scan_requested = true;
         self.start_runtime_updates(cx);
         self.runtime_tick(cx);
+        cx.notify();
     }
 
     pub(super) fn start_runtime_updates(&mut self, cx: &mut Context<Self>) {
