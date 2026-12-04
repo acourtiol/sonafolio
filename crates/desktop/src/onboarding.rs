@@ -2,11 +2,11 @@ mod journey;
 use crate::{
     Reader,
     appearance::{Language, colors, language},
+    controls::{field, select, switch},
     model_guide::{family_label, size_label},
     recording::{AudioPreference, render_audio_preference},
     runtime_setup::Resource,
     secondary_button,
-    settings::option,
 };
 use gpui::{Context, div, prelude::*};
 pub(crate) use journey::Progress;
@@ -48,6 +48,7 @@ pub(super) struct Onboarding {
     openvino_recommended: bool,
     estimated_device: Option<String>,
     advanced: bool,
+    assistant_downloads: bool,
     step: Step,
     name: Option<String>,
     name_input: Option<gpui::Entity<crate::text_entry::TextEntry>>,
@@ -63,14 +64,15 @@ impl Onboarding {
 
     fn setup_label(&self, bytes: u64, locale: Language) -> String {
         if bytes == 0 {
-            return locale
-                .pick("Use installed setup", "Utiliser la configuration installée")
-                .into();
+            return locale.pick("Continue", "Continuer").into();
         }
         let label = if self.opens_sample_during_setup() {
-            locale.pick("Set up and open sample", "Configurer et ouvrir l’exemple")
+            locale.pick(
+                "Download and open sample",
+                "Télécharger et ouvrir l’exemple",
+            )
         } else {
-            locale.pick("Set up Sonafolio", "Configurer Sonafolio")
+            locale.pick("Download and continue", "Télécharger et continuer")
         };
         format!("{label} · {}", size_label(bytes, locale))
     }
@@ -100,372 +102,142 @@ impl Reader {
         self.start_onboarding_setup(cx);
     }
 
-    fn welcome_sample(&self, cx: &mut Context<Reader>) -> impl IntoElement {
-        use crate::workspace::{DISPLAY, glyph, icon};
-        use std::sync::{Arc, OnceLock};
-        static SAMPLE: OnceLock<Arc<gpui::Image>> = OnceLock::new();
-        let l = language(cx);
-        let p = colors(cx);
-        div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .bg(p.surface)
-            .rounded_lg()
-            .border_1()
-            .border_color(p.border)
-            .p_5()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(p.muted)
-                    .child(glyph(icon!("notes"), 17., p.accent))
-                    .child(l.pick("Sample meeting", "Réunion d’exemple")),
-            )
-            .child(
-                div()
-                    .font_family(DISPLAY)
-                    .text_size(gpui::px(34.))
-                    .child(l.pick("Pilot schedule", "Calendrier du pilote")),
-            )
-            .child(
-                gpui::img(
-                    SAMPLE
-                        .get_or_init(|| {
-                            Arc::new(gpui::Image::from_bytes(
-                                gpui::ImageFormat::Jpeg,
-                                include_bytes!("../../../assets/sample/pilot.jpg").to_vec(),
-                            ))
-                        })
-                        .clone(),
-                )
-                .object_fit(gpui::ObjectFit::Contain)
-                .w_full()
-                .h(gpui::px(142.))
-                .rounded_md()
-                .bg(p.background),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(p.muted)
-                    .child(glyph(icon!("slides"), 15., p.accent))
-                    .child(l.pick("Presentation · 00:00", "Présentation · 00:00")),
-            )
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(p.border)
-                    .pt_3()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(glyph(icon!("check"), 17., p.accent))
-                    .child("« Je prépare le prototype jeudi. »"),
-            )
-            .child(
-                div().flex().child(super::button(
-                    "welcome-sample",
-                    l.pick("Try a bilingual sample", "Essayer un exemple bilingue")
-                        .into(),
-                    Reader::open_onboarding_sample,
-                    cx,
-                )),
-            )
-    }
-
     pub(super) fn render_onboarding(
         &self,
         draft: &Onboarding,
-        compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let locale = language(cx);
-        let heading = locale.pick("Set up this device", "Configurer cet appareil");
-        let palette = colors(cx);
-        match draft.step {
-            Step::Welcome => return self.welcome_step(compact, cx),
-            Step::Connections => return self.connections_step(draft, cx),
-            Step::Device => {}
+        if draft.step == Step::Connections {
+            return self.connections_step(draft, cx);
         }
-        let mut languages = div().flex().flex_wrap().gap_2();
-        for (index, (choice, label)) in [
-            (
-                LanguagePreference::Detect,
-                locale.pick("Multiple languages", "Plusieurs langues"),
-            ),
-            (
-                LanguagePreference::English,
-                locale.pick("English only", "Anglais uniquement"),
-            ),
-            (
-                LanguagePreference::French,
-                locale.pick("French only", "Français uniquement"),
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            languages = languages.child(option(
-                ("welcome-language", index),
-                label,
-                choice == draft.language,
-                move |reader, cx| {
-                    if let Some(draft) = &mut reader.onboarding {
-                        draft.language = choice;
-                        draft.estimated_bytes = None;
-                        draft.estimated_models.clear();
-                        draft.estimated_resources.clear();
-                        draft.estimated_device = None;
-                        if draft.setup_requested {
-                            reader
-                                .recording
-                                .model_guide
-                                .set_initial_preferences(draft.language, draft.priority);
-                            reader.scan_models(cx);
-                            reader.refresh_local_setup(cx);
-                        }
-                        reader.save_preferences();
-                        cx.notify();
-                    }
-                },
-                cx,
-            ));
-        }
-        let mut priorities = div().flex().flex_wrap().gap_2();
-        for (index, (choice, label)) in [
-            (Priority::Balanced, locale.pick("Balanced", "Équilibré")),
-            (Priority::Speed, locale.pick("Faster", "Plus rapide")),
-            (
-                Priority::Detail,
-                locale.pick("More detail", "Plus détaillé"),
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            priorities = priorities.child(option(
-                ("welcome-priority", index),
-                label,
-                choice == draft.priority,
-                move |reader, cx| {
-                    if let Some(draft) = &mut reader.onboarding {
-                        draft.priority = choice;
-                        draft.estimated_bytes = None;
-                        draft.estimated_models.clear();
-                        draft.estimated_resources.clear();
-                        draft.estimated_device = None;
-                        if draft.setup_requested {
-                            reader
-                                .recording
-                                .model_guide
-                                .set_initial_preferences(draft.language, draft.priority);
-                            reader.scan_models(cx);
-                            reader.refresh_local_setup(cx);
-                        }
-                        reader.save_preferences();
-                        cx.notify();
-                    }
-                },
-                cx,
-            ));
-        }
-        let mut panel = div()
-            .w_full().max_w(gpui::px(680.)).mx_auto().pt_4()
-            .flex().flex_col().flex_shrink_0().gap_4()
-            .child(crate::workspace::heading("onboarding-heading", heading))
-            .child(div().text_color(palette.muted).child(locale.pick(
-                "Review the local models and download size, or start with audio recording.",
-                "Vérifiez les modèles locaux et la taille du téléchargement ou commencez par enregistrer l’audio.",
+
+        let l = language(cx);
+        let p = colors(cx);
+        let body = div()
+            .w_full()
+            .max_w(gpui::px(560.))
+            .mx_auto()
+            .pt_4()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap_4()
+            .child(crate::workspace::heading(
+                "onboarding-heading",
+                l.pick("Set up Sonafolio", "Configurer Sonafolio"),
+            ))
+            .child(div().text_color(p.muted).child(l.pick(
+                "Sonafolio picks local transcription tools for your device. Let participants know before you record.",
+                "Sonafolio choisit les outils de transcription locale adaptés à cet appareil. Prévenez les participants avant d’enregistrer.",
             )))
-            .child(div().flex().child(secondary_button(
-                "welcome-advanced-toggle",
-                locale
-                    .pick(
-                        if draft.advanced { "Hide advanced preferences" } else { "Advanced preferences" },
-                        if draft.advanced { "Masquer les préférences avancées" } else { "Préférences avancées" },
-                    )
-                    .into(),
-                |reader, cx| {
-                    if let Some(draft) = &mut reader.onboarding {
-                        draft.advanced = !draft.advanced;
-                        reader.save_preferences();
-                        cx.notify();
-                    }
-                },
-                cx,
-            )));
-        if draft.advanced {
-            panel = panel
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(locale.pick("Languages you record", "Langues des enregistrements"))
-                        .child(languages),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            locale.pick("Transcription preference", "Préférence de transcription"),
-                        )
-                        .child(priorities),
-                )
-                .child(render_audio_preference(
-                    "welcome-meeting-audio",
-                    draft.meeting_audio,
-                    |reader, choice, cx| {
-                        if let Some(draft) = &mut reader.onboarding {
-                            draft.meeting_audio = choice;
-                            reader.save_preferences();
-                            cx.notify();
-                        }
-                    },
-                    cx,
-                ));
-        }
-        if let Some(bytes) = draft.estimated_bytes {
-            let display_size = |bytes| {
-                if draft.advanced {
-                    quoted_size(bytes, locale)
-                } else {
-                    size_label(bytes, locale)
-                }
-            };
-            let mut quote = div()
-                .id("welcome-setup-quote")
-                .p_4()
-                .rounded_lg()
-                .bg(palette.surface)
-                .border_1()
-                .border_color(palette.border)
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(locale.pick(
-                    format!(
-                        "Recommended setup for {}",
-                        draft.estimated_device.as_deref().unwrap_or("this computer")
-                    ),
-                    format!(
-                        "Configuration recommandée pour {}",
-                        draft.estimated_device.as_deref().unwrap_or("cet ordinateur")
-                    ),
-                ))
-                .child(locale.pick(
-                    format!("Verified download total · {}", display_size(bytes)),
-                    format!(
-                        "Total des téléchargements vérifiés · {}",
-                        display_size(bytes)
-                    ),
-                ));
-            if draft.estimated_fastflowlm_runtime.is_some() {
-                quote = quote.child(locale.pick(
-                    "Experimental AMD XDNA2 NPU path · FastFlowLM · verified local Whisper model",
-                    "Parcours NPU AMD XDNA2 expérimental · FastFlowLM · modèle Whisper local vérifié",
-                ));
-            }
-            for (stage, model) in draft.stages.iter().enumerate() {
-                let Some(model) = model else {
-                    continue;
-                };
-                let name = model
-                    .path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or(model.family.label());
-                let label = if stage == 0 {
-                    locale.pick("During the meeting", "Pendant la réunion")
-                } else {
-                    locale.pick("Final transcript", "Transcription finale")
-                };
-                let detail = if let Some(download) = draft
-                    .estimated_models
-                    .iter()
-                    .find(|file| file.path == model.path)
-                {
-                    display_size(crate::model_guide::speech_model_download_bytes(
-                        download,
-                        draft
-                            .openvino_recommended
-                            .then_some(SpeechAccelerator::OpenVino),
-                    ))
-                } else {
-                    locale.pick("installed", "installé").into()
-                };
-                let family = family_label(model.family, locale);
-                quote = quote.child(if draft.advanced {
-                    format!("{label} · {family} · {name} · {detail}")
-                } else {
-                    format!("{label} · {family} · {detail}")
-                });
-            }
-            for resource in &draft.estimated_resources {
-                let label = resource.label(locale);
-                let size = display_size(resource.bytes());
-                quote = quote
-                    .child(locale.pick(format!("{label} · {size}"), format!("{label} · {size}")));
-            }
-            panel = panel.child(quote);
-        }
-        let body = panel.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .child(crate::workspace::primary(
-                    "welcome-local-setup",
-                    draft.estimated_bytes.map_or_else(
-                        || {
-                            locale
-                                .pick(
-                                    "Review recommended setup",
-                                    "Voir la configuration recommandée",
-                                )
-                                .into()
+            .child(
+                div()
+                    .p_4()
+                    .rounded_lg()
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(match (draft.estimated_bytes, &draft.estimated_device) {
+                        (Some(0), _) => l.pick(
+                            "Your local setup is ready".into(),
+                            "Votre configuration locale est prête".into(),
+                        ),
+                        (Some(_), Some(device)) => l.pick(
+                            format!("Recommended for {device}"),
+                            format!("Recommandé pour {device}"),
+                        ),
+                        (Some(_), None) => l.pick(
+                            "Recommended for this device".into(),
+                            "Recommandé pour cet appareil".into(),
+                        ),
+                        (None, _) => l.pick(
+                            "Checking this device…".into(),
+                            "Vérification de cet appareil…".into(),
+                        ),
+                    })
+                    .when(draft.estimated_fastflowlm_runtime.is_some(), |card| {
+                        card.child(div().text_sm().text_color(p.muted).child(l.pick(
+                            "Uses experimental AMD XDNA2 acceleration",
+                            "Utilise l’accélération AMD XDNA2 expérimentale",
+                        )))
+                    })
+                    .when_some(draft.estimated_bytes.filter(|_| draft.advanced), |card, bytes| {
+                        card.child(self.onboarding_download_details(draft, bytes, l))
+                    })
+                    .child(switch(
+                        "welcome-assistant-downloads",
+                        l.pick(
+                            "Include models for summaries, Q&A and related passages",
+                            "Inclure les modèles de résumé, de questions et de recherche de passages",
+                        ),
+                        draft.assistant_downloads,
+                        |reader, enabled, cx| {
+                            if let Some(draft) = &mut reader.onboarding {
+                                draft.assistant_downloads = enabled;
+                                reader.continue_onboarding_setup(cx);
+                                reader.save_preferences();
+                                cx.notify();
+                            }
                         },
-                        |bytes| draft.setup_label(bytes, locale),
-                    ),
-                    if draft.estimated_bytes.is_some() {
-                        Reader::confirm_onboarding_setup
-                    } else {
-                        Reader::start_onboarding_setup
-                    },
-                    cx,
-                ))
-                .child(secondary_button(
-                    "welcome-audio-now",
-                    locale
-                        .pick("Record audio now", "Enregistrer l’audio maintenant")
-                        .into(),
-                    Reader::onboarding_audio_now,
-                    cx,
-                ))
-                .child(secondary_button(
-                    "welcome-continue",
-                    locale.pick("Set up later", "Configurer plus tard").into(),
-                    Reader::finish_onboarding,
-                    cx,
-                ))
-                .child(secondary_button(
-                    "welcome-back",
-                    locale.pick("Back", "Retour").into(),
-                    |r, c| r.go_to_setup_step(Step::Connections, c),
-                    cx,
-                )),
-        );
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .when_some(draft.estimated_bytes, |actions, bytes| {
+                        actions.child(crate::workspace::primary(
+                            "welcome-local-setup",
+                            draft.setup_label(bytes, l),
+                            Reader::confirm_onboarding_setup,
+                            cx,
+                        ))
+                    })
+                    .child(secondary_button(
+                        "welcome-continue",
+                        l.pick("Set up later", "Configurer plus tard").into(),
+                        Reader::finish_onboarding,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .when(!draft.return_to_workspace && draft.requested.is_none(), |row| {
+                        row.child(secondary_button(
+                            "welcome-sample",
+                            l.pick("Try the sample", "Essayer l’exemple").into(),
+                            Reader::open_onboarding_sample,
+                            cx,
+                        ))
+                    })
+                    .child(secondary_button(
+                        "welcome-connections",
+                        l.pick("Connections and name", "Connexions et nom").into(),
+                        |reader, cx| reader.go_to_setup_step(Step::Connections, cx),
+                        cx,
+                    ))
+                    .child(secondary_button(
+                        "welcome-advanced-toggle",
+                        l.pick("Advanced options", "Options avancées").into(),
+                        |reader, cx| {
+                            if let Some(draft) = &mut reader.onboarding {
+                                draft.advanced = !draft.advanced;
+                                cx.notify();
+                            }
+                        },
+                        cx,
+                    ).aria_expanded(draft.advanced)),
+            )
+            .when(draft.advanced, |body| body.child(self.onboarding_advanced(draft, cx)));
+
         div()
             .id("onboarding")
             .flex()
@@ -475,8 +247,182 @@ impl Reader {
             .overflow_y_scroll()
             .gap_5()
             .p_3()
-            .child(self.journey_header(Step::Device, cx))
+            .child(self.journey_header())
             .child(body)
+    }
+
+    fn onboarding_advanced(&self, draft: &Onboarding, cx: &mut Context<Self>) -> gpui::Div {
+        let l = language(cx);
+        let languages = l.pick("Recording languages", "Langues des enregistrements");
+        let priority = l.pick("Transcription preference", "Préférence de transcription");
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(field(
+                languages,
+                select(
+                    "welcome-language",
+                    languages,
+                    Some(draft.language),
+                    vec![
+                        (
+                            LanguagePreference::Detect,
+                            l.pick("Auto-detect", "Détection automatique").into(),
+                            true,
+                        ),
+                        (
+                            LanguagePreference::English,
+                            l.pick("English", "Anglais").into(),
+                            true,
+                        ),
+                        (
+                            LanguagePreference::French,
+                            l.pick("French", "Français").into(),
+                            true,
+                        ),
+                    ],
+                    None,
+                    |reader, choice, cx| {
+                        if let Some(draft) = &mut reader.onboarding {
+                            draft.language = choice;
+                            reader.start_onboarding_setup(cx);
+                            reader.save_preferences();
+                        }
+                    },
+                    cx,
+                ),
+            ))
+            .child(field(
+                priority,
+                select(
+                    "welcome-priority",
+                    priority,
+                    Some(draft.priority),
+                    vec![
+                        (
+                            Priority::Balanced,
+                            l.pick("Balanced", "Équilibré").into(),
+                            true,
+                        ),
+                        (
+                            Priority::Speed,
+                            l.pick("Faster", "Plus rapide").into(),
+                            true,
+                        ),
+                        (
+                            Priority::Detail,
+                            l.pick("More detail", "Plus détaillé").into(),
+                            true,
+                        ),
+                    ],
+                    None,
+                    |reader, choice, cx| {
+                        if let Some(draft) = &mut reader.onboarding {
+                            draft.priority = choice;
+                            reader.start_onboarding_setup(cx);
+                            reader.save_preferences();
+                        }
+                    },
+                    cx,
+                ),
+            ))
+            .child(render_audio_preference(
+                "welcome-meeting-audio",
+                draft.meeting_audio,
+                |reader, choice, cx| {
+                    if let Some(draft) = &mut reader.onboarding {
+                        draft.meeting_audio = choice;
+                        reader.save_preferences();
+                        cx.notify();
+                    }
+                },
+                cx,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(secondary_button(
+                        "welcome-audio-now",
+                        l.pick("Record audio now", "Enregistrer l’audio maintenant")
+                            .into(),
+                        Reader::onboarding_audio_now,
+                        cx,
+                    ))
+                    .when(draft.estimated_bytes.is_none(), |actions| {
+                        actions.child(secondary_button(
+                            "welcome-recheck-device",
+                            l.pick("Recheck device", "Revérifier l’appareil").into(),
+                            Reader::start_onboarding_setup,
+                            cx,
+                        ))
+                    }),
+            )
+    }
+
+    fn onboarding_download_details(
+        &self,
+        draft: &Onboarding,
+        bytes: u64,
+        l: Language,
+    ) -> gpui::Div {
+        let mut details = div().text_sm().flex().flex_col().gap_1().child(l.pick(
+            format!("Download total · {}", quoted_size(bytes, l)),
+            format!("Total du téléchargement · {}", quoted_size(bytes, l)),
+        ));
+        if draft.estimated_fastflowlm_runtime.is_some() {
+            details = details.child(l.pick(
+                "Experimental AMD XDNA2 NPU · FastFlowLM and local Whisper",
+                "NPU AMD XDNA2 expérimental · FastFlowLM et Whisper local",
+            ));
+        }
+        for (stage, model) in draft.stages.iter().enumerate() {
+            let Some(model) = model else {
+                continue;
+            };
+            let name = model
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(model.family.label());
+            let label = if stage == 0 {
+                l.pick("During the meeting", "Pendant la réunion")
+            } else {
+                l.pick("Final transcript", "Transcription finale")
+            };
+            let detail = draft
+                .estimated_models
+                .iter()
+                .find(|file| file.path == model.path)
+                .map_or_else(
+                    || l.pick("installed", "installé").into(),
+                    |download| {
+                        quoted_size(
+                            crate::model_guide::speech_model_download_bytes(
+                                download,
+                                draft
+                                    .openvino_recommended
+                                    .then_some(SpeechAccelerator::OpenVino),
+                            ),
+                            l,
+                        )
+                    },
+                );
+            details = details.child(format!(
+                "{label} · {} · {name} · {detail}",
+                family_label(model.family, l),
+            ));
+        }
+        for resource in &draft.estimated_resources {
+            details = details.child(format!(
+                "{} · {}",
+                resource.label(l),
+                quoted_size(resource.bytes(), l),
+            ));
+        }
+        details
     }
 
     fn accept_onboarding(&mut self, cx: &mut Context<Self>) -> Option<Onboarding> {
@@ -593,15 +539,18 @@ impl Reader {
             .as_ref()
             .filter(|draft| draft.fastflowlm_recommended)
             .and_then(|_| self.recording.engines.onboarding_fastflowlm_asset());
+        let include_assistant = self
+            .onboarding
+            .as_ref()
+            .is_some_and(|draft| draft.assistant_downloads);
         let resources = self
             .local_setup
-            .onboarding_download_resources(fastflowlm_asset);
+            .onboarding_download_resources(fastflowlm_asset, include_assistant);
         let device = self
             .recording
             .model_guide
             .onboarding_device_label()
-            .unwrap_or("this computer")
-            .to_owned();
+            .map(str::to_owned);
         let speech_bytes = models
             .iter()
             .map(|model| crate::model_guide::speech_model_download_bytes(model, npu_accelerator))
@@ -619,7 +568,7 @@ impl Reader {
         draft.stages = stages;
         draft.estimated_models = models;
         draft.estimated_resources = resources;
-        draft.estimated_device = Some(device);
+        draft.estimated_device = device;
         draft.estimated_fastflowlm_runtime = fastflowlm_asset;
         self.local_setup
             .set_onboarding_speech_models(if accelerator_models_recommended {

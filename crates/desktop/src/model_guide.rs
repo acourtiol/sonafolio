@@ -894,7 +894,7 @@ fn estimated_candidate<'a>(
     preference.priority = match (preference.priority, live) {
         (Priority::Speed, _) | (Priority::Balanced, true) => Priority::Speed,
         (Priority::Detail, true) => Priority::Balanced,
-        (_, false) => Priority::Detail,
+        (priority, false) => priority,
     };
     choose_model(
         installed.iter().chain(downloads),
@@ -1431,7 +1431,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_stages_choose_fitting_speed_and_detail_models() {
+    fn automatic_stages_choose_fitting_live_and_final_models() {
         let models = catalog_models(Path::new("/models"));
         let stages = |available_ram, gpu_budget, cpu_threads, language| {
             let hardware = HardwareBudget {
@@ -1462,10 +1462,34 @@ mod tests {
             (16 * GIB, Some(8 * GIB), 10, LanguagePreference::Detect),
         ] {
             let (live, final_target) = stages(ram, gpu, threads, language);
-            assert_ne!(live.path, final_target.path);
             assert!(live.family.supports(language));
             assert!(final_target.family.supports(language));
         }
+    }
+
+    #[test]
+    fn balanced_cpu_setup_uses_a_smaller_final_model_than_detail() {
+        let models = catalog_models(Path::new("/models"));
+        let hardware = HardwareBudget {
+            available_ram: 16 * GIB,
+            gpu_budget: None,
+            cpu_threads: 8,
+        };
+        let final_model = |priority| {
+            estimated_candidate(
+                &[],
+                &models,
+                ModelPreferences {
+                    language: LanguagePreference::Detect,
+                    priority,
+                },
+                hardware,
+                false,
+            )
+            .unwrap()
+        };
+        assert_eq!(final_model(Priority::Balanced).family, Family::Small);
+        assert_eq!(final_model(Priority::Detail).family, Family::Large);
     }
 
     #[test]

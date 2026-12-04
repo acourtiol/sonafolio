@@ -349,11 +349,15 @@ impl LocalSetup {
     pub(super) fn onboarding_download_resources(
         &self,
         speech_assets: impl IntoIterator<Item = &'static RuntimeAsset>,
+        include_assistant: bool,
     ) -> Vec<Resource> {
         let mut resources: Vec<_> = speech_assets
             .into_iter()
             .map(Resource::WhisperRuntime)
             .collect();
+        if !include_assistant {
+            return resources;
+        }
         if self.engine().is_none()
             && let Some(package) = self.recommended_engine()
         {

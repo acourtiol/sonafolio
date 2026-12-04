@@ -433,7 +433,7 @@ impl Reader {
     }
 
     fn start_workspace_services(&mut self, cx: &mut Context<Self>) {
-        // A returning session skips the hardware and model checks on the welcome screen.
+        // Reuse the hardware scan if setup already ran it.
         if !self.recording.model_guide.scan_ready() {
             self.recording.engines.refresh(cx);
             self.scan_models(cx);
@@ -986,11 +986,7 @@ impl Render for Reader {
             .flex_col()
             .children(self.render_chrome_pairing(cx));
         if let Some(draft) = &self.onboarding {
-            body = body.child(self.render_onboarding(
-                draft,
-                window.viewport_size().width < px(710.),
-                cx,
-            ));
+            body = body.child(self.render_onboarding(draft, cx));
         } else if let Some(target) = &self.trash_target {
             body = body.child(self.render_trash_confirmation(target, cx));
         } else if self.settings_open {

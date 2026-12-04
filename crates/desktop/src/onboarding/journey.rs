@@ -6,9 +6,9 @@ use sonafolio_google::Scope;
 #[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Step {
-    #[default]
-    Welcome,
     Connections,
+    #[default]
+    #[serde(alias = "welcome")]
     Device,
 }
 
@@ -20,6 +20,7 @@ pub(crate) struct Progress {
     language: LanguagePreference,
     priority: Priority,
     audio: AudioPreference,
+    assistant_downloads: bool,
 }
 
 impl Onboarding {
@@ -30,6 +31,7 @@ impl Onboarding {
             language: self.language,
             priority: self.priority,
             audio: self.meeting_audio,
+            assistant_downloads: self.assistant_downloads,
         }
     }
 
@@ -40,6 +42,7 @@ impl Onboarding {
             language: progress.language,
             priority: progress.priority,
             meeting_audio: progress.audio,
+            assistant_downloads: progress.assistant_downloads,
             ..Self::default()
         }
     }
@@ -63,7 +66,7 @@ impl Reader {
             meeting_audio: self.recording.default_meeting_audio(),
             ..Onboarding::default()
         });
-        self.go_to_setup_step(Step::Welcome, cx);
+        self.go_to_setup_step(Step::Device, cx);
     }
 
     pub(super) fn go_to_setup_step(&mut self, step: Step, cx: &mut Context<Self>) {
@@ -128,100 +131,18 @@ impl Reader {
         }
     }
 
-    pub(super) fn welcome_step(
-        &self,
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let l = language(cx);
-        let p = colors(cx);
-        let intro = div().flex_1().min_w_0().flex().flex_col().items_start().justify_center().gap_4()
-            .child(workspace::heading("onboarding-heading", l.pick("Your meeting notebook", "Votre carnet de réunion")))
-            .child(div().max_w(px(385.)).line_height(px(24.)).text_color(p.muted).child(l.pick(
-                "Record a conversation, write your own notes, and come back to what was decided. Let participants know before you record.",
-                "Enregistrez une conversation, prenez des notes et retrouvez les décisions. Prévenez les participants avant d’enregistrer.")))
-            .child(workspace::primary("welcome-begin", l.pick("Get started", "Commencer").into(),
-                |r, c| r.go_to_setup_step(Step::Connections,c),cx))
-            .when(compact, |s| s.child(secondary_button("welcome-sample", l.pick("Try the sample notebook", "Essayer le carnet exemple").into(), Reader::open_onboarding_sample, cx)));
-        div()
-            .id("onboarding")
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .flex_col()
-            .overflow_y_scroll()
-            .gap_5()
-            .p_3()
-            .child(self.journey_header(Step::Welcome, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .gap_5()
-                    .when(compact, |s| s.flex_col().items_stretch())
-                    .child(intro)
-                    .when(!compact, |s| s.child(self.welcome_sample(cx))),
-            )
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(p.border)
-                    .pt_3()
-                    .text_sm()
-                    .text_color(p.muted)
-                    .child(l.pick(
-                        "Local library · No account required",
-                        "Bibliothèque locale · Aucun compte requis",
-                    )),
-            )
-    }
-
-    pub(super) fn journey_header(&self, step: Step, cx: &Context<Self>) -> gpui::Div {
-        let l = language(cx);
-        let p = colors(cx);
-        let stages = [
-            (Step::Welcome, l.pick("Welcome", "Bienvenue")),
-            (
-                Step::Connections,
-                l.pick("Connections & name", "Connexions et nom"),
-            ),
-            (Step::Device, l.pick("Device setup", "Configuration locale")),
-        ];
-        let mut row = div().flex().flex_wrap().gap_3().items_center().text_sm();
-        for (stage, label) in stages {
-            row = row.child(
-                div()
-                    .py_1()
-                    .when(stage == step, |s| {
-                        s.font_weight(FontWeight::SEMIBOLD)
-                            .border_b_2()
-                            .border_color(p.accent)
-                    })
-                    .text_color(if stage == step { p.text } else { p.muted })
-                    .child(label),
-            );
-        }
+    pub(super) fn journey_header(&self) -> gpui::Div {
         div()
             .flex()
-            .flex_wrap()
+            .gap_2()
             .items_center()
-            .justify_between()
-            .gap_3()
+            .child(workspace::mark(30.))
             .child(
                 div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(workspace::mark(30.))
-                    .child(
-                        div()
-                            .font_family(workspace::DISPLAY)
-                            .text_size(px(29.))
-                            .child("Sonafolio"),
-                    ),
+                    .font_family(workspace::DISPLAY)
+                    .text_size(px(29.))
+                    .child("Sonafolio"),
             )
-            .child(row)
     }
 
     pub(super) fn connections_step(
@@ -241,7 +162,7 @@ impl Reader {
             .pt_4()
             .child(workspace::heading(
                 "onboarding-heading",
-                l.pick("Connect your tools", "Connectez vos outils"),
+                l.pick("Connections and name", "Connexions et nom"),
             ))
             .child(self.google_connection_card(Scope::Calendar, true, cx))
             .child(self.google_connection_card(Scope::Drive, true, cx));
@@ -263,19 +184,11 @@ impl Reader {
             .child(div().text_sm().text_color(p.muted).child(help));
         let next = workspace::primary(
             "setup-device",
-            l.pick("Continue", "Continuer").into(),
+            l.pick("Back to setup", "Retour à la configuration").into(),
             |r, c| r.go_to_setup_step(Step::Device, c),
             cx,
         );
-        let back = secondary_button(
-            "setup-back",
-            l.pick("Back", "Retour").into(),
-            |r, c| r.go_to_setup_step(Step::Welcome, c),
-            cx,
-        );
-        body = body
-            .child(name)
-            .child(div().flex().gap_3().pt_2().child(next).child(back));
+        body = body.child(name).child(div().flex().pt_2().child(next));
         div()
             .id("onboarding")
             .flex()
@@ -285,7 +198,7 @@ impl Reader {
             .overflow_y_scroll()
             .gap_5()
             .p_3()
-            .child(self.journey_header(Step::Connections, cx))
+            .child(self.journey_header())
             .child(body)
     }
 }
@@ -295,11 +208,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn new_and_legacy_welcome_profiles_start_with_device_setup() {
+        assert!(Onboarding::default().device_step());
+        let progress = serde_json::from_str(r#"{"step":"welcome","name":"Alex"}"#).unwrap();
+        let draft = Onboarding::resume(&progress);
+        assert!(draft.device_step());
+        assert_eq!(draft.name.as_deref(), Some("Alex"));
+        assert!(!draft.assistant_downloads);
+    }
+
+    #[test]
     fn setup_resumes_step_explicit_empty_name_and_selected_preferences() {
         let draft = Onboarding {
             step: Step::Connections,
             name: Some(String::new()),
             meeting_audio: AudioPreference::Browser,
+            assistant_downloads: true,
             ..Onboarding::default()
         };
         let json = serde_json::to_string(&draft.progress()).unwrap();
@@ -308,5 +232,6 @@ mod tests {
         assert_eq!(restored.name.as_deref(), Some(""));
         assert_eq!(restored.meeting_audio, AudioPreference::Browser);
         assert!(!restored.setup_requested);
+        assert!(restored.assistant_downloads);
     }
 }
