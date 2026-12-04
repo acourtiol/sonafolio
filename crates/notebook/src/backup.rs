@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
@@ -105,6 +105,42 @@ fn digest_file(path: &Path) -> io::Result<(u64, String)> {
     Ok((size, hex::encode(hasher.finalize())))
 }
 
+fn check_notebook_seals(
+    root: &Path,
+    book: &crate::Notebook,
+    files: &BTreeMap<String, FileRecord>,
+) -> io::Result<()> {
+    for version in &book.versions {
+        if !safe_id(version) {
+            return Err(invalid("backup has an invalid transcript version"));
+        }
+        let Some(seal) = crate::integrity::sealed_files(root, &book.id, version)? else {
+            continue;
+        };
+        let excluded_embedding = if version == "v1" {
+            "embeddings.json".to_owned()
+        } else {
+            format!("versions/{version}/embeddings.json")
+        };
+        let mut archived_entries = seal
+            .into_iter()
+            .filter(|entry| entry.name != excluded_embedding)
+            .peekable();
+        if archived_entries.peek().is_none()
+            || !archived_entries.all(|entry| {
+                files.get(&entry.name).is_some_and(|file| {
+                    file.size == entry.size_bytes && file.sha256.eq_ignore_ascii_case(&entry.sha256)
+                })
+            })
+        {
+            return Err(invalid(
+                "A transcript version failed its integrity check. Open the notebook to review the damaged or missing files before backing it up.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Write a full local backup archive, preserving private notebook contents and excluding local
 /// sync ancestry and voice embeddings. The destination is published atomically and never replaced.
 pub fn export_backup(notebook: &Path, destination: &Path) -> io::Result<()> {
@@ -131,6 +167,7 @@ pub fn export_backup(notebook: &Path, destination: &Path) -> io::Result<()> {
     }
 
     let mut files = BTreeMap::new();
+    let mut portable_names = BTreeSet::new();
     let mut total = 0u64;
     for item in WalkDir::new(&notebook).follow_links(false).min_depth(1) {
         let item = item.map_err(io::Error::other)?;
@@ -154,7 +191,10 @@ pub fn export_backup(notebook: &Path, destination: &Path) -> io::Result<()> {
             .to_str()
             .ok_or_else(|| invalid("notebook has a non-UTF-8 path"))?
             .replace(std::path::MAIN_SEPARATOR, "/");
-        if !safe_path(&name) || name.eq_ignore_ascii_case(MANIFEST) {
+        if !safe_path(&name)
+            || name.eq_ignore_ascii_case(MANIFEST)
+            || !portable_names.insert(name.to_lowercase())
+        {
             return Err(invalid("notebook contains an unsafe path"));
         }
         let (size, sha256) = digest_file(item.path())?;
@@ -169,11 +209,17 @@ pub fn export_backup(notebook: &Path, destination: &Path) -> io::Result<()> {
     if !files.contains_key("session.json") {
         return Err(invalid("notebook has no session descriptor"));
     }
+    let book = crate::Notebook::open(&notebook)?;
+    check_notebook_seals(&notebook, &book, &files)?;
     let manifest = BackupManifest {
         format: "sonafolio-notebook-backup".into(),
         schema_version: 1,
         files,
     };
+    let manifest_bytes = serde_json::to_vec(&manifest)?;
+    if manifest_bytes.len() as u64 > MAX_MANIFEST_SIZE {
+        return Err(invalid("notebook backup manifest is too large"));
+    }
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -206,8 +252,11 @@ pub fn export_backup(notebook: &Path, destination: &Path) -> io::Result<()> {
             }
         }
         zip.start_file(MANIFEST, options)?;
-        serde_json::to_writer(&mut zip, &manifest)?;
+        zip.write_all(&manifest_bytes)?;
         zip.finish()?;
+    }
+    if temp.as_file().metadata()?.len() > MAX_TOTAL_SIZE {
+        return Err(invalid("notebook backup archive is too large"));
     }
     temp.as_file().sync_all()?;
     temp.persist_noclobber(destination)
@@ -257,7 +306,7 @@ pub fn restore_backup(archive_file: &Path, sessions_dir: &Path) -> io::Result<Pa
         return Err(invalid("unsupported or invalid backup manifest"));
     }
     let mut total = 0u64;
-    let mut portable_names = std::collections::BTreeSet::new();
+    let mut portable_names = BTreeSet::new();
     for (name, file) in &manifest.files {
         if !safe_path(name)
             || name.eq_ignore_ascii_case(MANIFEST)
@@ -437,6 +486,16 @@ mod tests {
             .unwrap();
         assert_eq!(report.checked, 1);
         assert!(report.missing.is_empty() && report.changed.is_empty());
+
+        let session_path = source.join("session.json");
+        let mut descriptor = fs::read(&session_path).unwrap();
+        descriptor.push(b'\n');
+        fs::write(session_path, descriptor).unwrap();
+        let damaged = temp.path().join("damaged.zip");
+        let error = export_backup(&source, &damaged).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("failed its integrity check"));
+        assert!(!damaged.exists());
     }
 
     #[test]

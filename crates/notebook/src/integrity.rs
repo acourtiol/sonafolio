@@ -20,10 +20,10 @@ struct Manifest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SealedFile {
-    name: String,
-    sha256: String,
-    size_bytes: u64,
+pub(crate) struct SealedFile {
+    pub(crate) name: String,
+    pub(crate) sha256: String,
+    pub(crate) size_bytes: u64,
 }
 
 pub struct IntegrityReport {
@@ -38,29 +38,16 @@ pub fn verify_integrity(
     session_id: &str,
     version: &str,
 ) -> io::Result<Option<IntegrityReport>> {
-    if !portable_component(version) {
-        return Err(invalid("Invalid transcript version"));
-    }
-    let path = manifest_path(session, version);
-    let manifest: Manifest = match read_json(&path) {
-        Ok(manifest) => manifest,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+    let Some(files) = sealed_files(session, session_id, version)? else {
+        return Ok(None);
     };
-    if manifest.schema_version != 1
-        || manifest.session_id != session_id
-        || manifest.version_id != version
-        || manifest.files.is_empty()
-    {
-        return Err(invalid("Invalid session integrity seal"));
-    }
     let root = session.canonicalize()?;
     let mut report = IntegrityReport {
-        checked: manifest.files.len(),
+        checked: files.len(),
         changed: Vec::new(),
         missing: Vec::new(),
     };
-    for item in manifest.files {
+    for item in files {
         let relative = file_path(&item.name)?;
         let path = match root.join(relative).canonicalize() {
             Ok(path) => path,
@@ -83,6 +70,29 @@ pub fn verify_integrity(
         }
     }
     Ok(Some(report))
+}
+
+pub(crate) fn sealed_files(
+    session: &Path,
+    session_id: &str,
+    version: &str,
+) -> io::Result<Option<Vec<SealedFile>>> {
+    if !portable_component(version) {
+        return Err(invalid("Invalid transcript version"));
+    }
+    let manifest: Manifest = match read_json(&manifest_path(session, version)) {
+        Ok(manifest) => manifest,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if manifest.schema_version != 1
+        || manifest.session_id != session_id
+        || manifest.version_id != version
+        || manifest.files.is_empty()
+    {
+        return Err(invalid("Invalid session integrity seal"));
+    }
+    Ok(Some(manifest.files))
 }
 
 fn manifest_path(session: &Path, version: &str) -> PathBuf {
