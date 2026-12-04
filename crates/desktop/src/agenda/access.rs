@@ -5,7 +5,7 @@ use super::{
 use crate::credential_store;
 use chrono::{TimeDelta, Utc};
 use gpui::{AppContext, Context, PathPromptOptions};
-use sonafolio_google::{GoogleClient, OAuthTokens};
+use sonafolio_google::{DriveBackup, Error as GoogleError, GoogleClient, OAuthTokens};
 use sonafolio_notebook::calendar_import::feed::FeedWindow;
 use std::{
     fs::File,
@@ -36,6 +36,59 @@ fn error(e: sonafolio_google::Error) -> io::Error {
     io::Error::other(e)
 }
 
+fn authorization_message(e: &io::Error, l: crate::appearance::Language) -> String {
+    let google = e
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<GoogleError>());
+    match google {
+        Some(GoogleError::Cancelled) => l.pick("Sign-in cancelled.", "Connexion annulée."),
+        Some(GoogleError::AuthorizationDenied | GoogleError::ScopeMissing) => l.pick(
+            "Google access was denied. To connect, try again and grant the requested permission.",
+            "Accès Google refusé. Réessayez et accordez l’autorisation demandée.",
+        ),
+        Some(GoogleError::Timeout) => l.pick(
+            "Google sign-in timed out. Connect again to retry.",
+            "Délai de connexion Google dépassé. Connectez-vous de nouveau.",
+        ),
+        _ => {
+            return l.pick(
+                format!("Could not connect to Google. {e}"),
+                format!("Connexion à Google impossible. {e}"),
+            );
+        }
+    }
+    .into()
+}
+
+enum InitialData {
+    Calendar(FeedWindow, i64),
+    Drive(Vec<DriveBackup>),
+}
+
+impl InitialData {
+    fn fetch(
+        google: &GoogleClient,
+        scope: Scope,
+        token: &str,
+        cancel: &AtomicBool,
+    ) -> io::Result<Self> {
+        match scope {
+            Scope::Calendar => {
+                let at = Utc::now().timestamp_millis();
+                let mut window = oauth_events(google, token, cancel)?;
+                order(&mut window.meetings);
+                Ok(Self::Calendar(window, at))
+            }
+            Scope::Drive => {
+                let mut backups = google.list_drive_backups(token, cancel).map_err(error)?;
+                backups.sort_by(|a, b| b.created_time.cmp(&a.created_time));
+                Ok(Self::Drive(backups))
+            }
+            Scope::Profile => unreachable!("profile is onboarding-only"),
+        }
+    }
+}
+
 impl Cache {
     fn grant(&self, scope: Scope) -> Option<Connection> {
         match scope {
@@ -51,6 +104,7 @@ impl Cache {
                 if self.drive != conn {
                     self.automatic_drive_backups = false;
                     self.automatic_drive_backups_since = None;
+                    self.automatic_drive_backfill_library = None;
                     self.automatic_backups.clear();
                     self.backup_libraries.clear();
                 }
@@ -78,6 +132,7 @@ fn install_grant(
     grant: Connection,
     secret: &str,
     cancel: &AtomicBool,
+    initialize: impl FnOnce(&mut Cache) -> io::Result<()>,
 ) -> io::Result<Cache> {
     check(cancel)?;
     let result = Cache::update(path, |c| {
@@ -86,8 +141,9 @@ fn install_grant(
             return Err(changed());
         }
         credential_store::save(&vault_key(grant.id), secret)?;
+        check(cancel)?;
         c.set_grant(scope, Some(grant));
-        Ok(())
+        initialize(c)
     });
     if result.is_err() {
         let _ = credential_store::remove(&vault_key(grant.id));
@@ -153,14 +209,13 @@ fn events(path: &Path, grant: Connection, cancel: &AtomicBool) -> io::Result<Fee
         );
     }
     let (google, tokens) = access(path, Scope::Calendar, grant, cancel)?;
+    oauth_events(&google, &tokens.access_token, cancel)
+}
+
+fn oauth_events(google: &GoogleClient, token: &str, cancel: &AtomicBool) -> io::Result<FeedWindow> {
     let start = time::OffsetDateTime::now_utc();
     let events = google
-        .list_calendar_events(
-            &tokens.access_token,
-            start,
-            start + time::Duration::days(14),
-            cancel,
-        )
+        .list_calendar_events(token, start, start + time::Duration::days(14), cancel)
         .map_err(error)?;
     let meetings = events
         .into_iter()
@@ -333,32 +388,19 @@ impl Reader {
         if self.agenda.operation(scope).is_some() {
             return;
         }
-        if !self.agenda.has_client() {
-            self.choose_google_client_with_profile(scope, include_profile, cx);
-            return;
-        }
         let l = language(cx);
-        let Ok(path) = self.agenda.path() else {
-            return;
-        };
-        let config = self.agenda.cache.client;
-        let (google, pending) = match client(config).and_then(|google| {
-            google
-                .begin_authorization_for_onboarding(
-                    scope,
-                    Duration::from_secs(180),
-                    include_profile,
-                )
-                .map(|pending| (google, pending))
-                .map_err(error)
-        }) {
-            Ok(pair) => pair,
+        let path = match self.agenda.path() {
+            Ok(path) => path,
             Err(e) => {
-                self.agenda.message(scope, e.to_string());
+                self.agenda.message(scope, authorization_message(&e, l));
                 cx.notify();
                 return;
             }
         };
+        let previous = self.agenda.connection(scope);
+        let config = previous
+            .filter(|grant| grant.method == Method::OAuth)
+            .map_or(self.agenda.cache.client, |grant| grant.client);
         let Some(flag) = self.agenda.begin(
             scope,
             l.pick(
@@ -368,25 +410,52 @@ impl Reader {
         ) else {
             return;
         };
-        let previous = self.agenda.connection(scope);
-        cx.open_url(pending.authorization_url());
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let cancel = flag.clone();
             let result = cx
                 .background_spawn(async move {
+                    let google = client(config)?;
+                    let pending = google
+                        .begin_authorization_for_onboarding(
+                            scope,
+                            Duration::from_secs(180),
+                            include_profile,
+                        )
+                        .map_err(error)?;
+                    check(&cancel)?;
+                    open::that_detached(pending.authorization_url()).map_err(|_| {
+                        io::Error::other(l.pick(
+                            "Open your default browser and try connecting again.",
+                            "Ouvrez votre navigateur par défaut, puis réessayez.",
+                        ))
+                    })?;
                     let tokens = pending.wait(&cancel).map_err(error)?;
                     let profile_name = (include_profile && tokens.scopes.contains(&Scope::Profile))
                         .then(|| google.user_profile_name(&tokens.access_token, &cancel).ok())
                         .flatten();
                     let secret = tokens.refresh_token.ok_or_else(missing)?;
+                    let initial =
+                        InitialData::fetch(&google, scope, &tokens.access_token, &cancel)?;
                     let grant = Connection {
                         id: Uuid::new_v4(),
                         method: Method::OAuth,
                         client: config,
                     };
-                    let cache = install_grant(&path, scope, previous, grant, &secret, &cancel)?;
-                    Ok::<_, io::Error>((cache, profile_name))
+                    let mut backups = Vec::new();
+                    let cache =
+                        install_grant(&path, scope, previous, grant, &secret, &cancel, |c| {
+                            match initial {
+                                InitialData::Calendar(window, at) => {
+                                    c.replace_events(grant, window, at)
+                                }
+                                InitialData::Drive(entries) => {
+                                    backups = entries;
+                                    Ok(())
+                                }
+                            }
+                        })?;
+                    Ok::<_, io::Error>((cache, profile_name, backups))
                 })
                 .await;
             _ = reader.update(cx, |r, c| {
@@ -394,24 +463,26 @@ impl Reader {
                     return;
                 }
                 match result {
-                    Ok((cache, profile_name)) => {
+                    Ok((cache, profile_name, backups)) => {
                         r.agenda.reconcile(cache);
                         if let Some(name) = profile_name {
                             r.agenda.google_profile_name = Some(name);
                         }
                         match scope {
                             Scope::Calendar => {
-                                r.refresh_calendar(c);
+                                r.agenda.feed_form = false;
+                                r.agenda.input.update(c, |input, c| input.set_value("", c));
+                                r.agenda.last_refresh_attempt = None;
                                 r.start_calendar_refreshes(c);
                             }
                             Scope::Drive => {
-                                r.refresh_drive(c);
+                                r.agenda.backups = backups;
                                 r.refresh_drive_backup_jobs(c);
                             }
                             Scope::Profile => unreachable!("profile is onboarding-only"),
                         }
                     }
-                    Err(e) => r.agenda.message(scope, e.to_string()),
+                    Err(e) => r.agenda.message(scope, authorization_message(&e, l)),
                 }
                 c.notify();
             });
@@ -419,43 +490,11 @@ impl Reader {
         .detach();
     }
 
-    pub(crate) fn onboarding_google_connected(&self, scope: Scope) -> bool {
-        self.agenda.connection(scope).is_some()
-    }
-
     pub(crate) fn onboarding_google_name(&self) -> Option<&str> {
         self.agenda.google_profile_name.as_deref()
     }
 
-    pub(crate) fn onboarding_google_status(&self, scope: Scope) -> (bool, &str) {
-        let (operation, message) = match scope {
-            Scope::Calendar => (
-                &self.agenda.calendar_op,
-                self.agenda.calendar_message.as_str(),
-            ),
-            Scope::Drive => (&self.agenda.drive_op, self.agenda.drive_message.as_str()),
-            Scope::Profile => (
-                &self.agenda.calendar_op,
-                self.agenda.calendar_message.as_str(),
-            ),
-        };
-        (operation.is_some(), message)
-    }
-
-    pub(crate) fn onboarding_cancel_google(&mut self, scope: Scope, cx: &mut Context<Self>) {
-        self.cancel_google(scope, cx);
-    }
-
     pub(super) fn choose_google_client(&mut self, scope: Scope, cx: &mut Context<Self>) {
-        self.choose_google_client_with_profile(scope, false, cx);
-    }
-
-    fn choose_google_client_with_profile(
-        &mut self,
-        scope: Scope,
-        include_profile: bool,
-        cx: &mut Context<Self>,
-    ) {
         let l = language(cx);
         let Ok(path) = self.agenda.path() else {
             return;
@@ -504,7 +543,7 @@ impl Reader {
             }).await;
             _=reader.update(cx,|r,c|{
                 if !r.agenda.finish(scope,&flag){return;}
-                match result{Ok(Some(cache))=>{r.agenda.reconcile(cache);r.connect_google_with_profile(scope,include_profile,c);},Ok(None)=>{},Err(e)=>r.agenda.message(scope,e.to_string())}
+                match result{Ok(Some(cache))=>{r.agenda.reconcile(cache);r.agenda.message(scope,l.pick("Desktop client configured. You can now connect Google.","Client de bureau configuré. Vous pouvez maintenant connecter Google.").into());},Ok(None)=>{},Err(e)=>r.agenda.message(scope,e.to_string())}
                 c.notify();
             });
         }).detach();
@@ -561,12 +600,14 @@ mod grant_tests {
         cache.set_grant(Scope::Drive, Some(first));
         cache.automatic_drive_backups = true;
         cache.automatic_drive_backups_since = Some(123);
+        cache.automatic_drive_backfill_library = Some("library".into());
         cache.backup_libraries.insert("library".into());
         cache.set_grant(Scope::Calendar, Some(second));
         assert!(cache.automatic_drive_backups);
         cache.set_grant(Scope::Drive, Some(second));
         assert!(!cache.automatic_drive_backups);
         assert!(cache.automatic_drive_backups_since.is_none());
+        assert!(cache.automatic_drive_backfill_library.is_none());
         assert!(cache.backup_libraries.is_empty());
     }
 }

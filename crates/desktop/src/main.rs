@@ -1629,6 +1629,14 @@ fn transcript_timestamp(book: &Notebook, elapsed: u64, style: TimestampStyle) ->
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-google-oauth"))
+    {
+        let configured = sonafolio_google::GoogleClient::has_packaged_credentials();
+        if !configured {
+            eprintln!("This binary lacks a valid packaged Google Desktop OAuth client.");
+        }
+        std::process::exit(i32::from(!configured));
+    }
     #[cfg(all(windows, target_arch = "x86_64"))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--probe-cuda-driver")) {
         if let Some(version) = cuda_driver::version() {

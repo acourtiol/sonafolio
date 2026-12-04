@@ -160,7 +160,10 @@ fn authorization_uses_one_scope_pkce_s256_and_a_bound_loopback_redirect() {
         query.get("include_granted_scopes").map(String::as_str),
         Some("false")
     );
-    assert_eq!(query.get("prompt").map(String::as_str), Some("consent"));
+    assert_eq!(
+        query.get("prompt").map(String::as_str),
+        Some("select_account consent")
+    );
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(pending.verifier.as_bytes()));
     assert_eq!(query.get("code_challenge"), Some(&challenge));
     assert_eq!(

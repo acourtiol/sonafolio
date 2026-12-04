@@ -215,16 +215,15 @@ impl Reader {
                 )
                 .child(detail);
         }
-        if let Some(op) = &self.agenda.drive_op {
+        if self.agenda.cache.drive.is_none() {
+            body = body.child(self.google_connection_card(Scope::Drive, false, cx));
+        } else if let Some(op) = &self.agenda.drive_op {
             body = body.child(op.label.clone()).child(button(
                 "drive-cancel",
                 l.pick("Cancel", "Annuler").into(),
                 |r, c| r.cancel_google(Scope::Drive, c),
                 cx,
             ));
-        } else if self.agenda.cache.drive.is_none() {
-            body=body.child(l.pick("Connect Drive to keep and restore copies in Sonafolio’s private app folder.","Connectez Drive pour conserver et restaurer des copies dans le dossier privé de Sonafolio."))
-                .child(self.google_signin_button(Scope::Drive,cx));
         } else {
             if self.agenda.upload.is_some() {
                 body = body.child(workspace::primary(
@@ -287,7 +286,7 @@ impl Reader {
                 body = body.child(row);
             }
         }
-        if !self.agenda.drive_message.is_empty() {
+        if self.agenda.cache.drive.is_some() && !self.agenda.drive_message.is_empty() {
             body = body.child(
                 div()
                     .id("drive-notice")

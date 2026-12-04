@@ -257,33 +257,44 @@ impl GoogleClient {
         Self::new(ClientCredentials::new(client_id, client_secret)?)
     }
 
-    /// Reads package build variables first, then process environment variables for developer runs.
+    /// Reads a complete process environment override or the packaged credentials.
     ///
     /// Build variables: `SONAFOLIO_GOOGLE_CLIENT_ID` and
     /// `SONAFOLIO_GOOGLE_CLIENT_SECRET`.
     pub fn from_build_env() -> Result<Self> {
-        let client_id = std::env::var("SONAFOLIO_GOOGLE_CLIENT_ID")
-            .ok()
-            .or_else(|| option_env!("SONAFOLIO_GOOGLE_CLIENT_ID").map(str::to_owned));
-        let client_secret = std::env::var("SONAFOLIO_GOOGLE_CLIENT_SECRET")
-            .ok()
-            .or_else(|| option_env!("SONAFOLIO_GOOGLE_CLIENT_SECRET").map(str::to_owned));
-        let (Some(client_id), Some(client_secret)) = (client_id, client_secret) else {
-            return Err(Error::BuildConfigurationMissing);
-        };
-        Self::new(ClientCredentials::new(client_id, client_secret)?)
+        Self::new(Self::configured_credentials()?)
     }
 
-    /// True when both packaged or developer-run OAuth build variables are available.
+    /// Checks the selected client configuration without constructing an HTTP client.
     pub fn has_build_credentials() -> bool {
-        let client_id = std::env::var("SONAFOLIO_GOOGLE_CLIENT_ID")
-            .ok()
-            .or_else(|| option_env!("SONAFOLIO_GOOGLE_CLIENT_ID").map(str::to_owned));
-        let client_secret = std::env::var("SONAFOLIO_GOOGLE_CLIENT_SECRET")
-            .ok()
-            .or_else(|| option_env!("SONAFOLIO_GOOGLE_CLIENT_SECRET").map(str::to_owned));
-        client_id.is_some_and(|value| !value.trim().is_empty())
-            && client_secret.is_some_and(|value| !value.trim().is_empty())
+        Self::configured_credentials().is_ok()
+    }
+
+    /// Checks the compiled-in client pair, independently of the process environment.
+    pub fn has_packaged_credentials() -> bool {
+        Self::packaged_credentials().is_ok()
+    }
+
+    fn packaged_credentials() -> Result<ClientCredentials> {
+        let (Some(id), Some(secret)) = (
+            option_env!("SONAFOLIO_GOOGLE_CLIENT_ID"),
+            option_env!("SONAFOLIO_GOOGLE_CLIENT_SECRET"),
+        ) else {
+            return Err(Error::BuildConfigurationMissing);
+        };
+        ClientCredentials::new(id, secret)
+    }
+
+    fn configured_credentials() -> Result<ClientCredentials> {
+        match (
+            std::env::var("SONAFOLIO_GOOGLE_CLIENT_ID"),
+            std::env::var("SONAFOLIO_GOOGLE_CLIENT_SECRET"),
+        ) {
+            (Ok(id), Ok(secret)) if !id.trim().is_empty() && !secret.trim().is_empty() => {
+                ClientCredentials::new(id, secret)
+            }
+            _ => Self::packaged_credentials(),
+        }
     }
 
     fn with_endpoints(credentials: ClientCredentials, endpoints: Endpoints) -> Result<Self> {
@@ -346,7 +357,7 @@ impl GoogleClient {
             ("code_challenge", challenge.as_str()),
             ("code_challenge_method", "S256"),
             ("access_type", "offline"),
-            ("prompt", "consent"),
+            ("prompt", "select_account consent"),
             ("include_granted_scopes", "false"),
         ]);
         Ok(OAuthPending {
@@ -926,7 +937,9 @@ impl GoogleClient {
                 .split_ascii_whitespace()
                 .filter_map(|scope| match scope {
                     CALENDAR_SCOPE => Some(Scope::Calendar),
-                    DRIVE_SCOPE => Some(Scope::Drive),
+                    DRIVE_SCOPE | "https://www.googleapis.com/auth/drive.appfolder" => {
+                        Some(Scope::Drive)
+                    }
                     "profile" | PROFILE_SCOPE_URI if include_profile => Some(Scope::Profile),
                     _ => None,
                 })
@@ -1083,7 +1096,7 @@ impl OAuthPending {
                             let _ = write_callback_response(
                                 &mut stream,
                                 200,
-                                "Authorization received. You can close this tab.",
+                                "Authorization received. Return to Sonafolio to finish connecting.",
                             );
                             return Ok(code);
                         }

@@ -11,189 +11,297 @@ use gpui::{Context, Div, FontWeight, Role, div, prelude::*, px};
 const PAGE: usize = 12;
 
 impl Reader {
-    pub(super) fn google_signin_button(
+    pub(crate) fn google_connection_card(
         &self,
         scope: Scope,
+        onboarding: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let l = language(cx);
-        let label = if self.agenda.has_client() {
-            match scope {
-                Scope::Calendar => l.pick("Connect Google Calendar", "Connecter Google Agenda"),
-                Scope::Drive => l.pick("Connect Google Drive", "Connecter Google Drive"),
-                Scope::Profile => l.pick("Connect Google", "Connecter Google"),
-            }
-        } else {
-            l.pick(
-                "Choose Google desktop client…",
-                "Choisir un client Google de bureau…",
-            )
-        };
-        button(
-            match scope {
-                Scope::Calendar => "connect-google-calendar",
-                Scope::Drive => "connect-google-drive",
-                Scope::Profile => "connect-google-profile",
-            },
-            label.into(),
-            move |r, c| r.connect_google(scope, c),
-            cx,
-        )
-    }
-
-    pub(crate) fn google_connections(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    ) -> Div {
         let l = language(cx);
         let p = colors(cx);
-        let mut group = div().flex().flex_col().items_start().gap_3().child(
-            div()
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(l.pick("Google accounts", "Comptes Google")),
-        );
-        for (i, scope) in [Scope::Calendar, Scope::Drive].into_iter().enumerate() {
-            let name = match scope {
-                Scope::Calendar => l.pick("Google Calendar", "Google Agenda"),
-                Scope::Drive => "Google Drive",
-                Scope::Profile => "Google",
-            };
-            let connected = self.agenda.connection(scope).is_some();
-            let mut row = div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(div().flex_1().min_w(px(130.)).child(name).child(
-                    div().text_sm().text_color(p.muted).child(if connected {
-                        l.pick("Connected on this device", "Connecté sur cet appareil")
-                    } else {
-                        l.pick("Disconnected", "Déconnecté")
-                    }),
-                ));
-            row = row.child(button(
-                ("google-settings-open", i),
-                match scope {
-                    Scope::Calendar => l.pick("Open agenda", "Ouvrir l’agenda"),
-                    Scope::Drive => l.pick("Open backups", "Ouvrir les sauvegardes"),
-                    Scope::Profile => l.pick("Open settings", "Ouvrir les paramètres"),
-                }
-                .into(),
-                move |r, c| match scope {
-                    Scope::Calendar => r.show_agenda(c),
-                    Scope::Drive => r.open_drive_backups(c),
-                    Scope::Profile => r.show_settings(c),
+        let calendar = scope == Scope::Calendar;
+        let (title, description, id, operation, status) = if calendar {
+            (
+                l.pick("Google Calendar", "Google Agenda"),
+                l.pick(
+                    "View the next 14 days of events in Agenda.",
+                    "Affichez les événements des 14 prochains jours dans Agenda.",
+                ),
+                "calendar-connection",
+                &self.agenda.calendar_op,
+                &self.agenda.calendar_message,
+            )
+        } else {
+            (
+                "Google Drive",
+                l.pick(
+                    "Back up and restore notebooks in Sonafolio’s private Drive storage.",
+                    "Sauvegardez et restaurez vos carnets dans l’espace Drive privé de Sonafolio.",
+                ),
+                "drive-connection",
+                &self.agenda.drive_op,
+                &self.agenda.drive_message,
+            )
+        };
+        let grant = self.agenda.connection(scope);
+        let oauth = grant.is_some_and(|grant| grant.method == super::Method::OAuth);
+        let can_sign_in = grant
+            .filter(|grant| grant.method == super::Method::OAuth)
+            .map_or_else(
+                || self.agenda.has_client(),
+                |grant| {
+                    grant.client.is_some()
+                        || sonafolio_google::GoogleClient::has_build_credentials()
                 },
-                cx,
-            ));
-            let busy = match scope {
-                Scope::Calendar => self.agenda.calendar_op.is_some(),
-                Scope::Drive => self.agenda.drive_op.is_some(),
-                Scope::Profile => false,
-            };
-            if connected && !busy {
-                if self
-                    .agenda
-                    .connection(scope)
-                    .is_some_and(|grant| grant.method == super::Method::OAuth)
-                {
-                    row = row.child(button(
-                        ("google-reauthorize", i),
-                        l.pick("Sign in again", "Se reconnecter").into(),
+            );
+        let mut actions = div().flex().flex_wrap().items_center().gap_2();
+        if let Some(op) = operation {
+            actions = actions
+                .child(
+                    div()
+                        .id((id, 0usize))
+                        .role(Role::Status)
+                        .text_sm()
+                        .child(op.label.clone()),
+                )
+                .child(button(
+                    (id, 1usize),
+                    l.pick("Cancel", "Annuler").into(),
+                    move |r, c| r.cancel_google(scope, c),
+                    cx,
+                ));
+        } else {
+            if can_sign_in && (!onboarding || !oauth) {
+                let label = if oauth {
+                    l.pick("Reconnect", "Reconnecter")
+                } else if calendar {
+                    l.pick("Connect Google Calendar", "Connecter Google Agenda")
+                } else {
+                    l.pick("Connect Google Drive", "Connecter Google Drive")
+                };
+                if oauth {
+                    actions = actions.child(button(
+                        (id, 2usize),
+                        label.into(),
                         move |r, c| r.connect_google(scope, c),
                         cx,
                     ));
+                } else {
+                    actions = actions.child(workspace::primary(
+                        (id, 2usize),
+                        label.into(),
+                        move |r, c| {
+                            if onboarding {
+                                r.onboarding_connect_google(scope, c);
+                            } else {
+                                r.connect_google(scope, c);
+                            }
+                        },
+                        cx,
+                    ));
                 }
-                row = row.child(button(
-                    ("google-disconnect", i),
-                    l.pick("Disconnect on this device", "Déconnecter cet appareil")
-                        .into(),
+            }
+            if grant.is_some() && !onboarding {
+                actions = actions.child(button(
+                    (id, 4usize),
+                    l.pick("Disconnect", "Déconnecter").into(),
                     move |r, c| r.disconnect_google(scope, c),
                     cx,
                 ));
             }
-            group = group.child(row);
-            if scope == Scope::Drive && connected {
-                let automatic = self.agenda.cache.automatic_drive_backups;
-                group = group.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .pl_3()
-                        .border_l_2()
-                        .border_color(p.border)
-                        .child(button(
-                            "google-drive-automatic-backups",
-                            if automatic {
-                                l.pick("Automatic backups · On", "Sauvegardes automatiques · Activées")
-                            } else {
-                                l.pick("Automatic backups · Off", "Sauvegardes automatiques · Désactivées")
-                            }.into(),
-                            move |reader, cx| reader.onboarding_enable_drive_backups(!automatic, cx),
-                            cx,
-                        ))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(p.muted)
-                                .child(l.pick(
-                                    "Backs up new or edited notebooks, including private notes and retained audio. Keeps the latest two versions. Older notebooks stay on this device until edited.",
-                                    "Sauvegarde les carnets créés ou modifiés, y compris les notes privées et l’audio conservé. Conserve les deux versions les plus récentes. Les anciens carnets restent sur cet appareil jusqu’à leur modification.",
-                                )),
-                        ),
-                );
-                if !self.agenda.drive_message.is_empty() {
-                    group = group.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("google-drive-backup-status")
-                                    .role(Role::Status)
-                                    .text_sm()
-                                    .child(self.agenda.drive_message.clone()),
-                            )
-                            .when(automatic, |row| {
-                                row.child(button(
-                                    "google-drive-backup-retry",
-                                    l.pick("Check for changes", "Vérifier les modifications")
-                                        .into(),
-                                    Reader::refresh_drive_backup_jobs,
-                                    cx,
-                                ))
-                            }),
-                    );
+        }
+        if grant.is_some() && !onboarding {
+            actions = actions.child(button(
+                (id, 3usize),
+                if calendar {
+                    l.pick("Open agenda", "Ouvrir l’agenda")
+                } else {
+                    l.pick("Open backups", "Ouvrir les sauvegardes")
                 }
+                .into(),
+                move |r, c| {
+                    if calendar {
+                        r.show_agenda(c)
+                    } else {
+                        r.open_drive_backups(c)
+                    }
+                },
+                cx,
+            ));
+        }
+        let mut card = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(p.border)
+            .bg(p.surface)
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().text_sm().text_color(p.muted).child(description));
+        if grant.is_some() {
+            card = card.child(div().text_sm().child(if oauth {
+                l.pick("Connected on this device", "Connecté sur cet appareil")
+            } else {
+                l.pick(
+                    "Connected via calendar link",
+                    "Connecté via un lien d’agenda",
+                )
+            }));
+        }
+        if !can_sign_in {
+            card = card.child(div().text_sm().text_color(p.muted).child(l.pick(
+                "Google sign-in requires a configured Sonafolio build.",
+                "La connexion Google nécessite une version configurée de Sonafolio.",
+            )));
+        }
+        card = card.child(actions);
+        if !status.is_empty() {
+            card = card.child(
+                div()
+                    .id((id, 5usize))
+                    .role(Role::Status)
+                    .text_sm()
+                    .child(status.clone()),
+            );
+        }
+        if calendar && !onboarding {
+            if grant.is_none() && operation.is_none() {
+                card = card.child(self.calendar_link_control(cx));
             }
-            if scope == Scope::Calendar && !self.agenda.cache.briefs.is_empty() {
-                group=group.child(div().text_sm().text_color(p.muted).child(l.pick(
-                    "Disconnecting or replacing this calendar clears its preparation briefs. Save any brief you want to keep to a notebook first.",
-                    "Déconnecter ou remplacer cet agenda efface ses fiches de préparation. Conservez d’abord les fiches souhaitées dans un carnet.",
+            if !self.agenda.cache.briefs.is_empty() {
+                card = card.child(div().text_sm().text_color(p.muted).child(l.pick(
+                    "Save briefs you want to keep to a notebook before replacing or disconnecting this calendar.",
+                    "Enregistrez les fiches à conserver dans un carnet avant de remplacer ou déconnecter cet agenda.",
                 )));
             }
         }
-        if self.agenda.cache.client.is_some()
+        if !calendar && oauth {
+            card = card.child(self.drive_backup_controls(cx));
+        }
+        card
+    }
+
+    fn drive_backup_controls(&self, cx: &mut Context<Self>) -> Div {
+        let l = language(cx);
+        let p = colors(cx);
+        let enabled = self.onboarding_drive_backups_enabled();
+        let includes_existing = self.onboarding_drive_backups_include_existing();
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .pt_2()
+            .border_t_1()
+            .border_color(p.border);
+        if enabled || self.onboarding_drive_backup_library().is_some() {
+            content = content.child(crate::controls::switch(
+                "automatic-drive-backups",
+                l.pick("Automatic backups", "Sauvegardes automatiques"),
+                enabled,
+                |r, checked, c| r.onboarding_enable_drive_backups(checked, c),
+                cx,
+            ));
+        }
+        if let Some(root) = self.onboarding_drive_backup_library() {
+            let disclosure = if enabled && !includes_existing {
+                l.pick(
+                    "New or edited notebooks are backed up automatically.",
+                    "Les carnets nouveaux ou modifiés sont sauvegardés automatiquement.",
+                )
+                .to_owned()
+            } else {
+                l.pick(
+                    format!("Includes completed notebooks in {} and future changes. Backups contain transcripts, private notes, slides and retained audio.", root.display()),
+                    format!("Inclut les carnets terminés dans {} et les modifications ultérieures. Les sauvegardes contiennent les transcriptions, notes privées, diapositives et l’audio conservé.", root.display()),
+                )
+            };
+            content = content.child(div().text_sm().text_color(p.muted).child(disclosure));
+            if enabled && !includes_existing {
+                let label = l.pick(
+                    format!("Include existing notebooks in {}", root.display()),
+                    format!("Inclure les carnets existants dans {}", root.display()),
+                );
+                content = content
+                    .child(div().text_sm().text_color(p.muted).child(l.pick(
+                        "Includes transcripts, private notes, slides and retained audio.",
+                        "Inclut les transcriptions, notes privées, diapositives et l’audio conservé.",
+                    )))
+                    .child(button("drive-include-existing", label, Reader::onboarding_include_existing_drive_backups, cx));
+            }
+        } else if !enabled {
+            content = content.child(div().text_sm().child(l.pick(
+                "Choose a local recording folder to enable automatic backups.",
+                "Choisissez un dossier d’enregistrement local pour activer les sauvegardes automatiques.",
+            )));
+        }
+        if enabled && self.agenda.drive_op.is_none() {
+            content = content.child(button(
+                "drive-retry-backups",
+                l.pick(
+                    "Check for notebook changes",
+                    "Vérifier les modifications des carnets",
+                )
+                .into(),
+                Reader::refresh_drive_backup_jobs,
+                cx,
+            ));
+        }
+        content
+    }
+
+    pub(crate) fn google_connections(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let l = language(cx);
+        let mut group = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(self.google_connection_card(Scope::Calendar, false, cx))
+            .child(self.google_connection_card(Scope::Drive, false, cx));
+        let can_import = self.agenda.drive_op.is_none()
+            && self.agenda.calendar_op.is_none()
             && self.agenda.cache.drive.is_none()
             && self
                 .agenda
                 .cache
                 .calendar
-                .is_none_or(|c| c.method == super::Method::Feed)
-        {
-            group = group.child(button(
-                "google-change-client",
-                l.pick(
-                    "Choose another desktop client…",
-                    "Choisir un autre client de bureau…",
-                )
-                .into(),
-                |r, c| r.choose_google_client(Scope::Calendar, c),
-                cx,
-            ));
+                .is_none_or(|grant| grant.method == super::Method::Feed);
+        if can_import {
+            group = group.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        button(
+                            "advanced-google",
+                            l.pick("Advanced Google settings", "Paramètres Google avancés")
+                                .into(),
+                            |r, c| {
+                                r.agenda.advanced_google = !r.agenda.advanced_google;
+                                c.notify();
+                            },
+                            cx,
+                        )
+                        .aria_expanded(self.agenda.advanced_google),
+                    )
+                    .when(self.agenda.advanced_google, |row| {
+                        row.child(button(
+                            "google-change-client",
+                            l.pick(
+                                "Import desktop OAuth client JSON…",
+                                "Importer un client OAuth de bureau JSON…",
+                            )
+                            .into(),
+                            |r, c| r.choose_google_client(Scope::Calendar, c),
+                            cx,
+                        ))
+                    }),
+            );
         }
         group
     }
@@ -220,7 +328,12 @@ impl Reader {
             ));
         }
         let mut content = div().w_full().flex().flex_col().gap_4().child(title);
-        if let Some(op) = &self.agenda.calendar_op {
+        if let Some(op) = self
+            .agenda
+            .calendar_op
+            .as_ref()
+            .filter(|_| self.agenda.cache.calendar.is_some())
+        {
             content = content.child(
                 div()
                     .flex()
@@ -241,7 +354,7 @@ impl Reader {
                     )),
             );
         }
-        if !self.agenda.calendar_message.is_empty() {
+        if self.agenda.cache.calendar.is_some() && !self.agenda.calendar_message.is_empty() {
             content = content.child(
                 div()
                     .id("agenda-notice")
@@ -284,58 +397,46 @@ impl Reader {
     }
 
     fn agenda_connect(&self, cx: &mut Context<Self>) -> Div {
+        self.google_connection_card(Scope::Calendar, false, cx)
+    }
+
+    fn calendar_link_control(&self, cx: &mut Context<Self>) -> Div {
         let l = language(cx);
         let p = colors(cx);
-        let card=div().w_full().p_5().flex().flex_col().items_start().gap_4().rounded_lg().bg(p.surface).border_1().border_color(p.border)
-            .child(glyph(icon!("calendar"),28.,p.accent))
-            .child(div().font_family(DISPLAY).text_size(px(30.)).child(l.pick("Prepare for your next meeting","Préparer votre prochaine réunion")))
-            .child(l.pick("Bring your upcoming events here. Sonafolio’s local AI can draft a brief from the invitation and past meetings you choose.",
-                "Retrouvez vos événements ici. L’IA locale de Sonafolio peut préparer une fiche à partir de l’invitation et des réunions passées de votre choix."));
-        if self.agenda.calendar_op.is_some() {
-            return card;
-        }
-        if self.agenda.feed_form {
-            return card
-            .child(l.pick("In Google Calendar settings, select your calendar, open Integrate calendar, and copy Secret address in iCal format. This link is saved in your device’s credential vault.",
-                "Dans les paramètres Google Agenda, choisissez votre agenda, ouvrez Intégrer l’agenda et copiez l’adresse secrète au format iCal. Le lien est conservé dans le trousseau de cet appareil."))
-            .child(self.agenda.input.clone())
-            .child(div().flex().gap_2().child(workspace::primary("agenda-subscribe",l.pick("Connect calendar","Connecter l’agenda").into(),Reader::subscribe_calendar,cx))
-                .child(button("agenda-hide-feed",l.pick("Back","Retour").into(),|r,c|{r.agenda.feed_form=false;r.agenda.input.update(c,|f,c|f.set_value("",c));c.notify();},cx)));
-        }
-        let feed_label = l.pick(
-            "Connect with a calendar link",
-            "Connecter avec un lien d’agenda",
-        );
-        let show_feed = |r: &mut Reader, c: &mut Context<Reader>| {
-            r.agenda.feed_form = true;
-            c.notify();
-        };
-        let mut buttons = div().flex().flex_wrap().gap_2();
-        if self.agenda.has_client() {
-            buttons = buttons
-                .child(workspace::primary(
-                    "agenda-google",
-                    l.pick("Connect Google Calendar", "Connecter Google Agenda")
-                        .into(),
-                    |r, c| r.connect_google(Scope::Calendar, c),
-                    cx,
-                ))
-                .child(button("agenda-feed", feed_label.into(), show_feed, cx));
-        } else {
-            buttons = buttons
-                .child(workspace::primary(
+        let panel = div()
+            .w_full()
+            .max_w(px(560.))
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_2();
+        if !self.agenda.feed_form {
+            return panel.child(
+                div().flex().child(button(
                     "agenda-feed",
-                    feed_label.into(),
-                    show_feed,
+                    l.pick("Use a calendar link", "Utiliser un lien d’agenda")
+                        .into(),
+                    |r, c| {
+                        r.agenda.feed_form = true;
+                        c.notify();
+                    },
                     cx,
-                ))
-                .child(self.google_signin_button(Scope::Calendar, cx));
+                )),
+            );
         }
-        card.child(buttons)
+        panel
             .child(div().text_sm().text_color(p.muted).child(l.pick(
-                "Read-only calendar access · Meeting preparation stays on this device",
-                "Agenda en lecture seule · Préparation sur cet appareil",
+                "In Google Calendar settings, select your calendar, open Integrate calendar, and copy Secret address in iCal format.",
+                "Dans les paramètres Google Agenda, choisissez votre agenda, ouvrez Intégrer l’agenda et copiez l’adresse secrète au format iCal.",
             )))
+            .child(div().w_full().min_w_0().child(self.agenda.input.clone()))
+            .child(div().flex().flex_wrap().gap_2()
+                .child(workspace::primary("agenda-subscribe", l.pick("Connect calendar link", "Connecter le lien d’agenda").into(), Reader::subscribe_calendar, cx))
+                .child(button("agenda-hide-feed", l.pick("Cancel", "Annuler").into(), |r, c| {
+                    r.agenda.feed_form = false;
+                    r.agenda.input.update(c, |f, c| f.set_value("", c));
+                    c.notify();
+                }, cx)))
     }
 
     pub(crate) fn today_agenda(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {

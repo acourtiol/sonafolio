@@ -45,6 +45,8 @@ pub(super) struct Cache {
     pub drive: Option<Connection>,
     pub automatic_drive_backups: bool,
     pub automatic_drive_backups_since: Option<i64>,
+    #[serde(default)]
+    pub automatic_drive_backfill_library: Option<PathBuf>,
     pub automatic_backups: BTreeMap<String, AutomaticBackupState>,
     pub backup_libraries: BTreeSet<PathBuf>,
     pub backup_device: Option<Uuid>,
@@ -64,6 +66,7 @@ impl Default for Cache {
             drive: None,
             automatic_drive_backups: false,
             automatic_drive_backups_since: None,
+            automatic_drive_backfill_library: None,
             automatic_backups: BTreeMap::new(),
             backup_libraries: BTreeSet::new(),
             backup_device: None,
@@ -220,6 +223,16 @@ mod tests {
         assert_eq!(state.fingerprint, "archive-fingerprint");
         assert_eq!(state.backed_up_at.as_deref(), Some("2026-12-04T10:00:00Z"));
         assert!(state.retention_pending);
+    }
+
+    #[test]
+    fn historical_automatic_backup_cache_defaults_to_forward_only() {
+        let cache: Cache = serde_json::from_str(
+            r#"{"version":1,"automatic_drive_backups":true,"automatic_drive_backups_since":1800000000000}"#,
+        )
+        .unwrap();
+        assert!(cache.automatic_drive_backups);
+        assert!(cache.automatic_drive_backfill_library.is_none());
     }
 
     #[test]

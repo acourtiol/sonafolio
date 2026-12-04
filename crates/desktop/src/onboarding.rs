@@ -8,7 +8,7 @@ use crate::{
     secondary_button,
     settings::option,
 };
-use gpui::{Context, Role, div, prelude::*};
+use gpui::{Context, div, prelude::*};
 pub(crate) use journey::Progress;
 use journey::Step;
 use serde::{Deserialize, Serialize};

@@ -43,6 +43,7 @@ pub(super) struct Agenda {
     input: Entity<TextEntry>,
     source_filter: Entity<TextEntry>,
     feed_form: bool,
+    advanced_google: bool,
     source_list: Vec<NotebookListing>,
     source_root: Option<PathBuf>,
     selected_sources: Vec<String>,
@@ -119,6 +120,7 @@ impl Agenda {
                 )
             }),
             feed_form: false,
+            advanced_google: false,
             source_filter,
             source_list: vec![],
             source_root: None,
@@ -174,7 +176,6 @@ impl Agenda {
         if self.drive_op.is_some() {
             return None;
         }
-        self.message(Scope::Drive, String::new());
         let flag = Arc::new(AtomicBool::new(false));
         self.drive_op = Some(Operation {
             flag: flag.clone(),

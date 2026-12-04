@@ -1,5 +1,5 @@
 use super::*;
-use crate::{button, text_entry::TextEntry, workspace};
+use crate::{text_entry::TextEntry, workspace};
 use gpui::{Entity, FontWeight, px};
 use sonafolio_google::Scope;
 
@@ -242,133 +242,9 @@ impl Reader {
             .child(workspace::heading(
                 "onboarding-heading",
                 l.pick("Connect your tools", "Connectez vos outils"),
-            ));
-        for (i, (scope, title, detail)) in [
-            (
-                Scope::Calendar,
-                l.pick("Google Calendar", "Google Agenda"),
-                l.pick(
-                    "See the next 14 days of meetings in Agenda.",
-                    "Affichez les réunions des 14 prochains jours dans l’agenda.",
-                ),
-            ),
-            (
-                Scope::Drive,
-                "Google Drive",
-                l.pick(
-                    "Back up notebooks to Sonafolio’s private folder in Drive.",
-                    "Sauvegardez vos carnets dans le dossier privé de Sonafolio sur Drive.",
-                ),
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let connected = self.onboarding_google_connected(scope);
-            let (busy, status) = self.onboarding_google_status(scope);
-            let status = status.to_owned();
-            let connect = if self.agenda.has_client() {
-                l.pick("Connect", "Connecter")
-            } else {
-                l.pick("Choose Google client…", "Choisir un client Google…")
-            };
-            let mut row = div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .py_3()
-                .border_b_1()
-                .border_color(p.border)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .gap_3()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(180.))
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                                .child(div().text_sm().text_color(p.muted).child(detail)),
-                        )
-                        .when(connected, |s| {
-                            s.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .text_sm()
-                                    .child(workspace::glyph(
-                                        workspace::icon!("check"),
-                                        15.,
-                                        p.accent,
-                                    ))
-                                    .child(l.pick("Connected", "Connecté")),
-                            )
-                        })
-                        .when(!connected && !busy, |s| {
-                            s.child(
-                                button(
-                                    ("onboarding-google", i),
-                                    connect.into(),
-                                    move |r, c| r.onboarding_connect_google(scope, c),
-                                    cx,
-                                )
-                                .aria_label(format!("{connect} · {title}")),
-                            )
-                        })
-                        .when(busy && !connected, |s| {
-                            s.child(secondary_button(
-                                ("onboarding-cancel", i),
-                                l.pick("Cancel", "Annuler").into(),
-                                move |r, c| r.onboarding_cancel_google(scope, c),
-                                cx,
-                            ))
-                        }),
-                );
-            if !status.is_empty() {
-                row = row.child(
-                    div()
-                        .id(("onboarding-google-status", i))
-                        .role(Role::Status)
-                        .text_sm()
-                        .text_color(p.muted)
-                        .child(status),
-                );
-            }
-            if scope == Scope::Drive && connected {
-                let enabled = self.onboarding_drive_backups_enabled();
-                let disclosure = l.pick(
-                    "Back up new and edited notebooks, including private notes, transcripts, slides and saved audio. Drive keeps the latest two automatic versions, up to 2 GiB each.",
-                    "Sauvegardez les carnets nouveaux ou modifiés, avec leurs notes privées, transcriptions, diapositives et fichiers audio. Drive conserve les deux dernières versions automatiques, de 2 Gio chacune au maximum.",
-                );
-                let toggle = if enabled {
-                    l.pick(
-                        "Turn off automatic backups",
-                        "Désactiver les sauvegardes automatiques",
-                    )
-                } else {
-                    l.pick(
-                        "Turn on automatic backups",
-                        "Activer les sauvegardes automatiques",
-                    )
-                };
-                row = row
-                    .child(div().text_sm().child(disclosure))
-                    .child(div().flex().child(button(
-                        "onboarding-auto-backup",
-                        toggle.into(),
-                        move |r, c| r.onboarding_enable_drive_backups(!enabled, c),
-                        cx,
-                    )));
-            }
-            body = body.child(row);
-        }
+            ))
+            .child(self.google_connection_card(Scope::Calendar, true, cx))
+            .child(self.google_connection_card(Scope::Drive, true, cx));
         let help = l.pick(
             "Used for your speaker label and assigned actions. You can leave this blank.",
             "Utilisé pour identifier votre voix et vos actions. Ce champ est facultatif.",

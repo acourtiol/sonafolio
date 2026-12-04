@@ -90,18 +90,26 @@ fn backup_decision(
     modified_ms: i64,
     created_after_opt_in: bool,
     since_ms: i64,
+    backfill: bool,
 ) -> BackupDecision {
     if let Some(state) = state {
-        if state.library == library && state.fingerprint == fingerprint {
+        if state.library == library
+            && state.fingerprint == fingerprint
+            && (!backfill || state.backed_up_at.is_some())
+        {
             return BackupDecision::Unchanged;
         }
         return BackupDecision::Upload;
     }
-    if !created_after_opt_in && modified_ms < since_ms {
+    if !backfill && !created_after_opt_in && modified_ms < since_ms {
         BackupDecision::Baseline
     } else {
         BackupDecision::Upload
     }
+}
+
+fn should_backfill_library(selected: Option<&Path>, current: &Path) -> bool {
+    selected.is_some_and(|selected| selected == current)
 }
 
 fn directory_created_after(path: &Path, timestamp_ms: i64) -> bool {
@@ -113,10 +121,11 @@ fn directory_created_after(path: &Path, timestamp_ms: i64) -> bool {
 }
 
 impl Agenda {
-    pub(super) fn set_automatic_backups(&mut self, enabled: bool) -> io::Result<()> {
-        if self.cache.automatic_drive_backups == enabled {
-            return Ok(());
-        }
+    fn set_automatic_backups(
+        &mut self,
+        enabled: bool,
+        backfill_library: Option<PathBuf>,
+    ) -> io::Result<()> {
         let path = self
             .path
             .clone()
@@ -127,15 +136,22 @@ impl Agenda {
             if cache.drive != displayed_grant || (enabled && cache.drive.is_none()) {
                 return Err(changed());
             }
-            // Another window may already have applied this choice. Keep its original opt-in date.
-            if cache.automatic_drive_backups == enabled {
-                return Ok(());
-            }
-            cache.automatic_drive_backups = enabled;
-            cache.automatic_drive_backups_since = enabled.then_some(now);
             if enabled {
-                cache.backup_device.get_or_insert_with(uuid::Uuid::new_v4);
+                let root = backfill_library
+                    .ok_or_else(|| io::Error::other("Choose a local recording folder first."))?;
+                if !cache.automatic_drive_backups {
+                    cache.automatic_drive_backups = true;
+                    cache.automatic_drive_backups_since = Some(now);
+                    cache.backup_device.get_or_insert_with(uuid::Uuid::new_v4);
+                }
+                if cache.automatic_drive_backfill_library.is_none() {
+                    cache.backup_libraries.insert(root.clone());
+                    cache.automatic_drive_backfill_library = Some(root);
+                }
             } else {
+                cache.automatic_drive_backups = false;
+                cache.automatic_drive_backups_since = None;
+                cache.automatic_drive_backfill_library = None;
                 cache.automatic_backups.clear();
                 cache.backup_libraries.clear();
             }
@@ -157,7 +173,10 @@ impl Reader {
         enabled: bool,
         cx: &mut Context<Self>,
     ) {
-        match self.agenda.set_automatic_backups(enabled) {
+        let library = enabled
+            .then(|| self.onboarding_drive_backup_library())
+            .flatten();
+        match self.agenda.set_automatic_backups(enabled, library) {
             Ok(()) => {
                 self.agenda.drive_message.clear();
                 if enabled {
@@ -173,6 +192,38 @@ impl Reader {
 
     pub(crate) fn onboarding_drive_backups_enabled(&self) -> bool {
         self.agenda.cache.automatic_drive_backups
+    }
+
+    pub(crate) fn onboarding_drive_backups_include_existing(&self) -> bool {
+        self.agenda.cache.automatic_drive_backfill_library.is_some()
+    }
+
+    pub(crate) fn onboarding_drive_backup_library(&self) -> Option<PathBuf> {
+        self.agenda
+            .cache
+            .automatic_drive_backfill_library
+            .clone()
+            .or_else(|| self.local_recordings_path())
+            .or_else(|| self.recording.library.clone())
+            .or_else(|| crate::recording::fallback_library(None))
+    }
+
+    pub(crate) fn onboarding_include_existing_drive_backups(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.onboarding_drive_backup_library() else {
+            self.agenda.drive_message = language(cx)
+                .pick(
+                    "Choose a notebook library before including existing notebooks.",
+                    "Choisissez une bibliothèque avant d’inclure les carnets existants.",
+                )
+                .into();
+            cx.notify();
+            return;
+        };
+        match self.agenda.set_automatic_backups(true, Some(root)) {
+            Ok(()) => self.refresh_drive_backup_jobs(cx),
+            Err(error) => self.agenda.drive_message = error.to_string(),
+        }
+        cx.notify();
     }
 
     pub(crate) fn remember_backup_library(&mut self, root: &Path) {
@@ -252,8 +303,8 @@ impl Reader {
             return;
         };
         let Some(cancel) = self.agenda.begin_automatic_backup(language(cx).pick(
-            "Checking notebook backups…",
-            "Vérification des sauvegardes…",
+            "Checking and backing up notebooks…",
+            "Vérification et sauvegarde des carnets…",
         )) else {
             return;
         };
@@ -263,16 +314,22 @@ impl Reader {
             let stopped = cancel.clone();
             let result = cx
                 .background_spawn(async move {
-                    let cache = checked_backup_cache(&path, grant, &stopped)?;
+                    let cache = Cache::load(&path)?;
+                    let consent = BackupConsent {
+                        grant,
+                        since: cache.automatic_drive_backups_since,
+                        backfill_library: cache.automatic_drive_backfill_library.clone(),
+                    };
+                    consent.check(&cache, &stopped)?;
                     let since = cache.automatic_drive_backups_since.ok_or_else(changed)?;
                     let mut candidates = Vec::new();
                     let mut owners = Vec::new();
                     let mut baselines = Vec::new();
                     let mut notices = Vec::new();
                     let device = cache.backup_device.ok_or_else(changed)?;
-                    for root in &cache.backup_libraries {
-                        let library = library_key(root);
-                        let listings = match Notebook::discover(root) {
+                    for library_root in &cache.backup_libraries {
+                        let library = library_key(library_root);
+                        let listings = match Notebook::discover(library_root) {
                             Ok(listings) => listings,
                             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                             Err(error) => {
@@ -302,6 +359,10 @@ impl Reader {
                             // Eligibility follows local creation and edits.
                             let created = directory_created_after(&listing.path, since);
                             let state = cache.automatic_backups.get(&key);
+                            let backfill_library = should_backfill_library(
+                                cache.automatic_drive_backfill_library.as_deref(),
+                                library_root,
+                            );
                             let decision = backup_decision(
                                 state,
                                 &library,
@@ -309,6 +370,7 @@ impl Reader {
                                 modified,
                                 created,
                                 since,
+                                backfill_library,
                             );
                             if state.is_some_and(|state| state.retention_pending) {
                                 owners.push((key.clone(), owner_id.clone()));
@@ -337,10 +399,10 @@ impl Reader {
                     }
                     if !baselines.is_empty() {
                         Cache::update(&path, |cache| {
-                            if !cache.automatic_drive_backups || cache.drive != Some(grant) {
-                                return Err(changed());
+                            consent.check(cache, &stopped)?;
+                            for (key, baseline) in baselines {
+                                cache.automatic_backups.entry(key).or_insert(baseline);
                             }
-                            cache.automatic_backups.extend(baselines);
                             Ok(())
                         })?;
                     }
@@ -357,7 +419,7 @@ impl Reader {
                             break;
                         }
                         if let Err(error) =
-                            upload_candidate(&google, token, &path, grant, &candidate, &stopped)
+                            upload_candidate(&google, token, &path, &consent, &candidate, &stopped)
                         {
                             if stopped.load(Ordering::Acquire)
                                 || matches!(
@@ -386,20 +448,21 @@ impl Reader {
                     owners.dedup();
                     if !owners.is_empty() {
                         let failed = prune_automatic_backups(
-                            &google, token, &path, grant, &owners, &stopped,
+                            &google, token, &path, &consent, &owners, &stopped,
                         )?;
                         for (owner, error) in failed {
                             add_notice(&mut notices, format!("Backup retention: {error}"));
                             owners.retain(|(key, _)| key != &owner);
                         }
-                        mark_retention_complete(&path, grant, &owners)?;
+                        mark_retention_complete(&path, &consent, &owners, &stopped)?;
                     }
                     Ok::<_, io::Error>(notices.join("; "))
                 })
                 .await;
             let _ = reader.update(cx, |reader, cx| {
+                let was_cancelled = cancel.load(Ordering::Acquire);
                 if reader.agenda.finish(Scope::Drive, &cancel) {
-                    if !cancel.load(Ordering::Acquire) {
+                    if !was_cancelled {
                         match result {
                             Ok(message) if !message.is_empty() => {
                                 reader.agenda.drive_message = message
@@ -416,43 +479,54 @@ impl Reader {
     }
 }
 
-fn checked_backup_cache(
-    path: &Path,
+struct BackupConsent {
     grant: super::Connection,
-    stopped: &AtomicBool,
-) -> io::Result<Cache> {
-    if stopped.load(Ordering::Acquire) {
-        return Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "Drive backup cancelled.",
-        ));
+    since: Option<i64>,
+    backfill_library: Option<PathBuf>,
+}
+
+impl BackupConsent {
+    fn check(&self, cache: &Cache, stopped: &AtomicBool) -> io::Result<()> {
+        if stopped.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Drive backup cancelled.",
+            ));
+        }
+        if !cache.automatic_drive_backups
+            || cache.drive != Some(self.grant)
+            || cache.automatic_drive_backups_since != self.since
+            || cache.automatic_drive_backfill_library != self.backfill_library
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Automatic Drive backup permission changed.",
+            ));
+        }
+        Ok(())
     }
-    let cache = Cache::load(path)?;
-    if !cache.automatic_drive_backups || cache.drive != Some(grant) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Automatic Drive backup permission changed.",
-        ));
+
+    fn check_latest(&self, path: &Path, stopped: &AtomicBool) -> io::Result<()> {
+        self.check(&Cache::load(path)?, stopped)
     }
-    Ok(cache)
 }
 
 fn upload_candidate(
     google: &sonafolio_google::GoogleClient,
     token: &str,
     path: &Path,
-    grant: super::Connection,
+    consent: &BackupConsent,
     candidate: &Candidate,
     stopped: &AtomicBool,
 ) -> io::Result<()> {
-    checked_backup_cache(path, grant, stopped)?;
+    consent.check_latest(path, stopped)?;
     let temp = tempfile::tempdir()?;
     let archive_path = temp.path().join("notebook.zip");
     sonafolio_notebook::backup::export_backup(&candidate.path, &archive_path)?;
     let mut archive = fs::File::open(&archive_path)?;
     let size = archive.metadata()?.len();
     let id = archive_digest(&mut archive, stopped)?;
-    checked_backup_cache(path, grant, stopped)?;
+    consent.check_latest(path, stopped)?;
     let title = format!("{}.sonafolio.zip", safe_title(&candidate.title));
     google
         .upload_backup_archive(
@@ -471,11 +545,9 @@ fn upload_candidate(
     if latest != candidate.fingerprint {
         return Ok(());
     }
-    checked_backup_cache(path, grant, stopped)?;
+    consent.check_latest(path, stopped)?;
     Cache::update(path, |cache| {
-        if !cache.automatic_drive_backups || cache.drive != Some(grant) {
-            return Err(changed());
-        }
+        consent.check(cache, stopped)?;
         cache.automatic_backups.insert(
             candidate.key.clone(),
             AutomaticBackupState {
@@ -494,11 +566,11 @@ fn prune_automatic_backups(
     google: &sonafolio_google::GoogleClient,
     token: &str,
     path: &Path,
-    grant: super::Connection,
+    consent: &BackupConsent,
     owners: &[(String, String)],
     stopped: &AtomicBool,
 ) -> io::Result<Vec<(String, String)>> {
-    checked_backup_cache(path, grant, stopped)?;
+    consent.check_latest(path, stopped)?;
     let backups = google
         .list_drive_backups(token, stopped)
         .map_err(io::Error::other)?;
@@ -506,7 +578,7 @@ fn prune_automatic_backups(
     for (key, owner_id) in owners {
         let mut errors = Vec::new();
         for old in retention_victims(&backups, owner_id) {
-            checked_backup_cache(path, grant, stopped)?;
+            consent.check_latest(path, stopped)?;
             if let Err(error) = google.delete_automatic_drive_backup(token, old, owner_id, stopped)
             {
                 if stopped.load(Ordering::Acquire) {
@@ -551,16 +623,15 @@ fn retention_victims<'a>(
 
 fn mark_retention_complete(
     path: &Path,
-    grant: super::Connection,
+    consent: &BackupConsent,
     owners: &[(String, String)],
+    stopped: &AtomicBool,
 ) -> io::Result<()> {
     if owners.is_empty() {
         return Ok(());
     }
     Cache::update(path, |cache| {
-        if !cache.automatic_drive_backups || cache.drive != Some(grant) {
-            return Err(changed());
-        }
+        consent.check(cache, stopped)?;
         for (key, _) in owners {
             if let Some(state) = cache.automatic_backups.get_mut(key) {
                 state.retention_pending = false;
@@ -632,15 +703,15 @@ mod tests {
     #[test]
     fn backup_decision_baselines_pre_opt_in_and_skips_unchanged_notebooks() {
         assert_eq!(
-            backup_decision(None, "library", "one", 100, false, 200),
+            backup_decision(None, "library", "one", 100, false, 200, false),
             BackupDecision::Baseline
         );
         assert_eq!(
-            backup_decision(None, "library", "one", 100, true, 200),
+            backup_decision(None, "library", "one", 100, true, 200, false),
             BackupDecision::Upload
         );
         assert_eq!(
-            backup_decision(None, "library", "one", 200, false, 200),
+            backup_decision(None, "library", "one", 200, false, 200, false),
             BackupDecision::Upload
         );
         let state = AutomaticBackupState {
@@ -650,13 +721,49 @@ mod tests {
             retention_pending: false,
         };
         assert_eq!(
-            backup_decision(Some(&state), "library", "one", 500, true, 200),
+            backup_decision(Some(&state), "library", "one", 500, true, 200, false),
             BackupDecision::Unchanged
         );
         assert_eq!(
-            backup_decision(Some(&state), "library", "two", 500, true, 200),
+            backup_decision(Some(&state), "library", "two", 500, true, 200, false),
             BackupDecision::Upload
         );
+    }
+
+    #[test]
+    fn backfill_uploads_old_baselines_and_skips_successful_copies() {
+        let baseline = AutomaticBackupState {
+            library: "library".into(),
+            fingerprint: "one".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            backup_decision(None, "library", "one", 100, false, 200, true),
+            BackupDecision::Upload
+        );
+        assert_eq!(
+            backup_decision(Some(&baseline), "library", "one", 100, false, 200, true),
+            BackupDecision::Upload
+        );
+        let uploaded = AutomaticBackupState {
+            backed_up_at: Some("last success".into()),
+            ..baseline
+        };
+        assert_eq!(
+            backup_decision(Some(&uploaded), "library", "one", 100, false, 200, true),
+            BackupDecision::Unchanged
+        );
+    }
+
+    #[test]
+    fn existing_notebook_backfill_is_limited_to_the_selected_library() {
+        let selected = Path::new("/recordings/primary");
+        assert!(should_backfill_library(Some(selected), selected));
+        assert!(!should_backfill_library(
+            Some(selected),
+            Path::new("/recordings/other")
+        ));
+        assert!(!should_backfill_library(None, selected));
     }
 
     #[test]
@@ -710,27 +817,26 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        let consent = BackupConsent {
+            grant,
+            since: None,
+            backfill_library: None,
+        };
         let cancel = AtomicBool::new(false);
-        assert!(checked_backup_cache(&path, grant, &cancel).is_ok());
+        assert!(consent.check_latest(&path, &cancel).is_ok());
         cancel.store(true, Ordering::Release);
         assert_eq!(
-            checked_backup_cache(&path, grant, &cancel)
-                .err()
-                .unwrap()
-                .kind(),
+            consent.check_latest(&path, &cancel).err().unwrap().kind(),
             io::ErrorKind::Interrupted
         );
         cancel.store(false, Ordering::Release);
         Cache::update(&path, |cache| {
-            cache.automatic_drive_backups = false;
+            cache.automatic_drive_backups_since = Some(2);
             Ok(())
         })
         .unwrap();
         assert_eq!(
-            checked_backup_cache(&path, grant, &cancel)
-                .err()
-                .unwrap()
-                .kind(),
+            consent.check_latest(&path, &cancel).err().unwrap().kind(),
             io::ErrorKind::PermissionDenied
         );
     }
