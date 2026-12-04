@@ -583,7 +583,6 @@ fn staged_filename(asset: &VelopackAsset) -> String {
 }
 
 fn http_client() -> io::Result<HttpClient> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
     HttpClient::builder()
         .https_only(true)
         .no_proxy()

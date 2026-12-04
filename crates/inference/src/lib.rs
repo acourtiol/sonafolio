@@ -274,7 +274,6 @@ impl fmt::Debug for Client {
 
 impl Client {
     pub fn new(endpoint: Endpoint) -> Result<Self, Error> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let builder = HttpClient::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())

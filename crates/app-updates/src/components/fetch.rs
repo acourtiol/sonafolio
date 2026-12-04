@@ -40,7 +40,6 @@ fn trusted(url: &Url) -> bool {
 }
 
 pub(super) fn client() -> io::Result<Client> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
     Client::builder()
         .user_agent("Sonafolio-runtime-updater")
         .https_only(true)

@@ -19,7 +19,6 @@ fn test_server() -> (TcpListener, GoogleClient, String) {
 }
 
 fn test_http() -> HttpClient {
-    let _ = rustls::crypto::ring::default_provider().install_default();
     HttpClient::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())

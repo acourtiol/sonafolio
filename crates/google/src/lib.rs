@@ -287,7 +287,6 @@ impl GoogleClient {
     }
 
     fn with_endpoints(credentials: ClientCredentials, endpoints: Endpoints) -> Result<Self> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let http = HttpClient::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -1379,7 +1378,6 @@ fn valid_encoded_path_segment(value: &str, max_bytes: usize) -> bool {
 /// Downloads a validated Google Calendar iCalendar feed without OAuth.
 pub fn fetch_calendar_feed(secret_url: &str, cancelled: &AtomicBool) -> Result<Vec<u8>> {
     validate_calendar_feed_url(secret_url)?;
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let client = HttpClient::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
