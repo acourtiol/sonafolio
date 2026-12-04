@@ -3706,7 +3706,11 @@ impl Reader {
                 let keep_workspace = std::mem::take(&mut reader.recording.keep_workspace);
                 match result {
                     Ok((path, notebook, notice)) => {
-                        reader.finish_capture_notes(&notebook.notes, cx);
+                        reader.finish_capture_notes(
+                            &notebook.notes,
+                            notebook.notes_rich.as_ref(),
+                            cx,
+                        );
                         reader.diagnostics.recording_ended(Some(notice.is_some()));
                         reader.recording.visible = false;
                         if !reader.queue_automatic_refinement(&path, &notebook, cx) {

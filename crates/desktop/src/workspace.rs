@@ -15,6 +15,78 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+fn formatted_notes_view(
+    notes: &str,
+    formatting: Option<&sonafolio_notebook::RichNotes>,
+    cx: &mut Context<Reader>,
+) -> impl IntoElement {
+    use super::text_entry::multiline::{FormattedNoteKind as Kind, MultilineTextInput};
+
+    let palette = colors(cx);
+    let mut content = div().flex().flex_col().gap_1();
+    for (index, block) in MultilineTextInput::formatted_note(notes, formatting)
+        .into_iter()
+        .enumerate()
+    {
+        if block.kind == Kind::Spacer {
+            content = content.child(div().h(px(9.)).id(("note-spacer", index)));
+            continue;
+        }
+        let marker = match block.kind {
+            Kind::Bulleted => Some("• ".to_owned()),
+            Kind::Numbered(number) => Some(format!("{number}. ")),
+            Kind::Checklist => Some("☐ ".to_owned()),
+            Kind::Checked => Some("☑ ".to_owned()),
+            _ => None,
+        };
+        let mut line = div().flex().flex_wrap().min_w_0().items_center();
+        if let Some(marker) = marker {
+            line = line.child(
+                div()
+                    .text_color(if matches!(block.kind, Kind::Checked) {
+                        palette.accent
+                    } else {
+                        palette.muted
+                    })
+                    .child(marker),
+            );
+        }
+        for segment in block.segments {
+            line = line.child(
+                div()
+                    .when(segment.bold, |line| line.font_weight(FontWeight::SEMIBOLD))
+                    .when(segment.italic, |line| line.italic())
+                    .when(segment.underline, |line| line.underline())
+                    .when(block.kind == Kind::Title, |line| {
+                        line.font_family(DISPLAY).text_size(px(23.))
+                    })
+                    .when(block.kind == Kind::Heading, |line| {
+                        line.font_weight(FontWeight::SEMIBOLD).text_size(px(19.))
+                    })
+                    .when(block.kind == Kind::Subheading, |line| {
+                        line.font_weight(FontWeight::MEDIUM).text_size(px(16.))
+                    })
+                    .child(segment.text),
+            );
+        }
+        content = content.child(
+            line.id(("rich-note-line", index))
+                .w_full()
+                .text_color(palette.text)
+                .when(block.kind == Kind::Title, |line| line.pb_1())
+                .when(
+                    matches!(block.kind, Kind::Bulleted | Kind::Numbered(_)),
+                    |line| line.pl_3(),
+                )
+                .when(
+                    matches!(block.kind, Kind::Checklist | Kind::Checked),
+                    |line| line.pl_3(),
+                ),
+        );
+    }
+    content
+}
+
 pub(super) struct Tooltip(pub(super) String);
 
 impl gpui::Render for Tooltip {
@@ -721,7 +793,11 @@ impl Reader {
                     .text_color(p.muted)
                     .child(l.pick("No notes yet.", "Aucune note pour le moment."))
             } else {
-                div().line_height(px(24.)).child(book.notes.clone())
+                div().line_height(px(24.)).child(formatted_notes_view(
+                    &book.notes,
+                    book.notes_rich.as_ref(),
+                    cx,
+                ))
             })
     }
 

@@ -630,6 +630,7 @@ mod tests {
             matter_ids: Vec::new(),
             participants: Vec::new(),
             notes: String::new(),
+            notes_rich: None,
             transcript: lines
                 .iter()
                 .enumerate()
