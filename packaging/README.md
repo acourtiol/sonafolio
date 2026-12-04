@@ -145,6 +145,8 @@ The Windows pilot was tested from the installer with a public Google calendar. T
 
 Build the Windows x64 package on Windows and the Apple Silicon package on macOS. The desktop workflow builds Windows, Apple Silicon and Linux installers. Branch builds upload preview artifacts. A matching version tag signs and publishes the four installers. The product IDs retain the preview names so existing installations and notebook libraries can be discovered.
 
+CI runs on GitHub’s latest hosted images. The Linux release binaries build in Ubuntu 24.04 for the package’s minimum glibc version, with clean installs tested on Ubuntu 24.04 and Fedora. The Apple Silicon build targets macOS 15.
+
 | Pilot target | Evidence on 3 December 2026 | Remaining physical check |
 | --- | --- | --- |
 | Ryzen 7 9800X3D, RX 9070 XT, 48 GB, Windows 11 | The Radeon transcribed the public 11-second whisper.cpp speech fixture in 1.7 seconds with the Q5 turbo model. Both the CPU and Vulkan engines from the final installer passed file and streamed audio tests. Gemma 4 12B generated a French summary with the corrected delivery date on the Radeon. The packaged speaker helper separated two synthetic voices and matched each one to a later excerpt. | Clean installation, actual microphone and meeting playback, an English and French meeting, recovery and update on a pilot profile |
