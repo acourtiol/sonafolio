@@ -1,6 +1,6 @@
+use serde::Deserialize;
 use sonafolio_library_index::{LibraryIndex, PassageSource, RankedPassage};
 use sonafolio_notebook::{Notebook, NotebookListing};
-use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet},
     fs,

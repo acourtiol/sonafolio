@@ -11,16 +11,15 @@ use windows_sys::{
     core::PCWSTR,
 };
 
-const SCHEMES: [&str; 2] = ["sonafolio-preview", "sonafolio"];
+const SCHEME: &str = "sonafolio";
+const COMPATIBLE_SCHEMES: [&str; 3] = [SCHEME, "sonafolio-preview", "sonafolio"];
 const OWNER_VALUE: &str = "SonafolioPreviewCommand";
 const PROFILE_VALUE: &str = "SonafolioPreviewProfile";
 
 pub(super) fn register() -> io::Result<()> {
     let command = launch_command(&std::env::current_exe()?)?;
     let profile = registry_string(&profile_name().ok_or(io::ErrorKind::NotFound)?);
-    for scheme in SCHEMES {
-        register_scheme(&format!(r"Software\Classes\{scheme}"), &command, &profile)?;
-    }
+    register_scheme(&format!(r"Software\Classes\{SCHEME}"), &command, &profile)?;
     notify_shell();
     Ok(())
 }
@@ -41,7 +40,7 @@ pub(crate) fn refresh_registration(profile: &str) {
     };
     let profile = registry_string(profile);
     let mut changed = false;
-    for scheme in SCHEMES {
+    for scheme in COMPATIBLE_SCHEMES {
         changed |= refresh_owned_scheme(&format!(r"Software\Classes\{scheme}"), &command, &profile)
             .unwrap_or(false);
     }
@@ -150,11 +149,11 @@ mod tests {
 
     #[test]
     fn quotes_the_program_and_uri_placeholder_separately() {
-        let exe = Path::new(r"C:\Sonafolio Preview\sonafolio-desktop.exe");
+        let exe = Path::new(r"C:\Sonafolio\sonafolio-desktop.exe");
         let command = launch_command(exe).unwrap();
         assert_eq!(
             String::from_utf16(&command[..command.len() - 1]).unwrap(),
-            r#""C:\Sonafolio Preview\sonafolio-desktop.exe" "%1""#
+            r#""C:\Sonafolio\sonafolio-desktop.exe" "%1""#
         );
         assert!(launch_command(Path::new(r"C:\Preview%1\sonafolio-desktop.exe")).is_err());
     }

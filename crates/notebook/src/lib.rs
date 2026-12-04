@@ -1,4 +1,4 @@
-//! Compatible projection and notebook operations for Sonafolio sessions.
+//! Notebook storage and projection for Sonafolio sessions.
 mod annotations;
 pub mod backup;
 pub mod calendar_import;

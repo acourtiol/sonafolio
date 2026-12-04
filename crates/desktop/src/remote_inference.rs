@@ -9,10 +9,10 @@ use super::{
     text_entry::TextEntry,
 };
 use gpui::{Context, Entity, Role, Subscription, div, prelude::*};
-use sonafolio_assistant::{SummaryError, SummaryRuntime};
-use sonafolio_inference::{Endpoint, Error};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sonafolio_assistant::{SummaryError, SummaryRuntime};
+use sonafolio_inference::{Endpoint, Error};
 use std::{io, path::Path};
 use uuid::Uuid;
 

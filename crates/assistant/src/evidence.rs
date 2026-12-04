@@ -1,8 +1,8 @@
 //! Deterministic evidence selection and literal citation validation for assistant answers.
 use crate::chat_store::{AnswerLine, CitationChip, EvidenceReference};
+use sha2::{Digest, Sha256};
 use sonafolio_library_index::{PassageSource, RankedPassage};
 use sonafolio_notebook::{Notebook, NotebookAnnotations, TranscriptRow};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,

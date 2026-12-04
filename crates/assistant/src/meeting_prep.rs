@@ -3,8 +3,8 @@ use crate::{
     COMPLETE, GenerationContext, SummaryError, SummaryRuntime, check, inference,
     run_complete_checked, sha256_file, spread_indices, timestamp_now, writing,
 };
-use sonafolio_notebook::{Notebook, NotebookListing};
 use serde::{Deserialize, Serialize};
+use sonafolio_notebook::{Notebook, NotebookListing};
 use std::{
     collections::BTreeSet,
     path::Path,

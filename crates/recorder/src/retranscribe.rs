@@ -5,11 +5,11 @@
 //! audio and transcript versions are never rewritten.
 
 use hound::{SampleFormat, WavSpec, WavWriter};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sonafolio_inference::{Client as RemoteClient, Endpoint};
 use sonafolio_notebook::{Notebook, stage_current_session_text, vocabulary};
 use sonafolio_speech::{Configuration, PARAKEET_MODEL_ID, Runtime, Transcriber};
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{self, BufWriter, Read, Write},
@@ -1655,10 +1655,9 @@ mod tests {
             let notebook =
                 sonafolio_notebook::Notebook::open_version(session, &version.version).unwrap();
             assert!(!notebook.transcript.is_empty());
-            let report =
-                sonafolio_notebook::verify_integrity(session, "meeting", &version.version)
-                    .unwrap()
-                    .expect("FLAC version integrity seal");
+            let report = sonafolio_notebook::verify_integrity(session, "meeting", &version.version)
+                .unwrap()
+                .expect("FLAC version integrity seal");
             assert!(
                 report.changed.is_empty(),
                 "changed files: {:?}",

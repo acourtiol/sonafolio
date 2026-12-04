@@ -793,9 +793,9 @@ impl Reader {
                 .matter_ids
                 .first()
                 .and_then(|id| {
-                    library.as_deref().and_then(|root| {
-                        sonafolio_notebook::matters::open(root, id).ok().flatten()
-                    })
+                    library
+                        .as_deref()
+                        .and_then(|root| sonafolio_notebook::matters::open(root, id).ok().flatten())
                 })
                 .map(|matter| {
                     match matter

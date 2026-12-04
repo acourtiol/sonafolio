@@ -307,9 +307,7 @@ fn real_mlx_transcribes_wav() {
         executable: std::env::var_os("SONAFOLIO_TEST_MLX_PYTHON")
             .unwrap()
             .into(),
-        model: std::env::var_os("SONAFOLIO_TEST_MLX_MODEL")
-            .unwrap()
-            .into(),
+        model: std::env::var_os("SONAFOLIO_TEST_MLX_MODEL").unwrap().into(),
         language: Some("fr".into()),
         prompt: None,
         runtime: Runtime::MlxWhisper,

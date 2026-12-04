@@ -9,6 +9,7 @@ use super::{
     speech_engines::graphics_memory,
 };
 use gpui::{AnyElement, Context, PathPromptOptions, Role, div, prelude::*};
+use serde::{Deserialize, Serialize};
 use sonafolio_assistant::SummaryRuntime;
 use sonafolio_speech::{
     catalog::{AssistantModel, EmbeddingModel, ModelCandidate, Priority},
@@ -17,7 +18,6 @@ use sonafolio_speech::{
     model_storage::{CatalogModel, SlideTextModel},
     runtime_tools::{self, Package, Tool},
 };
-use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
     io,

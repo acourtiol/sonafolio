@@ -1,7 +1,7 @@
-use sonafolio_assistant::meeting_prep::Brief;
-use sonafolio_notebook::calendar_import::feed::{FeedWindow, Meeting};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sonafolio_assistant::meeting_prep::Brief;
+use sonafolio_notebook::calendar_import::feed::{FeedWindow, Meeting};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},

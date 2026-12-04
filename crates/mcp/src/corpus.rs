@@ -6,15 +6,15 @@ use crate::{
     protocol::ToolProvider,
     semantic::{self, Candidate, SemanticConfig},
 };
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sonafolio_assistant::{SummariesFile, SummaryVersion};
 use sonafolio_notebook::{
     Notebook, TranscriptRow,
     matters::MatterIndex,
     search::{SearchQuery, SearchSession, passes_facets, search},
 };
-use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,

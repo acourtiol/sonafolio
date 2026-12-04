@@ -12,11 +12,11 @@ use gpui::{
     Subscription, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div,
     point, prelude::*, px, size,
 };
+pub(super) use policy::Settings;
+use policy::{Advisory, Policy};
 use sonafolio_recorder::{
     MicrophoneActivity, ProcessChoice, microphone_activity, supports_microphone_activity,
 };
-pub(super) use policy::Settings;
-use policy::{Advisory, Policy};
 use std::{
     io,
     time::{Duration, Instant},

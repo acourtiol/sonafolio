@@ -1600,8 +1600,7 @@ mod tests {
     #[test]
     #[ignore = "uses the provisioned scratch FFmpeg package; run explicitly with SONAFOLIO_TEST_FFMPEG_ZIP"]
     fn scratch_ffmpeg_archive_installs_and_probes_media() {
-        let archive =
-            std::env::var_os("SONAFOLIO_TEST_FFMPEG_ZIP").expect("scratch archive path");
+        let archive = std::env::var_os("SONAFOLIO_TEST_FFMPEG_ZIP").expect("scratch archive path");
         let root = tempfile::tempdir().unwrap();
         let executable = install(
             root.path(),

@@ -3,8 +3,8 @@ use super::{
     SummaryRuntime, check, evidence::format_stamp, inference, input_budget, language_instruction,
     run_complete_checked, sha256_file, timestamp_now, writing,
 };
-use sonafolio_notebook::{Notebook, NotebookAnnotations, NotebookDraft};
 use sha2::{Digest, Sha256};
+use sonafolio_notebook::{Notebook, NotebookAnnotations, NotebookDraft};
 use std::{
     path::Path,
     sync::{Arc, atomic::AtomicBool},

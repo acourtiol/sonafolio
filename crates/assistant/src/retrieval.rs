@@ -1,5 +1,6 @@
 //! Model-independent retrieval. Ranked candidates are hints; the answer path resolves each source.
 use crate::SummaryError;
+use sha2::{Digest, Sha256};
 use sonafolio_library_index::{
     DerivedKey, EmbeddingKey, LibraryIndex, PassageSource, RankedPassage,
 };
@@ -8,7 +9,6 @@ use sonafolio_notebook::{
     search::SearchSession,
     semantic_search::{self, Chunk, VectorCache},
 };
-use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -450,8 +450,8 @@ pub fn cache_for_existing_transcript_vectors(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sonafolio_notebook::Notebook;
     use serde_json::json;
+    use sonafolio_notebook::Notebook;
     use std::{cell::Cell, fs};
 
     #[test]

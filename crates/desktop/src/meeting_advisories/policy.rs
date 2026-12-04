@@ -1,5 +1,5 @@
-use sonafolio_recorder::{MicrophoneActivity, ProcessChoice};
 use serde::{Deserialize, Serialize};
+use sonafolio_recorder::{MicrophoneActivity, ProcessChoice};
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},

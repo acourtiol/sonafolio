@@ -4,9 +4,9 @@ use crate::{Reader, appearance::language, button};
 use chrono::{DateTime, Utc};
 use gpui::{ClipboardItem, Context, Role, div, prelude::*};
 use journal::{Event, RecordingState};
+use serde::{Deserialize, Serialize};
 use sonafolio_notebook::vocabulary::store::user_settings_dir;
 use sonafolio_recorder::{Progress, RecoveryReport};
-use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{self, Read, Write},

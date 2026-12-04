@@ -841,11 +841,10 @@ fn prepare_question_context(
     let indexed_slots = 8usize.saturating_sub(selected.len());
     let title_query = (!remote && !recent_pair && matches!(scope, ChatScope::Library { .. }))
         .then_some(follow_up.query.as_str());
-    for listing in
-        sonafolio_assistant::retrieval::ranked_notebooks(&listings, &ranked, title_query)
-            .into_iter()
-            .filter(|listing| selected_ids.insert(listing.id.clone()))
-            .take(indexed_slots)
+    for listing in sonafolio_assistant::retrieval::ranked_notebooks(&listings, &ranked, title_query)
+        .into_iter()
+        .filter(|listing| selected_ids.insert(listing.id.clone()))
+        .take(indexed_slots)
     {
         selected.push(listing);
     }
@@ -1989,10 +1988,8 @@ impl Reader {
                             Some(id) => prior_log.chats.iter().find(|thread| thread.id == id),
                             None => prior_log.chats.iter().find(|thread| !thread.archived),
                         };
-                        let follow_up = sonafolio_assistant::question::follow_up_hints(
-                            &question,
-                            prior_thread,
-                        );
+                        let follow_up =
+                            sonafolio_assistant::question::follow_up_hints(&question, prior_thread);
                         let named = collection::for_question(&scope, &question);
                         let PreparedQuestionContext {
                             notebooks,
