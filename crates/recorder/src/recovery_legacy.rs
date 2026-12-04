@@ -1,4 +1,4 @@
-//! Recovery for unfinished sessions written by the .NET recorder.
+//! Recovery for unfinished sessions in the original session format.
 //!
 //! This deliberately lives beside the Rust recorder rather than changing the notebook reader:
 //! recovery is a one-way startup operation over the legacy session format. The original JSONL
@@ -84,7 +84,9 @@ pub(crate) fn recover_legacy_session(session_dir: &Path) -> io::Result<bool> {
         Err(error) => return Err(error),
     };
     #[cfg(windows)]
-    if audio_files.is_empty() && windows_process_running("Sonafolio.App.exe", None)? {
+    if audio_files.is_empty()
+        && windows_process_running("sonafolio-desktop.exe", Some(std::process::id()))?
+    {
         return Ok(false);
     }
     #[cfg(windows)]

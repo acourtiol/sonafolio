@@ -48,15 +48,9 @@ use std::{
 };
 pub use trash::trash_session;
 
-/// Keep an existing preview library discoverable when the first branded build is installed.
+/// The local library used when the user has not selected a recording folder.
 pub fn default_library(home: &Path) -> PathBuf {
-    let current = home.join("Sonafolio");
-    let preview = home.join("Sonafolio Preview");
-    if !current.exists() && preview.join("sessions").is_dir() {
-        preview
-    } else {
-        current
-    }
+    home.join("Sonafolio")
 }
 
 #[derive(Clone)]
@@ -1288,18 +1282,6 @@ fn session_lock_path(session: &Path) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
-
-    #[test]
-    fn new_library_is_local_and_existing_preview_is_kept_discoverable() {
-        let home = tempfile::tempdir().unwrap();
-        let branded = home.path().join("Sonafolio");
-        assert_eq!(super::default_library(home.path()), branded);
-        let preview = home.path().join("Sonafolio Preview");
-        std::fs::create_dir_all(preview.join("sessions")).unwrap();
-        assert_eq!(super::default_library(home.path()), preview);
-        std::fs::create_dir(&branded).unwrap();
-        assert_eq!(super::default_library(home.path()), branded);
-    }
 
     #[test]
     fn unnamed_clusters_keep_their_track_and_existing_names_win() {

@@ -26,7 +26,6 @@
             <key>CFBundleURLSchemes</key>
             <array>
                 <string>sonafolio</string>
-                <string>sonafolio-preview</string>
             </array>
         </dict>
     </array>

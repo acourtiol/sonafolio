@@ -23,11 +23,10 @@ pub(super) enum Invocation {
 }
 
 pub(super) fn is_recording_url(input: &str) -> bool {
-    input.trim().split_once("://").is_some_and(|(scheme, _)| {
-        scheme.eq_ignore_ascii_case("sonafolio")
-            || scheme.eq_ignore_ascii_case("sonafolio")
-            || scheme.eq_ignore_ascii_case("sonafolio-preview")
-    })
+    input
+        .trim()
+        .split_once("://")
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("sonafolio"))
 }
 
 pub(super) fn parse(input: &str) -> Option<Invocation> {
@@ -403,8 +402,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_compatible_recording_shortcuts_and_sanitizes_the_first_name() {
-        assert_eq!(parse("sonafolio://record/stop"), Some(Invocation::Stop));
+    fn parses_recording_shortcuts_and_sanitizes_the_first_name() {
         assert_eq!(
             parse(
                 " Sonafolio://Record/Start/?n%61me=Cafe%CC%81%20M%C3%BCller+%E6%9D%B1%E4%BA%AC&name=ignored "
@@ -412,7 +410,7 @@ mod tests {
             Some(Invocation::Start(Some("Cafe\u{301} Müller+東京".into())))
         );
         assert_eq!(
-            parse("sonafolio-preview://record/start?name=..%2F..%2Fx%0A%22y"),
+            parse("sonafolio://record/start?name=..%2F..%2Fx%0A%22y"),
             Some(Invocation::Start(Some(".. .. x y".into())))
         );
         assert_eq!(

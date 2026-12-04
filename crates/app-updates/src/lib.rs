@@ -162,6 +162,11 @@ pub fn check(
     }
     check_cancelled(cancelled)?;
     let install = installed_locator()?;
+    if let Some(locator) = &install
+        && locator.get_manifest_id() != PACKAGE_ID
+    {
+        return Err(invalid("The installed package does not match Sonafolio."));
+    }
     let installed_current = install
         .as_ref()
         .filter(|locator| locator.get_manifest_id() == PACKAGE_ID)
@@ -1022,11 +1027,7 @@ mod tests {
         let current = Version::parse("1.2.0").unwrap();
         assert!(
             latest_upgrade(
-                vec![asset(
-                    PACKAGE_ID,
-                    "1.1.0",
-                    "Sonafolio-1.1.0-full.nupkg"
-                )],
+                vec![asset(PACKAGE_ID, "1.1.0", "Sonafolio-1.1.0-full.nupkg")],
                 &current
             )
             .unwrap()
@@ -1034,11 +1035,7 @@ mod tests {
         );
         assert!(
             latest_upgrade(
-                vec![asset(
-                    "AnotherApp",
-                    "9.0.0",
-                    "AnotherApp-9.0.0-full.nupkg"
-                )],
+                vec![asset("AnotherApp", "9.0.0", "AnotherApp-9.0.0-full.nupkg")],
                 &current
             )
             .unwrap()
@@ -1046,22 +1043,14 @@ mod tests {
         );
         assert!(
             latest_upgrade(
-                vec![asset(
-                    PACKAGE_ID,
-                    "1.3.0",
-                    "../Sonafolio-1.3.0-full.nupkg"
-                )],
+                vec![asset(PACKAGE_ID, "1.3.0", "../Sonafolio-1.3.0-full.nupkg")],
                 &current
             )
             .is_err()
         );
         assert_eq!(
             latest_upgrade(
-                vec![asset(
-                    PACKAGE_ID,
-                    "1.3.0",
-                    "Sonafolio-1.3.0-full.nupkg"
-                )],
+                vec![asset(PACKAGE_ID, "1.3.0", "Sonafolio-1.3.0-full.nupkg")],
                 &current
             )
             .unwrap()

@@ -203,10 +203,7 @@ fn set_no_follow(options: &mut fs::OpenOptions) {
 fn set_no_follow(_: &mut fs::OpenOptions) {}
 
 fn private_component(name: &str) -> bool {
-    name.starts_with(".sonafolio")
-        || name.starts_with(".retranscribe-")
-        || name.starts_with(".model-")
-        || name.eq_ignore_ascii_case("notebook")
+    name.starts_with('.') || name.eq_ignore_ascii_case("notebook")
 }
 
 fn excluded_path(name: &str) -> bool {

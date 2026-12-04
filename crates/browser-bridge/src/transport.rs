@@ -15,9 +15,7 @@ mod platform {
     };
 
     fn directory() -> PathBuf {
-        std::env::temp_dir().join(format!("sonafolio-browser-{}", unsafe {
-            libc::geteuid()
-        }))
+        std::env::temp_dir().join(format!("sonafolio-browser-{}", unsafe { libc::geteuid() }))
     }
     fn path() -> PathBuf {
         directory().join("bridge.sock")

@@ -67,11 +67,7 @@ pub fn is_excluded_path(path: &Path) -> bool {
             return true;
         };
         let name = part.to_ascii_lowercase();
-        name.starts_with(".sonafolio-shared-")
-            || matches!(
-                name.as_str(),
-                "embeddings.json" | ".sonafolio-session.lock" | ".sonafolio-refinement-pending"
-            )
+        name.starts_with('.') || name == "embeddings.json"
     })
 }
 
@@ -383,11 +379,7 @@ mod tests {
             b"private voiceprint",
         )
         .unwrap();
-        fs::write(
-            source.join(".sonafolio-shared-abc.json"),
-            b"sync ancestry",
-        )
-        .unwrap();
+        fs::write(source.join(".sonafolio-shared-abc.json"), b"sync ancestry").unwrap();
         let (size, hash) = digest_file(&source.join("session.json")).unwrap();
         fs::write(source.join("versions/v2/manifest.json"), serde_json::to_vec(&serde_json::json!({
             "schemaVersion": 1, "sessionId": "meeting", "versionId": "v2", "files":[

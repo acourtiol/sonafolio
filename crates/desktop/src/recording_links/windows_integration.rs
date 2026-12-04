@@ -12,7 +12,6 @@ use windows_sys::{
 };
 
 const SCHEME: &str = "sonafolio";
-const COMPATIBLE_SCHEMES: [&str; 3] = [SCHEME, "sonafolio-preview", "sonafolio"];
 const OWNER_VALUE: &str = "SonafolioPreviewCommand";
 const PROFILE_VALUE: &str = "SonafolioPreviewProfile";
 
@@ -39,12 +38,9 @@ pub(crate) fn refresh_registration(profile: &str) {
         return;
     };
     let profile = registry_string(profile);
-    let mut changed = false;
-    for scheme in COMPATIBLE_SCHEMES {
-        changed |= refresh_owned_scheme(&format!(r"Software\Classes\{scheme}"), &command, &profile)
-            .unwrap_or(false);
-    }
-    if changed {
+    if refresh_owned_scheme(&format!(r"Software\Classes\{SCHEME}"), &command, &profile)
+        .unwrap_or(false)
+    {
         notify_shell();
     }
 }
@@ -174,7 +170,7 @@ mod tests {
         let _cleanup = TestKey(registry_string(&key));
         let first = launch_command(Path::new(r"C:\Preview 1\sonafolio-desktop.exe")).unwrap();
         let next = launch_command(Path::new(r"C:\Preview 2\sonafolio-desktop.exe")).unwrap();
-        let foreign = launch_command(Path::new(r"C:\Legacy\Sonafolio.App.exe")).unwrap();
+        let foreign = launch_command(Path::new(r"C:\Other App\Recorder.exe")).unwrap();
         let profile = registry_string("test-profile");
         assert!(!refresh_owned_scheme(&key, &first, &profile).unwrap());
         register_scheme(&key, &first, &profile).unwrap();
