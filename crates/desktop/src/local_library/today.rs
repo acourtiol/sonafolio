@@ -3,7 +3,7 @@ use crate::workspace::{self, DISPLAY, action, glyph, icon};
 use chrono::{Datelike, NaiveDate, Weekday};
 use gpui::{FontWeight, rgb};
 
-fn day_label(day: Option<NaiveDate>, today: NaiveDate, l: Language) -> String {
+pub(super) fn day_label(day: Option<NaiveDate>, today: NaiveDate, l: Language) -> String {
     match day {
         Some(d) if d == today => l.pick("Today", "Aujourd’hui").into(),
         Some(d) if Some(d) == today.pred_opt() => l.pick("Yesterday", "Hier").into(),
@@ -59,10 +59,10 @@ impl Reader {
         let record = if live {
             l.pick("Return to recording", "Revenir à l’enregistrement")
                 .to_owned()
-        } else if let Some(event) = due {
+        } else if due.is_some() {
             l.pick(
-                format!("Record {}", event.title.trim()),
-                format!("Enregistrer {}", event.title.trim()),
+                "Record meeting".to_owned(),
+                "Enregistrer la réunion".to_owned(),
             )
         } else {
             l.pick("Record a meeting", "Enregistrer une réunion")
@@ -125,7 +125,7 @@ impl Reader {
             }
         }
         if !busy {
-            let source = self.quick_record_source(cx);
+            let source = self.recording.next_audio_choice().label(l);
             controls = controls.child(
                 action(
                     "today-source",
@@ -149,12 +149,17 @@ impl Reader {
                 .focus_visible(|s| s.border_1().border_color(cream))
                 .child(glyph(icon!("mic"), 15., peach))
                 .child(source)
+                .when(
+                    self.recording.next_audio_choice()
+                        == crate::recording::AudioPreference::Automatic,
+                    |s| s.child(l.pick("· System audio + mic", "· Son système + micro")),
+                )
                 .child("⌄"),
             );
         }
         let chrome_setup = if self.today_source_open
             && !busy
-            && self.recording.default_meeting_audio() == crate::recording::AudioPreference::Browser
+            && self.recording.next_audio_choice() == crate::recording::AudioPreference::Browser
         {
             self.render_chrome_setup(cx)
         } else {
@@ -184,14 +189,22 @@ impl Reader {
                             .text_size(px(if narrow { 28. } else { 36. }))
                             .line_height(px(if narrow { 33. } else { 41. }))
                             .child(if live {
-                                l.pick("Meeting in progress", "Réunion en cours")
+                                l.pick("Meeting in progress", "Réunion en cours").to_owned()
                             } else {
-                                l.pick("Start a meeting notebook", "Ouvrir un carnet de réunion")
+                                due.map(|event| event.title.clone())
+                                    .filter(|title| !title.trim().is_empty())
+                                    .unwrap_or_else(|| {
+                                        l.pick("New meeting", "Nouvelle réunion").to_owned()
+                                    })
                             }),
                     )
-                    .child(controls),
-            )
-            .when(!narrow, |s| s.child(workspace::mark(75.)));
+                    .child(controls)
+                    .when(!busy, |s| {
+                        s.when_some(self.today_playback_notice(cx), |s, status| {
+                            s.child(div().text_sm().text_color(cream).child(status))
+                        })
+                    }),
+            );
         let mut page = div()
             .id("today-scroll")
             .flex_1()
@@ -242,9 +255,9 @@ impl Reader {
                                 }))
                                 .child(crate::recording::render_audio_preference(
                                     "today-sources",
-                                    self.recording.default_meeting_audio(),
+                                    self.recording.next_audio_choice(),
                                     |r, choice, c| {
-                                        r.recording.set_default_meeting_audio(choice);
+                                        r.recording.set_today_audio(choice);
                                         r.today_source_open = false;
                                         r.save_preferences();
                                         c.notify();
@@ -298,11 +311,7 @@ impl Reader {
             .filter(|(_, s)| !s.archived)
             .take(6)
         {
-            let when = item
-                .started_at_utc
-                .as_deref()
-                .and_then(|date| DateTime::parse_from_rfc3339(date).ok())
-                .map(|date| date.with_timezone(&Local));
+            let when = listing_time(item);
             let date = when.map(|d| d.date_naive());
             if count == 0 || previous_day != date {
                 rows = rows.child(

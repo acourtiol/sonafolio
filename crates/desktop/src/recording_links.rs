@@ -268,7 +268,7 @@ impl Reader {
             && self.recording_links.auto_start
             && !self.settings_open
         {
-            self.start_recording(cx);
+            self.start_from_enabled_link(cx);
         }
     }
 
