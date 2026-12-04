@@ -442,10 +442,14 @@ impl SpeechEngines {
     /// UI labels or guessing from CPU model names.
     pub fn suggested_runtime_pack_ids(&self) -> Vec<String> {
         let mut candidates = Vec::new();
-        if self.engine(Compute::Cpu).is_none() && bundled_executable(Compute::Cpu).is_none() {
+        if cfg!(all(windows, target_arch = "x86_64")) && self.engine(Compute::Cpu).is_none() {
             candidates.push(Compute::Cpu);
         }
-        if self.graphics.available.is_some() {
+        if cfg!(all(windows, target_arch = "x86_64"))
+            && matches!(self.preference, Compute::Automatic | Compute::Vulkan)
+            && (self.graphics.available.is_some()
+                && (self.graphics.nvidia.is_none() || self.preference == Compute::Vulkan))
+        {
             candidates.push(Compute::Vulkan);
         }
         if self.graphics.nvidia.is_some() {

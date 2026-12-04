@@ -200,6 +200,8 @@ fn name(id: &str) -> &str {
     match id {
         "speakers" => "Sherpa-ONNX",
         "speech-openvino" => "Intel OpenVINO",
+        "speech-cpu" => "Whisper CPU",
+        "speech-vulkan" => "Whisper Vulkan (Unsloth)",
         "speech-cuda" => "Whisper CUDA",
         "speech-fastflowlm" => "AMD FastFlowLM",
         "assistant-vulkan" => "llama.cpp Vulkan",

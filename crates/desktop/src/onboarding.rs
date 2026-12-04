@@ -628,10 +628,7 @@ impl Reader {
             .as_ref()
             .filter(|draft| draft.fastflowlm_recommended)
             .and_then(|_| self.recording.engines.onboarding_fastflowlm_asset());
-        let speech_assets = npu_asset
-            .or(fastflowlm_asset)
-            .into_iter()
-            .chain(self.recording.engines.onboarding_cuda_asset());
+        let speech_assets = npu_asset.or(fastflowlm_asset);
         let resources = self
             .local_setup
             .onboarding_download_resources(speech_assets);

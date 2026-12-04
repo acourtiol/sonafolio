@@ -1,0 +1,224 @@
+use super::*;
+
+const ENTRY: &str = "whisper-server.exe";
+const MANIFEST_LIMIT: u64 = 128 * 1024;
+
+#[derive(Deserialize)]
+struct WhisperManifest {
+    schema_version: u32,
+    packaging_tag: String,
+    paired_llama_tag: String,
+    paired_ggml_tree: String,
+    artifacts: Vec<WhisperArtifact>,
+}
+
+#[derive(Deserialize)]
+struct WhisperArtifact {
+    asset: String,
+    sha256: String,
+    requires_llama_tag: String,
+    requires_ggml_tree: String,
+}
+
+#[derive(Deserialize)]
+struct GgmlManifest {
+    schema_version: u32,
+    resolved_source_ref: String,
+    ggml_tree: String,
+}
+
+pub(super) fn revision(tag: &str) -> Option<u64> {
+    let (version, build) = tag.strip_prefix('v')?.split_once("-unsloth.")?;
+    let mut components = version.split('.').chain([build]);
+    let revision = components.try_fold(0_u64, |total, part| {
+        let n = part.parse::<u64>().ok().filter(|n| *n < 1000)?;
+        total.checked_mul(1000)?.checked_add(n)
+    })?;
+    (version.split('.').count() == 3 && revision >= 1_009_006_008).then_some(revision)
+}
+
+pub(super) fn whisper_asset(tag: &str) -> String {
+    format!("whisper-{tag}-windows-x64-slim.zip")
+}
+
+fn valid_ggml_tag(tag: &str) -> bool {
+    tag.strip_prefix('b')
+        .and_then(|tag| tag.split_once("-mix-"))
+        .is_some_and(|(build, commit)| {
+            build.parse::<u64>().is_ok()
+                && (7..=40).contains(&commit.len())
+                && commit.bytes().all(|c| c.is_ascii_hexdigit())
+        })
+}
+
+pub(super) fn valid_ggml_asset(name: &str) -> bool {
+    name.strip_prefix("app-")
+        .and_then(|name| name.strip_suffix("-windows-x64-vulkan.zip"))
+        .is_some_and(valid_ggml_tag)
+}
+
+fn pinned_asset(release: &Release, repo: &str, name: &str) -> Option<ArchivePin> {
+    let asset = release.assets.iter().find(|asset| asset.name == name)?;
+    let (algorithm, sha256) = parse_digest(asset.digest.as_deref()?)?;
+    let url = Url::parse(&asset.browser_download_url).ok()?;
+    let expected = format!(
+        "https://github.com/unslothai/{repo}/releases/download/{}/{name}",
+        release.tag_name
+    );
+    (algorithm == "sha256" && (1..=ASSET_MAX).contains(&asset.size) && url.as_str() == expected)
+        .then(|| ArchivePin {
+            name: asset.name.clone(),
+            id: asset.id,
+            url,
+            sha256,
+            size: asset.size,
+        })
+}
+
+fn manifest<T: for<'de> Deserialize<'de>>(
+    release: &Release,
+    repo: &str,
+    name: &str,
+    cancelled: &AtomicBool,
+) -> io::Result<T> {
+    let pin = pinned_asset(release, repo, name)
+        .filter(|pin| pin.size <= MANIFEST_LIMIT)
+        .ok_or_else(|| invalid("Missing or invalid Unsloth release manifest."))?;
+    let file = tempfile::NamedTempFile::new()?;
+    // Close the original handle before the downloader opens the file on Windows.
+    let path = file.into_temp_path();
+    download_asset(&pin, &path, cancelled)?;
+    serde_json::from_reader(File::open(&path)?).map_err(|error| invalid(&error.to_string()))
+}
+
+pub(super) fn discover(
+    platform: RuntimePlatform,
+    spec: &Spec,
+    current_revision: Option<u64>,
+    cancelled: &AtomicBool,
+) -> io::Result<Option<RuntimeUpdate>> {
+    let releases: Vec<Release> = get_json(
+        &format!("{RELEASE_API}/unslothai/whisper.cpp/releases?per_page=10"),
+        API_MAX,
+        cancelled,
+    )?;
+    let selected = releases
+        .iter()
+        .filter(|release| !release.draft && !release.prerelease)
+        .filter_map(|release| {
+            let revision = revision(&release.tag_name)?;
+            let pin = pinned_asset(release, spec.repo, &whisper_asset(&release.tag_name))?;
+            (current_revision.is_none_or(|current| revision > current))
+                .then_some((revision, release, pin))
+        })
+        .max_by_key(|(revision, _, _)| *revision);
+    let Some((revision, release, whisper)) = selected else {
+        return Ok(None);
+    };
+    let pair: WhisperManifest = manifest(
+        release,
+        spec.repo,
+        "whisper-prebuilt-manifest.json",
+        cancelled,
+    )?;
+    if pair.schema_version != 1
+        || pair.packaging_tag != release.tag_name
+        || !valid_ggml_tag(&pair.paired_llama_tag)
+        || !pair.artifacts.iter().any(|artifact| {
+            artifact.asset == whisper.name
+                && artifact.requires_llama_tag == pair.paired_llama_tag
+                && artifact.requires_ggml_tree == pair.paired_ggml_tree
+                && parse_digest(&format!("sha256:{}", artifact.sha256))
+                    .is_some_and(|(_, digest)| digest == whisper.sha256)
+        })
+    {
+        return Err(invalid(
+            "Unsloth Whisper manifest does not describe the selected archive.",
+        ));
+    }
+    let release_url = format!(
+        "{RELEASE_API}/unslothai/llama.cpp/releases/tags/{}",
+        pair.paired_llama_tag
+    );
+    let dependencies: Release = get_json(&release_url, API_MAX, cancelled)?;
+    if dependencies.draft || dependencies.tag_name != pair.paired_llama_tag {
+        return Err(invalid("Unsloth returned a different GGML release."));
+    }
+    let ggml = pinned_asset(
+        &dependencies,
+        "llama.cpp",
+        &format!("app-{}-windows-x64-vulkan.zip", pair.paired_llama_tag),
+    )
+    .ok_or_else(|| invalid("Unsloth has no matching Windows Vulkan archive."))?;
+    let ggml_manifest: GgmlManifest = manifest(
+        &dependencies,
+        "llama.cpp",
+        "llama-prebuilt-manifest.json",
+        cancelled,
+    )?;
+    if ggml_manifest.schema_version != 1
+        || ggml_manifest.resolved_source_ref != pair.paired_llama_tag
+        || ggml_manifest.ggml_tree != pair.paired_ggml_tree
+    {
+        return Err(invalid(
+            "Unsloth Whisper and Vulkan GGML builds do not match.",
+        ));
+    }
+    Ok(Some(RuntimeUpdate {
+        id: "speech-vulkan".into(),
+        revision,
+        version: release.tag_name.clone(),
+        bytes: whisper.size + ggml.size,
+        platform,
+        owner: spec.owner,
+        repo: spec.repo,
+        assets: vec![whisper, ggml],
+        entry: ENTRY.into(),
+    }))
+}
+
+pub(super) fn extract_ggml(path: &Path, destination: &Path, name: &str) -> io::Result<()> {
+    let payload = TempBuilder::new().prefix("ggml-").tempdir_in(destination)?;
+    extract_archive(path, payload.path(), name)?;
+    for item in fs::read_dir(payload.path())? {
+        let item = item?;
+        let name = item.file_name();
+        let name_text = name.to_string_lossy();
+        if item.file_type()?.is_file()
+            && ((name_text.starts_with("ggml") && name_text.ends_with(".dll"))
+                || name_text == "libomp140.x86_64.dll")
+        {
+            let target = destination.join(name);
+            if fs::symlink_metadata(&target).is_ok() {
+                return Err(invalid("Unsloth GGML and Whisper payloads overlap."));
+            }
+            fs::rename(item.path(), target)?;
+        }
+    }
+    for required in ["ggml.dll", "ggml-base.dll", "ggml-vulkan.dll"] {
+        ensure_regular_file(&destination.join(required))?;
+    }
+    fs::copy(
+        payload.path().join("LICENSE"),
+        destination.join("GGML-LICENSE"),
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_supported_unambiguous_publisher_tags_qualify() {
+        assert_eq!(revision("v1.9.6-unsloth.8"), Some(1_009_006_008));
+        assert!(revision("v1.9.6-unsloth.7").is_none());
+        assert!(revision("v1.9.6.1-unsloth.8").is_none());
+        assert!(valid_ggml_asset(
+            "app-b12966-mix-e49c75f-windows-x64-vulkan.zip"
+        ));
+        assert!(!valid_ggml_asset(
+            "app-b12966-mix-../etc-windows-x64-vulkan.zip"
+        ));
+    }
+}

@@ -1164,6 +1164,7 @@ impl Reader {
                                 .into();
                         }
                         reader.scan_models(cx);
+                        reader.rescan_after_speech_model_download();
                         if onboarding {
                             reader.start_next_onboarding_model_download(cx);
                         }

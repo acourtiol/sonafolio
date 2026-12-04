@@ -32,6 +32,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod whisper_server;
+
 pub const PARAKEET_MODEL_ID: &str = "parakeet-tdt-0.6b-v3";
 
 #[derive(Clone)]
@@ -542,6 +545,15 @@ fn transcribe_once(
     if started.elapsed() >= config.timeout {
         return Err(timeout(&config.runtime));
     }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if matches!(config.runtime, Runtime::WhisperCpp { .. })
+        && config
+            .executable
+            .file_name()
+            .is_some_and(|name| name == "whisper-server.exe")
+    {
+        return whisper_server::transcribe(config, input, cancelled, started, calibration);
+    }
     let tmp = tempfile::tempdir()?;
     let output = tmp.path().join("transcript.json");
     let diagnostics = tmp.path().join("stderr.txt");
@@ -752,6 +764,18 @@ impl Runtime {
     }
 }
 
+fn whisper_model_identity(path: &Path) -> (String, String) {
+    let weights = path.file_name().unwrap_or_default().to_string_lossy();
+    let stem = weights.strip_suffix(".bin").unwrap_or(&weights);
+    let stem = stem.strip_prefix("ggml-").unwrap_or(stem);
+    let model = ["-q8_0", "-q5_1", "-q5_0", "-q4_1", "-q4_0"]
+        .iter()
+        .find_map(|suffix| stem.strip_suffix(suffix))
+        .unwrap_or(stem)
+        .to_owned();
+    (weights.into_owned(), model)
+}
+
 fn command_for(
     config: &Configuration,
     wav: &Path,
@@ -783,14 +807,8 @@ fn command_for(
             ) {
                 command.arg("-ng");
             }
-            let stem = selected.strip_suffix(".bin").unwrap_or(&selected);
-            let model = stem.strip_prefix("ggml-").unwrap_or(stem);
-            let model = ["-q8_0", "-q5_1", "-q5_0", "-q4_1", "-q4_0"]
-                .iter()
-                .find_map(|suffix| model.strip_suffix(suffix))
-                .unwrap_or(model)
-                .to_owned();
-            Ok((command, selected.into_owned(), model))
+            let (weights, model) = whisper_model_identity(&config.model);
+            Ok((command, weights, model))
         }
         Runtime::MlxWhisper => {
             if !supports_mlx() {

@@ -1,0 +1,182 @@
+use super::*;
+use managed_runtime::fastflowlm::{
+    TranscriptOptions, request, request_multipart, reserve_loopback_port,
+};
+use std::os::windows::process::CommandExt;
+
+struct ChildGuard(std::process::Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    language: Option<String>,
+    segments: Vec<ServerSegment>,
+}
+
+#[derive(Deserialize)]
+struct ServerSegment {
+    text: String,
+    start: f64,
+    end: f64,
+}
+
+fn segments(reply: Vec<ServerSegment>, duration: Option<u64>) -> io::Result<Vec<Segment>> {
+    let mut segments = Vec::new();
+    for item in reply {
+        if !item.start.is_finite()
+            || !item.end.is_finite()
+            || item.start < 0.0
+            || item.end < item.start
+        {
+            return Err(io::Error::other(
+                "Whisper server returned invalid timestamps.",
+            ));
+        }
+        let start_ms = (item.start * 1000.0).round() as u64;
+        let end_ms = (item.end * 1000.0).round() as u64;
+        if duration.is_some_and(|end| start_ms >= end) {
+            continue;
+        }
+        segments.push(Segment {
+            text: item.text,
+            start_ms,
+            end_ms: duration.map_or(end_ms, |end| end_ms.min(end)),
+        });
+    }
+    Ok(segments)
+}
+
+pub(super) fn transcribe(
+    config: &Configuration,
+    input: Input<'_>,
+    cancelled: &AtomicBool,
+    started: Instant,
+    calibration: Option<&mut calibration::Probe>,
+) -> io::Result<Transcript> {
+    let executable = config.executable.canonicalize()?;
+    let model_path = config.model.canonicalize()?;
+    let tmp = tempfile::tempdir()?;
+    let diagnostics = tmp.path().join("device.log");
+    let public = tmp.path().join("public");
+    fs::create_dir(&public)?;
+    let port = reserve_loopback_port()?;
+    let route = format!(
+        "/{}",
+        tmp.path().file_name().unwrap_or_default().to_string_lossy()
+    );
+    let deadline = started + config.timeout;
+    let cpu_only = matches!(config.runtime, Runtime::WhisperCpp { cpu_only: true });
+    let mut command = Command::new(executable);
+    command
+        .arg("-m")
+        .arg(model_path)
+        .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+        .args(["--request-path", &route, "--no-language-probabilities"])
+        .arg("--public")
+        .arg(public)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(File::create_new(&diagnostics)?))
+        .creation_flags(0x0800_0000);
+    if cpu_only {
+        command.arg("--no-gpu");
+    }
+    let mut process = ChildGuard(command.spawn()?);
+    let pid = process.0.id();
+    let health = format!("{route}/health");
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "transcription cancelled",
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err(timeout(&config.runtime));
+        }
+        if let Some(status) = process.0.try_wait()? {
+            return Err(io::Error::other(format!(
+                "Whisper server exited during startup ({status})."
+            )));
+        }
+        let probe_deadline = deadline.min(Instant::now() + Duration::from_secs(2));
+        match request(port, pid, "GET", &health, None, cancelled, probe_deadline) {
+            Ok((200, _)) => break,
+            Ok((503, _)) => (),
+            Ok((status, _)) => {
+                return Err(io::Error::other(format!(
+                    "Whisper health check returned HTTP {status}."
+                )));
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut
+                ) => {}
+            Err(error) => return Err(error),
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let mut log_bytes = Vec::new();
+    File::open(diagnostics)?
+        .take(64 * 1024)
+        .read_to_end(&mut log_bytes)?;
+    let log = String::from_utf8_lossy(&log_bytes);
+    let backend = observed_backend(&config.runtime, &log);
+    if !cpu_only && backend != "vulkan" {
+        return Err(io::Error::other(
+            "Whisper server did not activate a Vulkan device.",
+        ));
+    }
+    if let Some(probe) = calibration {
+        probe.usage.sample(&process.0);
+        probe.load_seconds = calibration::reported_load_seconds(&log);
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(timeout(&config.runtime));
+    }
+    let duration = input.wav_duration_ms();
+    let (path, bytes) = match input {
+        Input::File(path) => (path, None),
+        Input::Pipe(bytes) => (Path::new("audio.wav"), Some(bytes.as_ref())),
+    };
+    let prompt = config
+        .prompt
+        .as_deref()
+        .map(|text| text.replace(['\r', '\n', '\0'], " "));
+    let (status, body) = request_multipart(
+        port,
+        pid,
+        path,
+        bytes,
+        &format!("{route}/inference"),
+        TranscriptOptions {
+            duration_ms: duration,
+            language: config.language.as_deref().or(Some("auto")),
+            prompt: prompt.as_deref(),
+            timeout: remaining,
+        },
+        cancelled,
+    )?;
+    if status != 200 {
+        return Err(io::Error::other(format!(
+            "Whisper inference returned HTTP {status}."
+        )));
+    }
+    let reply: Reply = serde_json::from_slice(&body).map_err(io::Error::other)?;
+    let (weights_file, model) = whisper_model_identity(&config.model);
+    Ok(Transcript {
+        segments: segments(reply.segments, duration)?,
+        language: reply.language,
+        backend: backend.into(),
+        weights_file,
+        model,
+    })
+}

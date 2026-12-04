@@ -191,6 +191,8 @@ const COMPONENTS: &[&str] = &[
     "assistant-cpu",
     "assistant-vulkan",
     "assistant-cuda",
+    "speech-cpu",
+    "speech-vulkan",
     "speech-cuda",
     "assistant-rocm",
     "media-ffmpeg",
@@ -283,10 +285,13 @@ fn discover(
             break;
         }
         let offer = (|| {
-            let active = installed(root, &id)?;
-            if id == "speech-cuda" && active.is_none() && cuda_revision.is_none() {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if matches!(id.as_str(), "speech-vulkan" | "speech-cuda")
+                && health::local_whisper_candidates()?.is_empty()
+            {
                 return Ok(None);
             }
+            let active = installed(root, &id)?;
             let revision = active
                 .map(|(revision, item)| {
                     result.installed.push(item);
@@ -326,7 +331,12 @@ impl Reader {
         };
         self.recommended_components()
             .iter()
-            .filter_map(|id| components::baseline_bytes(platform, id))
+            .filter_map(|id| match *id {
+                "speech-cpu" => Some(9_168_428),
+                "speech-vulkan" => Some(26_500_000),
+                "speech-cuda" => Some(735_571_214),
+                _ => components::baseline_bytes(platform, id),
+            })
             .sum()
     }
     fn recommended_components(&self) -> Vec<&'static str> {
@@ -334,16 +344,28 @@ impl Reader {
         if self.speakers.automatic && speaker_root().is_none() {
             ids.push("speakers");
         }
-        if self
-            .recording
-            .engines
-            .suggested_runtime_pack_ids()
-            .iter()
-            .any(|id| id == "speech-openvino")
-        {
-            ids.push("speech-openvino");
+        if self.recording.engines.onboarding_cuda_asset().is_some() {
+            ids.push("speech-cuda");
+        }
+        let suggested = self.recording.engines.suggested_runtime_pack_ids();
+        for id in ["speech-cpu", "speech-vulkan", "speech-openvino"] {
+            if suggested.iter().any(|candidate| candidate == id) {
+                ids.push(id);
+            }
         }
         ids
+    }
+
+    pub(super) fn rescan_after_speech_model_download(&mut self) {
+        if self.runtime_updates.settings.mode == Mode::Automatic
+            && self.runtime_updates.settings.recommended
+            && self
+                .recommended_components()
+                .iter()
+                .any(|id| matches!(*id, "speech-cuda" | "speech-vulkan"))
+        {
+            self.runtime_updates.scan_requested = true;
+        }
     }
 
     pub(super) fn request_recommended_runtime_packs(&mut self, cx: &mut Context<Self>) {
@@ -382,6 +404,17 @@ impl Reader {
         }
         self.recording.engines.refresh(cx);
         self.refresh_local_setup(cx);
+        if RuntimePlatform::current() == Some(RuntimePlatform::WindowsX86_64)
+            && self.runtime_updates.settings.mode == Mode::Automatic
+            && self
+                .recording
+                .engines
+                .suggested_runtime_pack_ids()
+                .iter()
+                .any(|id| id == "speech-cpu")
+        {
+            self.runtime_updates.scan_requested = true;
+        }
         cx.spawn(async move |reader, cx| {
             let mut delay = Duration::from_secs(2);
             loop {
@@ -520,6 +553,16 @@ impl Reader {
             return;
         };
         let mut ids: BTreeSet<_> = self.local_setup.updatable_packages().into_iter().collect();
+        if RuntimePlatform::current() == Some(RuntimePlatform::WindowsX86_64)
+            && self
+                .recording
+                .engines
+                .suggested_runtime_pack_ids()
+                .iter()
+                .any(|id| id == "speech-cpu")
+        {
+            ids.insert("speech-cpu".into());
+        }
         if self.runtime_updates.settings.recommended {
             ids.extend(self.recommended_components().into_iter().map(str::to_owned));
         }

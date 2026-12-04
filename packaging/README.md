@@ -32,27 +32,15 @@ python3 packaging/build-whisper.py --backend coreml --output target/release/runt
 python3 packaging/build-whisper.py --backend cpu --output target/release/runtimes/whisper/cpu
 ```
 
-Build a Windows Vulkan runtime from a Visual Studio developer shell with CMake
-and the Vulkan SDK installed and discoverable by CMake:
-
-```powershell
-py packaging\build-whisper.py --backend vulkan --output target\release\runtimes\whisper\vulkan
-```
-
-Build the Windows CPU runtime without an accelerator SDK:
-
-```powershell
-py packaging\build-whisper.py --backend cpu --output target\release\runtimes\whisper\cpu
-```
-
-The CPU CLI is built with the static MSVC runtime, so it does not need the
-separately installed Visual C++ Redistributable. The portable Windows preview
-includes it alongside Vulkan as the baseline for systems without a Vulkan
-loader.
+Windows setup downloads the CPU and CUDA Whisper CLI builds from ggml.org.
+Compatible Vulkan devices can use the paired Whisper server and GGML Vulkan
+builds from Unsloth releases. The Windows installer provisions the Visual C++
+runtime required by the publisher binaries. The portable ZIP needs that
+runtime on the host.
 
 ## Independent runtime updates
 
-The pilot reads official publisher metadata directly. llama.cpp supplies assistant binaries, whisper.cpp supplies Windows CUDA transcription builds, PyPI supplies Intel GenAI and its compatible dependencies, FastFlowLM supplies eligible AMD NPU updates, and BtbN supplies the Windows LGPL FFmpeg and ffprobe pair. Recording and inference use local files. The updater sends package requests and receives no meeting content. Before activating a replacement CUDA transcription build, Sonafolio runs the bundled sample through a verified local model and requires a CUDA device in the backend diagnostic. A failed check keeps the previous engine available.
+The pilot reads official publisher metadata directly. llama.cpp supplies assistant binaries, ggml.org supplies Windows CPU and CUDA transcription builds, Unsloth supplies the paired Windows Vulkan runtime, PyPI supplies Intel GenAI and its compatible dependencies, FastFlowLM supplies eligible AMD NPU updates, and BtbN supplies the Windows LGPL FFmpeg and ffprobe pair. Recording and inference use local files. The updater sends package requests and receives no meeting content. Before activating a Windows CUDA or Vulkan build, Sonafolio runs the bundled sample through a verified local model and checks the requested GPU backend. A failed check keeps the previous engine available.
 
 Recommended setup downloads the Sherpa speaker models on both platforms. Windows also downloads the matching native libraries. The pilot pins the Sherpa C ABI and voice embedding model so previously enrolled speakers remain comparable. macOS ships the small signed native libraries with its hardened helper. The installer retains the custom Whisper engines and Apple media helpers whose build settings the app depends on.
 
@@ -149,7 +137,7 @@ CI runs on GitHub’s latest hosted images. The Linux release binaries build in 
 | --- | --- | --- |
 | Windows x64 with supported Radeon hardware | Vulkan and CPU, with optional ROCm | Verify backend selection on a compatible device |
 | M2–M5, 8–24 GB, macOS 15+ | Apple Silicon Metal, Core ML and CPU helpers were built from pinned whisper.cpp 1.9.6 source and inspected as ARM64 Mach-O. The Core ML binary links Apple CoreML and includes whisper.cpp Core ML encoder code; it is ANE-eligible, while decoder work stays on CPU. This is build evidence only. | Run the signed bundle on physical Macs, including 8 GB, M4 16 GB and M5 24 GB systems. Verify Core ML model loading, observed transcription backend, permission prompts, live latency and memory pressure. Logs cannot prove ANE residency. |
-| Ryzen AI and Intel Core Ultra 200V laptops, 16–32 GB, Windows 11 | CPU and Vulkan runtimes are packaged. An optional Ryzen AI encoder requires its matching runtime and model cache. | Run microphone and loopback capture on both laptop families. Record which backend actually runs. Intel NPU and Apple Core ML execution have no physical-device qualification in this pilot; Core ML helper build/link evidence is available, but does not prove ANE residency. |
+| Ryzen AI and Intel Core Ultra 200V laptops, 16–32 GB, Windows 11 | CPU and Vulkan runtimes are downloaded during setup. An optional Ryzen AI encoder requires its matching runtime and model cache. | Run microphone and loopback capture on both laptop families. Record which backend actually runs. Intel NPU and Apple Core ML execution have no physical-device qualification in this pilot; Core ML helper build/link evidence is available, but does not prove ANE residency. |
 
 For a pilot, start with the bilingual sample, then use a consented English and French meeting with two people. Compare the live and final transcripts, named speakers, a recurring proper noun, an action and its cited line. Close and reopen the app, export reviewed minutes, restore an offline backup, and verify an excluded collection stays out of an MCP client’s replies. The browser companion has a separate [capture qualification record](../browser/chrome/tests/QUALIFICATION.md).
 

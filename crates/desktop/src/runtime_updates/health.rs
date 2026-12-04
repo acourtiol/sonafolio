@@ -42,6 +42,41 @@ pub(super) fn verify(
             }
         }
         #[cfg(all(windows, target_arch = "x86_64"))]
+        "speech-cpu" => {
+            if !valid_whisper_cli_help(&run(Command::new(path).arg("--help"), cancel)?) {
+                return Err(failure(
+                    "The publisher CPU engine failed its command-line health check.",
+                ));
+            }
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        "speech-vulkan" => {
+            let model = local_whisper_model(cancel)?
+                .ok_or_else(|| failure("Install a Whisper model to qualify Vulkan."))?;
+            let sample = crate::model_guide::calibration::bundled_pilot_sample(cancel)?;
+            let config = sonafolio_speech::Configuration {
+                executable: path.to_owned(),
+                model,
+                language: Some("en".into()),
+                prompt: None,
+                runtime: sonafolio_speech::Runtime::WhisperCpp { cpu_only: false },
+                fallbacks: Vec::new(),
+                timeout: Duration::from_secs(60),
+            };
+            let transcript = sonafolio_speech::Transcriber::new(&config)
+                .transcribe_wav_bytes(sample.full_wav_bytes().to_vec(), cancel)?;
+            if transcript.backend != "vulkan"
+                || !transcript
+                    .segments
+                    .iter()
+                    .any(|segment| segment.text.chars().any(char::is_alphanumeric))
+            {
+                return Err(failure(
+                    "The publisher Whisper engine could not transcribe the sample with Vulkan.",
+                ));
+            }
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
         "speech-cuda" => {
             let model = local_whisper_model(cancel)?.ok_or_else(|| {
                 failure("No compatible local Whisper model is available to qualify CUDA")
@@ -240,7 +275,8 @@ fn verify_cuda_inference(output: &str, transcript: &str) -> io::Result<()> {
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn local_whisper_model(cancel: &AtomicBool) -> io::Result<Option<std::path::PathBuf>> {
+pub(super) fn local_whisper_candidates()
+-> io::Result<Vec<sonafolio_speech::catalog::ModelCandidate>> {
     let preferences = crate::preferences::Preferences::load()?;
     let mut directories = Vec::new();
     if let Some(model) = preferences.speech.model.as_deref()
@@ -263,7 +299,12 @@ fn local_whisper_model(cancel: &AtomicBool) -> io::Result<Option<std::path::Path
         (left.file_bytes(), &left.path).cmp(&(right.file_bytes(), &right.path))
     });
     candidates.dedup_by(|left, right| left.path == right.path);
-    for model in candidates {
+    Ok(candidates)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn local_whisper_model(cancel: &AtomicBool) -> io::Result<Option<std::path::PathBuf>> {
+    for model in local_whisper_candidates()? {
         match sonafolio_speech::verify_speech_model(&model, cancel) {
             Ok(()) => return Ok(Some(model.path)),
             Err(error)

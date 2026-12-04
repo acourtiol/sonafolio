@@ -19,6 +19,8 @@ use std::{
 use tempfile::Builder as TempBuilder;
 use url::Url;
 
+mod unsloth;
+
 const API_MAX: usize = 12 * 1024 * 1024;
 const ASSET_MAX: u64 = 2 * 1024 * 1024 * 1024;
 const EXTRACT_MAX: u64 = 4 * 1024 * 1024 * 1024;
@@ -60,6 +62,8 @@ pub fn github_supported_components(platform: RuntimePlatform) -> Vec<&'static st
         "assistant-vulkan",
         "assistant-cuda",
         "assistant-rocm",
+        "speech-cpu",
+        "speech-vulkan",
         "speech-cuda",
         "assistant-metal",
         "speech-fastflowlm",
@@ -144,6 +148,9 @@ impl GithubRuntimeProvider {
         let Some(spec) = asset_spec(id, platform) else {
             return Ok(None);
         };
+        if matches!(spec.assets, AssetPattern::WhisperVulkan) {
+            return unsloth::discover(platform, &spec, current_revision, cancelled);
+        }
         let api = format!(
             "{RELEASE_API}/{}/{}/releases?per_page=30",
             spec.owner, spec.repo
@@ -154,8 +161,10 @@ impl GithubRuntimeProvider {
             check_cancelled(cancelled)?;
             let nightly_build = (spec.repo == "llama.cpp"
                 && Spec::llama_revision(&release.tag_name).is_some())
-                || (matches!(spec.assets, AssetPattern::WhisperCuda)
-                    && Spec::whisper_revision(&release.tag_name).is_some());
+                || (matches!(
+                    spec.assets,
+                    AssetPattern::WhisperCpu | AssetPattern::WhisperCuda
+                ) && Spec::whisper_revision(&release.tag_name).is_some());
             if release.draft || (release.prerelease && !nightly_build) {
                 continue;
             }
@@ -170,6 +179,9 @@ impl GithubRuntimeProvider {
             } else {
                 spec.assets_for(&release.tag_name)
             };
+            if expected_assets.is_empty() {
+                continue;
+            }
             for expected in &expected_assets {
                 let Some(asset) = release.assets.iter().find(|a| a.name == *expected) else {
                     selected.clear();
@@ -206,9 +218,7 @@ impl GithubRuntimeProvider {
                     size: asset.size,
                 });
             }
-            if selected.len() != expected_assets.len()
-                || (matches!(spec.assets, AssetPattern::FfmpegN91) && selected.len() != 1)
-            {
+            if selected.len() != expected_assets.len() {
                 continue;
             }
             let bytes = selected.iter().map(|a| a.size).sum();
@@ -284,11 +294,15 @@ impl GithubRuntimeProvider {
         let staging = TempBuilder::new()
             .prefix(".stage-")
             .tempdir_in(&component)?;
-        for pin in &update.assets {
+        for (index, pin) in update.assets.iter().enumerate() {
             check_cancelled(cancelled)?;
             let archive_path = staging.path().join(&pin.name);
             download_asset(pin, &archive_path, cancelled)?;
-            extract_archive(&archive_path, staging.path(), &pin.name)?;
+            if update.id == "speech-vulkan" && index == 1 {
+                unsloth::extract_ggml(&archive_path, staging.path(), &pin.name)?;
+            } else {
+                extract_archive(&archive_path, staging.path(), &pin.name)?;
+            }
             fs::remove_file(archive_path)?;
         }
         let executable = staging.path().join(&update.entry);
@@ -611,7 +625,9 @@ enum AssetPattern {
     LlamaRocm,
     LlamaMac,
     LlamaLinux,
+    WhisperCpu,
     WhisperCuda,
+    WhisperVulkan,
 }
 enum EntryPattern {
     Fixed(&'static str),
@@ -648,7 +664,15 @@ impl Spec {
             AssetPattern::WhisperCuda if Self::whisper_revision(tag).is_some() => {
                 vec!["whisper-bin-win-cuda-12.4.0-x64.zip".to_owned()]
             }
-            AssetPattern::WhisperCuda => Vec::new(),
+            AssetPattern::WhisperCpu if Self::whisper_revision(tag).is_some() => {
+                vec!["whisper-bin-x64.zip".to_owned()]
+            }
+            AssetPattern::WhisperVulkan if unsloth::revision(tag).is_some() => {
+                vec![unsloth::whisper_asset(tag)]
+            }
+            AssetPattern::WhisperCpu | AssetPattern::WhisperCuda | AssetPattern::WhisperVulkan => {
+                Vec::new()
+            }
             AssetPattern::LlamaCpu
             | AssetPattern::LlamaVulkan
             | AssetPattern::LlamaCuda
@@ -666,7 +690,8 @@ impl Spec {
             | AssetPattern::LlamaRocm
             | AssetPattern::LlamaMac
             | AssetPattern::LlamaLinux => Self::llama_revision(tag),
-            AssetPattern::WhisperCuda => Self::whisper_revision(tag),
+            AssetPattern::WhisperCpu | AssetPattern::WhisperCuda => Self::whisper_revision(tag),
+            AssetPattern::WhisperVulkan => unsloth::revision(tag),
             AssetPattern::VersionedFastFlow => {
                 let v = tag.strip_prefix('v').unwrap_or(tag);
                 let mut p = v.split('.');
@@ -777,6 +802,18 @@ fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
             repo: "llama.cpp",
             assets: AssetPattern::LlamaCuda,
             entry: EntryPattern::Fixed("llama-server.exe"),
+        }),
+        ("speech-cpu", RuntimePlatform::WindowsX86_64) => Some(Spec {
+            owner: "ggml-org",
+            repo: "whisper.cpp",
+            assets: AssetPattern::WhisperCpu,
+            entry: EntryPattern::Fixed("Release/whisper-cli.exe"),
+        }),
+        ("speech-vulkan", RuntimePlatform::WindowsX86_64) => Some(Spec {
+            owner: "unslothai",
+            repo: "whisper.cpp",
+            assets: AssetPattern::WhisperVulkan,
+            entry: EntryPattern::Fixed("whisper-server.exe"),
         }),
         ("speech-cuda", RuntimePlatform::WindowsX86_64) => Some(Spec {
             owner: "ggml-org",
@@ -953,7 +990,17 @@ fn validate_update(u: &RuntimeUpdate) -> io::Result<()> {
             "The selected runtime component is not supported on this platform.",
         ));
     };
-    let expected = spec.assets_for(&u.version);
+    let mut expected = spec.assets_for(&u.version);
+    if matches!(spec.assets, AssetPattern::WhisperVulkan) {
+        expected.push(
+            u.assets
+                .get(1)
+                .filter(|pin| unsloth::valid_ggml_asset(&pin.name))
+                .ok_or_else(|| invalid("Missing paired Vulkan runtime archive."))?
+                .name
+                .clone(),
+        );
+    }
     let expected_revision = spec.revision_for(&u.version).or_else(|| {
         matches!(spec.assets, AssetPattern::FfmpegN91)
             .then(|| u.assets.first().map(|a| a.id))

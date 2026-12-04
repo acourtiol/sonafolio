@@ -53,7 +53,12 @@ def sources():
     return [
         ("Whisper source", "v" + pin("packaging/build-whisper.py", r'UPSTREAM_VERSION = "([\d.]+)"'),
          lambda: release("ggml-org/whisper.cpp")),
-        ("Whisper Windows binaries", whisper, lambda: build("ggml-org/whisper.cpp", r"b\d+", r"whisper-bin-x64.zip")),
+        ("Whisper Windows CPU", whisper, lambda: build("ggml-org/whisper.cpp", r"b\d+", r"whisper-bin-x64.zip")),
+        ("Whisper Windows CUDA 12.4", whisper,
+         lambda: build("ggml-org/whisper.cpp", r"b\d+", r"whisper-bin-win-cuda-12\.4\.0-x64\.zip")),
+        ("Unsloth Whisper Windows Vulkan companion", None,
+         lambda: build("unslothai/whisper.cpp", r"v[\d.]+-unsloth\.\d+",
+                       r"whisper-v[\d.]+-unsloth\.\d+-windows-x64-slim\.zip")),
         ("llama.cpp binaries", llama, lambda: build("ggml-org/llama.cpp", r"b\d+", r"llama-b\d+-bin-macos-arm64.tar.gz")),
         ("FFmpeg source", pin("packaging/build-media.py", r'VERSION = "([\d.]+)"'),
          lambda: numeric_latest(re.findall(r'href="ffmpeg-(\d+(?:\.\d+)+)\.tar\.xz"', get("https://ffmpeg.org/releases/")))),
@@ -71,8 +76,6 @@ def sources():
             release["name"].removeprefix("Python ") for release in json_at(
                 "https://www.python.org/api/v2/downloads/release/?is_published=true")
             if not release["pre_release"] and re.fullmatch(r"Python 3\.\d+\.\d+", release["name"]))),
-        ("LunarG Windows SDK", pin(".github/workflows/desktop-preview.yml", r'VulkanSDK-([\d.]+)'),
-         lambda: json_at("https://vulkan.lunarg.com/sdk/latest/windows.json")["windows"]),
         ("Velopack tool", json.loads((ROOT / ".config/dotnet-tools.json").read_text())["tools"]["vpk"]["version"],
          lambda: numeric_latest(v for v in json_at("https://api.nuget.org/v3-flatcontainer/vpk/index.json")["versions"]
                                 if re.fullmatch(r"[\d]+(?:\.\d+)+", v))),
@@ -83,9 +86,11 @@ def inspect(row):
     name, current, discover = row
     try:
         upstream = discover()
+        if current is None:
+            return [name, "Managed", upstream, "Available from publisher"], True
         return [name, current, upstream, "Current" if upstream == current else "Newer publisher release"], True
     except Exception as error:
-        return [name, current, "Unavailable", type(error).__name__], False
+        return [name, current or "Managed", "Unavailable", type(error).__name__], False
 
 
 if __name__ == "__main__":

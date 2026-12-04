@@ -1101,11 +1101,11 @@ pub struct Session {
     telemetry_confirmed: std::sync::Arc<AtomicBool>,
 }
 
-struct TranscriptOptions<'a> {
-    duration_ms: Option<u64>,
-    language: Option<&'a str>,
-    prompt: Option<&'a str>,
-    timeout: std::time::Duration,
+pub(crate) struct TranscriptOptions<'a> {
+    pub(crate) duration_ms: Option<u64>,
+    pub(crate) language: Option<&'a str>,
+    pub(crate) prompt: Option<&'a str>,
+    pub(crate) timeout: std::time::Duration,
 }
 
 impl Session {
@@ -1352,6 +1352,7 @@ impl Session {
                 pid,
                 path,
                 bytes,
+                "/v1/audio/transcriptions",
                 TranscriptOptions {
                     duration_ms,
                     language,
@@ -1476,17 +1477,18 @@ fn device_report_confirms_npu(body: &[u8]) -> bool {
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn reserve_loopback_port() -> io::Result<u16> {
+pub(crate) fn reserve_loopback_port() -> io::Result<u16> {
     let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
     Ok(listener.local_addr()?.port())
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn request_multipart(
+pub(crate) fn request_multipart(
     port: u16,
     pid: u32,
     path: &Path,
     bytes: Option<&[u8]>,
+    endpoint: &str,
     options: TranscriptOptions<'_>,
     cancelled: &AtomicBool,
 ) -> io::Result<(u16, Vec<u8>)> {
@@ -1511,9 +1513,14 @@ fn request_multipart(
             .as_nanos()
     );
     let mut prefix = Vec::new();
-    append_field(&mut prefix, &boundary, "model", "whisper-v3:turbo")?;
+    let fastflowlm = endpoint == "/v1/audio/transcriptions";
+    if fastflowlm {
+        append_field(&mut prefix, &boundary, "model", "whisper-v3:turbo")?;
+    }
     append_field(&mut prefix, &boundary, "response_format", "verbose_json")?;
-    if let Some(language) = language.filter(|value| !value.is_empty() && *value != "auto") {
+    if let Some(language) =
+        language.filter(|value| !value.is_empty() && (!fastflowlm || *value != "auto"))
+    {
         append_field(&mut prefix, &boundary, "language", language)?;
     }
     if let Some(prompt) = prompt.filter(|value| !value.is_empty()) {
@@ -1525,10 +1532,10 @@ fn request_multipart(
     let deadline = Instant::now() + timeout;
     let mut stream = connect_verified(port, pid, deadline)?;
     stream.set_write_timeout(Some(std::time::Duration::from_secs(2)))?;
-    stream.set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
+    stream.set_read_timeout(Some(std::time::Duration::from_millis(250)))?;
     write!(
         stream,
-        "POST /v1/audio/transcriptions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {content_length}\r\n\r\n"
+        "POST {endpoint} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {content_length}\r\n\r\n"
     )?;
     stream.write_all(&prefix)?;
     if let Some(bytes) = bytes {
@@ -1551,7 +1558,7 @@ fn request_multipart(
         }
     }
     stream.write_all(suffix.as_bytes())?;
-    read_http_response(stream, deadline)
+    read_http_response(stream, deadline, cancelled)
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -1559,7 +1566,7 @@ fn append_field(output: &mut Vec<u8>, boundary: &str, name: &str, value: &str) -
     if value.contains(['\r', '\n', '\0']) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Invalid FastFlowLM multipart field.",
+            "Invalid local speech multipart field.",
         ));
     }
     output.extend_from_slice(
@@ -1572,7 +1579,7 @@ fn append_field(output: &mut Vec<u8>, boundary: &str, name: &str, value: &str) -
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn request(
+pub(crate) fn request(
     port: u16,
     pid: u32,
     method: &str,
@@ -1593,7 +1600,8 @@ fn request(
         stream.write_all(body)?;
     }
     check_cancelled(cancelled)?;
-    read_http_response(stream, deadline)
+    let deadline = deadline.min(std::time::Instant::now() + std::time::Duration::from_secs(2));
+    read_http_response(stream, deadline, cancelled)
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -1614,7 +1622,7 @@ fn connect_verified(
     if peer.ip() != IpAddr::V4(Ipv4Addr::LOCALHOST) || peer.port() != port {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "FastFlowLM connection escaped loopback.",
+            "Local speech connection escaped loopback.",
         ));
     }
     let local_port = stream.local_addr()?.port();
@@ -1626,7 +1634,7 @@ fn connect_verified(
         if std::time::Instant::now() >= check_until || std::time::Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "The accepted FastFlowLM TCP connection is not owned by the spawned child process.",
+                "The accepted local speech TCP connection is not owned by the spawned child process.",
             ));
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -1729,11 +1737,13 @@ fn tcp_connection_owned_by(pid: u32, server_port: u16, client_port: u16) -> io::
 fn read_http_response(
     mut stream: std::net::TcpStream,
     deadline: std::time::Instant,
+    cancelled: &AtomicBool,
 ) -> io::Result<(u16, Vec<u8>)> {
     const MAX_RESPONSE: usize = 16 * 1024 * 1024;
     let mut response = Vec::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
+        check_cancelled(cancelled)?;
         check_deadline(deadline)?;
         match stream.read(&mut buffer) {
             Ok(0) => break,
@@ -1741,7 +1751,7 @@ fn read_http_response(
                 if response.len().saturating_add(count) > MAX_RESPONSE {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "FastFlowLM response exceeded its size limit.",
+                        "Local speech response exceeded its size limit.",
                     ));
                 }
                 response.extend_from_slice(&buffer[..count]);
@@ -1750,10 +1760,7 @@ fn read_http_response(
                 if error.kind() == io::ErrorKind::TimedOut
                     || error.kind() == io::ErrorKind::WouldBlock =>
             {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "FastFlowLM HTTP response timed out.",
-                ));
+                continue;
             }
             Err(error) => return Err(error),
         }
@@ -1764,7 +1771,7 @@ fn read_http_response(
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "FastFlowLM returned an invalid HTTP response.",
+                "Local speech engine returned an invalid HTTP response.",
             )
         })?;
     let headers = std::str::from_utf8(&response[..split]).map_err(io::Error::other)?;
@@ -1776,7 +1783,7 @@ fn read_http_response(
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "FastFlowLM returned an invalid HTTP status.",
+                "Local speech engine returned an invalid HTTP status.",
             )
         })?;
     Ok((status, response[split + 4..].to_vec()))
@@ -1787,7 +1794,7 @@ fn check_deadline(deadline: std::time::Instant) -> io::Result<()> {
     if std::time::Instant::now() >= deadline {
         Err(io::Error::new(
             io::ErrorKind::TimedOut,
-            "FastFlowLM transcription timed out.",
+            "Local speech transcription timed out.",
         ))
     } else {
         Ok(())

@@ -31,8 +31,6 @@ if ($ChannelName -and $ChannelName -notmatch '\A[A-Za-z0-9][A-Za-z0-9.-]{0,59}\z
 $channel = if ([string]::IsNullOrWhiteSpace($ChannelName)) { $runtime } else { "$ChannelName-$runtime" }
 $root = Join-Path ([IO.Path]::GetTempPath()) ("sonafolio-preview-" + [guid]::NewGuid().ToString('N'))
 $app = Join-Path $root 'Sonafolio'
-$runtimeSource = Join-Path $release 'runtimes\whisper\vulkan'
-$cpuRuntimeSource = Join-Path $release 'runtimes\whisper\cpu'
 $rocmSeed = Join-Path $release 'runtimes\whisper\rocm-seed'
 $extensionSource = Join-Path $PSScriptRoot '..\..\browser\chrome'
 
@@ -58,12 +56,8 @@ try {
         (Join-Path $release 'sonafolio-speaker-helper.exe'),
         (Join-Path $release 'sonafolio-browser-host.exe'),
         (Join-Path $release 'sonafolio-mcp.exe'),
-        (Join-Path $cpuRuntimeSource 'whisper-cli.exe'),
-        (Join-Path $cpuRuntimeSource 'whisper.cpp-LICENSE'),
         (Join-Path $rocmSeed 'whisper-cli.exe'),
         (Join-Path $rocmSeed 'whisper.cpp-LICENSE'),
-        (Join-Path $runtimeSource 'whisper-cli.exe'),
-        (Join-Path $runtimeSource 'whisper.cpp-LICENSE'),
         (Join-Path $extensionSource 'manifest.json'),
         (Join-Path $PSScriptRoot '..\..\LICENSE')
     )) {
@@ -84,10 +78,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../assets/fonts/LICENSE-DejaVu.txt') -Destination $app
     Copy-Item -Path (Join-Path $PSScriptRoot '../../assets/brand/OFL-*.txt') -Destination $app
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\LICENSE') -Destination (Join-Path $app 'LICENSE')
-    New-Item -ItemType Directory -Path (Join-Path $app 'runtimes\whisper\cpu') -Force | Out-Null
-    Copy-Item -Path (Join-Path $cpuRuntimeSource '*') -Destination (Join-Path $app 'runtimes\whisper\cpu') -Recurse
-    New-Item -ItemType Directory -Path (Join-Path $app 'runtimes\whisper\vulkan') -Force | Out-Null
-    Copy-Item -Path (Join-Path $runtimeSource '*') -Destination (Join-Path $app 'runtimes\whisper\vulkan') -Recurse
+    New-Item -ItemType Directory -Path (Join-Path $app 'runtimes\whisper') -Force | Out-Null
     Copy-Item -LiteralPath $rocmSeed -Destination (Join-Path $app 'runtimes\whisper\rocm-seed') -Recurse
     $extensionDestination = Join-Path $app 'browser\chrome'
     & python (Join-Path $PSScriptRoot '..\build-chrome.py') --unpacked --output $extensionDestination

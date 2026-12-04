@@ -33,7 +33,7 @@ cargo test --locked --workspace
 
 For a development Windows executable, build on Windows with the Windows SDK
 shader compiler available to Cargo. The preview workflow packages the app with
-CPU and Vulkan transcription and the small adapter used for optional ROCm downloads. Recommended setup downloads speaker models and the Intel OpenVINO engine on compatible hardware.
+the small adapter used for optional ROCm downloads. Sonafolio downloads Windows Whisper CPU and CUDA from ggml.org releases. Recommended setup can also download the paired Unsloth Whisper and Vulkan releases, speaker models, and the Intel OpenVINO engine on compatible hardware.
 
 ```powershell
 cargo build --locked --release -p sonafolio-desktop -p sonafolio-browser-bridge -p sonafolio-speakers -p sonafolio-mcp
@@ -184,7 +184,7 @@ Use **Full notebook backup** and **Restore backup** to move one meeting and its 
   It automatically recognizes speech across 25 supported European languages.
   Choose Whisper to force a language or pass vocabulary hints to the model.
 - **Settings → Models & hardware → Local runtime updates** checks upstream publishers daily. Choose automatic installation while idle, notification, or manual checks. Downloads use public publisher services without an account. Sonafolio verifies the package and tests it on the device before activating it. A failed download or hardware test keeps the working engine available.
-- On **Apple Silicon**, the app includes Core ML for the speech encoder, Metal for GPU transcription and a CPU fallback. macOS chooses how to schedule Core ML operations. On **Intel Core Ultra**, the on-demand OpenVINO runtime discovers the available Intel NPU and GPU, then uses a matching Base or Small model. On **Radeon**, Vulkan works immediately and compatible adapters can install ROCm in **Settings → Models & hardware**. Eligible **Ryzen AI 300** laptops can download the NPU encoder and runtime. On **Ryzen AI 400** laptops, setup offers a private FastFlowLM runtime and Whisper Turbo. The 400-series path needs a physical pilot run. Automatic setup checks hardware and model compatibility. Each transcript records the backend that actually ran. See the [runtime and device matrix](packaging/README.md#pilot-transcription-runtimes).
+- On **Apple Silicon**, the app includes Core ML for the speech encoder, Metal for GPU transcription and a CPU fallback. macOS chooses how to schedule Core ML operations. On **Intel Core Ultra**, the on-demand OpenVINO runtime discovers the available Intel NPU and GPU, then uses a matching Base or Small model. On **Radeon**, recommended setup downloads Vulkan and compatible adapters can install ROCm in **Settings → Models & hardware**. Eligible **Ryzen AI 300** laptops can download the NPU encoder and runtime. On **Ryzen AI 400** laptops, setup offers a private FastFlowLM runtime and Whisper Turbo. The 400-series path needs a physical pilot run. Automatic setup checks hardware and model compatibility. Each transcript records the backend that actually ran. See the [runtime and device matrix](packaging/README.md#pilot-transcription-runtimes).
 - Select **Use a custom engine** or set `SONAFOLIO_WHISPER` to use your own
   executable. On Apple Silicon, **MLX Whisper** uses your local Python
   environment with `mlx-whisper`. Choose a downloaded model folder containing
