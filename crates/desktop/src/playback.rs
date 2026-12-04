@@ -226,7 +226,8 @@ impl Playback {
     ) -> io::Result<()> {
         let kind = track_kind(path)
             .ok_or_else(|| io::Error::other("Could not identify the speaker's audio track."))?;
-        let source = speaker_sample_source(path, start, end)?;
+        let source = retained_audio_slice(path, start, end)?
+            .ok_or_else(|| io::Error::other("The speaker sample is outside the retained audio."))?;
         let player = Player::connect_new(self._stream.mixer());
         player.pause();
         player.set_volume(settings.get(kind).volume);
@@ -239,24 +240,22 @@ impl Playback {
     }
 }
 
-fn speaker_sample_source(
+pub(super) fn retained_audio_slice(
     path: &Path,
     start: Duration,
     end: Duration,
-) -> io::Result<impl Source + use<>> {
+) -> io::Result<Option<impl Source + use<>>> {
     let mut decoder = Decoder::try_from(File::open(path)?).map_err(io::Error::other)?;
     let end = decoder
         .total_duration()
         .map_or(end, |length| length.min(end));
     if start >= end {
-        return Err(io::Error::other(
-            "The speaker sample is outside the retained audio.",
-        ));
+        return Ok(None);
     }
     if !start.is_zero() {
         decoder.try_seek(start).map_err(io::Error::other)?;
     }
-    Ok(decoder.take_duration(end - start))
+    Ok(Some(decoder.take_duration(end - start)))
 }
 
 fn build_tracks(
@@ -651,18 +650,21 @@ mod tests {
             wav.extend(sample.to_le_bytes());
         }
         std::fs::write(&file, wav).unwrap();
-        let output = speaker_sample_source(
+        let output = retained_audio_slice(
             &file,
             Duration::from_millis(500),
             Duration::from_millis(750),
         )
+        .unwrap()
         .unwrap()
         .collect::<Vec<_>>();
         // Rodio may round the cutoff down by one frame.
         assert!((3_999..=4_000).contains(&output.len()));
         assert!(output.iter().all(|sample| *sample == 0.5));
         assert!(
-            speaker_sample_source(&file, Duration::from_secs(2), Duration::from_secs(3)).is_err()
+            retained_audio_slice(&file, Duration::from_secs(2), Duration::from_secs(3))
+                .unwrap()
+                .is_none()
         );
     }
 

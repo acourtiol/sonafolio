@@ -1,4 +1,5 @@
 //! Organize related recordings in the shared Matter file format.
+mod clip_audio;
 mod content;
 mod follow_up;
 

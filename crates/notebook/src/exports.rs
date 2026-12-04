@@ -13,9 +13,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs::File,
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
@@ -98,6 +99,273 @@ impl Default for ExportOptions {
 pub struct ExcerptRange {
     pub from_ms: u64,
     pub to_ms: u64,
+}
+
+/// A selected source-timed moment from one finalized notebook.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MomentSelection {
+    pub session: PathBuf,
+    pub moment_id: String,
+}
+
+/// A prepared transcript line used by the same review and export content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedTranscriptLine {
+    elapsed_ms: u64,
+    speaker: String,
+    text: String,
+}
+
+impl PreparedTranscriptLine {
+    pub fn elapsed_ms(&self) -> u64 {
+        self.elapsed_ms
+    }
+    pub fn speaker(&self) -> &str {
+        &self.speaker
+    }
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+/// An immutable transcript clip prepared once for review and export.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedMomentClip {
+    session: PathBuf,
+    session_id: String,
+    title: String,
+    started_at_utc: Option<String>,
+    moment_id: String,
+    elapsed_ms: u64,
+    kind: String,
+    text: String,
+    from_ms: u64,
+    to_ms: u64,
+    transcript: Vec<PreparedTranscriptLine>,
+}
+
+impl PreparedMomentClip {
+    pub fn session_path(&self) -> &Path {
+        &self.session
+    }
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+    pub fn started_at_utc(&self) -> Option<&str> {
+        self.started_at_utc.as_deref()
+    }
+    pub fn moment_id(&self) -> &str {
+        &self.moment_id
+    }
+    pub fn elapsed_ms(&self) -> u64 {
+        self.elapsed_ms
+    }
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+    pub fn context_bounds(&self) -> (u64, u64) {
+        (self.from_ms, self.to_ms)
+    }
+    pub fn transcript(&self) -> &[PreparedTranscriptLine] {
+        &self.transcript
+    }
+}
+
+/// Prepare the exact transcript context shown during review for selected moments.
+/// Each clip contains a 30-second window centered on the source moment where possible.
+pub fn prepare_moment_selection(
+    selection: &[MomentSelection],
+    cancelled: &AtomicBool,
+) -> io::Result<Vec<PreparedMomentClip>> {
+    check_cancelled(cancelled)?;
+    if selection.is_empty() {
+        return Err(invalid("Select at least one meeting moment."));
+    }
+    let mut groups = std::collections::BTreeMap::<PathBuf, Vec<(usize, String)>>::new();
+    let mut unique = BTreeSet::new();
+    for (index, selected) in selection.iter().enumerate() {
+        check_cancelled(cancelled)?;
+        let session = selected.session.canonicalize()?;
+        if unique.insert((session.clone(), selected.moment_id.clone())) {
+            groups
+                .entry(session)
+                .or_default()
+                .push((index, selected.moment_id.clone()));
+        }
+    }
+    let mut prepared = vec![None; selection.len()];
+    for (session, group) in groups {
+        check_cancelled(cancelled)?;
+        let _lock = match crate::lock_session(&session) {
+            Ok(lock) => Some(lock),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+                ) =>
+            {
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        let annotations = Notebook::read_annotations(&session)?;
+        let notebook = Notebook::open_transcript(&session)?;
+        let duration = notebook
+            .transcript
+            .iter()
+            .map(|row| row.end_ms)
+            .max()
+            .unwrap_or(0)
+            .max(notebook.duration_ms);
+        for (index, moment_id) in group {
+            check_cancelled(cancelled)?;
+            let moment = annotations
+                .entries
+                .iter()
+                .find(|moment| moment.id == moment_id)
+                .ok_or_else(|| invalid("A selected moment is no longer available."))?;
+            let center = moment.elapsed_ms.min(duration);
+            let from_ms = center.saturating_sub(15_000);
+            let to_ms = center.saturating_add(15_000).min(duration);
+            let transcript = notebook
+                .transcript
+                .iter()
+                .filter(|row| !row.marker && row.start_ms < to_ms && row.end_ms > from_ms)
+                .map(|row| PreparedTranscriptLine {
+                    elapsed_ms: row.start_ms,
+                    speaker: row.label.clone(),
+                    text: row.text.clone(),
+                })
+                .collect();
+            prepared[index] = Some(PreparedMomentClip {
+                session: session.clone(),
+                session_id: notebook.id.clone(),
+                title: notebook.title.clone(),
+                started_at_utc: notebook.started_at_utc.clone(),
+                moment_id: moment.id.clone(),
+                elapsed_ms: moment.elapsed_ms,
+                kind: moment.kind.clone(),
+                text: moment.text.clone(),
+                from_ms,
+                to_ms,
+                transcript,
+            });
+        }
+    }
+    let clips = prepared.into_iter().flatten().collect::<Vec<_>>();
+    if clips.is_empty() {
+        return Err(invalid("Select at least one meeting moment."));
+    }
+    Ok(clips)
+}
+
+/// Save the exact prepared selection as Markdown. Audio and private notes are not included.
+pub fn export_prepared_moment_clips(
+    clips: &[PreparedMomentClip],
+    destination: &Path,
+    cancelled: &AtomicBool,
+) -> io::Result<()> {
+    check_cancelled(cancelled)?;
+    if clips.is_empty() {
+        return Err(invalid("Select at least one meeting moment."));
+    }
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()?;
+    let filename = destination
+        .file_name()
+        .ok_or_else(|| invalid("Choose an export filename."))?;
+    let destination = parent.join(filename);
+    for clip in clips {
+        let session = clip.session.canonicalize()?;
+        if parent.starts_with(&session) {
+            return Err(invalid(
+                "Choose an export destination outside the notebook folders.",
+            ));
+        }
+    }
+    if destination.try_exists()? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "An export with this name already exists.",
+        ));
+    }
+    let mut temporary = tempfile::NamedTempFile::new_in(&parent)?;
+    write_prepared_moment_clips(clips, temporary.as_file_mut(), cancelled)?;
+    temporary.as_file().sync_all()?;
+    check_cancelled(cancelled)?;
+    temporary
+        .persist_noclobber(destination)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+/// Write the reviewed Markdown content, for inclusion in another export container.
+pub fn write_prepared_moment_clips(
+    clips: &[PreparedMomentClip],
+    writer: &mut impl Write,
+    cancelled: &AtomicBool,
+) -> io::Result<()> {
+    check_cancelled(cancelled)?;
+    if clips.is_empty() {
+        return Err(invalid("Select at least one meeting moment."));
+    }
+    writeln!(writer, "# Selected meeting moments\n")?;
+    writeln!(
+        writer,
+        "Transcript excerpts centered on each selected moment. Private notes are not included.\n"
+    )?;
+    for clip in clips {
+        check_cancelled(cancelled)?;
+        writeln!(writer, "## {}\n", clip_markdown_text(&clip.title))?;
+        writeln!(
+            writer,
+            "- Meeting ID: `{}`",
+            clip_markdown_text(&clip.session_id)
+        )?;
+        if let Some(started) = &clip.started_at_utc {
+            writeln!(writer, "- Started: {}", clip_markdown_text(started))?;
+        }
+        writeln!(
+            writer,
+            "\n### {} · {}\n\n{}\n",
+            elapsed_stamp(clip.elapsed_ms),
+            clip_markdown_text(&clip.kind),
+            clip_markdown_text(&clip.text)
+        )?;
+        writeln!(
+            writer,
+            "#### Transcript context · {}–{}\n",
+            elapsed_stamp(clip.from_ms),
+            elapsed_stamp(clip.to_ms)
+        )?;
+        if clip.transcript.is_empty() {
+            writeln!(
+                writer,
+                "No transcript lines are available in this time window.\n"
+            )?;
+        } else {
+            for line in &clip.transcript {
+                writeln!(
+                    writer,
+                    "- **{} · {}** {}",
+                    elapsed_stamp(line.elapsed_ms),
+                    clip_markdown_text(&line.speaker),
+                    clip_markdown_text(&line.text)
+                )?;
+            }
+            writeln!(writer)?;
+        }
+    }
+    Ok(())
 }
 
 struct ExportDocument {
@@ -808,10 +1076,75 @@ fn escape_markdown(value: &str) -> String {
     escaped
 }
 
+fn clip_markdown_text(value: &str) -> String {
+    escape_markdown(&value.lines().collect::<Vec<_>>().join(" "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{fs, io::Read};
+
+    #[test]
+    fn multi_meeting_clip_review_exports_the_exact_prepared_content() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = temp.path().join("meeting-a");
+        let second = temp.path().join("meeting-b");
+        fixture(&first);
+        fixture(&second);
+        fs::write(
+            second.join("session.json"),
+            r#"{"schemaVersion":4,"id":"second-meeting","startedAtUtc":"2026-10-11T09:00:00Z","endedAtUtc":"2026-10-11T09:00:20Z","durationMs":20000,"app":"Calendar","activeVersion":"v1"}"#,
+        )
+        .unwrap();
+        Notebook::add_moment(&first, 10_000, crate::MomentKind::Decision, "Choose option").unwrap();
+        Notebook::add_moment(&second, 5_000, crate::MomentKind::Question, "Confirm date").unwrap();
+        let selection = [first.clone(), second.clone()]
+            .into_iter()
+            .zip(["Choose option", "Confirm date"])
+            .map(|(session, text)| {
+                let id = Notebook::read_annotations(&session)
+                    .unwrap()
+                    .entries
+                    .into_iter()
+                    .find(|moment| moment.text == text)
+                    .unwrap()
+                    .id;
+                MomentSelection {
+                    session,
+                    moment_id: id,
+                }
+            })
+            .collect::<Vec<_>>();
+        let prepared = prepare_moment_selection(&selection, &AtomicBool::new(false)).unwrap();
+        assert_eq!(prepared.len(), 2);
+        assert_eq!(prepared[0].title(), "Review & evidence");
+        assert_eq!(prepared[0].elapsed_ms(), 10_000);
+        assert!(
+            prepared[0]
+                .transcript()
+                .iter()
+                .any(|line| line.text() == "A separate turn")
+        );
+
+        fs::write(first.join("transcript.jsonl"), "changed after review\n").unwrap();
+        let output = temp.path().join("selected-moments.md");
+        export_prepared_moment_clips(&prepared, &output, &AtomicBool::new(false)).unwrap();
+        let markdown = fs::read_to_string(&output).unwrap();
+        assert!(markdown.contains("Choose option"));
+        assert!(markdown.contains("Confirm date"));
+        assert!(markdown.contains("Meeting ID: `excerpt-fixture`"));
+        assert!(markdown.contains("Meeting ID: `second-meeting`"));
+        assert!(markdown.contains("A separate turn"));
+        assert!(!markdown.contains("changed after review"));
+        assert!(markdown.contains("Private notes are not included."));
+        assert!(!markdown.contains("pause marker"));
+        assert!(!markdown.contains("Private notebook note"));
+        assert_eq!(
+            Notebook::open(&second).unwrap().notes,
+            "Private notebook note"
+        );
+    }
 
     #[test]
     fn reading_copies_include_complete_turns_and_report_the_actual_excerpt() {

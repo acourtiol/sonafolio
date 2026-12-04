@@ -6536,6 +6536,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "hex",
+ "hound",
  "image",
  "libloading 0.9.1",
  "notify",
@@ -6575,6 +6576,7 @@ dependencies = [
  "uuid",
  "windows 0.101.0",
  "windows-sys 0.101.0",
+ "zip",
 ]
 
 [[package]]
