@@ -44,12 +44,16 @@ def numeric_latest(values):
     return max(values, key=lambda version: tuple(int(part) for part in version.split(".")))
 
 
+def macos_ffmpeg():
+    url = "https://ffmpeg.martin-riedl.de/info/history/macos/arm64/release"
+    return numeric_latest(re.findall(r'/info/detail/macos/arm64/\d+_([\d.]+)"', get(url)))
+
+
 def sources():
     llama = pin("crates/speech/src/runtime_tools.rs", r'const LLAMA_VERSION: &str = "(b[0-9]+)"')
     whisper = pin("crates/speech/src/managed_runtime.rs", r'const VERSION: &str = "(b[0-9]+)"')
     media = pin("crates/speech/src/runtime_tools.rs", r'FFmpeg-Builds/releases/download/(autobuild-[^/]+)')
     intel = json.loads((ROOT / "build/OpenVinoRuntime.json").read_text())
-    amd = json.loads((ROOT / "build/RocmRuntime.json").read_text())
     return [
         ("Whisper source", "v" + pin("packaging/build-whisper.py", r'UPSTREAM_VERSION = "([\d.]+)"'),
          lambda: release("ggml-org/whisper.cpp")),
@@ -62,15 +66,15 @@ def sources():
          lambda: build("unslothai/whisper.cpp", r"v[\d.]+-unsloth\.\d+",
                        r"whisper-v[\d.]+-unsloth\.\d+-windows-x64-slim\.zip")),
         ("llama.cpp binaries", llama, lambda: build("ggml-org/llama.cpp", r"b\d+", r"llama-b\d+-bin-macos-arm64.tar.gz")),
-        ("FFmpeg source", pin("packaging/build-media.py", r'VERSION = "([\d.]+)"'),
-         lambda: numeric_latest(re.findall(r'href="ffmpeg-(\d+(?:\.\d+)+)\.tar\.xz"', get("https://ffmpeg.org/releases/")))),
+        ("FFmpeg macOS binaries", None, macos_ffmpeg),
         ("FFmpeg Windows binaries", media, lambda: build("BtbN/FFmpeg-Builds", r"autobuild-[\d-]+", r"ffmpeg-n[\w.\-]+-win64-lgpl-shared-[\d.]+.zip")),
         ("Sherpa ONNX", "v" + json.loads((ROOT / "build/SpeakerRuntime.json").read_text())["version"],
          lambda: release("k2-fsa/sherpa-onnx")),
         ("FastFlowLM", "v" + pin("crates/speech/src/managed_runtime/fastflowlm.rs", r'VERSION: &str = "([\d.]+)"'),
          lambda: release("FastFlowLM/FastFlowLM")),
-        ("AMD Windows ROCm", amd["version"], lambda: numeric_latest(re.findall(
-            r'rocm_sdk_libraries-([\d.]+)-py3-none-win_amd64\.whl', get(amd["libraries"]["url"].rsplit("/", 1)[0] + "/")))),
+        ("Unsloth Windows ROCm GGML", None,
+         lambda: build("unslothai/llama.cpp", r"b\d+-mix-[0-9a-f]+",
+                       r"app-b\d+-mix-[0-9a-f]+-windows-x64-rocm-gfx120X\.zip")),
         ("OpenVINO GenAI", intel["version"].split("+")[0], lambda: json_at("https://pypi.org/pypi/openvino-genai/json")["info"]["version"]),
         ("Python interpreter", intel["python"], lambda: numeric_latest(
             release["name"].removeprefix("Python ") for release in json_at(

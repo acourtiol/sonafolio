@@ -103,18 +103,6 @@ for library in libonnxruntime.dylib libsherpa-onnx-c-api.dylib; do
     cp -- "$speakers_source/lib/$library" "$frameworks/"
     sign_code "$frameworks/$library"
 done
-media_source=$(dirname -- "$binary")/runtimes/media
-if [ ! -x "$media_source/ffmpeg" ] || [ ! -x "$media_source/ffprobe" ]; then
-    printf '%s\n' 'Build the media tools with packaging/build-media.py before bundling.' >&2
-    exit 1
-fi
-mkdir -p "$resources/ffmpeg"
-for tool in ffmpeg ffprobe; do
-    install -m 755 "$media_source/$tool" "$helpers/$tool"
-    sign_code "$helpers/$tool"
-done
-cp -- "$media_source/BUILD.txt" "$media_source/COPYING.LGPLv2.1" \
-    "$media_source"/ffmpeg-*.tar.xz "$resources/ffmpeg/"
 if [ "$#" -eq 3 ]; then
     host="$app/Contents/MacOS/sonafolio-browser-host"
     install -m 755 "$3" "$host"

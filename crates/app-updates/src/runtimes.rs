@@ -64,6 +64,11 @@ pub fn github_supported_components(platform: RuntimePlatform) -> Vec<&'static st
         "assistant-rocm",
         "speech-cpu",
         "speech-vulkan",
+        "speech-rocm-gfx1103",
+        "speech-rocm-gfx1150",
+        "speech-rocm-gfx1151",
+        "speech-rocm-gfx1200",
+        "speech-rocm-gfx1201",
         "speech-cuda",
         "assistant-metal",
         "speech-fastflowlm",
@@ -148,8 +153,8 @@ impl GithubRuntimeProvider {
         let Some(spec) = asset_spec(id, platform) else {
             return Ok(None);
         };
-        if matches!(spec.assets, AssetPattern::WhisperVulkan) {
-            return unsloth::discover(platform, &spec, current_revision, cancelled);
+        if let AssetPattern::WhisperUnsloth(backend) = spec.assets {
+            return unsloth::discover(id, platform, &spec, backend, current_revision, cancelled);
         }
         let api = format!(
             "{RELEASE_API}/{}/{}/releases?per_page=30",
@@ -300,13 +305,20 @@ impl GithubRuntimeProvider {
             check_cancelled(cancelled)?;
             let archive_path = staging.path().join(&pin.name);
             download_asset(pin, &archive_path, cancelled)?;
-            if update.id == "speech-vulkan" && index == 1 {
-                unsloth::extract_ggml(&archive_path, staging.path(), &pin.name)?;
+            if index == 1 && (update.id == "speech-vulkan" || update.id.starts_with("speech-rocm-"))
+            {
+                unsloth::extract_ggml(
+                    &archive_path,
+                    staging.path(),
+                    &pin.name,
+                    update.id != "speech-vulkan",
+                )?;
             } else {
                 extract_archive(&archive_path, staging.path(), &pin.name)?;
             }
             fs::remove_file(archive_path)?;
         }
+        check_cancelled(cancelled)?;
         let executable = staging.path().join(&update.entry);
         ensure_regular_file(&executable)?;
         health.take().expect("health callback is used once")(&executable)?;
@@ -630,7 +642,7 @@ enum AssetPattern {
     WhisperCpu,
     WhisperLinuxCpu,
     WhisperCuda,
-    WhisperVulkan,
+    WhisperUnsloth(&'static str),
 }
 enum EntryPattern {
     Fixed(&'static str),
@@ -673,13 +685,13 @@ impl Spec {
             AssetPattern::WhisperLinuxCpu if Self::whisper_revision(tag).is_some() => {
                 vec!["whisper-bin-ubuntu-x64.tar.gz".to_owned()]
             }
-            AssetPattern::WhisperVulkan if unsloth::revision(tag).is_some() => {
+            AssetPattern::WhisperUnsloth(_) if unsloth::revision(tag).is_some() => {
                 vec![unsloth::whisper_asset(tag)]
             }
             AssetPattern::WhisperCpu
             | AssetPattern::WhisperLinuxCpu
             | AssetPattern::WhisperCuda
-            | AssetPattern::WhisperVulkan => Vec::new(),
+            | AssetPattern::WhisperUnsloth(_) => Vec::new(),
             AssetPattern::LlamaCpu
             | AssetPattern::LlamaVulkan
             | AssetPattern::LlamaCuda
@@ -700,7 +712,7 @@ impl Spec {
             AssetPattern::WhisperCpu
             | AssetPattern::WhisperLinuxCpu
             | AssetPattern::WhisperCuda => Self::whisper_revision(tag),
-            AssetPattern::WhisperVulkan => unsloth::revision(tag),
+            AssetPattern::WhisperUnsloth(_) => unsloth::revision(tag),
             AssetPattern::VersionedFastFlow => {
                 let v = tag.strip_prefix('v').unwrap_or(tag);
                 let mut p = v.split('.');
@@ -793,6 +805,22 @@ impl Spec {
     }
 }
 fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
+    if platform == RuntimePlatform::WindowsX86_64
+        && let Some(architecture) = id.strip_prefix("speech-rocm-")
+    {
+        return Some(Spec {
+            owner: "unslothai",
+            repo: "whisper.cpp",
+            assets: AssetPattern::WhisperUnsloth(match architecture {
+                "gfx1103" => "rocm-gfx110X",
+                "gfx1150" => "rocm-gfx1150",
+                "gfx1151" => "rocm-gfx1151",
+                "gfx1200" | "gfx1201" => "rocm-gfx120X",
+                _ => return None,
+            }),
+            entry: EntryPattern::Fixed("whisper-server.exe"),
+        });
+    }
     match (id, platform) {
         ("assistant-cpu", RuntimePlatform::WindowsX86_64) => Some(Spec {
             owner: "ggml-org",
@@ -827,7 +855,7 @@ fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
         ("speech-vulkan", RuntimePlatform::WindowsX86_64) => Some(Spec {
             owner: "unslothai",
             repo: "whisper.cpp",
-            assets: AssetPattern::WhisperVulkan,
+            assets: AssetPattern::WhisperUnsloth("vulkan"),
             entry: EntryPattern::Fixed("whisper-server.exe"),
         }),
         ("speech-cuda", RuntimePlatform::WindowsX86_64) => Some(Spec {
@@ -1006,12 +1034,12 @@ fn validate_update(u: &RuntimeUpdate) -> io::Result<()> {
         ));
     };
     let mut expected = spec.assets_for(&u.version);
-    if matches!(spec.assets, AssetPattern::WhisperVulkan) {
+    if let AssetPattern::WhisperUnsloth(backend) = spec.assets {
         expected.push(
             u.assets
                 .get(1)
-                .filter(|pin| unsloth::valid_ggml_asset(&pin.name))
-                .ok_or_else(|| invalid("Missing paired Vulkan runtime archive."))?
+                .filter(|pin| unsloth::valid_ggml_asset(&pin.name, backend))
+                .ok_or_else(|| invalid("Missing paired GGML accelerator archive."))?
                 .name
                 .clone(),
         );

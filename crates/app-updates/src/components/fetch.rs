@@ -31,6 +31,7 @@ fn trusted(url: &Url) -> bool {
                 "pypi.org"
                     | "files.pythonhosted.org"
                     | "www.python.org"
+                    | "ffmpeg.martin-riedl.de"
                     | "github.com"
                     | "release-assets.githubusercontent.com"
                     | "objects.githubusercontent.com"

@@ -32,8 +32,7 @@ cargo test --locked --workspace
 ```
 
 For a development Windows executable, build on Windows with the Windows SDK
-shader compiler available to Cargo. The preview workflow packages the app with
-the small adapter used for optional ROCm downloads. Sonafolio downloads Windows and Linux Whisper CPU builds and the Windows CUDA build from ggml.org releases. Recommended setup can also download the paired Unsloth Whisper and Vulkan releases, speaker models, and the Intel OpenVINO engine on compatible hardware.
+shader compiler available to Cargo. Optional ROCm inference uses the matched Unsloth release for the detected GPU. Sonafolio downloads Windows and Linux Whisper CPU builds and the Windows CUDA build from ggml.org releases. Recommended setup can also download the paired Unsloth Whisper and Vulkan releases, speaker models, and the Intel OpenVINO engine on compatible hardware.
 
 ```powershell
 cargo build --locked --release -p sonafolio-desktop -p sonafolio-browser-bridge -p sonafolio-speakers -p sonafolio-mcp
@@ -49,7 +48,6 @@ cargo build --locked --release -p sonafolio-desktop -p sonafolio-browser-bridge 
 python3 packaging/build-whisper.py --backend metal --output target/release/runtimes/whisper/metal
 python3 packaging/build-whisper.py --backend coreml --output target/release/runtimes/whisper/coreml
 python3 packaging/build-whisper.py --backend cpu --output target/release/runtimes/whisper/cpu
-python3 packaging/build-media.py --output target/release/runtimes/media
 python3 packaging/build-speakers.py --output target/release/runtimes/speakers
 sh packaging/macos/bundle.sh target/release/sonafolio-desktop "target/Sonafolio.app" target/release/sonafolio-browser-host
 open "target/Sonafolio.app"

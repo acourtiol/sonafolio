@@ -202,6 +202,7 @@ fn name(id: &str) -> &str {
         "speech-openvino" => "Intel OpenVINO",
         "speech-cpu" => "Whisper CPU",
         "speech-vulkan" => "Whisper Vulkan (Unsloth)",
+        id if id.starts_with("speech-rocm-") => "Whisper ROCm (Unsloth)",
         "speech-cuda" => "Whisper CUDA",
         "speech-fastflowlm" => "AMD FastFlowLM",
         "assistant-vulkan" => "llama.cpp Vulkan",

@@ -434,9 +434,6 @@ impl SpeechEngines {
         if self.graphics.nvidia.is_some() {
             candidates.push(Compute::Cuda);
         }
-        if self.asset_for_backend(Compute::Rocm).is_some() {
-            candidates.push(Compute::Rocm);
-        }
         if sonafolio_speech::supports_mlx() {
             candidates.extend([Compute::CoreMl, Compute::Metal]);
         }
@@ -529,17 +526,17 @@ impl SpeechEngines {
             Compute::Automatic => Compute::Cpu,
             backend => backend,
         };
-        if backend == Compute::Rocm {
-            return self.asset_for_backend(backend);
-        }
         let assets = managed_runtime::available();
         assets.iter().find(|asset| asset.backend == backend)
     }
 
+    pub(super) fn rocm_runtime_id(&self) -> Option<String> {
+        cfg!(all(windows, target_arch = "x86_64"))
+            .then(|| runtime_update_id(Compute::Rocm, &self.graphics))
+            .flatten()
+    }
+
     fn asset_for_backend(&self, backend: Compute) -> Option<&'static RuntimeAsset> {
-        if backend == Compute::Rocm {
-            return rocm_asset_for_graphics(&self.graphics).map(|asset| asset.runtime);
-        }
         managed_runtime::available()
             .iter()
             .find(|asset| asset.backend == backend)
@@ -654,6 +651,7 @@ impl SpeechEngines {
         ] {
             if !matches!(backend, Compute::Automatic | Compute::Cpu)
                 && self.asset_for_backend(backend).is_none()
+                && !(backend == Compute::Rocm && self.rocm_runtime_id().is_some())
                 && self.engine(backend).is_none()
             {
                 continue;
@@ -697,9 +695,6 @@ impl SpeechEngines {
             ));
         }
         for asset in managed_runtime::available() {
-            if asset.backend == Compute::Rocm {
-                continue;
-            }
             if self.engine(asset.backend).is_none() {
                 let label = backend_label(asset.backend, locale);
                 let button_text = locale.pick(
@@ -890,8 +885,8 @@ fn runtime_update_id(backend: Compute, graphics: &Graphics) -> Option<String> {
         Compute::FastFlowLmNpu => "speech-fastflowlm".to_owned(),
         Compute::OpenVinoNpu | Compute::OpenVinoGpu => "speech-openvino".to_owned(),
         Compute::Rocm => {
-            let selected = rocm_asset_for_graphics(graphics)?;
-            format!("speech-rocm-{}", selected.architecture)
+            let architecture = rocm_architecture(graphics)?;
+            format!("speech-rocm-{architecture}")
         }
         Compute::Automatic => return None,
     };
@@ -1084,15 +1079,12 @@ fn automatic_order(
 }
 
 fn rocm_memory_budget(graphics: &Graphics) -> Option<u64> {
-    rocm_asset_for_graphics(graphics)?;
+    rocm_architecture(graphics)?;
     graphics.amd
 }
 
-fn rocm_asset_for_graphics(graphics: &Graphics) -> Option<managed_runtime::rocm::RocmAsset> {
-    managed_runtime::rocm::asset_for_adapters_or_architectures(
-        &graphics.adapter_names,
-        &graphics.amd_architectures,
-    )
+fn rocm_architecture(graphics: &Graphics) -> Option<&'static str> {
+    managed_runtime::rocm::architecture(&graphics.adapter_names, &graphics.amd_architectures)
 }
 
 pub(super) fn graphics_memory(available_ram: u64, backend: Compute) -> Option<u64> {
@@ -1203,6 +1195,9 @@ impl Reader {
         }
         self.recording.engines.preference = backend;
         self.status.clear();
+        if backend == Compute::Rocm {
+            self.request_rocm_runtime_check(cx);
+        }
         if self.recording.visible || self.settings_open {
             self.scan_models(cx);
         }
@@ -1268,28 +1263,6 @@ impl Reader {
         {
             return;
         }
-        let rocm_asset = if asset.backend == Compute::Rocm {
-            let Some(selected) = rocm_asset_for_graphics(&self.recording.engines.graphics) else {
-                self.status = language(cx)
-                    .pick(
-                        "This GPU is not supported by the optional ROCm engine.",
-                        "Ce GPU n’est pas pris en charge par le moteur ROCm facultatif.",
-                    )
-                    .into();
-                cx.notify();
-                return;
-            };
-            if selected.runtime != asset {
-                self.status = language(cx)
-                    .pick("The supported GPU changed. Refresh engine discovery and try again.", "Le GPU pris en charge a changé. Actualisez la détection des moteurs et réessayez.")
-                    .into();
-                cx.notify();
-                return;
-            }
-            Some(selected)
-        } else {
-            None
-        };
         let locale = language(cx);
         let Some(root) = runtime_root() else {
             self.status = locale
@@ -1312,29 +1285,13 @@ impl Reader {
         cx.spawn(async move |reader, cx| {
             let result = cx
                 .background_spawn(async move {
-                    if let Some(rocm_asset) = rocm_asset {
-                        if archive.is_some() {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidInput,
-                                "ROCm installation uses its verified multi-archive package.",
-                            ));
-                        }
-                        managed_runtime::rocm::install(
-                            &root,
-                            rocm_asset,
-                            None,
-                            &transfer.cancelled,
-                            &transfer.received,
-                        )
-                    } else {
-                        managed_runtime::install(
-                            &root,
-                            asset,
-                            archive.as_deref(),
-                            &transfer.cancelled,
-                            &transfer.received,
-                        )
-                    }
+                    managed_runtime::install(
+                        &root,
+                        asset,
+                        archive.as_deref(),
+                        &transfer.cancelled,
+                        &transfer.received,
+                    )
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
@@ -1486,8 +1443,8 @@ mod tests {
             amd_architectures: vec!["gfx1201".to_owned()],
             ..Graphics::default()
         };
-        let asset = rocm_asset_for_graphics(&graphics).unwrap();
-        assert_eq!(asset.architecture, "gfx1201");
+        let architecture = rocm_architecture(&graphics).unwrap();
+        assert_eq!(architecture, "gfx1201");
         assert_eq!(
             runtime_update_id(Compute::Rocm, &graphics).as_deref(),
             Some("speech-rocm-gfx1201")
@@ -1619,9 +1576,9 @@ mod tests {
             "DXGI product names did not include RX 9070 XT: {:?}",
             hardware.adapter_names
         );
-        let asset = rocm_asset_for_graphics(&hardware)
+        let architecture = rocm_architecture(&hardware)
             .expect("the discovered RX 9070 XT should offer a ROCm runtime");
-        assert_eq!(asset.architecture, "gfx1201");
+        assert_eq!(architecture, "gfx1201");
         assert_eq!(
             runtime_update_id(Compute::Rocm, &hardware).as_deref(),
             Some("speech-rocm-gfx1201")
@@ -1631,7 +1588,7 @@ mod tests {
             graphics: hardware,
             ..SpeechEngines::default()
         };
-        assert!(engines.asset_for_backend(Compute::Rocm).is_some());
+        assert!(engines.rocm_runtime_id().is_some());
         assert!(
             !engines
                 .graphics

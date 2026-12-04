@@ -93,31 +93,12 @@ static ASSETS: OnceLock<Vec<RuntimeAsset>> = OnceLock::new();
 pub fn available() -> &'static [RuntimeAsset] {
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
-        ASSETS.get_or_init(|| {
-            [CPU, CUDA, fastflowlm::ASSET]
-                .into_iter()
-                .chain(rocm::available_assets().iter().copied())
-                .collect()
-        })
+        ASSETS.get_or_init(|| [CPU, CUDA, fastflowlm::ASSET].into_iter().collect())
     }
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     {
         let _ = &ASSETS;
         &[]
-    }
-}
-
-/// Available ROCm assets are deliberately selected from discovered adapter names;
-/// their multi-archive payloads are not presented through the generic file picker.
-pub fn rocm_asset_for_adapters(adapters: &[String]) -> Option<rocm::RocmAsset> {
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    {
-        rocm::asset_for_adapters(adapters)
-    }
-    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-    {
-        let _ = adapters;
-        None
     }
 }
 
@@ -177,9 +158,6 @@ pub fn installed_executable(root: &Path, asset: &RuntimeAsset) -> Option<PathBuf
     if asset.backend == Compute::FastFlowLmNpu {
         return fastflowlm::installed_executable(root, asset);
     }
-    if asset.backend == Compute::Rocm {
-        return rocm::installed_executable(root, asset);
-    }
     let asset = installed_pin(root, asset);
     let directory = runtime_dir(root, asset);
     let manifest: InstalledManifest =
@@ -222,18 +200,6 @@ pub fn install(
 ) -> io::Result<PathBuf> {
     if asset.backend == Compute::FastFlowLmNpu {
         return fastflowlm::install(root, asset, archive_override, cancelled, received);
-    }
-    if asset.backend == Compute::Rocm {
-        if archive_override.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "ROCm uses three separately verified archives and cannot be installed from one archive.",
-            ));
-        }
-        let rocm_asset = rocm::asset_for_runtime(asset).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "Unknown ROCm runtime pin.")
-        })?;
-        return rocm::install(root, rocm_asset, None, cancelled, received);
     }
     if ![CPU, CUDA].contains(asset) {
         return Err(io::Error::new(

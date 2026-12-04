@@ -86,16 +86,6 @@ jobs:
           SONAFOLIO_GOOGLE_CLIENT_ID: ${{ github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID || '' }}
           SONAFOLIO_GOOGLE_CLIENT_SECRET: ${{ github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET || '' }}
       - if: runner.os == 'Windows'
-        name: Build the ROCm speech adapter
-        shell: pwsh
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $visualStudio = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          Import-Module (Join-Path $visualStudio 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
-          Enter-VsDevShell -VsInstallPath $visualStudio -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
-          python packaging/build-rocm-adapter.py --output target/release/runtimes/whisper/rocm-seed
-          if ($LASTEXITCODE -ne 0) { throw "ROCm speech adapter build failed" }
-      - if: runner.os == 'Windows'
         name: Qualify the on-demand Intel OpenVINO baseline
         shell: pwsh
         run: |
@@ -133,9 +123,6 @@ jobs:
           shasum -a 256 target/release/runtimes/whisper/cpu/whisper-cli
       - if: runner.os == 'macOS'
         run: |
-          python3 packaging/build-media.py --output target/release/runtimes/media
-      - if: runner.os == 'macOS'
-        run: |
           python3 packaging/build-speakers.py --platform macos-arm64 --output target/release/runtimes/speakers
           speaker_root="$(cd target/release/runtimes/speakers && pwd)"
           target/release/sonafolio-speaker-helper --probe "$speaker_root"
@@ -146,8 +133,6 @@ jobs:
           "target/Sonafolio.app/Contents/Helpers/whisper-cli" --help >/dev/null
           "target/Sonafolio.app/Contents/Helpers/whisper-cli-coreml" --help >/dev/null
           "target/Sonafolio.app/Contents/Helpers/whisper-cli-cpu" --help >/dev/null
-          "target/Sonafolio.app/Contents/Helpers/ffmpeg" -version
-          "target/Sonafolio.app/Contents/Helpers/ffprobe" -version
           "target/Sonafolio.app/Contents/MacOS/sonafolio-mcp" --help
           shasum -a 256 "target/Sonafolio.app/Contents/Helpers/whisper-cli"
           ditto -c -k --sequesterRsrc --keepParent "target/Sonafolio.app" target/Sonafolio-Preview-macos-arm64.zip

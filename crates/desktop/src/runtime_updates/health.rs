@@ -50,9 +50,14 @@ pub(super) fn verify(
             }
         }
         #[cfg(all(windows, target_arch = "x86_64"))]
-        "speech-vulkan" => {
+        component if component == "speech-vulkan" || component.starts_with("speech-rocm-") => {
+            let backend = if component == "speech-vulkan" {
+                "vulkan"
+            } else {
+                "rocm"
+            };
             let model = local_whisper_model(cancel)?
-                .ok_or_else(|| failure("Install a Whisper model to qualify Vulkan."))?;
+                .ok_or_else(|| failure("Install a Whisper model to qualify the GPU runtime."))?;
             let sample = crate::model_guide::calibration::bundled_pilot_sample(cancel)?;
             let config = sonafolio_speech::Configuration {
                 executable: path.to_owned(),
@@ -65,14 +70,14 @@ pub(super) fn verify(
             };
             let transcript = sonafolio_speech::Transcriber::new(&config)
                 .transcribe_wav_bytes(sample.full_wav_bytes().to_vec(), cancel)?;
-            if transcript.backend != "vulkan"
+            if transcript.backend != backend
                 || !transcript
                     .segments
                     .iter()
                     .any(|segment| segment.text.chars().any(char::is_alphanumeric))
             {
                 return Err(failure(
-                    "The publisher Whisper engine could not transcribe the sample with Vulkan.",
+                    "The publisher Whisper engine could not transcribe the sample on the selected GPU.",
                 ));
             }
         }

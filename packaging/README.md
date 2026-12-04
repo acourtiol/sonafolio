@@ -41,9 +41,9 @@ runtime on the host.
 
 ## Independent runtime updates
 
-The pilot reads official publisher metadata directly. llama.cpp supplies assistant binaries, ggml.org supplies Windows CPU and CUDA transcription builds, Unsloth supplies the paired Windows Vulkan runtime, PyPI supplies Intel GenAI and its compatible dependencies, FastFlowLM supplies eligible AMD NPU updates, and BtbN supplies the Windows LGPL FFmpeg and ffprobe pair. Recording and inference use local files. The updater sends package requests and receives no meeting content. Before activating a Windows CUDA or Vulkan build, Sonafolio runs the bundled sample through a verified local model and checks the requested GPU backend. A failed check keeps the previous engine available.
+The app reads publisher metadata directly. ggml.org supplies llama.cpp assistant binaries and Whisper CPU and CUDA builds. Unsloth supplies matched Windows Vulkan and ROCm Whisper packages. PyPI supplies Intel OpenVINO packages, FastFlowLM supplies eligible AMD NPU updates, and BtbN and Martin Riedl supply the FFmpeg and ffprobe builds for Windows and macOS, respectively. Recording and inference use local files. The updater sends package requests and receives no meeting content. Before activating a Windows CUDA, ROCm or Vulkan build, Sonafolio runs the bundled sample through a verified local model and checks the requested GPU backend. A failed check keeps the previous engine available.
 
-Recommended setup downloads the Sherpa speaker models on both platforms. Windows also downloads the matching native libraries. The pilot pins the Sherpa C ABI and voice embedding model so previously enrolled speakers remain comparable. macOS ships the small signed native libraries with its hardened helper. The installer retains the custom Whisper engines and Apple media helpers whose build settings the app depends on.
+Recommended setup downloads the Sherpa speaker models from their publisher on all supported platforms. Windows and Linux also download the matching native libraries. Sonafolio pins the Sherpa C ABI and voice embedding model so previously enrolled speakers remain comparable. The macOS installer ships its configured Whisper engines and the small native Sherpa libraries signed for its hardened speaker helper.
 
 **Settings → Models & hardware → Local runtime updates** controls background checks independently of desktop app releases. Automatic mode stages verified replacements while idle, runs the local health check, and switches the active version after the check passes. Notification mode waits for the user's install command. Manual mode waits for an explicit check. Each installed runtime lives in the user's local application data directory. A first installation needs a network connection. Previously installed components work offline. After recommended setup, Automatic can compare installed transcription engines on the built-in spoken sample, and assistant engines on short test prompts. Measurements stay on the device and are keyed to the driver, executable and model.
 
@@ -58,13 +58,12 @@ Recommended setup downloads the Sherpa speaker models on both platforms. Windows
 | Apple Silicon M2–M5 | Core ML encoder with CPU decoder, Metal GPU, standalone CPU | All three ARM64 helpers packaged. Physical Mac transcription, scheduling and thermal qualification remain open |
 | Ubuntu 24.04 and Fedora 44 on x86-64 | CPU transcription and CPU assistant | Native Linux package installation and desktop startup qualified |
 
-On compatible Intel devices, recommended setup downloads a private CPython interpreter from Python.org and compatible OpenVINO wheels from PyPI. It discovers devices through installed drivers and requests one plugin explicitly during recognition. Intel Whisper graphs are downloaded with SHA-256 verification. A device missing from the probe or a failed inference leaves Sonafolio free to select the next verified backend. The ROCm adapter uses the GGML headers from the same commit as the published backend DLL. Settings select the AMD kernel package for the detected GPU. [Intel OpenVINO NPU support](https://docs.openvino.ai/nightly/openvino-workflow-generative/inference-with-genai/inference-with-genai-on-npu.html) · [AMD Windows hardware support](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/shared/hipsdk/reference/system-requirements.html)
+On compatible Intel devices, recommended setup downloads a private CPython interpreter from Python.org and compatible OpenVINO wheels from PyPI. It discovers devices through installed drivers and requests one plugin explicitly during recognition. Intel Whisper graphs are downloaded with SHA-256 verification. A device missing from the probe or a failed inference leaves Sonafolio free to select the next verified backend. Selecting ROCm in Settings downloads Unsloth’s Whisper server and the matched GGML kernel package for the detected GPU. [Intel OpenVINO NPU support](https://docs.openvino.ai/nightly/openvino-workflow-generative/inference-with-genai/inference-with-genai-on-npu.html) · [AMD Windows hardware support](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/shared/hipsdk/reference/system-requirements.html)
 
-Build the two Windows components from a Visual Studio x64 developer prompt before packaging.
+Qualify the optional Windows OpenVINO runtime before packaging.
 
 ```powershell
 python packaging/build-openvino.py --output target/release/runtimes/openvino
-python packaging/build-rocm-adapter.py --output target/release/runtimes/whisper/rocm-seed
 ```
 
 For a developer build using an existing HIP SDK, run the standard backend builder and pass the target architecture.
@@ -86,17 +85,12 @@ Compatible AMD XDNA2 devices use FastFlowLM. Setup downloads about 695 MB for th
 
 ## Media imports and local assistant
 
-The Apple Silicon bundle uses FFmpeg and ffprobe built from the pinned FFmpeg
-source. Build both before running `macos/bundle.sh`.
-
-```sh
-python3 packaging/build-media.py --output target/release/runtimes/media
-```
-
-The bundle includes the source archive, build flags, and LGPL license in
-`Contents/Resources/ffmpeg`. The Windows app offers the pinned LGPL shared build
-when a media file needs it. Assistant Settings installs a pinned llama.cpp
-package for Metal on Apple Silicon or CPU, Vulkan, CUDA, or ROCm on Windows x64.
+On Apple Silicon, recommended setup downloads a matched FFmpeg and ffprobe
+release from Martin Riedl’s build server. Media import also offers the install
+when the decoder is missing. Windows downloads the BtbN LGPL shared build.
+Linux media import can use the tools provided by the system package manager.
+Assistant Settings downloads llama.cpp for Metal on Apple Silicon or CPU,
+Vulkan, CUDA, or ROCm on Windows x64.
 
 ## Google Calendar and Drive
 

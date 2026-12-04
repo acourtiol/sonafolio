@@ -1,5 +1,6 @@
 //! On-demand components with native interfaces shared with the desktop app.
 mod fetch;
+mod macos_media;
 mod openvino;
 mod speakers;
 
@@ -31,6 +32,7 @@ pub struct Component {
 #[derive(Clone, Debug)]
 enum Recipe {
     OpenVino(Vec<Asset>),
+    MacosMedia(Vec<Asset>),
     Speakers(speakers::Pack),
 }
 
@@ -46,7 +48,9 @@ impl Component {
     }
     pub fn bytes(&self) -> u64 {
         match &self.recipe {
-            Recipe::OpenVino(assets) => assets.iter().map(|a| a.bytes).sum(),
+            Recipe::OpenVino(assets) | Recipe::MacosMedia(assets) => {
+                assets.iter().map(|a| a.bytes).sum()
+            }
             Recipe::Speakers(pack) => pack.bytes(),
         }
     }
@@ -68,6 +72,9 @@ impl Component {
                 let client = fetch::client()?;
                 match &self.recipe {
                     Recipe::OpenVino(assets) => openvino::prepare(&client, stage, assets, cancel),
+                    Recipe::MacosMedia(assets) => {
+                        macos_media::prepare(&client, stage, assets, cancel)
+                    }
                     Recipe::Speakers(pack) => pack.prepare(&client, stage, cancel),
                 }
             },
@@ -108,6 +115,9 @@ pub fn discover(
             }
         }
         "speakers" => speakers::discover(platform)?,
+        "media-ffmpeg" if platform == RuntimePlatform::MacosAarch64 => {
+            macos_media::discover(cancel)?
+        }
         _ => return Ok(None),
     };
     Ok(current

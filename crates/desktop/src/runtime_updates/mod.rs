@@ -125,6 +125,7 @@ pub(super) struct Manager {
     installed: Vec<Installed>,
     scan_requested: bool,
     install_requested: bool,
+    requested_component: Option<&'static str>,
     retry_after: u64,
     next_discovery: u64,
 }
@@ -142,7 +143,11 @@ impl Manager {
         if self.retry_after > time {
             return None;
         }
-        if offers && (self.install_requested || self.settings.mode == Mode::Automatic) {
+        if offers
+            && (self.install_requested
+                || self.requested_component.is_some()
+                || self.settings.mode == Mode::Automatic)
+        {
             return Some(Work::Install);
         }
         let due = self.settings.mode != Mode::Manual
@@ -163,6 +168,7 @@ impl Manager {
             installed: Vec::new(),
             scan_requested,
             install_requested: false,
+            requested_component: None,
             retry_after: 0,
             next_discovery: 0,
         }
@@ -286,7 +292,8 @@ fn discover(
         }
         let offer = (|| {
             #[cfg(all(windows, target_arch = "x86_64"))]
-            if matches!(id.as_str(), "speech-vulkan" | "speech-cuda")
+            if (matches!(id.as_str(), "speech-vulkan" | "speech-cuda")
+                || id.starts_with("speech-rocm-"))
                 && health::local_whisper_candidates()?.is_empty()
             {
                 return Ok(None);
@@ -306,6 +313,10 @@ fn discover(
                 });
             let revision = revision.max(held.get(&id).copied());
             match id.as_str() {
+                "media-ffmpeg" if platform == RuntimePlatform::MacosAarch64 => {
+                    components::discover(platform, &id, revision, cancel)
+                        .map(|p| p.map(Offer::Component))
+                }
                 "speakers" | "speech-openvino" => {
                     components::discover(platform, &id, revision, cancel)
                         .map(|p| p.map(Offer::Component))
@@ -339,6 +350,7 @@ impl Reader {
                 }),
                 "speech-vulkan" => Some(26_500_000),
                 "speech-cuda" => Some(735_571_214),
+                "media-ffmpeg" if platform == RuntimePlatform::MacosAarch64 => Some(57_164_381),
                 _ => components::baseline_bytes(platform, id),
             })
             .sum()
@@ -347,6 +359,11 @@ impl Reader {
         let mut ids = Vec::new();
         if self.speakers.automatic && speaker_root().is_none() {
             ids.push("speakers");
+        }
+        if RuntimePlatform::current() == Some(RuntimePlatform::MacosAarch64)
+            && active_path("media-ffmpeg").is_none()
+        {
+            ids.push("media-ffmpeg");
         }
         if self.recording.engines.onboarding_cuda_asset().is_some() {
             ids.push("speech-cuda");
@@ -361,14 +378,24 @@ impl Reader {
     }
 
     pub(super) fn rescan_after_speech_model_download(&mut self) {
-        if self.runtime_updates.settings.mode == Mode::Automatic
-            && self.runtime_updates.settings.recommended
+        let rocm_selected =
+            self.recording.engines.preference == sonafolio_speech::managed_runtime::Compute::Rocm;
+        let auto_setup = self.runtime_updates.settings.recommended
             && self
                 .recommended_components()
                 .iter()
-                .any(|id| matches!(*id, "speech-cuda" | "speech-vulkan"))
-        {
+                .any(|id| matches!(*id, "speech-cuda" | "speech-vulkan"));
+        if self.runtime_updates.settings.mode == Mode::Automatic && (rocm_selected || auto_setup) {
             self.runtime_updates.scan_requested = true;
+        }
+    }
+
+    pub(super) fn request_rocm_runtime_check(&mut self, cx: &mut Context<Self>) {
+        if self.recording.engines.rocm_runtime_id().is_some() {
+            self.runtime_updates.retry_after = 0;
+            self.runtime_updates.scan_requested = true;
+            self.start_runtime_updates(cx);
+            self.runtime_tick(cx);
         }
     }
 
@@ -378,6 +405,14 @@ impl Reader {
         self.runtime_updates.scan_requested = true;
         self.runtime_updates.install_requested = true;
         self.save_preferences();
+        self.start_runtime_updates(cx);
+        self.runtime_tick(cx);
+    }
+
+    pub(super) fn request_media_runtime(&mut self, cx: &mut Context<Self>) {
+        self.runtime_updates.requested_component = Some("media-ffmpeg");
+        self.runtime_updates.retry_after = 0;
+        self.runtime_updates.scan_requested = true;
         self.start_runtime_updates(cx);
         self.runtime_tick(cx);
     }
@@ -535,7 +570,11 @@ impl Reader {
         if !self.runtime_idle() || self.local_setup.scanning() {
             return;
         }
-        match s.next_work(now(), !s.offers.is_empty()) {
+        let has_offer = s
+            .offers
+            .iter()
+            .any(|offer| s.requested_component.is_none_or(|id| id == offer.id()));
+        match s.next_work(now(), has_offer) {
             Some(Work::Scan) => self.scan_runtime_updates(cx),
             Some(Work::Install) => self.install_runtime_update(cx),
             None if s.settings.recommended
@@ -568,10 +607,18 @@ impl Reader {
         if self.runtime_updates.settings.recommended {
             ids.extend(self.recommended_components().into_iter().map(str::to_owned));
         }
+        ids.extend(self.runtime_updates.requested_component.map(str::to_owned));
         for &id in COMPONENTS {
             if root.join(id).is_dir() {
                 ids.insert(id.into());
             }
+        }
+        if let Some(id) = self.recording.engines.rocm_runtime_id()
+            && (self.recording.engines.preference
+                == sonafolio_speech::managed_runtime::Compute::Rocm
+                || root.join(&id).is_dir())
+        {
+            ids.insert(id);
         }
         // FLM uses a separate verified model store. Only update users who have provisioned it.
         if self
@@ -606,6 +653,12 @@ impl Reader {
                     updates.offers = result.offers;
                     updates.installed = result.installed;
                     updates.errors = result.errors;
+                    if let Some(id) = updates.requested_component
+                        && !updates.offers.iter().any(|offer| offer.id() == id)
+                        && !updates.scan_requested
+                    {
+                        updates.requested_component = None;
+                    }
                     if updates.errors.is_empty() {
                         updates.settings.last_checked = now();
                         updates.next_discovery = 0;
@@ -624,7 +677,14 @@ impl Reader {
     }
 
     fn install_runtime_update(&mut self, cx: &mut Context<Self>) {
-        let Some(offer) = self.runtime_updates.offers.first().cloned() else {
+        let requested = self.runtime_updates.requested_component;
+        let Some(offer) = self
+            .runtime_updates
+            .offers
+            .iter()
+            .find(|offer| requested.is_none_or(|id| id == offer.id()))
+            .cloned()
+        else {
             return;
         };
         let Some(root) = cache_root() else {
@@ -665,6 +725,9 @@ impl Reader {
                 updates.job = None;
                 match result {
                     Ok(_) => {
+                        if updates.requested_component == Some(offer.id()) {
+                            updates.requested_component = None;
+                        }
                         updates.offers.retain(|p| p.id() != offer.id());
                         if updates.offers.is_empty() {
                             updates.install_requested = false;
@@ -688,6 +751,9 @@ impl Reader {
                         if e.kind() == io::ErrorKind::Interrupted
                             || cancel.load(Ordering::Acquire) => {}
                     Err(e) => {
+                        if updates.requested_component == Some(offer.id()) {
+                            updates.requested_component = None;
+                        }
                         updates.errors.push(format!("{} · {e}", offer.id()));
                         updates.offers.retain(|p| p.id() != offer.id());
                         updates.retry_after = now() + 300;

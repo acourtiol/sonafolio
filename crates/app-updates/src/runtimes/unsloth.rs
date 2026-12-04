@@ -51,9 +51,9 @@ fn valid_ggml_tag(tag: &str) -> bool {
         })
 }
 
-pub(super) fn valid_ggml_asset(name: &str) -> bool {
+pub(super) fn valid_ggml_asset(name: &str, backend: &str) -> bool {
     name.strip_prefix("app-")
-        .and_then(|name| name.strip_suffix("-windows-x64-vulkan.zip"))
+        .and_then(|name| name.strip_suffix(&format!("-windows-x64-{backend}.zip")))
         .is_some_and(valid_ggml_tag)
 }
 
@@ -92,8 +92,10 @@ fn manifest<T: for<'de> Deserialize<'de>>(
 }
 
 pub(super) fn discover(
+    id: &str,
     platform: RuntimePlatform,
     spec: &Spec,
+    backend: &str,
     current_revision: Option<u64>,
     cancelled: &AtomicBool,
 ) -> io::Result<Option<RuntimeUpdate>> {
@@ -147,9 +149,9 @@ pub(super) fn discover(
     let ggml = pinned_asset(
         &dependencies,
         "llama.cpp",
-        &format!("app-{}-windows-x64-vulkan.zip", pair.paired_llama_tag),
+        &format!("app-{}-windows-x64-{backend}.zip", pair.paired_llama_tag),
     )
-    .ok_or_else(|| invalid("Unsloth has no matching Windows Vulkan archive."))?;
+    .ok_or_else(|| invalid("Unsloth has no matching Windows accelerator archive."))?;
     let ggml_manifest: GgmlManifest = manifest(
         &dependencies,
         "llama.cpp",
@@ -160,12 +162,10 @@ pub(super) fn discover(
         || ggml_manifest.resolved_source_ref != pair.paired_llama_tag
         || ggml_manifest.ggml_tree != pair.paired_ggml_tree
     {
-        return Err(invalid(
-            "Unsloth Whisper and Vulkan GGML builds do not match.",
-        ));
+        return Err(invalid("Unsloth Whisper and GGML builds do not match."));
     }
     Ok(Some(RuntimeUpdate {
-        id: "speech-vulkan".into(),
+        id: id.into(),
         revision,
         version: release.tag_name.clone(),
         bytes: whisper.size + ggml.size,
@@ -177,17 +177,27 @@ pub(super) fn discover(
     }))
 }
 
-pub(super) fn extract_ggml(path: &Path, destination: &Path, name: &str) -> io::Result<()> {
+pub(super) fn extract_ggml(
+    path: &Path,
+    destination: &Path,
+    name: &str,
+    rocm: bool,
+) -> io::Result<()> {
     let payload = TempBuilder::new().prefix("ggml-").tempdir_in(destination)?;
     extract_archive(path, payload.path(), name)?;
     for item in fs::read_dir(payload.path())? {
         let item = item?;
         let name = item.file_name();
         let name_text = name.to_string_lossy();
-        if item.file_type()?.is_file()
-            && ((name_text.starts_with("ggml") && name_text.ends_with(".dll"))
-                || name_text == "libomp140.x86_64.dll")
-        {
+        let kind = item.file_type()?;
+        let dll = kind.is_file()
+            && name_text.ends_with(".dll")
+            && (name_text.starts_with("ggml")
+                || name_text == "libomp140.x86_64.dll"
+                || (rocm && !name_text.starts_with("llama") && name_text != "mtmd.dll"));
+        let kernels =
+            rocm && kind.is_dir() && matches!(name_text.as_ref(), "hipblaslt" | "rocblas");
+        if dll || kernels {
             let target = destination.join(name);
             if fs::symlink_metadata(&target).is_ok() {
                 return Err(invalid("Unsloth GGML and Whisper payloads overlap."));
@@ -195,13 +205,19 @@ pub(super) fn extract_ggml(path: &Path, destination: &Path, name: &str) -> io::R
             fs::rename(item.path(), target)?;
         }
     }
-    for required in ["ggml.dll", "ggml-base.dll", "ggml-vulkan.dll"] {
+    let accelerator = if rocm {
+        "ggml-hip.dll"
+    } else {
+        "ggml-vulkan.dll"
+    };
+    for required in ["ggml.dll", "ggml-base.dll", accelerator] {
         ensure_regular_file(&destination.join(required))?;
     }
-    fs::copy(
-        payload.path().join("LICENSE"),
-        destination.join("GGML-LICENSE"),
-    )?;
+    // The full ROCm app archives currently omit the companion license file.
+    let license = payload.path().join("LICENSE");
+    if !rocm || license.try_exists()? {
+        fs::copy(license, destination.join("GGML-LICENSE"))?;
+    }
     Ok(())
 }
 
@@ -215,10 +231,12 @@ mod tests {
         assert!(revision("v1.9.6-unsloth.7").is_none());
         assert!(revision("v1.9.6.1-unsloth.8").is_none());
         assert!(valid_ggml_asset(
-            "app-b12966-mix-e49c75f-windows-x64-vulkan.zip"
+            "app-b12966-mix-e49c75f-windows-x64-vulkan.zip",
+            "vulkan"
         ));
         assert!(!valid_ggml_asset(
-            "app-b12966-mix-../etc-windows-x64-vulkan.zip"
+            "app-b12966-mix-../etc-windows-x64-vulkan.zip",
+            "vulkan"
         ));
     }
 }

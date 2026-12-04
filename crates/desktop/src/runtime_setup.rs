@@ -1178,6 +1178,15 @@ impl LocalSetup {
                 "Checking for the media decoder…",
                 "Recherche du décodeur multimédia…",
             ));
+        } else if sonafolio_speech::supports_mlx() {
+            panel = panel.child(button(
+                "media-install-publisher",
+                locale
+                    .pick("Install media decoder", "Installer le décodeur multimédia")
+                    .into(),
+                Reader::request_media_runtime,
+                cx,
+            ));
         } else if let Some(package) = runtime_tools::available(Tool::Media).next() {
             let size = size_label(package.bytes, locale);
             panel = panel.child(button(

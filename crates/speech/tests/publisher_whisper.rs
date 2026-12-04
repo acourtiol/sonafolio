@@ -18,7 +18,11 @@ fn publisher_whisper_transcribes_file_and_stream() {
     for (variable, cpu_only, backend) in [
         ("SONAFOLIO_TEST_WHISPER_CPU", true, "cpu"),
         ("SONAFOLIO_TEST_WHISPER_VULKAN", false, "vulkan"),
+        ("SONAFOLIO_TEST_WHISPER_ROCM", false, "rocm"),
     ] {
+        if backend == "rocm" && std::env::var_os(variable).is_none() {
+            continue;
+        }
         let config = Configuration {
             executable: path(variable),
             model: model.clone(),

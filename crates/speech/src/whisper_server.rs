@@ -72,7 +72,14 @@ pub(super) fn transcribe(
     );
     let deadline = started + config.timeout;
     let cpu_only = matches!(config.runtime, Runtime::WhisperCpp { cpu_only: true });
-    let mut command = Command::new(executable);
+    let folder = executable.parent().unwrap_or_else(|| Path::new("."));
+    let target_backend = if folder.join("ggml-hip.dll").is_file() {
+        "rocm"
+    } else {
+        "vulkan"
+    };
+    let mut command = Command::new(&executable);
+    command.current_dir(folder);
     command
         .arg("-m")
         .arg(model_path)
@@ -129,10 +136,10 @@ pub(super) fn transcribe(
         .read_to_end(&mut log_bytes)?;
     let log = String::from_utf8_lossy(&log_bytes);
     let backend = observed_backend(&config.runtime, &log);
-    if !cpu_only && backend != "vulkan" {
-        return Err(io::Error::other(
-            "Whisper server did not activate a Vulkan device.",
-        ));
+    if !cpu_only && backend != target_backend {
+        return Err(io::Error::other(format!(
+            "Whisper server did not activate a {target_backend} device."
+        )));
     }
     if let Some(probe) = calibration {
         probe.usage.sample(&process.0);
