@@ -60,7 +60,8 @@ fn safe_path(name: &str) -> bool {
         .all(|component| matches!(component, Component::Normal(_)))
 }
 
-fn excluded(path: &Path) -> bool {
+/// Local-only files omitted from full notebook archives. Paths are relative to the notebook.
+pub fn is_excluded_path(path: &Path) -> bool {
     path.components().any(|component| {
         let Some(part) = component.as_os_str().to_str() else {
             return true;
@@ -141,7 +142,7 @@ pub fn export_backup(notebook: &Path, destination: &Path) -> io::Result<()> {
             return Err(invalid("notebook contains a symbolic link"));
         }
         if !item.file_type().is_file()
-            || excluded(
+            || is_excluded_path(
                 item.path()
                     .strip_prefix(&notebook)
                     .map_err(io::Error::other)?,
@@ -264,7 +265,7 @@ pub fn restore_backup(archive_file: &Path, sessions_dir: &Path) -> io::Result<Pa
     for (name, file) in &manifest.files {
         if !safe_path(name)
             || name.eq_ignore_ascii_case(MANIFEST)
-            || excluded(Path::new(name))
+            || is_excluded_path(Path::new(name))
             || !portable_names.insert(name.to_lowercase())
             || file.size > MAX_FILE_SIZE
             || file.sha256.len() != 64

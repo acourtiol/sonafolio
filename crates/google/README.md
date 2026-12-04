@@ -37,6 +37,23 @@ replace a cached window atomically only after success. Drive helpers list,
 upload, and download immutable app-created archives. Downloads stream into a
 caller-owned temporary file; publish it only after the method returns success.
 
+## Release setup
+
+Enable the Google Calendar and Drive APIs and configure a native Desktop OAuth
+client for your release. Onboarding can also request `openid profile` to suggest
+a display name. Sonafolio reads that name once and lets the user edit it or
+provide a name locally. [Desktop release setup](../../packaging/README.md#google-calendar-and-drive)
+
+Linux builds use the user's Secret Service default collection, such as GNOME
+Keyring or KWallet. Connecting and using Google services requires an available,
+unlocked collection. macOS and Windows use their native credential vaults.
+
+Automatic Drive backups require a separate opt-in. Sonafolio uploads full
+archives of notebooks created or edited afterward to its private
+`appDataFolder`. Retention keeps the two newest automatic copies per local
+notebook and library. Manual backups and automatic copies from other libraries
+are preserved.
+
 ## Google Calendar iCal subscriptions
 
 `validate_calendar_feed_url` and `fetch_calendar_feed` support only secret or

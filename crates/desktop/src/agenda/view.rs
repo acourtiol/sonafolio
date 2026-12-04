@@ -21,6 +21,7 @@ impl Reader {
             match scope {
                 Scope::Calendar => l.pick("Connect Google Calendar", "Connecter Google Agenda"),
                 Scope::Drive => l.pick("Connect Google Drive", "Connecter Google Drive"),
+                Scope::Profile => l.pick("Connect Google", "Connecter Google"),
             }
         } else {
             l.pick(
@@ -32,6 +33,7 @@ impl Reader {
             match scope {
                 Scope::Calendar => "connect-google-calendar",
                 Scope::Drive => "connect-google-drive",
+                Scope::Profile => "connect-google-profile",
             },
             label.into(),
             move |r, c| r.connect_google(scope, c),
@@ -52,6 +54,7 @@ impl Reader {
             let name = match scope {
                 Scope::Calendar => l.pick("Google Calendar", "Google Agenda"),
                 Scope::Drive => "Google Drive",
+                Scope::Profile => "Google",
             };
             let connected = self.agenda.connection(scope).is_some();
             let mut row = div()
@@ -72,17 +75,20 @@ impl Reader {
                 match scope {
                     Scope::Calendar => l.pick("Open agenda", "Ouvrir l’agenda"),
                     Scope::Drive => l.pick("Open backups", "Ouvrir les sauvegardes"),
+                    Scope::Profile => l.pick("Open settings", "Ouvrir les paramètres"),
                 }
                 .into(),
                 move |r, c| match scope {
                     Scope::Calendar => r.show_agenda(c),
                     Scope::Drive => r.open_drive_backups(c),
+                    Scope::Profile => r.show_settings(c),
                 },
                 cx,
             ));
             let busy = match scope {
                 Scope::Calendar => self.agenda.calendar_op.is_some(),
                 Scope::Drive => self.agenda.drive_op.is_some(),
+                Scope::Profile => false,
             };
             if connected && !busy {
                 if self
@@ -106,6 +112,63 @@ impl Reader {
                 ));
             }
             group = group.child(row);
+            if scope == Scope::Drive && connected {
+                let automatic = self.agenda.cache.automatic_drive_backups;
+                group = group.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .pl_3()
+                        .border_l_2()
+                        .border_color(p.border)
+                        .child(button(
+                            "google-drive-automatic-backups",
+                            if automatic {
+                                l.pick("Automatic backups · On", "Sauvegardes automatiques · Activées")
+                            } else {
+                                l.pick("Automatic backups · Off", "Sauvegardes automatiques · Désactivées")
+                            }.into(),
+                            move |reader, cx| reader.onboarding_enable_drive_backups(!automatic, cx),
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(p.muted)
+                                .child(l.pick(
+                                    "Backs up new or edited notebooks, including private notes and retained audio. Keeps the latest two versions. Older notebooks stay on this device until edited.",
+                                    "Sauvegarde les carnets créés ou modifiés, y compris les notes privées et l’audio conservé. Conserve les deux versions les plus récentes. Les anciens carnets restent sur cet appareil jusqu’à leur modification.",
+                                )),
+                        ),
+                );
+                if !self.agenda.drive_message.is_empty() {
+                    group = group.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("google-drive-backup-status")
+                                    .role(Role::Status)
+                                    .text_sm()
+                                    .child(self.agenda.drive_message.clone()),
+                            )
+                            .when(automatic, |row| {
+                                row.child(button(
+                                    "google-drive-backup-retry",
+                                    l.pick("Check for changes", "Vérifier les modifications")
+                                        .into(),
+                                    Reader::refresh_drive_backup_jobs,
+                                    cx,
+                                ))
+                            }),
+                    );
+                }
+            }
             if scope == Scope::Calendar && !self.agenda.cache.briefs.is_empty() {
                 group=group.child(div().text_sm().text_color(p.muted).child(l.pick(
                     "Disconnecting or replacing this calendar clears its preparation briefs. Save any brief you want to keep to a notebook first.",
@@ -370,9 +433,13 @@ impl Reader {
             let key = event.id.clone();
             let when = event_time(event, french);
             let title = display_title(event, l);
-            let button = workspace::action(
+            let record_key = key.clone();
+            let open = workspace::action(
                 ("upcoming-meeting", index),
-                format!("{title}, {when}"),
+                l.pick(
+                    format!("Prepare {title}, {when}"),
+                    format!("Préparer {title}, {when}"),
+                ),
                 move |r, c| r.select_agenda_event(key.clone(), c),
                 cx,
             )
@@ -380,11 +447,9 @@ impl Reader {
             .items_center()
             .gap_4()
             .p_3()
-            .w_full()
-            .rounded_lg()
-            .border_1()
-            .border_color(p.border)
-            .bg(p.surface)
+            .flex_1()
+            .min_w_0()
+            .rounded_md()
             .hover(|s| s.bg(p.selected))
             .focus_visible(|s| s.border_color(p.accent))
             .child(glyph(icon!("calendar"), 19., p.accent))
@@ -395,8 +460,37 @@ impl Reader {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(div().text_sm().text_color(p.muted).child(when)),
             )
-            .child(glyph(icon!("arrow"), 17., p.muted));
-            list = list.child(button);
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(p.muted)
+                    .child(l.pick("Prepare", "Préparer")),
+            )
+            .child(glyph(icon!("arrow"), 16., p.muted));
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .pr_2()
+                    .rounded_md()
+                    .bg(p.surface)
+                    .border_b_1()
+                    .border_color(p.border)
+                    .child(open)
+                    .when(!self.recording.busy_with_audio(), |row| {
+                        row.child(crate::secondary_button(
+                            ("agenda-record", index),
+                            l.pick("Record", "Enregistrer").into(),
+                            move |r, c| {
+                                r.select_agenda_event(record_key.clone(), c);
+                                r.record_event(c);
+                            },
+                            cx,
+                        ))
+                    }),
+            );
         }
         if pages > 1 {
             let controls = div()

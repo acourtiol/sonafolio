@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fmt,
     io::{self, Read, Seek, SeekFrom, Write},
     net::{TcpListener, TcpStream},
@@ -27,6 +28,7 @@ const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 const CALENDAR_EVENTS_ENDPOINT: &str =
     "https://www.googleapis.com/calendar/v3/calendars/primary/events";
 const DRIVE_FILES_ENDPOINT: &str = "https://www.googleapis.com/drive/v3/files";
+const USERINFO_ENDPOINT: &str = "https://openidconnect.googleapis.com/v1/userinfo";
 const DRIVE_UPLOAD_ENDPOINT: &str = "https://www.googleapis.com/upload/drive/v3/files";
 const CALLBACK_PATH: &str = "/oauth2callback";
 const MAX_CALLBACK_BYTES: usize = 8 * 1024;
@@ -47,17 +49,21 @@ const DRIVE_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 
 const CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events.readonly";
 const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive.appdata";
+const PROFILE_SCOPE: &str = "openid profile";
+const PROFILE_SCOPE_URI: &str = "https://www.googleapis.com/auth/userinfo.profile";
 const BACKUP_MIME_TYPE: &str = "application/zip";
 const BACKUP_ID_PROPERTY: &str = "sonafolioBackupId";
+const AUTOMATIC_NOTEBOOK_PROPERTY: &str = "sonafolioAutomaticNotebookId";
 const DRIVE_FILE_FIELDS: &str =
     "id,name,mimeType,size,createdTime,modifiedTime,md5Checksum,appProperties";
 
 /// OAuth permissions are requested independently so Drive access never implies Calendar access.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Scope {
     Calendar,
     Drive,
+    Profile,
 }
 
 impl Scope {
@@ -65,6 +71,7 @@ impl Scope {
         match self {
             Self::Calendar => CALENDAR_SCOPE,
             Self::Drive => DRIVE_SCOPE,
+            Self::Profile => PROFILE_SCOPE,
         }
     }
 }
@@ -195,6 +202,14 @@ pub struct CalendarAttendee {
     pub is_self: bool,
 }
 
+/// Upload metadata for one immutable Sonafolio archive.
+pub struct BackupArchive<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub size: u64,
+    pub automatic_owner: Option<&'a str>,
+}
+
 /// Stable identity and metadata for an immutable app-created Drive backup archive.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DriveBackup {
@@ -205,6 +220,7 @@ pub struct DriveBackup {
     pub created_time: String,
     pub modified_time: String,
     pub md5_checksum: Option<String>,
+    pub automatic_notebook_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -290,6 +306,20 @@ impl GoogleClient {
     /// Creates a bound loopback listener and PKCE request. The caller opens the returned URL,
     /// then calls [`OAuthPending::wait`] on a worker thread.
     pub fn begin_authorization(&self, scope: Scope, timeout: Duration) -> Result<OAuthPending> {
+        self.begin_authorization_for_onboarding(scope, timeout, false)
+    }
+
+    /// Authorizes one requested feature and optionally requests Google's basic profile name.
+    /// The feature grant stays bound to its original scope. Profile access is not retained.
+    pub fn begin_authorization_for_onboarding(
+        &self,
+        scope: Scope,
+        timeout: Duration,
+        include_profile: bool,
+    ) -> Result<OAuthPending> {
+        if scope == Scope::Profile {
+            return Err(Error::InvalidInput("A feature permission is required."));
+        }
         if timeout.is_zero() || timeout > Duration::from_secs(600) {
             return Err(Error::InvalidInput(
                 "Google authorization timeout must be 1–600 seconds.",
@@ -302,12 +332,17 @@ impl GoogleClient {
         let state = random_token();
         let verifier = format!("{}{}", random_token(), random_token());
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let requested_scope = if include_profile {
+            format!("{} {PROFILE_SCOPE}", scope.uri())
+        } else {
+            scope.uri().to_owned()
+        };
         let mut authorization_url = self.endpoints.authorization.clone();
         authorization_url.query_pairs_mut().extend_pairs([
             ("client_id", self.credentials.client_id.as_str()),
             ("redirect_uri", redirect_uri.as_str()),
             ("response_type", "code"),
-            ("scope", scope.uri()),
+            ("scope", requested_scope.as_str()),
             ("state", state.as_str()),
             ("code_challenge", challenge.as_str()),
             ("code_challenge_method", "S256"),
@@ -324,8 +359,40 @@ impl GoogleClient {
             scope,
             started_at: Instant::now(),
             timeout,
+            include_profile,
             client: self.clone(),
         })
+    }
+
+    /// Returns Google's displayable account name using this short-lived access token.
+    /// Email addresses are neither requested nor returned.
+    pub fn user_profile_name(&self, access_token: &str, cancelled: &AtomicBool) -> Result<String> {
+        validate_credential(access_token)
+            .map_err(|_| Error::InvalidInput("Google returned an invalid profile access token."))?;
+        check_cancelled(cancelled)?;
+        let response = self
+            .http
+            .get(self.endpoints.userinfo.clone())
+            .header(AUTHORIZATION, format!("Bearer {access_token}"))
+            .send()
+            .map_err(|_| Error::Transport("Google profile"))?;
+        let value = self.json_response(response, "Google profile", 64 * 1024)?;
+        check_cancelled(cancelled)?;
+        let name = value
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| name.len() <= 512)
+            .map(|name| {
+                name.chars()
+                    .filter(|character| !character.is_control())
+                    .take(100)
+                    .collect::<String>()
+                    .trim()
+                    .to_owned()
+            })
+            .filter(|name| !name.is_empty())
+            .ok_or(Error::Protocol("Google did not return a display name."))?;
+        Ok(name)
     }
 
     /// Refreshes a token for the scope associated with its vault entry.
@@ -352,7 +419,7 @@ impl GoogleClient {
             ])
             .send()
             .map_err(|_| Error::Transport("OAuth"))?;
-        self.parse_token_response(response, scope, Some(refresh_token))
+        self.parse_token_response(response, scope, Some(refresh_token), false)
     }
 
     /// Returns a complete read-only primary-calendar window, expanding recurring instances.
@@ -496,6 +563,32 @@ impl GoogleClient {
         size: u64,
         cancelled: &AtomicBool,
     ) -> Result<DriveBackup> {
+        let archive = BackupArchive {
+            id: backup_id,
+            name,
+            size,
+            automatic_owner: None,
+        };
+        self.upload_backup_archive(access_token, archive, reader, cancelled)
+    }
+
+    /// The automatic owner limits retention to copies created for this notebook and library.
+    pub fn upload_backup_archive<R: Read + Seek>(
+        &self,
+        access_token: &str,
+        archive: BackupArchive<'_>,
+        reader: &mut R,
+        cancelled: &AtomicBool,
+    ) -> Result<DriveBackup> {
+        let BackupArchive {
+            id: backup_id,
+            name,
+            size,
+            automatic_owner: automatic_notebook_id,
+        } = archive;
+        if let Some(owner) = automatic_notebook_id {
+            validate_drive_id(owner)?;
+        }
         validate_backup_id(backup_id)?;
         validate_backup_name(name)?;
         if size == 0 || size > MAX_DRIVE_BACKUP_BYTES {
@@ -507,11 +600,23 @@ impl GoogleClient {
         if let Some(existing) = self
             .list_drive_backups(access_token, cancelled)?
             .into_iter()
-            .find(|backup| backup.backup_id == backup_id)
+            .find(|backup| {
+                backup.backup_id == backup_id
+                    && (backup.automatic_notebook_id.is_none()
+                        || backup.automatic_notebook_id.as_deref() == automatic_notebook_id)
+            })
         {
             return Ok(existing);
         }
         let auth = bearer(access_token)?;
+        let mut app_properties = serde_json::Map::new();
+        app_properties.insert(BACKUP_ID_PROPERTY.into(), Value::String(backup_id.into()));
+        if let Some(notebook_id) = automatic_notebook_id {
+            app_properties.insert(
+                AUTOMATIC_NOTEBOOK_PROPERTY.into(),
+                Value::String(notebook_id.into()),
+            );
+        }
         let response = self
             .http
             .post(self.endpoints.drive_upload.clone())
@@ -524,7 +629,7 @@ impl GoogleClient {
                 "name": name,
                 "mimeType": BACKUP_MIME_TYPE,
                 "parents": ["appDataFolder"],
-                "appProperties": { BACKUP_ID_PROPERTY: backup_id },
+                "appProperties": app_properties,
             }))
             .send()
             .map_err(|_| Error::Transport("Drive"))?;
@@ -545,6 +650,46 @@ impl GoogleClient {
             .to_owned();
         validate_upload_session(&session_url, &self.endpoints.google_origin)?;
         self.upload_session(reader, size, backup_id, &auth, &session_url, cancelled)
+    }
+
+    /// Permanently deletes an earlier automatic backup in appDataFolder.
+    /// Requires the server metadata proving it is an automatic copy of this notebook.
+    pub fn delete_automatic_drive_backup(
+        &self,
+        access_token: &str,
+        backup: &DriveBackup,
+        notebook_id: &str,
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        validate_drive_id(&backup.id)?;
+        validate_drive_id(notebook_id)?;
+        if backup.automatic_notebook_id.as_deref() != Some(notebook_id) {
+            return Err(Error::InvalidInput(
+                "Only this notebook's automatic backups can be deleted.",
+            ));
+        }
+        check_cancelled(cancelled)?;
+        let url = self
+            .endpoints
+            .drive_files
+            .join(&format!("files/{}", backup.id))
+            .map_err(|_| Error::InvalidInput("Invalid Google Drive file ID."))?;
+        let response = self
+            .http
+            .delete(url)
+            .header(AUTHORIZATION, bearer(access_token)?)
+            .send()
+            .map_err(|_| Error::Transport("Drive"))?;
+        if response.status().is_success() || response.status() == StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        if response.status() == StatusCode::UNAUTHORIZED {
+            return Err(Error::NeedsReconnect);
+        }
+        Err(Error::HttpStatus {
+            service: "Drive",
+            status: response.status().as_u16(),
+        })
     }
 
     fn upload_session<R: Read + Seek>(
@@ -759,6 +904,7 @@ impl GoogleClient {
         response: Response,
         required_scope: Scope,
         refresh_token: Option<&str>,
+        include_profile: bool,
     ) -> Result<OAuthTokens> {
         let value = self.json_response(response, "OAuth", 64 * 1024)?;
         let access_token = value
@@ -782,12 +928,21 @@ impl GoogleClient {
                 .filter_map(|scope| match scope {
                     CALENDAR_SCOPE => Some(Scope::Calendar),
                     DRIVE_SCOPE => Some(Scope::Drive),
+                    "profile" | PROFILE_SCOPE_URI if include_profile => Some(Scope::Profile),
                     _ => None,
                 })
+                .collect::<BTreeSet<_>>()
+                .into_iter()
                 .collect(),
             // RFC 6749 permits omission when the granted scope is unchanged. A
             // refresh token is already bound to this scope-specific vault entry.
-            None if refresh_token.is_some() => vec![required_scope],
+            None if refresh_token.is_some() => {
+                if include_profile {
+                    vec![required_scope, Scope::Profile]
+                } else {
+                    vec![required_scope]
+                }
+            }
             _ => return Err(Error::Protocol("Google OAuth omitted the granted scopes.")),
         };
         if !granted.contains(&required_scope) {
@@ -857,6 +1012,7 @@ pub struct OAuthPending {
     scope: Scope,
     started_at: Instant,
     timeout: Duration,
+    include_profile: bool,
     client: GoogleClient,
 }
 
@@ -866,6 +1022,7 @@ impl fmt::Debug for OAuthPending {
             .field("authorization_url", &"[redacted]")
             .field("redirect_uri", &self.redirect_uri)
             .field("scope", &self.scope)
+            .field("include_profile", &self.include_profile)
             .finish_non_exhaustive()
     }
 }
@@ -898,7 +1055,10 @@ impl OAuthPending {
             ])
             .send()
             .map_err(|_| Error::Transport("OAuth"))?;
-        self.client.parse_token_response(response, self.scope, None)
+        let tokens =
+            self.client
+                .parse_token_response(response, self.scope, None, self.include_profile)?;
+        Ok(tokens)
     }
 
     fn wait_for_callback(&self, cancelled: &AtomicBool) -> Result<String> {
@@ -964,6 +1124,7 @@ struct Endpoints {
     calendar_events: Url,
     drive_files: Url,
     drive_upload: Url,
+    userinfo: Url,
     google_origin: String,
 }
 
@@ -975,6 +1136,7 @@ impl Endpoints {
             calendar_events: Url::parse(CALENDAR_EVENTS_ENDPOINT).expect("fixed Google URL"),
             drive_files: Url::parse(DRIVE_FILES_ENDPOINT).expect("fixed Google URL"),
             drive_upload: Url::parse(DRIVE_UPLOAD_ENDPOINT).expect("fixed Google URL"),
+            userinfo: Url::parse(USERINFO_ENDPOINT).expect("fixed Google URL"),
             google_origin: "https://www.googleapis.com".into(),
         }
     }
@@ -1051,6 +1213,11 @@ fn parse_drive_backup(value: &Value) -> Result<Option<DriveBackup>> {
         created_time: created_time.to_owned(),
         modified_time: modified_time.to_owned(),
         md5_checksum,
+        automatic_notebook_id: properties
+            .get(AUTOMATIC_NOTEBOOK_PROPERTY)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty() && value.len() <= 128)
+            .map(str::to_owned),
     }))
 }
 
