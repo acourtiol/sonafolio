@@ -122,15 +122,14 @@ jobs:
           Copy-Item -LiteralPath 'target/Sonafolio-Velopack-windows-x64/SonafolioDesktop-win-x64-Setup.exe' -Destination 'target/installers/Sonafolio-Windows-Setup.exe'
       - if: runner.os == 'macOS'
         run: |
-          python3 packaging/build-whisper.py --backend metal --output target/release/runtimes/whisper/metal
-          target/release/runtimes/whisper/metal/whisper-cli --help >/dev/null
-          shasum -a 256 target/release/runtimes/whisper/metal/whisper-cli
-          python3 packaging/build-whisper.py --backend coreml --output target/release/runtimes/whisper/coreml
-          target/release/runtimes/whisper/coreml/whisper-cli --help >/dev/null
-          shasum -a 256 target/release/runtimes/whisper/coreml/whisper-cli
-          python3 packaging/build-whisper.py --backend cpu --output target/release/runtimes/whisper/cpu
-          target/release/runtimes/whisper/cpu/whisper-cli --help >/dev/null
-          shasum -a 256 target/release/runtimes/whisper/cpu/whisper-cli
+          whisper_source="$(mktemp -d)"
+          trap 'rm -rf "$whisper_source"' EXIT
+          for backend in metal coreml cpu; do
+            runtime="target/release/runtimes/whisper/$backend"
+            python3 packaging/build-whisper.py --backend "$backend" --output "$runtime" --source-archive "$whisper_source/whisper.cpp.tar.gz"
+            "$runtime/whisper-cli" --help >/dev/null
+            shasum -a 256 "$runtime/whisper-cli"
+          done
       - if: runner.os == 'macOS'
         run: |
           python3 packaging/build-speakers.py --platform macos-arm64 --output target/release/runtimes/speakers

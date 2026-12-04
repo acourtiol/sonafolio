@@ -13,7 +13,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from typing import NoReturn
+import urllib.error
 import urllib.request
 
 
@@ -30,20 +32,36 @@ def fail(message: str) -> NoReturn:
     raise SystemExit(f"build-whisper: {message}")
 
 
-def download_source(destination: pathlib.Path) -> pathlib.Path:
+def download_source(
+    destination: pathlib.Path, source_archive: pathlib.Path | None = None
+) -> pathlib.Path:
     archive = destination / "whisper.cpp.tar.gz"
-    digest = hashlib.sha256()
-    try:
-        with urllib.request.urlopen(SOURCE_URL, timeout=60) as response:
-            with archive.open("wb") as output:
-                while chunk := response.read(1024 * 1024):
-                    digest.update(chunk)
-                    output.write(chunk)
-    except Exception as error:
-        fail(f"could not download pinned source archive: {error}")
-    actual = digest.hexdigest()
+    cached = source_archive is not None and source_archive.exists()
+    if cached:
+        shutil.copyfile(source_archive, archive)
+    else:
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(SOURCE_URL, timeout=60) as response:
+                    with archive.open("wb") as output:
+                        shutil.copyfileobj(response, output, length=1024 * 1024)
+                break
+            except (urllib.error.URLError, TimeoutError) as error:
+                if attempt == 2:
+                    fail(f"could not download pinned source archive: {error}")
+                time.sleep(2 ** attempt)
+    with archive.open("rb") as source:
+        actual = hashlib.file_digest(source, "sha256").hexdigest()
     if actual != SOURCE_SHA256:
         fail(f"source archive SHA-256 mismatch: expected {SOURCE_SHA256}, got {actual}")
+    if source_archive is not None and not cached:
+        with tempfile.NamedTemporaryFile(dir=source_archive.parent, delete=False) as copy:
+            temporary_archive = pathlib.Path(copy.name)
+        try:
+            shutil.copyfile(archive, temporary_archive)
+            temporary_archive.replace(source_archive)
+        finally:
+            temporary_archive.unlink(missing_ok=True)
 
     source_root = destination / "source"
     source_root.mkdir()
@@ -95,6 +113,11 @@ def main() -> None:
         help="optional CMake prefix path for externally installed SDKs, such as HIP",
     )
     parser.add_argument(
+        "--source-archive",
+        type=pathlib.Path,
+        help="reuse the pinned source archive across builds, checking its SHA-256 each time",
+    )
+    parser.add_argument(
         "--amdgpu-targets",
         help="optional AMD GPU architecture list for ROCm, e.g. gfx1201 or gfx1100;gfx1201",
     )
@@ -117,7 +140,7 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="sonafolio-whisper-") as temporary:
         temp = pathlib.Path(temporary)
-        source = download_source(temp)
+        source = download_source(temp, args.source_archive)
         build = temp / "build"
         options = [
             "-DBUILD_SHARED_LIBS=OFF",
