@@ -8,7 +8,7 @@ use super::{
     speech_engines::{Engine, graphics_memory},
 };
 use crate::appearance::{Language, colors, language};
-use gpui::{Context, PathPromptOptions, Role, div, prelude::*};
+use gpui::{Context, Role, div, prelude::*};
 use sonafolio_speech::{
     Configuration, SpeechAccelerator, accelerator_download_bytes,
     catalog::{
@@ -788,14 +788,6 @@ impl ModelGuide {
             view = view.child(priorities);
         }
         let visible = self.manual;
-        view = view.child(button(
-            "speech-model-folder",
-            locale
-                .pick("Find installed models", "Rechercher les modèles installés")
-                .into(),
-            Reader::choose_model_directory,
-            cx,
-        ));
         let candidate_family = match self.choice {
             ModelChoice::Automatic => Some(None),
             ModelChoice::Family(family) => Some(Some(family)),
@@ -870,17 +862,7 @@ impl ModelGuide {
             }
             view = view.child(item);
         }
-        view.child(button(
-            "speech-custom",
-            locale
-                .pick(
-                    "Choose a custom local model",
-                    "Choisir un modèle local personnalisé",
-                )
-                .into(),
-            Reader::pick_custom_model,
-            cx,
-        ))
+        view
     }
 }
 
@@ -1275,51 +1257,6 @@ impl Reader {
         self.save_preferences();
         self.scan_models(cx);
         cx.notify();
-    }
-
-    fn choose_model_directory(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(
-                language(cx)
-                    .pick(
-                        "Choose the folder containing your transcription models",
-                        "Choisissez le dossier contenant vos modèles de transcription",
-                    )
-                    .into(),
-            ),
-        });
-        cx.spawn(async move |reader, cx| {
-            let result = picked.await;
-            _ = reader.update(cx, |reader, cx| {
-                if !reader.recording.is_configuring() {
-                    return;
-                }
-                match result {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.into_iter().next() {
-                            reader.recording.model_guide.directory = Some(path);
-                            reader.status.clear();
-                            reader.save_preferences();
-                            reader.scan_models(cx);
-                        }
-                    }
-                    Ok(Ok(None)) => {}
-                    _ => {
-                        reader.status = language(cx)
-                            .pick(
-                                "The system folder picker could not be opened.",
-                                "Impossible d’ouvrir le sélecteur de dossiers système.",
-                            )
-                            .into()
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     pub(super) fn speech_model_directory(&self) -> Option<PathBuf> {

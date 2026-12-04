@@ -248,8 +248,6 @@ enum AudioSetup {
 #[derive(Clone, Copy)]
 enum Pick {
     Library,
-    Executable,
-    Model,
     Audio,
 }
 
@@ -424,6 +422,21 @@ impl RecordingPanel {
                 .map_or(Compute::Cpu, |engine| engine.backend)
         };
         (self.mlx, compute)
+    }
+
+    fn has_alternate_mlx_setup(&self) -> bool {
+        supports_mlx()
+            && self
+                .other_speech
+                .model
+                .as_ref()
+                .is_some_and(|path| path.is_dir())
+            && self
+                .other_speech
+                .executable
+                .clone()
+                .or_else(|| std::env::var_os("SONAFOLIO_MLX_PYTHON").map(PathBuf::from))
+                .is_some_and(|path| path.is_absolute() && path.is_file())
     }
 
     fn resolve_whisper(&self) -> Option<Engine> {
@@ -1902,26 +1915,7 @@ impl RecordingPanel {
                                 .flex()
                                 .flex_wrap()
                                 .gap_2()
-                                .when(!parakeet, |row| row.child(button(
-                                    "capture-engine",
-                                    filename(
-                                        &self.executable,
-                                        if self.mlx {
-                                            locale.pick(
-                                                "Choose MLX Python",
-                                                "Choisir Python pour MLX",
-                                            )
-                                        } else {
-                                            locale.pick(
-                                                "Use a custom engine",
-                                                "Utiliser un moteur personnalisé",
-                                            )
-                                        },
-                                    ),
-                                    |reader, cx| reader.pick_capture_path(Pick::Executable, cx),
-                                    cx,
-                                )))
-                                .when(supports_mlx(), |row| {
+                                .when(self.mlx || self.has_alternate_mlx_setup(), |row| {
                                     row.child(button(
                                         "capture-speech-runtime",
                                         if self.mlx {
@@ -2868,33 +2862,12 @@ impl Reader {
         cx.notify();
     }
 
-    pub(super) fn pick_custom_model(&mut self, cx: &mut Context<Self>) {
-        self.pick_capture_path(Pick::Model, cx);
-    }
-
     fn pick_capture_path(&mut self, pick: Pick, cx: &mut Context<Self>) {
-        let mlx = self.recording.mlx;
-        let directories = matches!(pick, Pick::Library) || (mlx && matches!(pick, Pick::Model));
+        let directories = matches!(pick, Pick::Library);
         let prompt = match pick {
             Pick::Library => language(cx).pick(
                 "Choose a local folder for recordings",
                 "Choisissez un dossier local pour les enregistrements",
-            ),
-            Pick::Executable if mlx => language(cx).pick(
-                "Choose the Python executable from your MLX environment",
-                "Choisissez l’exécutable Python de votre environnement MLX",
-            ),
-            Pick::Executable => language(cx).pick(
-                "Choose the local whisper-cli executable",
-                "Choisissez l’exécutable local whisper-cli",
-            ),
-            Pick::Model if mlx => language(cx).pick(
-                "Choose the local MLX Whisper model folder",
-                "Choisissez le dossier du modèle MLX Whisper local",
-            ),
-            Pick::Model => language(cx).pick(
-                "Choose the Whisper model weights",
-                "Choisissez les poids du modèle Whisper",
             ),
             Pick::Audio => language(cx).pick(
                 "Choose an audio or video file",
@@ -2913,9 +2886,6 @@ impl Reader {
                 if !reader.recording.is_configuring() {
                     return;
                 }
-                if matches!(pick, Pick::Executable | Pick::Model) && reader.recording.mlx != mlx {
-                    return;
-                }
                 match result {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
@@ -2923,17 +2893,6 @@ impl Reader {
                                 Pick::Library => {
                                     reader.recording.library = Some(path);
                                     reader.scan_recording_collections(cx);
-                                }
-                                Pick::Executable => {
-                                    reader.recording.executable = Some(path);
-                                    if !mlx {
-                                        reader.recording.engines.preference = Compute::Automatic;
-                                        reader.scan_models(cx);
-                                    }
-                                }
-                                Pick::Model => {
-                                    reader.recording.model = Some(path);
-                                    reader.set_model_choice(ModelChoice::Custom, cx);
                                 }
                                 Pick::Audio
                                     if matches!(reader.recording.setup, AudioSetup::Import) =>
@@ -2943,7 +2902,7 @@ impl Reader {
                                 Pick::Audio => return,
                             }
                             reader.status.clear();
-                            if !matches!(pick, Pick::Audio | Pick::Model) {
+                            if matches!(pick, Pick::Library) {
                                 reader.save_preferences();
                             }
                         }

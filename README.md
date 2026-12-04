@@ -183,11 +183,9 @@ Use **Full notebook backup** and **Restore backup** to move one meeting and its 
   Choose Whisper to force a language or pass vocabulary hints to the model.
 - **Settings → Models & hardware → Local runtime updates** checks upstream publishers daily. Choose automatic installation while idle, notification, or manual checks. Downloads use public publisher services without an account. Sonafolio verifies the package and tests it on the device before activating it. A failed download or hardware test keeps the working engine available.
 - On **Apple Silicon**, the app includes Core ML for the speech encoder, Metal for GPU transcription and a CPU fallback. macOS chooses how to schedule Core ML operations. On **Intel Core Ultra**, the on-demand OpenVINO runtime discovers the available Intel NPU and GPU, then uses a matching Base or Small model. On **Radeon**, recommended setup downloads Vulkan and compatible adapters can install ROCm in **Settings → Models & hardware**. Automatic setup checks hardware and model compatibility. Each transcript records the backend that actually ran. See the [runtime and device matrix](packaging/README.md#pilot-transcription-runtimes).
-- Select **Use a custom engine** or set `SONAFOLIO_WHISPER` to use your own
-  executable. On Apple Silicon, **MLX Whisper** uses your local Python
-  environment with `mlx-whisper`. Choose a downloaded model folder containing
-  `config.json` and one weights file. The adapter runs with Hugging Face offline
-  mode enabled. [MLX Whisper setup](https://github.com/ml-explore/mlx-examples/tree/main/whisper)
+- You can set `SONAFOLIO_WHISPER` to use an existing executable. Sonafolio
+  also recognizes previously configured MLX Whisper environments on Apple
+  Silicon.
 - **Live captions** display microphone and meeting speech separately during a
   recording. Successful live captions become transcript lines. When audio is
   retained, Sonafolio uses it to fill gaps if the caption model falls behind

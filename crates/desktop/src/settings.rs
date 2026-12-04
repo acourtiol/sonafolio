@@ -687,19 +687,6 @@ impl Reader {
                 .child(divider().child(recording.model_guide.render_calibration(cx)))
                 .child(self.render_assistant_calibration(cx))
                 .child(divider().child(setup.render_semantic_search(cx)))
-                .when(
-                    self.assistant.enabled && !assistant_busy && !setup.installing(),
-                    |page| {
-                        page.child(
-                            divider()
-                                .child(l.pick(
-                                    "Custom assistant files",
-                                    "Fichiers personnalisés de l’assistant",
-                                ))
-                                .child(setup.render_custom_assistant_files(cx)),
-                        )
-                    },
-                )
                 .when(!setup.installing(), |page| {
                     page.child(
                         divider()

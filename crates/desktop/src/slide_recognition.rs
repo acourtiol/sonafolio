@@ -1,5 +1,5 @@
 use super::{Reader, appearance::language, button, model_guide::default_models, settings::option};
-use gpui::{AnyElement, Context, PathPromptOptions, Role, div, prelude::*};
+use gpui::{AnyElement, Context, Role, div, prelude::*};
 use sonafolio_notebook::{Notebook, Slide};
 use sonafolio_slide_ocr::{Availability, Backend, Engine, Languages, ModelData, Runtime, Settings};
 use std::{
@@ -523,19 +523,7 @@ impl Reader {
     fn render_tesseract_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = language(cx);
         let settings = &self.slide_recognition.settings;
-        let mut panel = div().flex().gap_2().flex_col().child(
-            div().flex().flex_wrap().gap_2().child(button(
-                "choose-tesseract",
-                locale
-                    .pick(
-                        "Choose Tesseract 5 executable",
-                        "Choisir l’exécutable de Tesseract 5",
-                    )
-                    .into(),
-                Reader::choose_tesseract,
-                cx,
-            )),
-        );
+        let mut panel = div().flex().gap_2().flex_col();
         if let Some(path) = &settings.executable {
             panel = panel
                 .child(div().text_sm().child(path.display().to_string()))
@@ -708,31 +696,6 @@ impl Reader {
                     ),
                 });
                 cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn choose_tesseract(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn(async move |reader, cx| {
-            let Some(path) = picked
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .flatten()
-                .and_then(|paths| paths.into_iter().next())
-            else {
-                return;
-            };
-            _ = reader.update(cx, |reader, cx| {
-                reader.slide_recognition.settings.executable = Some(path);
-                reader.slide_settings_changed(cx);
             });
         })
         .detach();

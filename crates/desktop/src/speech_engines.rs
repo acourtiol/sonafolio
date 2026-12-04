@@ -5,7 +5,7 @@ use super::{
     button,
     preferences::preference_file,
 };
-use gpui::{Context, PathPromptOptions, Role, div, prelude::*};
+use gpui::{Context, Role, div, prelude::*};
 use sonafolio_speech::{
     RuntimeFallback,
     managed_runtime::{self, Compute, RuntimeAsset},
@@ -692,24 +692,9 @@ impl SpeechEngines {
         if let Some(asset) = managed_runtime::available()
             .into_iter()
             .find(|asset| asset.backend == self.preference && self.engine(asset.backend).is_none())
+            && (self.recommended_asset() != Some(asset) || self.resolve(external).is_some())
         {
-            let row = div().flex().flex_wrap().gap_2();
-            let row = if self.recommended_asset() != Some(asset) || self.resolve(external).is_some()
-            {
-                row.child(install_button(asset, cx))
-            } else {
-                row
-            };
-            panel = panel.child(
-                row.child(button(
-                    ("runtime-install-file", asset.backend as usize),
-                    locale
-                        .pick("Import from file", "Importer depuis un fichier")
-                        .into(),
-                    move |reader, cx| reader.pick_speech_engine_archive(asset, cx),
-                    cx,
-                )),
-            );
+            panel = panel.child(div().flex().child(install_button(asset, cx)));
         }
         panel
     }
@@ -814,7 +799,7 @@ fn install_button(asset: &'static RuntimeAsset, cx: &mut Context<Reader>) -> imp
     button(
         ("runtime-download", asset.backend as usize),
         label,
-        move |reader, cx| reader.install_speech_engine(asset, None, cx),
+        move |reader, cx| reader.install_speech_engine(asset, cx),
         cx,
     )
 }
@@ -1198,57 +1183,7 @@ impl Reader {
         cx.notify();
     }
 
-    fn pick_speech_engine_archive(&mut self, asset: &'static RuntimeAsset, cx: &mut Context<Self>) {
-        if self.recording.engines.installing()
-            || self.recording.model_guide.testing_models()
-            || self.local_setup.installing()
-            || self.loading
-        {
-            return;
-        }
-        let archive = asset.archive;
-        let prompt =
-            language(cx).pick(format!("Choose {archive}"), format!("Choisissez {archive}"));
-        let selected = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(prompt.into()),
-        });
-        self.loading = true;
-        cx.notify();
-        cx.spawn(async move |reader, cx| {
-            let selection = selected.await;
-            _ = reader.update(cx, |reader, cx| {
-                reader.loading = false;
-                match selection {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.into_iter().next() {
-                            reader.install_speech_engine(asset, Some(path), cx);
-                        }
-                    }
-                    Ok(Ok(None)) => {}
-                    _ => {
-                        reader.status = language(cx)
-                            .pick(
-                                "Could not open the file picker.",
-                                "Impossible d’ouvrir le sélecteur de fichiers.",
-                            )
-                            .into()
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn install_speech_engine(
-        &mut self,
-        asset: &'static RuntimeAsset,
-        archive: Option<PathBuf>,
-        cx: &mut Context<Self>,
-    ) {
+    fn install_speech_engine(&mut self, asset: &'static RuntimeAsset, cx: &mut Context<Self>) {
         if self.recording.downloading_tools()
             || self.recording.model_guide.testing_models()
             || self.local_setup.installing()
@@ -1281,7 +1216,7 @@ impl Reader {
                     managed_runtime::install(
                         &root,
                         asset,
-                        archive.as_deref(),
+                        None,
                         &transfer.cancelled,
                         &transfer.received,
                     )

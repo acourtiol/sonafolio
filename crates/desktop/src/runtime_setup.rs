@@ -7,7 +7,7 @@ use super::{
     semantic_search,
     speech_engines::graphics_memory,
 };
-use gpui::{AnyElement, Context, PathPromptOptions, Role, div, prelude::*};
+use gpui::{AnyElement, Context, Role, div, prelude::*};
 use serde::{Deserialize, Serialize};
 use sonafolio_assistant::SummaryRuntime;
 use sonafolio_speech::{
@@ -98,13 +98,6 @@ pub(super) enum Resource {
     Model(AssistantModel),
     EmbeddingModel(EmbeddingModel),
     SlideText(SlideTextModel),
-}
-
-#[derive(Clone, Copy)]
-enum CustomResource {
-    AssistantEngine,
-    AssistantModel,
-    Media,
 }
 
 struct Transfer {
@@ -926,12 +919,6 @@ impl LocalSetup {
                     move |reader, cx| reader.install_local(Resource::Package(package), cx),
                     cx,
                 ));
-            } else if !advanced {
-                panel = panel.child(custom_button(
-                    CustomResource::AssistantEngine,
-                    self.custom.executable.as_deref(),
-                    cx,
-                ));
             }
         }
         if let Some((choice, path)) = model {
@@ -1080,26 +1067,6 @@ impl LocalSetup {
             .child(priority)
     }
 
-    pub(super) fn render_custom_assistant_files(
-        &self,
-        cx: &mut Context<Reader>,
-    ) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(custom_button(
-                CustomResource::AssistantEngine,
-                self.custom.executable.as_deref(),
-                cx,
-            ))
-            .child(custom_button(
-                CustomResource::AssistantModel,
-                self.custom.model.as_deref(),
-                cx,
-            ))
-    }
-
     fn render_summary_model(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
         let options = [SummaryModel::FollowQuestions, SummaryModel::Automatic]
@@ -1193,11 +1160,6 @@ impl LocalSetup {
                 cx,
             ));
         }
-        panel = panel.child(custom_button(
-            CustomResource::Media,
-            self.custom_media.as_deref(),
-            cx,
-        ));
         if self.custom_media.is_some() {
             panel = panel.child(button(
                 "media-auto-engine",
@@ -1470,48 +1432,6 @@ fn models_root() -> Option<PathBuf> {
     default_models().filter(|path| path.is_absolute())
 }
 
-fn custom_button(
-    resource: CustomResource,
-    selected: Option<&Path>,
-    cx: &mut Context<Reader>,
-) -> AnyElement {
-    let locale = language(cx);
-    let (id, label) = match resource {
-        CustomResource::AssistantEngine => (
-            "assistant-custom-engine",
-            locale.pick(
-                "Choose an assistant executable",
-                "Choisir un exécutable d’assistant",
-            ),
-        ),
-        CustomResource::AssistantModel => (
-            "assistant-custom-model",
-            locale.pick(
-                "Choose a local model file",
-                "Choisir un fichier de modèle local",
-            ),
-        ),
-        CustomResource::Media => (
-            "import-decoder",
-            locale.pick(
-                "Choose an FFmpeg executable",
-                "Choisir un exécutable FFmpeg",
-            ),
-        ),
-    };
-    let label = selected.map_or_else(
-        || label.to_owned(),
-        |path| format!("{label} · {}", filename(path)),
-    );
-    button(
-        id,
-        label,
-        move |reader, cx| reader.pick_local_resource(resource, cx),
-        cx,
-    )
-    .into_any_element()
-}
-
 impl Reader {
     pub(super) fn sample_setup_footer(&self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(progress) = self.render_setup_progress(cx) {
@@ -1710,70 +1630,6 @@ impl Reader {
         self.status.clear();
         self.save_preferences();
         cx.notify();
-    }
-
-    fn pick_local_resource(&mut self, resource: CustomResource, cx: &mut Context<Self>) {
-        let locale = language(cx);
-        let prompt = match resource {
-            CustomResource::AssistantEngine => locale.pick(
-                "Choose a local llama-server or llama-cli executable",
-                "Choisir un exécutable local llama-server ou llama-cli",
-            ),
-            CustomResource::AssistantModel => {
-                locale.pick("Choose a local GGUF model", "Choisir un modèle GGUF local")
-            }
-            CustomResource::Media => locale.pick(
-                "Choose a local FFmpeg executable",
-                "Choisir un exécutable FFmpeg local",
-            ),
-        };
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(prompt.into()),
-        });
-        cx.spawn(async move |reader, cx| {
-            let result = picked.await;
-            _ = reader.update(cx, |reader, cx| {
-                if reader.local_setup.installing()
-                    || reader.assistant.generating()
-                    || reader.chat_working()
-                {
-                    return;
-                }
-                match result {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.into_iter().next().filter(|path| valid(path)) {
-                            match resource {
-                                CustomResource::AssistantEngine => {
-                                    reader.local_setup.custom.executable = Some(path)
-                                }
-                                CustomResource::AssistantModel => {
-                                    reader.local_setup.custom.model = Some(path)
-                                }
-                                CustomResource::Media => {
-                                    reader.local_setup.custom_media = Some(path)
-                                }
-                            }
-                            reader.status.clear();
-                            reader.save_preferences();
-                        }
-                    }
-                    Ok(Ok(None)) => {}
-                    _ => {
-                        reader.status = locale
-                            .pick(
-                                "The system file picker could not be opened.",
-                                "Impossible d’ouvrir le sélecteur de fichiers.",
-                            )
-                            .into()
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn install_local(&mut self, resource: Resource, cx: &mut Context<Self>) {
