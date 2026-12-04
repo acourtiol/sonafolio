@@ -7,11 +7,13 @@ use super::{utf8_to_utf16, utf16_to_utf8};
 use crate::appearance::colors;
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, ScrollEvent, Style, TextRun, UTF16Selection, Window, WrappedLine, actions, div,
-    fill, point, prelude::*, px, relative, size,
+    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, FontStyle, FontWeight,
+    GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, Pixels, Point, ScrollEvent, ShapedLine, Style, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px,
+    relative, size,
 };
+use localscribe_notebook::{NoteBlockStyle, NoteInlineStyle, RichNotes};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -36,11 +38,15 @@ actions!(
         Copy,
         Cut,
         Undo,
-        Redo
+        Redo,
+        Bold,
+        Italic,
+        Underline
     ]
 );
 
 pub fn bind_keys(cx: &mut App) {
+    let rich_notes = Some("MultilineTextInput && rich_notes");
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, Some("MultilineTextInput")),
         KeyBinding::new("delete", Delete, Some("MultilineTextInput")),
@@ -68,6 +74,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-z", Redo, Some("MultilineTextInput")),
         KeyBinding::new("ctrl-shift-z", Redo, Some("MultilineTextInput")),
         KeyBinding::new("ctrl-y", Redo, Some("MultilineTextInput")),
+        KeyBinding::new("cmd-b", Bold, rich_notes),
+        KeyBinding::new("ctrl-b", Bold, rich_notes),
+        KeyBinding::new("cmd-i", Italic, rich_notes),
+        KeyBinding::new("ctrl-i", Italic, rich_notes),
+        KeyBinding::new("cmd-u", Underline, rich_notes),
+        KeyBinding::new("ctrl-u", Underline, rich_notes),
     ]);
 }
 
@@ -88,6 +100,35 @@ pub struct MultilineTextInput {
     last_line_height: Pixels,
     scroll: Pixels,
     is_selecting: bool,
+    formatting: RichNotes,
+    typing_styles: Vec<NoteInlineStyle>,
+    typing_block: Option<NoteBlockStyle>,
+    rich_editing: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormattedNoteKind {
+    Title,
+    Heading,
+    Subheading,
+    Paragraph,
+    Bulleted,
+    Numbered(usize),
+    Checklist,
+    Checked,
+    Spacer,
+}
+
+pub struct FormattedNoteBlock {
+    pub kind: FormattedNoteKind,
+    pub segments: Vec<FormattedNoteSegment>,
+}
+
+pub struct FormattedNoteSegment {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
 }
 
 impl MultilineTextInput {
@@ -100,8 +141,38 @@ impl MultilineTextInput {
         placeholder: impl Into<String>,
         value: impl Into<String>,
     ) -> Self {
+        Self::with_formatting(
+            focus_handle,
+            placeholder,
+            value,
+            RichNotes::default(),
+            false,
+        )
+    }
+
+    pub fn with_rich_value(
+        focus_handle: FocusHandle,
+        placeholder: impl Into<String>,
+        value: impl Into<String>,
+        formatting: RichNotes,
+    ) -> Self {
+        Self::with_formatting(focus_handle, placeholder, value, formatting, true)
+    }
+
+    fn with_formatting(
+        focus_handle: FocusHandle,
+        placeholder: impl Into<String>,
+        value: impl Into<String>,
+        formatting: RichNotes,
+        rich_editing: bool,
+    ) -> Self {
         let content = normalize_newlines(&value.into());
         let end = content.len();
+        let formatting = if formatting.validate(&content).is_ok() {
+            formatting
+        } else {
+            RichNotes::default()
+        };
         Self {
             focus_handle,
             content,
@@ -119,6 +190,10 @@ impl MultilineTextInput {
             last_line_height: px(20.),
             scroll: px(0.),
             is_selecting: false,
+            formatting,
+            typing_styles: Vec::new(),
+            typing_block: None,
+            rich_editing,
         }
     }
 
@@ -146,13 +221,42 @@ impl MultilineTextInput {
             cx.notify();
             return false;
         }
-        self.history.record(&self.content, range, text);
+        let before_content = self.content.clone();
+        let before_formatting = self.formatting.clone();
+        self.formatting.replace_range(range.start, range.end, text);
         self.content.replace_range(range.clone(), text);
+        if !text.is_empty() {
+            let inserted_end = range.start + text.len();
+            for style in self.typing_styles.clone() {
+                self.formatting
+                    .toggle_inline(range.start, inserted_end, style, &self.content);
+            }
+            if let Some(style) = self.typing_block {
+                let already_applied = self.formatting.blocks.iter().any(|block| {
+                    block.start <= range.start && block.end >= inserted_end && block.style == style
+                });
+                if !already_applied {
+                    self.formatting
+                        .set_block(range.start, inserted_end, style, &self.content);
+                }
+            }
+        }
+        self.history.record(
+            &before_content,
+            range,
+            text,
+            before_formatting,
+            self.formatting.clone(),
+        );
         true
     }
 
     pub fn value(&self) -> &str {
         &self.content
+    }
+
+    pub fn formatting(&self) -> &RichNotes {
+        &self.formatting
     }
 
     pub fn selected_text_or_line(&self) -> &str {
@@ -181,8 +285,230 @@ impl MultilineTextInput {
         true
     }
 
+    /// Apply inline formatting to the selection or current line without adding markup to text.
+    pub fn format_inline(&mut self, style: NoteInlineStyle, cx: &mut Context<Self>) {
+        if self.selected_range.is_empty() {
+            let cursor = self.cursor();
+            let before = (self.typing_styles.clone(), self.typing_block);
+            let active =
+                self.typing_styles.contains(&style)
+                    || self.formatting.spans.iter().any(|span| {
+                        span.style == style && span.start < cursor && cursor <= span.end
+                    });
+            self.typing_styles.retain(|candidate| *candidate != style);
+            if !active {
+                self.typing_styles.push(style);
+            }
+            self.history.record_typing_change(
+                cursor,
+                &self.formatting,
+                before,
+                (self.typing_styles.clone(), self.typing_block),
+            );
+            cx.notify();
+            return;
+        }
+        let selection = self.selected_range.clone();
+        let before_typing = (self.typing_styles.clone(), self.typing_block);
+        let before = self.formatting.clone();
+        self.formatting
+            .toggle_inline(selection.start, selection.end, style, &self.content);
+        let enabled = self.formatting.spans.iter().any(|span| {
+            span.style == style && span.start <= selection.start && span.end >= selection.end
+        });
+        self.typing_styles.retain(|candidate| *candidate != style);
+        if enabled {
+            self.typing_styles.push(style);
+        }
+        self.history.record_formatting(
+            selection.start,
+            before,
+            self.formatting.clone(),
+            before_typing,
+            (self.typing_styles.clone(), self.typing_block),
+        );
+        cx.notify();
+    }
+
+    /// Apply a paragraph style without adding characters to the plain-text note.
+    pub fn toggle_block(&mut self, style: NoteBlockStyle, cx: &mut Context<Self>) {
+        let range = if self.selected_range.is_empty() {
+            self.cursor()..self.cursor()
+        } else {
+            self.selected_range.clone()
+        };
+        let start = self.physical_line_start(range.start);
+        let end = self.physical_line_end(range.end);
+        if start == end {
+            let before = self.formatting.clone();
+            let before_typing = (self.typing_styles.clone(), self.typing_block);
+            self.formatting.set_block(start, end, style, &self.content);
+            self.typing_block = Some(style);
+            self.history.record_formatting(
+                start,
+                before,
+                self.formatting.clone(),
+                before_typing,
+                (self.typing_styles.clone(), self.typing_block),
+            );
+            cx.notify();
+            return;
+        }
+        let before_typing = (self.typing_styles.clone(), self.typing_block);
+        let before = self.formatting.clone();
+        self.formatting.set_block(start, end, style, &self.content);
+        self.typing_block = self
+            .formatting
+            .blocks
+            .iter()
+            .any(|block| block.start <= start && block.end >= end && block.style == style)
+            .then_some(style);
+        self.history.record_formatting(
+            start,
+            before,
+            self.formatting.clone(),
+            before_typing,
+            (self.typing_styles.clone(), self.typing_block),
+        );
+        cx.notify();
+    }
+
+    pub fn toggle_checklist_state(&mut self, cx: &mut Context<Self>) {
+        let cursor = self.cursor();
+        let start = self.physical_line_start(cursor);
+        let end = self.physical_line_end(cursor);
+        if start == end {
+            let before = self.formatting.clone();
+            let before_typing = (self.typing_styles.clone(), self.typing_block);
+            self.formatting.set_block(
+                start,
+                end,
+                NoteBlockStyle::Checklist { checked: false },
+                &self.content,
+            );
+            self.typing_block = Some(NoteBlockStyle::Checklist { checked: false });
+            self.history.record_formatting(
+                start,
+                before,
+                self.formatting.clone(),
+                before_typing,
+                (self.typing_styles.clone(), self.typing_block),
+            );
+            cx.notify();
+            return;
+        }
+        let checked = self
+            .formatting
+            .blocks
+            .iter()
+            .find(|block| block.start <= cursor && cursor <= block.end)
+            .is_some_and(|block| {
+                matches!(block.style, NoteBlockStyle::Checklist { checked: false })
+            });
+        let before = self.formatting.clone();
+        let before_typing = (self.typing_styles.clone(), self.typing_block);
+        self.formatting.set_block(
+            start,
+            end,
+            NoteBlockStyle::Checklist { checked },
+            &self.content,
+        );
+        self.typing_block = Some(NoteBlockStyle::Checklist { checked });
+        self.history.record_formatting(
+            start,
+            before,
+            self.formatting.clone(),
+            before_typing,
+            (self.typing_styles.clone(), self.typing_block),
+        );
+        cx.notify();
+    }
+
+    pub fn formatted_note(text: &str, formatting: Option<&RichNotes>) -> Vec<FormattedNoteBlock> {
+        let Some(formatting) = formatting.filter(|formatting| formatting.validate(text).is_ok())
+        else {
+            return text
+                .split('\n')
+                .map(|line| FormattedNoteBlock {
+                    kind: if line.is_empty() {
+                        FormattedNoteKind::Spacer
+                    } else {
+                        FormattedNoteKind::Paragraph
+                    },
+                    segments: vec![FormattedNoteSegment {
+                        text: line.to_owned(),
+                        bold: false,
+                        italic: false,
+                        underline: false,
+                    }],
+                })
+                .collect();
+        };
+        let mut blocks = Vec::new();
+        let mut start = 0;
+        for line in text.split('\n') {
+            let end = start + line.len();
+            let style = formatting
+                .blocks
+                .iter()
+                .find(|block| block.start == start && block.end == end)
+                .map(|block| block.style)
+                .unwrap_or(NoteBlockStyle::Paragraph);
+            let kind = match style {
+                NoteBlockStyle::Paragraph => FormattedNoteKind::Paragraph,
+                NoteBlockStyle::Title => FormattedNoteKind::Title,
+                NoteBlockStyle::Heading => FormattedNoteKind::Heading,
+                NoteBlockStyle::Subheading => FormattedNoteKind::Subheading,
+                NoteBlockStyle::Bulleted => FormattedNoteKind::Bulleted,
+                NoteBlockStyle::Numbered { number } => FormattedNoteKind::Numbered(number),
+                NoteBlockStyle::Checklist { checked: false } => FormattedNoteKind::Checklist,
+                NoteBlockStyle::Checklist { checked: true } => FormattedNoteKind::Checked,
+            };
+            let mut boundaries = vec![start, end];
+            for span in &formatting.spans {
+                if span.start < end && span.end > start {
+                    boundaries.extend([span.start.max(start), span.end.min(end)]);
+                }
+            }
+            boundaries.sort_unstable();
+            boundaries.dedup();
+            let segments = boundaries
+                .windows(2)
+                .filter(|range| range[0] < range[1])
+                .map(|range| {
+                    let active = formatting
+                        .spans
+                        .iter()
+                        .filter(|span| span.start <= range[0] && span.end >= range[1]);
+                    let mut bold = false;
+                    let mut italic = false;
+                    let mut underline = false;
+                    for span in active {
+                        match span.style {
+                            NoteInlineStyle::Bold => bold = true,
+                            NoteInlineStyle::Italic => italic = true,
+                            NoteInlineStyle::Underline => underline = true,
+                        }
+                    }
+                    FormattedNoteSegment {
+                        text: text[range[0]..range[1]].to_owned(),
+                        bold,
+                        italic,
+                        underline,
+                    }
+                })
+                .collect();
+            blocks.push(FormattedNoteBlock { kind, segments });
+            start = end.saturating_add(1);
+        }
+        blocks
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.content.clear();
+        self.formatting = RichNotes::default();
+        self.typing_styles.clear();
+        self.typing_block = None;
         self.history = Default::default();
         self.limit_hit = false;
         self.selected_range = 0..0;
@@ -202,15 +528,39 @@ impl MultilineTextInput {
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(cursor) = self.history.undo(&mut self.content) {
+        let mut typing = (self.typing_styles.clone(), self.typing_block);
+        if let Some(cursor) =
+            self.history
+                .undo(&mut self.content, &mut self.formatting, &mut typing)
+        {
+            self.typing_styles = typing.0;
+            self.typing_block = typing.1;
             self.restore_edit(cursor, window, cx);
         }
     }
 
     fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(cursor) = self.history.redo(&mut self.content) {
+        let mut typing = (self.typing_styles.clone(), self.typing_block);
+        if let Some(cursor) =
+            self.history
+                .redo(&mut self.content, &mut self.formatting, &mut typing)
+        {
+            self.typing_styles = typing.0;
+            self.typing_block = typing.1;
             self.restore_edit(cursor, window, cx);
         }
+    }
+
+    fn bold(&mut self, _: &Bold, _: &mut Window, cx: &mut Context<Self>) {
+        self.format_inline(NoteInlineStyle::Bold, cx);
+    }
+
+    fn italic(&mut self, _: &Italic, _: &mut Window, cx: &mut Context<Self>) {
+        self.format_inline(NoteInlineStyle::Italic, cx);
+    }
+
+    fn underline(&mut self, _: &Underline, _: &mut Window, cx: &mut Context<Self>) {
+        self.format_inline(NoteInlineStyle::Underline, cx);
     }
 
     fn cursor(&self) -> usize {
@@ -249,7 +599,25 @@ impl MultilineTextInput {
             .floor_char_boundary(offset.min(self.content.len()));
         self.selected_range = offset..offset;
         self.selection_reversed = false;
+        self.sync_typing_attributes(offset);
         self.notify_selection(window, cx);
+    }
+    fn sync_typing_attributes(&mut self, offset: usize) {
+        self.typing_styles = self
+            .formatting
+            .spans
+            .iter()
+            .filter(|span| span.start < offset && offset <= span.end)
+            .map(|span| span.style)
+            .collect();
+        self.typing_styles.sort_by_key(|style| *style as u8);
+        self.typing_styles.dedup();
+        self.typing_block = self
+            .formatting
+            .blocks
+            .iter()
+            .find(|block| block.start <= offset && offset <= block.end)
+            .map(|block| block.style);
     }
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
         let offset = self
@@ -359,7 +727,25 @@ impl MultilineTextInput {
             .take(ix)
             .map(|line| line.size(line_height).height)
             .sum();
-        Some((line.position_for_index(local, line_height)?, top))
+        let mut position = line.position_for_index(local, line_height)?;
+        position.x += self.visual_indent(offset);
+        Some((position, top))
+    }
+    fn visual_indent(&self, offset: usize) -> Pixels {
+        if self.formatting.blocks.iter().any(|block| {
+            block.start <= offset
+                && offset <= block.end
+                && matches!(
+                    block.style,
+                    NoteBlockStyle::Bulleted
+                        | NoteBlockStyle::Numbered { .. }
+                        | NoteBlockStyle::Checklist { .. }
+                )
+        }) {
+            px(20.)
+        } else {
+            px(0.)
+        }
     }
     fn index_for_mouse(&self, position: Point<Pixels>) -> usize {
         let Some(bounds) = &self.last_bounds else {
@@ -380,9 +766,14 @@ impl MultilineTextInput {
         let Some(layout) = self.layouts.get(physical_ix) else {
             return self.content.len();
         };
+        let indent = self
+            .line_starts
+            .get(physical_ix)
+            .copied()
+            .map_or(px(0.), |offset| self.visual_indent(offset));
         let local = layout
             .closest_index_for_position(
-                point(position.x - bounds.left() - px(12.), local_y - top),
+                point(position.x - bounds.left() - px(12.) - indent, local_y - top),
                 line_height,
             )
             .unwrap_or(layout.len());
@@ -443,7 +834,86 @@ impl MultilineTextInput {
         self.move_to(self.vertical_move(self.cursor(), 1), window, cx);
     }
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
+        let before_typing = (self.typing_styles.clone(), self.typing_block);
+        let cursor = self.cursor();
+        let line_start = self.physical_line_start(cursor);
+        let line_end = self.physical_line_end(cursor);
+        let line_is_empty = self.content[line_start..line_end].trim().is_empty();
+        let current_style = self
+            .formatting
+            .blocks
+            .iter()
+            .find(|block| block.start <= cursor && cursor <= block.end)
+            .map(|block| block.style);
+        let continuation = match current_style {
+            Some(NoteBlockStyle::Bulleted) if !line_is_empty => Some(NoteBlockStyle::Bulleted),
+            Some(NoteBlockStyle::Checklist { checked: _ }) if !line_is_empty => {
+                Some(NoteBlockStyle::Checklist { checked: false })
+            }
+            Some(NoteBlockStyle::Numbered { number }) if !line_is_empty => {
+                Some(NoteBlockStyle::Numbered {
+                    number: number.saturating_add(1),
+                })
+            }
+            _ => None,
+        };
+        if line_is_empty
+            && matches!(
+                current_style,
+                Some(NoteBlockStyle::Bulleted)
+                    | Some(NoteBlockStyle::Numbered { .. })
+                    | Some(NoteBlockStyle::Checklist { .. })
+            )
+        {
+            let before = self.formatting.clone();
+            self.formatting.set_block(
+                line_start,
+                line_end,
+                NoteBlockStyle::Paragraph,
+                &self.content,
+            );
+            self.history.record(
+                &self.content,
+                &(line_start..line_start),
+                "",
+                before,
+                self.formatting.clone(),
+            );
+        }
         self.replace("\n", window, cx);
+        self.typing_block = continuation;
+        if let Some(style) = continuation {
+            let cursor = self.cursor();
+            let before = self.formatting.clone();
+            self.formatting
+                .set_block(cursor, cursor, style, &self.content);
+            self.history.record(
+                &self.content,
+                &(cursor..cursor),
+                "",
+                before,
+                self.formatting.clone(),
+            );
+        } else if current_style.is_some() {
+            let cursor = self.cursor();
+            let end = self.physical_line_end(cursor);
+            let before = self.formatting.clone();
+            self.formatting
+                .set_block(cursor, end, NoteBlockStyle::Paragraph, &self.content);
+            self.history.record(
+                &self.content,
+                &(cursor..cursor),
+                "",
+                before,
+                self.formatting.clone(),
+            );
+        }
+        self.history.record_typing_change(
+            self.cursor(),
+            &self.formatting,
+            before_typing,
+            (self.typing_styles.clone(), self.typing_block),
+        );
     }
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
         self.select_to(self.previous_boundary(self.cursor()), window, cx);
@@ -691,6 +1161,7 @@ impl EntityInputHandler for MultilineTextInput {
                     let a = local_from.max(row_start);
                     let b = local_to.min(row_end);
                     if a < b {
+                        let indent = self.visual_indent(line_start + a);
                         let pa = line
                             .position_for_index(a, line_height)
                             .unwrap_or(point(px(0.), line_height * row));
@@ -699,11 +1170,11 @@ impl EntityInputHandler for MultilineTextInput {
                             .unwrap_or(point(px(0.), line_height * row));
                         result.push(Bounds::from_corners(
                             point(
-                                bounds.left() + px(12.) + pa.x,
+                                bounds.left() + px(12.) + indent + pa.x,
                                 bounds.top() + line_top + pa.y - self.scroll,
                             ),
                             point(
-                                bounds.left() + px(12.) + pb.x,
+                                bounds.left() + px(12.) + indent + pb.x,
                                 bounds.top() + line_top + pa.y + line_height - self.scroll,
                             ),
                         ));
@@ -731,6 +1202,8 @@ struct MultilineElement {
 }
 struct PaintState {
     lines: Vec<WrappedLine>,
+    markers: Vec<(ShapedLine, Pixels)>,
+    indents: Vec<Pixels>,
     cursor: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
     scroll: Pixels,
@@ -788,13 +1261,63 @@ impl Element for MultilineElement {
             underline: None,
             strikethrough: None,
         };
+        let runs = if empty {
+            vec![run]
+        } else {
+            let mut boundaries = vec![0, display.len()];
+            for span in &input.formatting.spans {
+                boundaries.extend([span.start, span.end]);
+            }
+            for block in &input.formatting.blocks {
+                boundaries.extend([block.start, block.end]);
+            }
+            boundaries.sort_unstable();
+            boundaries.dedup();
+            boundaries
+                .windows(2)
+                .filter(|range| range[0] < range[1])
+                .map(|range| {
+                    let mut styled = run.clone();
+                    styled.len = range[1] - range[0];
+                    for span in &input.formatting.spans {
+                        if span.start <= range[0] && span.end >= range[1] {
+                            match span.style {
+                                NoteInlineStyle::Bold => styled.font.weight = FontWeight::SEMIBOLD,
+                                NoteInlineStyle::Italic => styled.font.style = FontStyle::Italic,
+                                NoteInlineStyle::Underline => {
+                                    styled.underline = Some(UnderlineStyle {
+                                        color: Some(color),
+                                        thickness: px(1.),
+                                        wavy: false,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    if let Some(block) = input
+                        .formatting
+                        .blocks
+                        .iter()
+                        .find(|block| block.start <= range[0] && block.end >= range[1])
+                    {
+                        match block.style {
+                            NoteBlockStyle::Title => styled.font.weight = FontWeight::BOLD,
+                            NoteBlockStyle::Heading => styled.font.weight = FontWeight::SEMIBOLD,
+                            NoteBlockStyle::Subheading => styled.font.weight = FontWeight::MEDIUM,
+                            _ => {}
+                        }
+                    }
+                    styled
+                })
+                .collect()
+        };
         let lines = window
             .text_system()
             .shape_text(
                 display.into(),
                 style.font_size.to_pixels(window.rem_size()),
-                &[run],
-                Some(bounds.size.width - px(24.)),
+                &runs,
+                Some(bounds.size.width - px(44.)),
                 None,
             )
             .unwrap_or_default()
@@ -807,6 +1330,63 @@ impl Element for MultilineElement {
             start += line.text.len() + usize::from(start + line.text.len() < display.len());
         }
         let line_height = window.line_height();
+        let mut marker_lines = Vec::new();
+        let mut indents = Vec::with_capacity(lines.len());
+        let mut marker_top = px(0.);
+        for (index, line) in lines.iter().enumerate() {
+            let offset = starts[index];
+            let block = input
+                .formatting
+                .blocks
+                .iter()
+                .find(|block| block.start <= offset && offset < block.end);
+            let marker = block.and_then(|block| {
+                if block.start != offset {
+                    return None;
+                }
+                match block.style {
+                    NoteBlockStyle::Bulleted => Some("•".to_owned()),
+                    NoteBlockStyle::Numbered { number } => Some(format!("{number}.")),
+                    NoteBlockStyle::Checklist { checked: false } => Some("☐".to_owned()),
+                    NoteBlockStyle::Checklist { checked: true } => Some("☑".to_owned()),
+                    _ => None,
+                }
+            });
+            let indent = if block.is_some_and(|block| {
+                matches!(
+                    block.style,
+                    NoteBlockStyle::Bulleted
+                        | NoteBlockStyle::Numbered { .. }
+                        | NoteBlockStyle::Checklist { .. }
+                )
+            }) {
+                px(20.)
+            } else {
+                px(0.)
+            };
+            if let Some(marker) = marker {
+                let marker_color = palette.muted.into();
+                let marker_run = TextRun {
+                    len: marker.len(),
+                    font: style.font(),
+                    color: marker_color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                marker_lines.push((
+                    window.text_system().shape_line(
+                        marker.into(),
+                        style.font_size.to_pixels(window.rem_size()),
+                        &[marker_run],
+                        None,
+                    ),
+                    marker_top,
+                ));
+            }
+            indents.push(indent);
+            marker_top += line.size(line_height).height;
+        }
         let cursor = input.cursor();
         let cursor_line = starts
             .iter()
@@ -820,6 +1400,10 @@ impl Element for MultilineElement {
             .get(cursor_line)
             .and_then(|line| line.position_for_index(cursor_local, line_height))
             .unwrap_or(point(px(0.), px(0.)));
+        let cursor_position = point(
+            cursor_position.x + input.visual_indent(cursor),
+            cursor_position.y,
+        );
         let cursor_top: Pixels = lines
             .iter()
             .take(cursor_line)
@@ -860,6 +1444,7 @@ impl Element for MultilineElement {
                         let a = local_from.max(row_start);
                         let b = local_to.min(row_end);
                         if a < b {
+                            let indent = input.visual_indent(line_start + a);
                             let pa = line
                                 .position_for_index(a, line_height)
                                 .unwrap_or(point(px(0.), line_height * row));
@@ -869,11 +1454,11 @@ impl Element for MultilineElement {
                             selection.push(fill(
                                 Bounds::from_corners(
                                     point(
-                                        bounds.left() + px(12.) + pa.x,
+                                        bounds.left() + px(12.) + indent + pa.x,
                                         bounds.top() + line_top + pa.y - input.scroll,
                                     ),
                                     point(
-                                        bounds.left() + px(12.) + pb.x,
+                                        bounds.left() + px(12.) + indent + pb.x,
                                         bounds.top() + line_top + pa.y + line_height - input.scroll,
                                     ),
                                 ),
@@ -892,6 +1477,8 @@ impl Element for MultilineElement {
         let scroll = input.scroll.clamp(px(0.), max_scroll);
         PaintState {
             lines,
+            markers: marker_lines,
+            indents,
             cursor: cursor_quad,
             selection,
             scroll,
@@ -919,11 +1506,21 @@ impl Element for MultilineElement {
             for selection in state.selection.drain(..) {
                 window.paint_quad(selection);
             }
+            for (marker, top) in state.markers.drain(..) {
+                let _ = marker.paint(
+                    point(bounds.left() + px(12.), bounds.top() + top - state.scroll),
+                    line_height,
+                    TextAlign::Left,
+                    Some(bounds.size.width),
+                    window,
+                    cx,
+                );
+            }
             let mut line_top = px(0.);
-            for line in state.lines.iter() {
+            for (index, line) in state.lines.iter().enumerate() {
                 let _ = line.paint(
                     point(
-                        bounds.left() + px(12.),
+                        bounds.left() + px(12.) + state.indents[index],
                         bounds.top() + line_top - state.scroll,
                     ),
                     line_height,
@@ -961,7 +1558,11 @@ impl Render for MultilineTextInput {
             .when(!self.content.is_empty(), |d| {
                 d.aria_value(self.content.clone())
             })
-            .key_context("MultilineTextInput")
+            .key_context(if self.rich_editing {
+                "MultilineTextInput rich_notes"
+            } else {
+                "MultilineTextInput"
+            })
             .track_focus(&self.focus_handle)
             .tab_stop(true)
             .on_a11y_action(gpui::AccessibleAction::Focus, move |_, window, cx| {
@@ -987,6 +1588,9 @@ impl Render for MultilineTextInput {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::bold))
+            .on_action(cx.listener(Self::italic))
+            .on_action(cx.listener(Self::underline))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
@@ -1048,6 +1652,32 @@ mod tests {
             super::selected_text_or_line(text, &(text.len()..text.len())),
             ""
         );
+    }
+
+    #[test]
+    fn formatted_notes_respect_metadata_and_leave_legacy_markers_literal() {
+        use localscribe_notebook::{NoteBlockStyle, NoteInlineStyle, NoteSpan, RichNotes};
+        let text = "# Heading\n**Done**";
+        let formatting = RichNotes {
+            blocks: vec![localscribe_notebook::NoteBlock {
+                start: 0,
+                end: 9,
+                style: NoteBlockStyle::Title,
+            }],
+            spans: vec![NoteSpan {
+                start: 10,
+                end: 18,
+                style: NoteInlineStyle::Bold,
+            }],
+            ..RichNotes::default()
+        };
+        let blocks = super::MultilineTextInput::formatted_note(text, Some(&formatting));
+        assert_eq!(blocks[0].kind, super::FormattedNoteKind::Title);
+        assert_eq!(blocks[0].segments[0].text, "# Heading");
+        assert_eq!(blocks[1].segments[0].text, "**Done**");
+        assert!(blocks[1].segments[0].bold);
+        let legacy = super::MultilineTextInput::formatted_note("# **literal**", None);
+        assert_eq!(legacy[0].segments[0].text, "# **literal**");
     }
 
     use super::{normalize_newlines, utf8_to_utf16, utf16_to_utf8};

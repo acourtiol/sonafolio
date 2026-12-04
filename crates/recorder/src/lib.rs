@@ -183,7 +183,10 @@ enum Control {
         ack: remote::Reply,
     },
     Moment(NotebookMoment),
-    Notes(String),
+    Notes {
+        text: String,
+        formatting: Option<localscribe_notebook::RichNotes>,
+    },
     BeginTeamsSlides(StartSlides),
     SaveTeamsSlide(SaveSlide),
     TeamsSpeakerWindow(Option<TeamsWindow>),
@@ -517,7 +520,28 @@ impl Recording {
                 "Notes exceed 100,000 UTF-16 code units.",
             ));
         }
-        self.send(Control::Notes(notes.to_owned()))
+        self.send(Control::Notes {
+            text: notes.to_owned(),
+            formatting: None,
+        })
+    }
+
+    pub fn set_private_rich_notes(
+        &self,
+        notes: &str,
+        formatting: &localscribe_notebook::RichNotes,
+    ) -> io::Result<()> {
+        if notes.encode_utf16().count() > 100_000 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Notes exceed 100,000 UTF-16 code units.",
+            ));
+        }
+        formatting.validate(notes)?;
+        self.send(Control::Notes {
+            text: notes.to_owned(),
+            formatting: Some(formatting.clone()),
+        })
     }
 
     pub fn mark_moment(&self, kind: MomentKind, text: &str) -> io::Result<u64> {
@@ -818,8 +842,10 @@ fn run(
                     saved_for_shutdown = Some(saved);
                     break;
                 }
-                Ok(Control::Notes(notes)) => {
-                    writer.notes = notes;
+                Ok(Control::Notes { text, formatting }) => {
+                    writer.notes = text;
+                    writer.notes_rich = formatting;
+                    checkpoint(&mut writer, clock.elapsed(), state)?;
                 }
                 Ok(Control::Moment(moment)) => {
                     writer.mark_moment(moment);

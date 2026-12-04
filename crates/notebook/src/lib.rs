@@ -9,6 +9,7 @@ mod integrity;
 pub mod matters;
 pub mod minutes;
 mod projections;
+pub mod rich_notes;
 pub mod search;
 pub mod semantic_search;
 mod session_details;
@@ -27,6 +28,7 @@ pub use correction::{
 };
 pub use integrity::{IntegrityReport, refresh_seals, verify_integrity};
 pub use projections::{ProjectionRefreshReport, refresh_all_projections};
+pub use rich_notes::{NoteBlock, NoteBlockStyle, NoteInlineStyle, NoteSpan, RichNotes};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub use session_details::{
     SessionDetails, SessionSpeakers, archive_session, save_session_details, session_details,
@@ -74,6 +76,7 @@ pub struct Notebook {
     pub matter_ids: Vec<String>,
     pub participants: Vec<Participant>,
     pub notes: String,
+    pub notes_rich: Option<RichNotes>,
     pub transcript: Vec<TranscriptRow>,
     pub audio: Vec<PathBuf>,
     /// Segmented speech by cluster. These are elapsed time ranges, with no voice embeddings.
@@ -314,9 +317,10 @@ struct EditLine {
 }
 
 #[derive(Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 struct Notes {
     notes: String,
+    notes_rich: Option<RichNotes>,
     slides: Vec<StoredSlide>,
 }
 
@@ -685,6 +689,7 @@ impl Notebook {
             matter_ids: metadata.matter_ids,
             participants: metadata.participants,
             notes: notes.notes,
+            notes_rich: notes.notes_rich,
             transcript,
             audio,
             voice_ranges: speakers.voice_ranges,
@@ -736,11 +741,26 @@ impl Notebook {
 
     /// Save notes after checking the value observed by the editor.
     pub fn save_notes(path: &Path, expected_notes: &str, notes: &str) -> io::Result<()> {
+        Self::save_rich_notes(path, expected_notes, None, notes, None)
+    }
+
+    /// Atomically save plain note text and versioned formatting after validating both
+    /// snapshots. Legacy callers can continue to use `save_notes`.
+    pub fn save_rich_notes(
+        path: &Path,
+        expected_notes: &str,
+        expected_formatting: Option<&RichNotes>,
+        notes: &str,
+        formatting: Option<&RichNotes>,
+    ) -> io::Result<()> {
         if notes.encode_utf16().count() > 100_000 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Notes exceed 100,000 UTF-16 code units.",
             ));
+        }
+        if let Some(formatting) = formatting {
+            formatting.validate(notes)?;
         }
         let _lock = lock_session(path)?;
         let session: Session = read_json(&path.join("session.json"))?;
@@ -781,7 +801,27 @@ impl Notebook {
                 "Notes changed since they were opened.",
             ));
         }
+        let current_formatting: Option<RichNotes> = object
+            .get("notesRich")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| invalid(&format!("Invalid note formatting: {error}")))?;
+        if !RichNotes::option_eq(current_formatting.as_ref(), expected_formatting) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Note formatting changed since it was opened.",
+            ));
+        }
         object.insert("notes".into(), serde_json::Value::String(notes.to_owned()));
+        if let Some(formatting) = formatting {
+            object.insert(
+                "notesRich".into(),
+                serde_json::to_value(formatting).map_err(io::Error::other)?,
+            );
+        } else {
+            object.remove("notesRich");
+        }
         std::fs::create_dir_all(&dir)?;
         stage_json(&file, &book)?
             .persist(file)
@@ -1495,6 +1535,62 @@ mod tests {
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn formatting_only_note_saves_preserve_plain_projection_and_compare_formatting() {
+        use crate::{NoteInlineStyle, NoteSpan, RichNotes};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        fs::write(
+            path.join("session.json"),
+            r#"{"schemaVersion":4,"id":"meeting","endedAtUtc":"2026-12-01T10:00:00Z"}"#,
+        )
+        .unwrap();
+        fs::write(path.join("transcript.jsonl"), "").unwrap();
+        fs::create_dir(path.join("notebook")).unwrap();
+        let file = path.join("notebook/notebook.json");
+        fs::write(&file, r##"{"schemaVersion":1,"notes":"# literal **text**","entries":[],"slides":[],"drafts":[]}"##).unwrap();
+        let rich = RichNotes {
+            spans: vec![NoteSpan {
+                start: 0,
+                end: 9,
+                style: NoteInlineStyle::Bold,
+            }],
+            ..RichNotes::default()
+        };
+        Notebook::save_rich_notes(
+            path,
+            "# literal **text**",
+            None,
+            "# literal **text**",
+            Some(&rich),
+        )
+        .unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["notes"], "# literal **text**");
+        assert_eq!(saved["notesRich"]["spans"][0]["start"], 0);
+        let reopened = Notebook::open(path).unwrap();
+        assert_eq!(reopened.notes, "# literal **text**");
+        assert_eq!(reopened.notes_rich.as_ref(), Some(&rich));
+        assert_eq!(
+            Notebook::save_rich_notes(path, "# literal **text**", None, "# literal **text**", None)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        Notebook::save_rich_notes(
+            path,
+            "# literal **text**",
+            Some(&rich),
+            "# literal **text**",
+            Some(&rich),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(&file).unwrap()).unwrap()["notes"],
+            "# literal **text**"
         );
     }
 

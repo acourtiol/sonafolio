@@ -6,7 +6,7 @@ use crate::{
 };
 use hound::{SampleFormat, WavSpec, WavWriter};
 use localscribe_capture::{AudioSource, CapturePacket, MicrophoneSelection, RemoteTarget};
-use localscribe_notebook::NotebookMoment;
+use localscribe_notebook::{NotebookMoment, RichNotes};
 use localscribe_speech::{Configuration, Transcriber};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -239,6 +239,7 @@ pub(crate) struct SessionWriter {
     identity: LocalIdentity,
     slides: Vec<Value>,
     pub(crate) notes: String,
+    pub(crate) notes_rich: Option<RichNotes>,
     moments: Vec<NotebookMoment>,
     pub(crate) live: Option<LiveCaptions>,
     pub(crate) live_voice: Option<crate::live_voice::LiveVoiceSuggestions>,
@@ -497,6 +498,7 @@ impl SessionWriter {
             identity,
             slides: Vec::new(),
             notes: String::new(),
+            notes_rich: None,
             moments: Vec::new(),
             live: None,
             live_voice: None,
@@ -940,8 +942,18 @@ impl SessionWriter {
         } else {
             self.marker(elapsed, "Recording stopped.");
         }
-        if !self.notes.is_empty() || !self.slides.is_empty() || !self.moments.is_empty() {
-            write_notebook(&self.stage, &self.notes, &self.moments, &self.slides)?;
+        if !self.notes.is_empty()
+            || self.notes_rich.is_some()
+            || !self.slides.is_empty()
+            || !self.moments.is_empty()
+        {
+            write_notebook(
+                &self.stage,
+                &self.notes,
+                self.notes_rich.as_ref(),
+                &self.moments,
+                &self.slides,
+            )?;
         }
         if !self.local.captured {
             self.marker(elapsed, "No microphone frames were received.");
@@ -1358,14 +1370,18 @@ fn recorded_app(mode: &str, remote_app: Option<&str>, auto_fallback: bool) -> &'
 fn write_notebook(
     stage: &Path,
     notes: &str,
+    notes_rich: Option<&RichNotes>,
     moments: &[NotebookMoment],
     slides: &[Value],
 ) -> io::Result<()> {
     fs::create_dir_all(stage.join("notebook"))?;
-    write_json(
-        &stage.join("notebook/notebook.json"),
-        &json!({"schemaVersion":1,"notes":notes,"entries":moments,"slides":slides,"drafts":[]}),
-    )
+    let mut notebook =
+        json!({"schemaVersion":1,"notes":notes,"entries":moments,"slides":slides,"drafts":[]});
+    if let Some(formatting) = notes_rich {
+        formatting.validate(notes)?;
+        notebook["notesRich"] = serde_json::to_value(formatting).map_err(io::Error::other)?;
+    }
+    write_json(&stage.join("notebook/notebook.json"), &notebook)
 }
 
 fn write_transcript(
