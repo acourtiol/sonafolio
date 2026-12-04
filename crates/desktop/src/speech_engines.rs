@@ -451,8 +451,7 @@ impl SpeechEngines {
         }
         if cfg!(all(windows, target_arch = "x86_64"))
             && matches!(self.preference, Compute::Automatic | Compute::Vulkan)
-            && (self.graphics.available.is_some()
-                && (self.graphics.nvidia.is_none() || self.preference == Compute::Vulkan))
+            && self.graphics.available.is_some()
         {
             candidates.push(Compute::Vulkan);
         }
