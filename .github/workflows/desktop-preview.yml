@@ -49,7 +49,9 @@ jobs:
           docker pull ubuntu:24.04
           image=$(docker image inspect --format '{{.Id}}' ubuntu:24.04)
           echo "SONAFOLIO_LINUX_BUILD_IMAGE=$image" >> "$GITHUB_ENV"
-      - run: rustup toolchain install stable --profile minimal
+      - run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
       - if: runner.os == 'macOS'
         name: Target Apple Silicon macOS 15 and later
         run: |
@@ -80,7 +82,7 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cmd-format: '{0} +stable'
+          prefix-key: v1-rust
           key: ${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('packaging/linux/build-release.sh') }}
           env-vars: ImageOS ImageVersion MACOSX_DEPLOYMENT_TARGET SONAFOLIO_LINUX_BUILD_IMAGE VULKAN_SDK
           cache-bin: 'false'
