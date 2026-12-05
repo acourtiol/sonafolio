@@ -1988,3 +1988,9 @@ revision-feedback-saved = Commentaire enregistré dans le dossier partagé.
 could-not-save-revision-feedback = Impossible d’enregistrer le commentaire : { $error }
 could-not-read-revision-feedback = Impossible de lire les commentaires : { $error }
 revision-feedback-shared-with-folder = Toute personne ayant accès à ce dossier partagé peut lire vos commentaires.
+
+reminders-while-open = Rappels quand Sonafolio est ouvert
+remind-me-before-meetings = Me prévenir avant les réunions
+remind-me-about-due-commitments = Me rappeler mes tâches à échéance
+reminder-meeting-starts-soon = Une réunion de votre agenda Sonafolio commence dans les 10 prochaines minutes.
+reminder-commitments-are-due = Vous avez des tâches à faire aujourd’hui ou en retard. Retrouvez-les dans Aujourd’hui.

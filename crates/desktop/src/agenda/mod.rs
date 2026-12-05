@@ -71,6 +71,18 @@ pub(super) struct Agenda {
 }
 
 impl Agenda {
+    pub(crate) fn imminent_meetings(&self, now: i64) -> impl Iterator<Item = (i64, &str)> {
+        self.meetings().iter().filter_map(move |meeting| {
+            if self.cache.calendar.is_none() || meeting.all_day || meeting.id.trim().is_empty() {
+                return None;
+            }
+            let start = event_instant(meeting, false)?;
+            let end = event_instant(meeting, true)?;
+            (now < start && start <= now.saturating_add(600) && start < end)
+                .then_some((start, meeting.id.as_str()))
+        })
+    }
+
     pub(crate) fn due_event(&self, now: i64) -> Option<&Meeting> {
         self.cache.calendar?;
         due_meeting(self.meetings(), now)

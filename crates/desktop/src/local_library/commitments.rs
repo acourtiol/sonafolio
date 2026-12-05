@@ -104,6 +104,18 @@ impl CommitmentList {
 }
 
 impl Reader {
+    pub(crate) fn has_due_commitments(&self, today: chrono::NaiveDate) -> bool {
+        self.local_library
+            .as_ref()
+            .filter(|library| library.commitment_scan.is_none())
+            .and_then(|library| library.commitments.as_ref())
+            .is_some_and(|list| {
+                list.entries
+                    .iter()
+                    .any(|entry| entry.moment.due_date().is_some_and(|due| due <= today))
+            })
+    }
+
     pub(crate) fn refresh_today_commitments(&mut self, cx: &mut Context<Self>) {
         let Some(library) = &mut self.local_library else {
             return;

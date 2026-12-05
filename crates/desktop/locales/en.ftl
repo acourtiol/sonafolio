@@ -1988,3 +1988,9 @@ revision-feedback-saved = Feedback saved in the shared folder.
 could-not-save-revision-feedback = Could not save feedback: { $error }
 could-not-read-revision-feedback = Could not read feedback: { $error }
 revision-feedback-shared-with-folder = Anyone with access to this shared folder can read your feedback.
+
+reminders-while-open = Reminders while Sonafolio is open
+remind-me-before-meetings = Remind me before meetings
+remind-me-about-due-commitments = Remind me about due commitments
+reminder-meeting-starts-soon = A meeting on your Sonafolio agenda starts in the next 10 minutes.
+reminder-commitments-are-due = You have commitments due today or overdue. See them in Today.

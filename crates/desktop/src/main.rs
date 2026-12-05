@@ -43,6 +43,7 @@ mod recording;
 mod recording_indicator;
 mod recording_indicator_native;
 mod recording_links;
+mod reminders;
 mod remote_inference;
 mod runtime_setup;
 mod runtime_updates;
@@ -116,6 +117,7 @@ actions!(notebook, [HideSonafolio]);
 
 struct Reader {
     agenda: agenda::Agenda,
+    reminders: reminders::Reminders,
     appearance: AppearanceSettings,
     notebook_tab: workspace::NotebookTab,
     overview_preview: Option<workspace::overview::OverviewPreview>,
@@ -346,6 +348,7 @@ impl Reader {
             mcp_settings: Default::default(),
             _observe_appearance: observe_appearance,
             agenda: agenda::Agenda::new(cx),
+            reminders: reminders::Reminders::new(preferences.reminders.clone()),
             system_tray: None,
             system_power: power_bridge::PowerBridge::new().ok(),
             quit_after_saving: false,
@@ -1410,6 +1413,7 @@ impl Render for Reader {
                     .flatten(),
                 |root, notice| root.child(notice),
             )
+            .children(self.render_reminder(cx))
             .child(gpui::AnimationExt::with_animation(
                 body.gap_3(),
                 route,
@@ -1856,6 +1860,7 @@ fn main() {
                     reader.monitor_companion(companion_receiver, cx);
                     reader.monitor_meeting_apps(cx);
                     reader.monitor_meeting_mute(cx);
+                    reader.monitor_reminders(cx);
                     reader
                 })
             },

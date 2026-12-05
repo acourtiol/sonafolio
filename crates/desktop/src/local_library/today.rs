@@ -216,6 +216,7 @@ impl Reader {
                     .children(self.render_setup_progress(cx))
                     .children(self.today_agenda(cx))
                     .children(self.render_today_commitments(cx))
+                    .child(self.render_reminder_settings(cx))
                     .children(self.render_today_weekly_review(cx))
                     .child(
                         div()
