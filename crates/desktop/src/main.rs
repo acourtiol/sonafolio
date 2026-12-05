@@ -1155,7 +1155,7 @@ impl Render for Reader {
                 );
             }
             body = body.child(controls);
-            if self.shared_revision.is_some() {
+            if self.shared_revision.is_some() && tab == workspace::NotebookTab::Notes {
                 body = body.child(sharing::render_revision_feedback(self, cx));
             }
             if !editing && tab == workspace::NotebookTab::Transcript {

@@ -140,6 +140,7 @@ impl Reader {
         self.status = locale.text("saving-revision-feedback").into();
         cx.notify();
         cx.spawn(async move |reader, cx| {
+            let submitted = text.clone();
             let result = cx
                 .background_spawn(async move {
                     let library = folder.open()?;
@@ -148,12 +149,23 @@ impl Reader {
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
+                if reader
+                    .shared_revision
+                    .as_ref()
+                    .map(|revision| revision.revision_id)
+                    != Some(revision_id)
+                {
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(feedback) => {
                         reader.revision_feedback.push(feedback);
-                        reader
-                            .revision_feedback_input
-                            .update(cx, |input, cx| input.clear(cx));
+                        reader.revision_feedback_input.update(cx, |input, cx| {
+                            if input.value() == submitted {
+                                input.clear(cx);
+                            }
+                        });
                         reader.status = language(cx).text("revision-feedback-saved").into();
                     }
                     Err(error) => {
@@ -201,8 +213,15 @@ impl Reader {
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
-                reader.status.clear();
-                reader.update_revision_feedback(feedback, cx);
+                if reader
+                    .shared_revision
+                    .as_ref()
+                    .map(|active| active.revision_id)
+                    == Some(revision)
+                {
+                    reader.status.clear();
+                    reader.update_revision_feedback(feedback, cx);
+                }
                 cx.notify();
             });
         })
@@ -529,7 +548,25 @@ pub(super) fn render_revision_feedback(
     let locale = language(cx);
     let mut list = div().flex().flex_col().gap_2();
     for item in &reader.revision_feedback {
-        list = list.child(div().text_sm().child(item.text.clone()));
+        let local_time = i64::try_from(item.created_at_unix_ms)
+            .ok()
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(|time| {
+                time.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d · %H:%M")
+                    .to_string()
+            });
+        list = list.child(div().text_sm().child(item.text.clone()).when_some(
+            local_time,
+            |comment, time| {
+                comment.child(
+                    div()
+                        .text_xs()
+                        .text_color(crate::appearance::colors(cx).muted)
+                        .child(time),
+                )
+            },
+        ));
     }
     div()
         .id("shared-revision-feedback")

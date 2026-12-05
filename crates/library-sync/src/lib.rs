@@ -523,8 +523,7 @@ impl Library {
                 return Err(invalid("too many feedback entries on this revision"));
             }
             let metadata = fs::symlink_metadata(&path)?;
-            if !metadata.file_type().is_file() || metadata.len() as usize > MAX_FEEDBACK_JSON_BYTES
-            {
+            if !metadata.file_type().is_file() || metadata.len() > MAX_FEEDBACK_JSON_BYTES as u64 {
                 return Err(invalid("feedback entry is not a bounded regular file"));
             }
             let file = File::open(&path)?;
