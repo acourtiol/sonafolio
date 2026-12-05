@@ -6,7 +6,7 @@ use sonafolio_notebook::document_import::{self, DocumentMatch};
 use std::sync::atomic::Ordering;
 
 const MAX_PAGES: usize = 6;
-const MAX_EXCERPT_BYTES: usize = 512;
+const MAX_EXCERPT_BYTES: usize = 400;
 
 #[derive(Clone)]
 struct Page {
@@ -219,7 +219,11 @@ pub(super) fn render(tool: &SearchTool, cx: &mut Context<Reader>) -> impl IntoEl
         }
         panel = panel
             .child(selected)
-            .child(ask.question.clone())
+            .child(
+                div()
+                    .key_context("SelectedDocumentQuestion")
+                    .child(ask.question.clone()),
+            )
             .when(!ask.busy, |div| {
                 div.child(button(
                     "document-ask-run",
@@ -273,7 +277,7 @@ pub(super) fn render(tool: &SearchTool, cx: &mut Context<Reader>) -> impl IntoEl
 }
 
 impl Reader {
-    fn ask_selected_document_pages(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn ask_selected_document_pages(&mut self, cx: &mut Context<Self>) {
         let Some(LibraryTools::Search(tool)) = &mut self.tools else {
             return;
         };
@@ -330,10 +334,13 @@ impl Reader {
                                     .map_err(|error| {
                                     sonafolio_assistant::SummaryError::Invalid(error.to_string())
                                 })?;
+                            let title_end =
+                                page.title.floor_char_boundary(page.title.len().min(80));
+                            let title = &page.title[..title_end];
                             transcript.extend(page_excerpts(&text).map(|excerpt| TranscriptLine {
                                 at_ms: (offset + 1) as u64,
                                 speaker: String::new(),
-                                text: excerpt.to_owned(),
+                                text: format!("{title}, page {}\n{excerpt}", page.number),
                                 marker: false,
                             }));
                         }

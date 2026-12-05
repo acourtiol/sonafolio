@@ -100,6 +100,7 @@ actions!(
         BackTab,
         SaveCorrection,
         RunLibrarySearch,
+        AskSelectedDocumentPages,
         SaveDetails,
         SubmitQuestion,
         SaveCollection,
@@ -1479,6 +1480,9 @@ impl Render for Reader {
             .on_action(
                 cx.listener(|reader, _: &RunLibrarySearch, _, cx| reader.run_local_search(cx)),
             )
+            .on_action(cx.listener(|reader, _: &AskSelectedDocumentPages, _, cx| {
+                reader.ask_selected_document_pages(cx);
+            }))
             .on_action(cx.listener(|reader, _: &PlayPause, _, cx| reader.toggle_playback(cx)))
             .on_action(cx.listener(|reader, _: &ToggleRecordingMicrophone, _, cx| {
                 reader.toggle_recording_microphone(cx);
@@ -1812,6 +1816,11 @@ fn main() {
                 "enter",
                 RunLibrarySearch,
                 Some("NotebookSearch > TextInput"),
+            ),
+            KeyBinding::new(
+                "enter",
+                AskSelectedDocumentPages,
+                Some("SelectedDocumentQuestion > TextInput"),
             ),
             KeyBinding::new("enter", SaveDetails, Some("NotebookDetails > TextInput")),
             KeyBinding::new(
