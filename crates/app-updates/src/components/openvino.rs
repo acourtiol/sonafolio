@@ -18,6 +18,7 @@ const PROJECTS: [&str; 5] = [
     "openvino-telemetry",
 ];
 const BASE: &str = include_str!("../../../../build/OpenVinoRuntime.json");
+const BASE_LINUX: &str = include_str!("../../../../build/OpenVinoRuntimeLinux.json");
 const ADAPTER: &str = include_str!("../../../../packaging/openvino/sonafolio_openvino.py");
 
 #[derive(Deserialize)]
@@ -27,22 +28,33 @@ struct Baseline {
     revision: u64,
     packages: Vec<Asset>,
 }
-fn pack(version: String, revision: u64, assets: Vec<Asset>) -> Component {
+fn pack(version: String, revision: u64, assets: Vec<Asset>, linux: bool) -> Component {
     Component {
         id: "speech-openvino",
         version,
         revision,
-        entry: "python.exe",
+        entry: if linux {
+            "python/bin/python3.15"
+        } else {
+            "python.exe"
+        },
         recipe: Recipe::OpenVino(assets),
     }
 }
-pub(super) fn baseline() -> io::Result<Component> {
-    let baseline: Baseline = serde_json::from_str(BASE).map_err(io::Error::other)?;
+fn baseline_from(text: &str, linux: bool) -> io::Result<Component> {
+    let baseline: Baseline = serde_json::from_str(text).map_err(io::Error::other)?;
     Ok(pack(
         format!("{}+python{}", baseline.version, baseline.python),
         baseline.revision,
         baseline.packages,
+        linux,
     ))
+}
+pub(super) fn baseline() -> io::Result<Component> {
+    baseline_from(BASE, false)
+}
+pub(super) fn baseline_linux() -> io::Result<Component> {
+    baseline_from(BASE_LINUX, true)
 }
 
 #[derive(Deserialize)]
@@ -70,21 +82,38 @@ struct Wheel {
     upload_time_iso_8601: String,
 }
 
-fn wheel_matches(filename: &str, name: &str, version: &str) -> bool {
-    filename.starts_with(&format!("{}-{version}-", name.replace('-', "_")))
-        && [
+fn wheel_matches(filename: &str, name: &str, version: &str, linux: bool) -> bool {
+    let suffixes: &[&str] = if linux {
+        &[
+            "-cp315-cp315-manylinux_2_28_x86_64.whl",
+            ".manylinux_2_28_x86_64.whl",
+            "-py3-none-manylinux_2_28_x86_64.whl",
+            "-py3-none-any.whl",
+        ]
+    } else {
+        &[
             "-cp315-cp315-win_amd64.whl",
             "-cp315-abi3-win_amd64.whl",
             "-py3-none-win_amd64.whl",
             "-py3-none-any.whl",
         ]
-        .iter()
-        .any(|suffix| filename.ends_with(suffix))
+    };
+    filename.starts_with(&format!("{}-{version}-", name.replace('-', "_")))
+        && (!linux
+            || (!filename.contains("cp315t")
+                && (filename.contains("-cp315-cp315-") || filename.contains("-py3-none-"))))
+        && suffixes.iter().any(|suffix| filename.ends_with(suffix))
 }
 
-fn compatible_wheel(wheel: &Wheel, name: &str, version: &str, python: &Version) -> bool {
+fn compatible_wheel(
+    wheel: &Wheel,
+    name: &str,
+    version: &str,
+    python: &Version,
+    linux: bool,
+) -> bool {
     !wheel.yanked
-        && wheel_matches(&wheel.filename, name, version)
+        && wheel_matches(&wheel.filename, name, version, linux)
         && wheel.requires_python.as_deref().is_none_or(|v| {
             v.parse::<VersionSpecifiers>()
                 .is_ok_and(|spec| spec.contains(python))
@@ -128,6 +157,7 @@ fn select_release(
     name: &str,
     constraints: &[(String, VersionSpecifiers)],
     python: &Version,
+    linux: bool,
     cancel: &AtomicBool,
 ) -> io::Result<Project> {
     let url = format!("https://pypi.org/pypi/{name}/json");
@@ -141,7 +171,7 @@ fn select_release(
                 .all(|(_, spec)| spec.contains(&version))
             && wheels
                 .iter()
-                .any(|w| compatible_wheel(w, name, text, python)))
+                .any(|w| compatible_wheel(w, name, text, python, linux)))
         .then_some(version)
     };
     if compatible(&project.info.version, &project.urls).is_some() {
@@ -166,9 +196,10 @@ fn select_release(
     Ok(version)
 }
 
-pub(super) fn discover(cancel: &AtomicBool) -> io::Result<Component> {
+fn discover_for(cancel: &AtomicBool, linux: bool) -> io::Result<Component> {
     let client = fetch::client()?;
-    let baseline: Baseline = serde_json::from_str(BASE).map_err(io::Error::other)?;
+    let baseline_text = if linux { BASE_LINUX } else { BASE };
+    let baseline: Baseline = serde_json::from_str(baseline_text).map_err(io::Error::other)?;
     let mut assets = vec![
         baseline
             .packages
@@ -178,10 +209,10 @@ pub(super) fn discover(cancel: &AtomicBool) -> io::Result<Component> {
     ];
     let mut selected = BTreeMap::new();
     let mut deps = Vec::new();
-    let mut revision = 0;
+    let mut revision = if linux { baseline.revision } else { 0 };
     let python: Version = baseline.python.parse().map_err(io::Error::other)?;
     for name in PROJECTS {
-        let project = select_release(&client, name, &deps, &python, cancel)?;
+        let project = select_release(&client, name, &deps, &python, linux, cancel)?;
         let info = project.info;
         let version: Version = info.version.parse().map_err(io::Error::other)?;
         if info.name.to_ascii_lowercase().replace('_', "-") != name
@@ -201,8 +232,8 @@ pub(super) fn discover(cancel: &AtomicBool) -> io::Result<Component> {
         let wheel = project
             .urls
             .into_iter()
-            .find(|w| compatible_wheel(w, name, &info.version, &python))
-            .ok_or_else(|| invalid(format!("No compatible Windows wheel for {name}")))?;
+            .find(|w| compatible_wheel(w, name, &info.version, &python, linux))
+            .ok_or_else(|| invalid(format!("No compatible wheel for {name}")))?;
         if !wheel
             .url
             .starts_with("https://files.pythonhosted.org/packages/")
@@ -247,7 +278,14 @@ pub(super) fn discover(cancel: &AtomicBool) -> io::Result<Component> {
         format!("{}+python{}", genai, baseline.python),
         revision,
         assets,
+        linux,
     ))
+}
+pub(super) fn discover(cancel: &AtomicBool) -> io::Result<Component> {
+    discover_for(cancel, false)
+}
+pub(super) fn discover_linux(cancel: &AtomicBool) -> io::Result<Component> {
+    discover_for(cancel, true)
 }
 
 fn safe_member(name: &str) -> bool {
@@ -278,10 +316,98 @@ pub(super) fn prepare(
     let download_dir = tempfile::tempdir_in(stage)?;
     let mut expanded = 0u64;
     let mut seen = HashSet::new();
+    let mut python_links = Vec::new();
+    let linux = assets
+        .first()
+        .is_some_and(|asset| asset.url.ends_with(".tar.gz"));
     let mut python_pth = None;
     for (i, asset) in assets.iter().enumerate() {
         let archive = download_dir.path().join(i.to_string());
         fetch::download(client, asset, &archive, cancel)?;
+        if i == 0 && asset.url.ends_with(".tar.gz") {
+            let decoder = flate2::read::GzDecoder::new(fs::File::open(archive)?);
+            let mut tar = tar::Archive::new(decoder);
+            for entry in tar.entries()? {
+                fetch::check(cancel)?;
+                let mut item = entry?;
+                let path = item.path()?.into_owned();
+                let name = path
+                    .to_str()
+                    .ok_or_else(|| invalid("Non-UTF-8 Python archive path"))?
+                    .trim_end_matches('/')
+                    .to_owned();
+                if !safe_member(&name) {
+                    return Err(invalid("Unsafe Python archive member"));
+                }
+                let entry_type = item.header().entry_type();
+                if entry_type.is_symlink() {
+                    let target = item
+                        .link_name()?
+                        .ok_or_else(|| invalid("Python archive symlink has no target"))?;
+                    let mut depth = path.parent().map_or(0, |parent| {
+                        parent
+                            .components()
+                            .filter(|part| matches!(part, std::path::Component::Normal(_)))
+                            .count()
+                    });
+                    let escapes = target.is_absolute()
+                        || target.components().any(|part| match part {
+                            std::path::Component::Normal(_) => {
+                                depth += 1;
+                                false
+                            }
+                            std::path::Component::CurDir => false,
+                            std::path::Component::ParentDir if depth > 0 => {
+                                depth -= 1;
+                                false
+                            }
+                            std::path::Component::ParentDir
+                            | std::path::Component::RootDir
+                            | std::path::Component::Prefix(_) => true,
+                        });
+                    if escapes {
+                        return Err(invalid("Unsafe Python archive symlink"));
+                    }
+                    let mut resolved = path.parent().unwrap_or_else(|| Path::new("")).to_owned();
+                    for part in target.components() {
+                        match part {
+                            std::path::Component::Normal(segment) => resolved.push(segment),
+                            std::path::Component::CurDir => {}
+                            std::path::Component::ParentDir => {
+                                if !resolved.pop() {
+                                    return Err(invalid("Unsafe Python archive symlink"));
+                                }
+                            }
+                            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                                return Err(invalid("Unsafe Python archive symlink"));
+                            }
+                        }
+                    }
+                    python_links.push((stage.join(path), stage.join(resolved)));
+                } else if !(entry_type.is_file() || entry_type.is_dir()) {
+                    return Err(invalid("Unsupported Python archive member type"));
+                }
+                let key = if linux {
+                    name.clone()
+                } else {
+                    name.to_ascii_lowercase()
+                };
+                if !seen.insert(key) {
+                    return Err(invalid("Duplicate Python archive member"));
+                }
+                let size = item.size();
+                expanded = expanded
+                    .checked_add(size)
+                    .ok_or_else(|| invalid("Archive size overflow"))?;
+                if expanded > 1536 * 1024 * 1024 {
+                    return Err(invalid("OpenVINO runtime exceeds the installed size limit"));
+                }
+                if !entry_type.is_symlink() && !item.unpack_in(stage)? {
+                    return Err(invalid("Unsafe Python archive member"));
+                }
+            }
+            continue;
+        }
         let mut zip = zip::ZipArchive::new(fs::File::open(archive)?)?;
         if zip.len() > 75_000 {
             return Err(invalid("Too many runtime archive members"));
@@ -296,7 +422,8 @@ pub(super) fn prepare(
             if item.is_dir() {
                 continue;
             }
-            if i == 0
+            if !linux
+                && i == 0
                 && name.starts_with("python")
                 && name.ends_with("._pth")
                 && python_pth.replace(name.clone()).is_some()
@@ -305,12 +432,19 @@ pub(super) fn prepare(
                     "The embedded interpreter contains multiple path files",
                 ));
             }
-            let relative = if i == 0 {
+            let relative = if !linux && i == 0 {
                 name
+            } else if linux {
+                "python/lib/python3.15/site-packages/".to_owned() + &name
             } else {
                 format!("packages/{name}")
             };
-            if !seen.insert(relative.to_ascii_lowercase()) {
+            let key = if linux {
+                relative.clone()
+            } else {
+                relative.to_ascii_lowercase()
+            };
+            if !seen.insert(key) {
                 return Err(invalid("Duplicate file in runtime archives"));
             }
             let size = item.size();
@@ -323,16 +457,38 @@ pub(super) fn prepare(
             fetch::copy_item(&mut item, &stage.join(relative), size, cancel)?;
         }
     }
-    let python_pth =
-        python_pth.ok_or_else(|| invalid("The embedded interpreter has no path file"))?;
-    let zip_name = python_pth
-        .strip_suffix("._pth")
-        .expect("validated path suffix");
-    fs::write(
-        stage.join(&python_pth),
-        format!("{zip_name}.zip\n.\npackages\n"),
-    )?;
-    fs::write(stage.join("sonafolio_openvino.py"), ADAPTER)?;
+    for (link, source) in python_links {
+        let metadata = fs::symlink_metadata(&source)?;
+        if !metadata.file_type().is_file() {
+            return Err(invalid("Python archive link target is not a regular file"));
+        }
+        if let Some(parent) = link.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(&source, &link)?;
+        fs::set_permissions(&link, metadata.permissions())?;
+    }
+    if linux {
+        if !stage.join("python/bin/python3.15").is_file() {
+            return Err(invalid("The standalone Linux interpreter is incomplete"));
+        }
+    } else {
+        let python_pth =
+            python_pth.ok_or_else(|| invalid("The embedded interpreter has no path file"))?;
+        let zip_name = python_pth
+            .strip_suffix("._pth")
+            .expect("validated path suffix");
+        fs::write(
+            stage.join(&python_pth),
+            format!("{zip_name}.zip\n.\npackages\n"),
+        )?;
+    }
+    let adapter = if linux {
+        stage.join("python/bin/sonafolio_openvino.py")
+    } else {
+        stage.join("sonafolio_openvino.py")
+    };
+    fs::write(adapter, ADAPTER)?;
     Ok(())
 }
 
@@ -344,17 +500,38 @@ mod tests {
         assert!(wheel_matches(
             "openvino-2026.5.0-23836-cp315-cp315-win_amd64.whl",
             "openvino",
-            "2026.5.0"
+            "2026.5.0",
+            false
         ));
         assert!(!wheel_matches(
             "openvino-2026.5.0-23836-cp315-cp315t-win_amd64.whl",
             "openvino",
-            "2026.5.0"
+            "2026.5.0",
+            false
         ));
         assert!(!wheel_matches(
             "openvino-2026.5.0-23836-cp314-cp314-win_amd64.whl",
             "openvino",
-            "2026.5.0"
+            "2026.5.0",
+            false
+        ));
+        assert!(wheel_matches(
+            "openvino-2026.5.0-23836-cp315-cp315-manylinux_2_28_x86_64.whl",
+            "openvino",
+            "2026.5.0",
+            true
+        ));
+        assert!(wheel_matches(
+            "numpy-2.5.5-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+            "numpy",
+            "2.5.5",
+            true
+        ));
+        assert!(!wheel_matches(
+            "openvino-2026.5.0-23836-cp315-cp315-win_amd64.whl",
+            "openvino",
+            "2026.5.0",
+            true
         ));
         assert!(
             dependency("torch>=2; extra == \"export\"")

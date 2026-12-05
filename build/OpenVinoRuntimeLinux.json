@@ -1,0 +1,49 @@
+{
+  "python": "3.15.2",
+  "version": "2026.5.0.0",
+  "revision": 1796204624,
+  "packages": [
+    {
+      "file": "cpython-3.15.2+20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.15.2%2B20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "bytes": 38288072,
+      "sha256": "45b4e4173efa8ffffa57af181517e4d62fed031c26e6dcff7962b356a0e34e21",
+      "destination": "interpreter"
+    },
+    {
+      "file": "openvino_genai-2026.5.0.0-2866-cp315-cp315-manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/71/49/f7ed82ac0cac0bcd74b2d8fc8508fdc8e51614aec350e982f2030eacc7e9/openvino_genai-2026.5.0.0-2866-cp315-cp315-manylinux_2_28_x86_64.whl",
+      "bytes": 7801768,
+      "sha256": "1c6a25674bb16ea70e186fb5eb9b33c978d993f44122dea3339dd1bc2141727d",
+      "destination": "packages"
+    },
+    {
+      "file": "openvino_tokenizers-2026.5.0.0-py3-none-manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/83/b7/6fa297cf8bb8cf2e08af8f02222d73b399aa7264d19819192f497c7ff075/openvino_tokenizers-2026.5.0.0-py3-none-manylinux_2_28_x86_64.whl",
+      "bytes": 1858092,
+      "sha256": "1ee33d81c67272b21bbb7146142cb1d5d7b69ab58ff30240927cc4d245503d46",
+      "destination": "packages"
+    },
+    {
+      "file": "openvino-2026.5.0-23836-cp315-cp315-manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/54/ce/503c32acbd7b3f4aa50d76a94afdb73eb238da834e2010cfb34b82393f2e/openvino-2026.5.0-23836-cp315-cp315-manylinux_2_28_x86_64.whl",
+      "bytes": 59646932,
+      "sha256": "d7ec8e792ad1a6f7724bf8647f824f5cb2238442a336e62c09ef1cd38b056b3f",
+      "destination": "packages"
+    },
+    {
+      "file": "numpy-2.5.5-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/d0/ce/ef0ca1a7dbf657a68ec52ce150cc477a7cdd8d09c7ef77662cdecbca39e4/numpy-2.5.5-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "bytes": 15713633,
+      "sha256": "9c3e1ac3cd5d3329f4d38709ff4c21f0621bbe8779c094d6de8ec8347246fcdc",
+      "destination": "packages"
+    },
+    {
+      "file": "openvino_telemetry-2026.5.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/ce/1b/9d0d1df4de2a1980a79568a7f2609a75c905112b6af3bd184ae5e548696e/openvino_telemetry-2026.5.1-py3-none-any.whl",
+      "bytes": 28071,
+      "sha256": "84f5bebf40a70fd442c78fdd7b2c62087cee05594610c538c85917819a6a65cf",
+      "destination": "packages"
+    }
+  ]
+}

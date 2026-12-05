@@ -98,6 +98,9 @@ pub fn baseline_bytes(platform: RuntimePlatform, id: &str) -> Option<u64> {
         "speech-openvino" if platform == RuntimePlatform::WindowsX86_64 => {
             openvino::baseline().ok()
         }
+        "speech-openvino" if platform == RuntimePlatform::LinuxX86_64 => {
+            openvino::baseline_linux().ok()
+        }
         _ => None,
     }
     .map(|pack| pack.bytes())
@@ -125,6 +128,16 @@ pub fn discover(
                 Err(error) => return Err(error),
             }
         }
+        "speech-openvino" if platform == RuntimePlatform::LinuxX86_64 => {
+            match openvino::discover_linux(cancel) {
+                Ok(pack) => pack,
+                Err(_) if current.is_none() => {
+                    fetch::check(cancel)?;
+                    openvino::baseline_linux()?
+                }
+                Err(error) => return Err(error),
+            }
+        }
         "speakers" => speakers::discover(platform)?,
         "media-ffmpeg" if platform == RuntimePlatform::MacosAarch64 => {
             macos_media::discover(cancel)?
@@ -148,7 +161,9 @@ mod tests {
     fn download_estimates_match_qualified_sources() {
         let win = RuntimePlatform::WindowsX86_64;
         let mac = RuntimePlatform::MacosAarch64;
+        let linux = RuntimePlatform::LinuxX86_64;
         assert_eq!(baseline_bytes(win, "speech-openvino"), Some(119_422_436));
+        assert_eq!(baseline_bytes(linux, "speech-openvino"), Some(123_336_568));
         assert_eq!(baseline_bytes(mac, "speech-openvino"), None);
         assert!(baseline_bytes(win, "speakers").unwrap() > 43_000_000);
         assert!(baseline_bytes(mac, "speakers").unwrap() < 36_000_000);
@@ -201,5 +216,42 @@ mod tests {
                 .unwrap();
             assert_eq!(crate::runtimes::latest_path(&root, id).unwrap(), Some(path));
         }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[ignore = "downloads the on-demand Linux OpenVINO runtime from its publishers"]
+    fn online_qualify_linux_openvino_package() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::env::var_os("SONAFOLIO_TEST_COMPONENT_OUTPUT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| temp.path().into());
+        let cancel = AtomicBool::new(false);
+        let component = openvino::discover_linux(&cancel).unwrap();
+        let path = component
+            .install(&root, &cancel, |entry| {
+                assert!(entry.ends_with("python/bin/python3.15"));
+                assert!(entry.with_file_name("sonafolio_openvino.py").is_file());
+                let output = std::process::Command::new(entry)
+                    .args([
+                        "-I",
+                        "-B",
+                        "-c",
+                        "import openvino as ov; print(ov.Core().available_devices)",
+                    ])
+                    .output()?;
+                assert!(
+                    output.status.success(),
+                    "OpenVINO CPU probe failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert!(String::from_utf8_lossy(&output.stdout).contains("CPU"));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            crate::runtimes::latest_path(&root, "speech-openvino").unwrap(),
+            Some(path)
+        );
     }
 }
