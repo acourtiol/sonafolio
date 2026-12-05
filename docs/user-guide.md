@@ -1,0 +1,85 @@
+# Sonafolio user guide
+
+This guide covers the main ways to record, review, and share a meeting. For installation, first-launch prompts, and platform-specific requirements, see [Install Sonafolio](install.md).
+
+## Your first meeting
+
+Choose **Try a bilingual sample** to explore the reader. Choose **New recording** to create a private notepad, add a title, check the selected audio source, and start recording. Give Sonafolio access to your microphone or system audio when your operating system asks.
+
+The recommended setup selects transcription and assistant models for the computer. Choose **Advanced options** to review individual downloads, languages, and recording sources. The **Test microphone** check shows input levels and does not save audio.
+
+Recordings and transcripts are saved in your local library. A new library starts in the Sonafolio folder in your home directory. You can open a different library from the app. Disk encryption depends on your operating system and storage settings.
+
+## Agenda and Calendar
+
+Open **Settings → Connections** and choose **Connect Google Calendar**. Google sign-in opens in your browser. Agenda reads the next 14 days of events on calendars you own. It can use event titles and details to show upcoming meetings and prepare a brief on this computer.
+
+Google has verified Sonafolio’s branding. Public Calendar linking still needs Google’s approval for Calendar access.
+
+Select an event and choose **Prepare** to open its details. Choose **Prepare on this device** to create a brief with your local assistant. **Use in new recording** adds the event and brief to a new notebook. Disconnect Calendar from **Settings → Connections**. This clears the saved credential and unsaved Agenda data. [Calendar privacy details](https://sonafolio.acourtiol.com/privacy/#google-data)
+
+You can also choose **Use a calendar link** to subscribe with a private iCalendar address. Treat that link like a password.
+
+## Record
+
+Sonafolio can capture a microphone and system audio. On Linux, system audio uses the default PulseAudio or PipeWire-Pulse monitor. The recording setup lets you choose **Microphone only**, **System audio**, **Chrome meeting tab**, **Teams desktop**, or another app when that source is supported. Check the source before recording because system audio can include notifications and other apps.
+
+Use the notepad while recording. Mark decisions, actions, questions, or bookmarks as they come up. The recording screen shows separate input levels and lets you pause or stop. On Windows and macOS, the notification area or menu bar keeps recording controls available when the main window is closed.
+
+Choose **Collapse console** for floating captions and recording controls. Use **Settings → Audio retention** to keep FLAC or WAV audio, or choose **Transcript only** to keep text. Transcript-only recording needs a local transcription model. Imported source files are always retained.
+
+For slides, use **Presentation capture** on Windows or macOS to select part of a meeting window. Sonafolio saves changed frames with the recording. Open **Presentations** to browse the captured images, read recognized text, and jump to the corresponding transcript.
+
+## Review and organize
+
+Open a completed notebook to read and correct the transcript. You can add or split lines, change speakers, and create another transcript version from retained audio. Use a timestamp to return to the recording.
+
+Use **Session details** to change the title or description. Use **People** to listen to a speaker sample and review proposed names. Choose **Remember this voice** to use a name in future meetings. [Speaker name checks](voice-qualification.md)
+
+**Notebook moments** keeps decisions, actions, questions, and bookmarks alongside their source. **Today → Your commitments** brings together the open actions assigned to you. Collections group recordings and can limit which information external tools may read.
+
+Use **Import transcript** for timed SRT and WebVTT, text, Markdown, supported transcript JSON, Granola CSV, or iCalendar events. A calendar import creates a notebook with event details and private notes. Media import saves the original file and prepares audio for playback and transcription.
+
+## Prepare, summarize, and search
+
+Sonafolio can prepare a brief from a Calendar event and selected local notebooks. The local assistant also answers questions about an open notebook or collection, drafts a recap, and writes summaries. You choose the local model in **Settings**. The assistant uses transcript and notebook content selected for each feature.
+
+For an OpenAI-compatible remote assistant, open **Settings → Remote assistant**, add the server address and optional model or key, then choose **Use remote assistant**. Sonafolio names the destination and notebook material before it sends a request. API keys stay in the operating system's credential store.
+
+You can configure a separate server for retained audio under **Settings → Remote re-transcription**. In **Re-transcribe**, select **Remote server** when you want to send audio to it. Recording, live captions, and related-passage search use local engines.
+
+**Related passages** and **Ask library** can search the current local library. Search indexes and models stay on this computer. Collection access limits which recordings external MCP tools can read.
+
+## Share and move notebooks
+
+Choose **Share minutes** in a notebook to select a summary, marked moments, or slide text. Review the text before copying it or saving a Word, PDF, Markdown, or plain-text file. Private notes require a separate selection.
+
+Use **Full notebook backup** and **Restore backup** to move a notebook with its retained media, transcript versions, notes, and revisions. The backup verifies file checksums and preserves the meeting ID.
+
+On Windows and macOS, choose a dedicated folder synced by Google Drive for desktop under **Settings → Shared notebooks**. Open a completed notebook, choose **Publish to shared folder**, then open the same folder on another computer and choose **Get a local working copy**. Check the folder's sharing permissions before publishing. Keep the active recording library on a local disk.
+
+Concurrent edits appear as separate shared revisions. Open the revision you want to keep and choose **Make this version current**. Sonafolio preserves the earlier branches.
+
+On Linux, save a full backup ZIP and transfer it with the Drive website in your browser. Restore the ZIP in Sonafolio. The app does not directly link a Google Drive account. [Drive setup](https://sonafolio.acourtiol.com/#drive)
+
+## Chrome companion
+
+The Chrome companion can capture a selected Google Meet or Teams tab. In Sonafolio, choose **Add to Chrome…** and follow the extension setup steps. During a recording, open the companion on the meeting tab, choose audio or slides, and approve the displayed tab and capture mode in Sonafolio.
+
+You can allow meeting labels to suggest speaker names or choose a Teams desktop window for audio and speaker cues. Review every proposed speaker name in the saved notebook. [Chrome companion setup](https://github.com/acourtiol/sonafolio/blob/main/browser/chrome/README.md)
+
+## External tools
+
+In **Settings → External tools (MCP)**, choose a client and the collections it may read. Access to transcripts, generated summaries, and approved minutes is separate. A notebook in several collections requires access to each one. Changes apply to the next request.
+
+- For Claude Desktop, open the bundled extension from that screen.
+- For Gemini CLI, merge the copied server entry into the `mcpServers` object in `~/.gemini/settings.json`. [Gemini CLI configuration](https://geminicli.com/docs/tools/mcp-server/)
+- For another local client, choose **Copy client configuration**. Use **Copy context for AI** in a notebook to share a selected excerpt with a client that cannot run a local server.
+
+The local server uses standard input and output. A connected AI client may send information you approve to its own provider. Check the client's data practices before connecting. The app records a local access log with the time, client profile, tool name, outcome, and counts.
+
+## Updates and troubleshooting
+
+On Windows and macOS, choose **Settings → App updates** to check a trusted release feed. Automatic checks and downloads are off by default. Linux users install an updated package from the release page.
+
+If recording or a model download fails, open **Diagnostics** in Sonafolio and copy the latest error for a support request. Do not send recordings, calendar links, or access tokens with a report.

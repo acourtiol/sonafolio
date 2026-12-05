@@ -2,10 +2,10 @@ name: Public site
 
 on:
   pull_request:
-    paths: ['website/**', '.github/workflows/site.yml']
+    paths: ['website/**', 'docs/**', 'zensical.toml', 'requirements-docs.txt', '.github/workflows/site.yml']
   push:
     branches: [main]
-    paths: ['website/**', '.github/workflows/site.yml']
+    paths: ['website/**', 'docs/**', 'zensical.toml', 'requirements-docs.txt', '.github/workflows/site.yml']
   workflow_dispatch:
 
 permissions: {}
@@ -19,16 +19,37 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: |
-          test -s website/index.html
-          test -s website/privacy/index.html
-          test -s website/terms/index.html
-          test -s website/mark.png
-          test -s website/site.css
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15'
+      - name: Build Astro site
+        run: |
+          npm ci --prefix website
+          npm run build --prefix website
+      - name: Build documentation
+        run: |
+          python -m pip install -r requirements-docs.txt
+          zensical build --strict --clean
+      - name: Check published files
+        run: |
+          test -s website/dist/index.html
+          test -s website/dist/privacy/index.html
+          test -s website/dist/terms/index.html
+          test -s website/dist/mark.png
+          test -s website/dist/google10fd6613e0aa4ec7.html
+          for screenshot in notebook transcript presentation agenda; do
+            test -s "website/dist/screenshots/$screenshot.webp"
+          done
+          test -s website/dist/docs/index.html
       - if: github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: website
+          path: website/dist
 
   deploy:
     if: github.ref == 'refs/heads/main'

@@ -1,0 +1,73 @@
+---
+import SiteLayout from "../layouts/SiteLayout.astro";
+---
+
+<SiteLayout title="Sonafolio" description="Record meetings, review transcripts, and keep notes and decisions together in Sonafolio.">
+  <main class="frame home" id="main">
+    <section class="hero" aria-labelledby="home-title">
+      <div class="hero-copy">
+        <h1 id="home-title">A notebook for your meetings</h1>
+        <p>Record a meeting, review the transcript, and keep decisions and notes linked to the moment they happened.</p>
+        <a class="button" href="/docs/install/">Installation guide</a>
+        <p class="platforms">Windows, macOS, and Linux</p>
+      </div>
+      <figure class="hero-preview">
+        <a class="screenshot" href="/screenshots/notebook.webp" aria-label="Open the notebook screenshot at full size">
+          <img src="/screenshots/notebook.webp" width="1060" height="740" alt="The Sonafolio notebook shows a meeting summary and timestamped actions and decisions.">
+        </a>
+        <figcaption>Sonafolio showing a sample meeting</figcaption>
+      </figure>
+    </section>
+
+    <section class="review" id="notebook" aria-labelledby="review-title">
+      <h2 id="review-title">Review what happened</h2>
+      <div class="feature-grid">
+        <article class="feature">
+          <a class="screenshot" href="/screenshots/transcript.webp" aria-label="Open the transcript screenshot at full size">
+            <img src="/screenshots/transcript.webp" width="1060" height="740" loading="lazy" decoding="async" alt="Sonafolio’s transcript view lists dialogue by speaker with a timestamp for each turn.">
+          </a>
+          <div class="feature-copy">
+            <h3>Correct the transcript</h3>
+            <p>Search what was said, fix words and speaker names, and use timestamps to return to the source.</p>
+          </div>
+        </article>
+        <article class="feature">
+          <a class="screenshot" href="/screenshots/presentation.webp" aria-label="Open the presentation screenshot at full size">
+            <img src="/screenshots/presentation.webp" width="1060" height="740" loading="lazy" decoding="async" alt="The Presentations tab shows a sample launch plan slide and its captured text.">
+          </a>
+          <div class="feature-copy">
+            <h3>Revisit a slide</h3>
+            <p>Open a captured presentation alongside the transcript. Read the slide text or jump to the discussion.</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="calendar" id="calendar" aria-labelledby="calendar-title">
+      <div class="calendar-copy">
+        <h2 id="calendar-title">Connect Google Calendar</h2>
+        <p>Open <strong>Settings → Connections</strong> and choose <strong>Connect Google Calendar</strong>. Agenda shows the next 14 days from your primary calendar. Open an event to prepare a brief on your device.</p>
+        <p>Public Calendar linking will be available after Google approves Calendar access. You can also choose <strong>Use a calendar link</strong> in Agenda.</p>
+        <a href="/privacy/#google-data">How Sonafolio handles Calendar data</a>
+      </div>
+      <a class="screenshot" href="/screenshots/agenda.webp" aria-label="Open the Agenda screenshot at full size">
+        <img src="/screenshots/agenda.webp" width="1060" height="450" loading="lazy" decoding="async" alt="The Agenda view explains what Sonafolio reads and offers to connect Google Calendar or use a calendar link.">
+      </a>
+    </section>
+
+    <section class="drive" id="drive" aria-labelledby="drive-title">
+      <h2 id="drive-title">Copy notebooks with Google Drive</h2>
+      <div class="drive-options">
+        <div>
+          <h3>Windows and macOS</h3>
+          <p>Use Google Drive for desktop to sync a dedicated folder. In Sonafolio, choose the folder under <strong>Shared notebooks</strong>. Open a completed notebook, then choose <strong>Publish to shared folder</strong>. On the second computer, open the same folder and choose <strong>Get a local working copy</strong>.</p>
+        </div>
+        <div>
+          <h3>Linux</h3>
+          <p>Choose <strong>Full notebook backup</strong> to save a ZIP. Transfer it through Drive in your browser, then open it in Sonafolio with <strong>Restore backup</strong>.</p>
+        </div>
+      </div>
+      <p class="drive-note">A copy can include private notes, transcripts, slides, and retained media. Check the folder’s sharing settings and keep your active recording library on a local disk.</p>
+    </section>
+  </main>
+</SiteLayout>

@@ -1,0 +1,11 @@
+:root {
+  --md-text-font: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --md-code-font: ui-monospace, SFMono-Regular, Consolas, monospace;
+  --md-primary-fg-color: #202d45;
+  --md-accent-fg-color: #9c432e;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #202d45;
+  --md-accent-fg-color: #f5a27f;
+}

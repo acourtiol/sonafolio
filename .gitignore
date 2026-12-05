@@ -1,3 +1,7 @@
 target/
 client_secret_*.apps.googleusercontent.com.json
+website/.astro/
+website/dist/
+website/node_modules/
+.zensical/
 !crates/**/src/bin/

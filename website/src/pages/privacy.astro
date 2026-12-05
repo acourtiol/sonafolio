@@ -1,22 +1,10 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Privacy | Sonafolio</title>
-  <link rel="icon" href="../mark.png">
-  <link rel="stylesheet" href="../site.css">
-</head>
-<body>
-  <header class="frame">
-    <a class="brand" href="../"><img src="../mark.png" width="36" height="36" alt="">Sonafolio</a>
-    <nav aria-label="Main">
-      <a href="../#calendar">Calendar</a>
-      <a href="../#drive">Drive</a>
-    </nav>
-  </header>
-  <main class="frame">
-<h1>Privacy policy</h1>
+---
+import SiteLayout from "../layouts/SiteLayout.astro";
+---
+
+<SiteLayout title="Privacy | Sonafolio">
+  <main class="frame legal" id="main">
+    <h1>Privacy policy</h1>
     <p>Effective December 5, 2026</p>
     <p>This policy covers the Sonafolio desktop app and website. Contact the Sonafolio project at <a href="mailto:sonafolio@acourtiol.com">sonafolio@acourtiol.com</a> for privacy requests.</p>
     <section id="google-data">
@@ -38,10 +26,4 @@
       <p>If you write to support, the project receives your email address and what you send. It uses that information to respond and keeps it as needed to resolve the request. Avoid sending recordings, private calendar links, or credentials.</p>
     </section>
   </main>
-  <footer class="frame">
-    <a href="../privacy/">Privacy</a>
-    <a href="../terms/">Terms</a>
-    <a href="mailto:sonafolio@acourtiol.com">Contact</a>
-  </footer>
-</body>
-</html>
+</SiteLayout>

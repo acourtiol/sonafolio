@@ -1,5 +1,10 @@
 # Native runtime builds
 
+This reference covers runtime packaging, optional inference backends and
+desktop release qualification. For installing Sonafolio, start with the
+[installation guide](../docs/install.md). For end-user help, see the
+[main README](../README.md).
+
 ## Transcription
 
 `build-whisper.py` builds only the upstream `whisper-cli` target from the
@@ -39,15 +44,15 @@ builds from Unsloth releases. The Windows installer provisions the Visual C++
 runtime required by the publisher binaries. The portable ZIP needs that
 runtime on the host.
 
-## Independent runtime updates
+## Runtime updates
 
-The app reads publisher metadata directly. ggml.org supplies llama.cpp assistant binaries and Whisper CPU and CUDA builds. Unsloth supplies matched Windows Vulkan and ROCm Whisper packages. PyPI supplies Intel OpenVINO packages, FastFlowLM supplies eligible AMD NPU updates, and BtbN and Martin Riedl supply the FFmpeg and ffprobe builds for Windows and macOS, respectively. Recording and inference use local files. The updater sends package requests and receives no meeting content. Before activating a Windows CUDA, ROCm or Vulkan build, Sonafolio runs the bundled sample through a verified local model and checks the requested GPU backend. A failed check keeps the previous engine available.
+The app reads package metadata from each publisher. ggml.org supplies llama.cpp assistant binaries and Whisper CPU and CUDA builds. Unsloth supplies matched Windows Vulkan and ROCm Whisper packages. PyPI supplies Intel OpenVINO packages. FastFlowLM supplies eligible AMD NPU updates. BtbN and Martin Riedl supply Windows and macOS FFmpeg tools. Recording and inference use local files. The updater requests packages without sending meeting content. Before activating a Windows CUDA, ROCm or Vulkan build, Sonafolio runs a bundled sample through a local model and checks the requested GPU backend. A failed check leaves the current engine active.
 
 Windows release installers bundle the pinned Sherpa speaker models and native libraries. Recommended setup downloads missing speaker components on supported devices. Sonafolio pins the Sherpa C ABI and voice embedding model so previously enrolled speakers remain comparable. The macOS installer ships its configured Whisper engines and the small native Sherpa libraries signed for its hardened speaker helper.
 
-**Settings → Models & hardware → Local runtime updates** controls background checks independently of desktop app releases. Automatic mode stages verified replacements while idle, runs the local health check, and switches the active version after the check passes. Notification mode waits for the user's install command. Manual mode waits for an explicit check. Each installed runtime lives in the user's local application data directory. A first installation needs a network connection. Previously installed components work offline. After recommended setup, Automatic can compare installed transcription engines on the built-in spoken sample, and assistant engines on short test prompts. Measurements stay on the device and are keyed to the driver, executable and model.
+**Settings → Models & hardware → Local runtime updates** controls runtime checks separately from desktop app updates. Automatic mode stages verified replacements while the app is idle, runs a local health check and switches versions after the check passes. Notification mode waits for the user's install command. Manual mode waits for an explicit check. Runtimes are stored in the user's local application data directory. Installing a component requires a network connection. Previously installed components work offline. Automatic mode can compare installed transcription engines with the built-in spoken sample and assistant engines with short test prompts. Measurements stay on the device and are keyed to the driver, executable and model.
 
-## Pilot transcription runtimes
+## Optional transcription runtimes
 
 | Target | Speech paths | Qualification |
 | --- | --- | --- |
@@ -94,9 +99,9 @@ Vulkan, CUDA, or ROCm on Windows x64.
 
 ## Google Calendar and Drive
 
-1. Set **Settings → Pages → Source** to **GitHub Actions** in this repository. Deploy `website/` from `main` and set `sonafolio.acourtiol.com` as the Pages custom domain. Check the [homepage](https://sonafolio.acourtiol.com/), [privacy policy](https://sonafolio.acourtiol.com/privacy/), and [terms](https://sonafolio.acourtiol.com/terms/) over HTTPS. Confirm that the project mailbox receives mail.
+1. Set **Settings → Pages → Source** to **GitHub Actions** and keep `sonafolio.acourtiol.com` as the Pages custom domain. The public-site workflow builds the Astro homepage and Zensical documentation into `website/dist`, then uploads one Pages artifact. Check the [homepage](https://sonafolio.acourtiol.com/), [privacy policy](https://sonafolio.acourtiol.com/privacy/), [terms](https://sonafolio.acourtiol.com/terms/), and [documentation](https://sonafolio.acourtiol.com/docs/) over HTTPS. Confirm that the project mailbox receives mail.
 2. Use a separate production Cloud project and enable the Google Calendar API. In Google Auth Platform, set the audience to **External**, enter the site URLs and project support address, and use the Sonafolio name and square mark. Use the Search Console Domain property for `acourtiol.com`, verified by TXT record in Cloudflare DNS. Keep the TXT record in place. In Google Auth Platform, add `acourtiol.com` as the authorized domain and require published brand approval before launching Calendar. [Domain verification](https://support.google.com/cloud/answer/13804266)
-3. Create one **Desktop app** client for production. Register only `https://www.googleapis.com/auth/calendar.events.owned.readonly`. Publish the app to production and submit the scope through **Verification Center**. Explain that Agenda uses event details for the 14-day view and locally generated briefs. Free/busy access only shows availability. Record an unlisted English YouTube demo showing the production client ID, consent, synthetic events in Agenda, local preparation, and disconnect. [Verification and demo requirements](https://developers.google.com/identity/protocols/oauth2/production-readiness/sensitive-scope-verification)
+3. Create one **Desktop app** client for production. Register only `https://www.googleapis.com/auth/calendar.events.owned.readonly`. Set the publishing status to **In production** and publish the verified branding before submitting the scope through **Verification Center**. [Scope justification and demo checklist](../docs/reviews/google-oauth.md)
 4. Create a GitHub Actions environment named `google-oauth-release` permitting only `main` and protected version tags. Set its `SONAFOLIO_GOOGLE_CLIENT_ID` and `SONAFOLIO_GOOGLE_CLIENT_SECRET` secrets. Keep the client JSON outside the repo. Use a Testing project and `python packaging/with-google-client.py /path/to/desktop-client.json cargo build --locked --release -p sonafolio-desktop` for local checks.
 5. After approval, dispatch **Build and release Sonafolio** from `main` with `rehearse_release` enabled. The packaged `--verify-google-oauth` check validates local client configuration. Install the rehearsal artifacts on each supported OS and link a fresh Google account to check for normal consent, events and invitations, restart, refusal, revocation, and reconnect. Verify the Drive folder and ZIP round trips. Then set the environment variable `SONAFOLIO_GOOGLE_OAUTH_APPROVED` to `true` in `google-oauth-release` before tagging. Monitor Calendar API errors and reconnect with the same grant after day seven. [Google refresh-token behavior](https://developers.google.com/identity/protocols/oauth2#expiration)
 

@@ -1,66 +1,65 @@
 # Install Sonafolio
 
-Download the installer for your computer from the project's release page. Installing and using Sonafolio locally requires no Sonafolio account. [Sonafolio releases](https://github.com/acourtiol/sonafolio/releases)
+When a tagged installer release is available, download the package for your computer from [Sonafolio releases](https://github.com/acourtiol/sonafolio/releases). Sonafolio does not require an app account.
 
-| Your computer | Download |
+| Computer | Package |
 | --- | --- |
 | Mac with Apple silicon, macOS 15 or later | `Sonafolio-VERSION-macos-arm64.dmg` |
-| Windows 11 with an Intel or AMD processor | `Sonafolio-VERSION-windows-x64.exe` |
-| Ubuntu 24.04 or a compatible x86-64 distribution | `sonafolio_VERSION_amd64.deb` |
-| Fedora 44 or a compatible x86-64 distribution | `sonafolio-VERSION-1.x86_64.rpm` |
+| Windows 11, x64 | `Sonafolio-VERSION-windows-x64.exe` |
+| Ubuntu 24.04 or compatible x86-64 Linux | `sonafolio_VERSION_amd64.deb` |
+| Fedora 44 or compatible x86-64 Linux | `sonafolio-VERSION-1.x86_64.rpm` |
 
-### Mac
+## macOS
 
-1. Open the downloaded **.dmg**. In the Finder window, drag **Sonafolio** onto **Applications**. If an earlier copy is there, quit Sonafolio before replacing it.
-2. Eject the disk image. Open **Applications** and double-click **Sonafolio**.
-3. The pilot uses an ad-hoc code signature. If macOS says it cannot verify the developer, dismiss the message with **Done**. After checking that you downloaded the official release, open **System Settings → Privacy & Security**, scroll to **Security**, choose **Open Anyway** beside Sonafolio and confirm. Apple makes this option available for about an hour after the first launch attempt. macOS remembers the exception for that copy. [Apple’s first-launch instructions](https://support.apple.com/en-us/102445)
-4. On a company Mac, IT policy can hide **Open Anyway**. Give IT the release link, version and checksum bundle so they can approve the app. A damaged-download or malware alert calls for a fresh download or an IT check. [Apple’s guidance for managed Macs](https://support.apple.com/guide/deployment/gatekeeper-and-runtime-protection-dep323ab8aa3/web)
+Open the DMG and drag **Sonafolio** to **Applications**. Eject the disk image, then start Sonafolio from **Applications**.
 
-### Windows
+The app's current signature is ad hoc. If macOS blocks the first launch, choose **Done**. Confirm that the download came from the Sonafolio release page, then open **System Settings → Privacy & Security**. Find the Sonafolio notice under **Security**, choose **Open Anyway**, and confirm. Apple makes this option available for about an hour after the first launch attempt. [Apple's first-launch guide](https://support.apple.com/en-us/102445)
 
-Open the **.exe** and follow Setup. Setup downloads Microsoft’s Visual C++ runtime if your computer needs it. Pilot downloads show an unknown publisher. If SmartScreen displays **Windows protected your PC**, check the release source and filename. On a personal PC, **More info → Run anyway** may be available. If Windows or your organization's policy blocks the installer, give IT the release link and checksum bundle. Changing system-wide security settings is unnecessary. [Microsoft’s SmartScreen guidance](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)
+On a managed Mac, your IT team may control this setting. Send them the release link, version, and checksum files.
 
-Closing the Sonafolio window keeps it running in the Windows notification area beside the clock. Select its icon to reopen your meeting. Windows may put the icon under **Show hidden icons**. Right-click the icon and choose **Quit Sonafolio** to exit.
+## Windows
 
-#### Windows PCs with NVIDIA graphics
+Open the installer and follow Setup. It installs Microsoft's Visual C++ runtime if your computer needs it.
 
-Install a current NVIDIA display driver and restart Sonafolio after a driver change. First-run setup detects the GPU and driver on the device. When the driver exposes CUDA 12.4 or newer and at least 4 GiB of video memory is available, a fresh automatic setup includes the CUDA transcription engine. The assistant also considers NVIDIA acceleration when the model fits the available memory. Confirm the download once. The publisher packages include the CUDA runtime libraries. For this release the two engines together download about 1.50 GB, plus the models you choose. Sonafolio can use Vulkan or CPU when CUDA is unavailable. The local calibration results in **Settings → Advanced → Models & hardware** show what worked on that machine. [NVIDIA driver compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/)
+Windows SmartScreen may show **Windows protected your PC** because the installer does not carry an Authenticode publisher signature. Check that the installer came from the Sonafolio releases page and compare its checksum with the release files. If you trust the download and choose to continue, open **More info** and then **Run anyway**. On a managed computer, ask your IT team to review the release link and checksum instead. [Microsoft SmartScreen guidance](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)
 
-### Ubuntu and Fedora
+Closing the app window keeps Sonafolio available in the notification area beside the clock. Select its icon to reopen it. To exit, right-click the icon and choose **Quit Sonafolio**.
 
-Open the downloaded package with your software installer and confirm the installation. Open **Sonafolio** from the applications menu. The package manager might request your computer's administrator password. Users who prefer a terminal can run one of these commands, replacing the filename with the downloaded one.
+### NVIDIA graphics
+
+Keep the NVIDIA driver current and restart Sonafolio after a driver update. Setup checks the installed driver and available GPU memory before offering CUDA transcription. Automatic includes CUDA when the driver exposes CUDA 12.4 or later and the GPU has at least 4 GiB of memory. It downloads the matched runtime with the engine. Sonafolio can use Vulkan or CPU when CUDA is unavailable. See the calibration results under **Settings → Advanced → Models & hardware**. [NVIDIA driver compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/)
+
+## Ubuntu and Fedora
+
+Open the downloaded package with your software installer and confirm the installation. You can also install it from a terminal. Replace the filename with the name of the package you downloaded.
 
 ```sh
 sudo apt install ./sonafolio_VERSION_amd64.deb
 sudo dnf install ./sonafolio-VERSION-1.x86_64.rpm
 ```
 
-These are standalone packages distributed by the Sonafolio project. If your organization requires packages signed by a trusted APT or RPM repository, give IT the release link for approval. On Linux, Automatic captures your microphone and the default playback monitor when PulseAudio or PipeWire-Pulse provides one. The Chrome companion can capture a selected meeting tab. To import MP3, M4A, FLAC or video, install FFmpeg through your software manager. Sonafolio finds it on your PATH. Automatic inference setup uses the CPU. Native presentation capture requires Windows or macOS. Linux Google connections use an unlocked Secret Service keyring. [APT local packages](https://documentation.ubuntu.com/server/how-to/software/package-management/) · [DNF install](https://dnf5.readthedocs.io/en/latest/commands/install.8.html)
+These are standalone packages. They are not signed as an APT or RPM repository. Ask your IT team to review them if your organization requires installation from an approved package repository.
 
-### First use
+Automatic captures your microphone and the default audio monitor when PulseAudio or PipeWire-Pulse provides one. The Chrome companion can capture a selected meeting tab. Install FFmpeg from your distribution's software manager to import MP3, M4A, FLAC, or video files. Automatic inference setup uses the CPU. Native presentation capture is available on Windows and macOS.
 
-On first launch, Sonafolio checks your hardware and shows the combined download size for transcription and the local assistant. **Download and open sample** starts those downloads and opens a bilingual meeting you can explore while they run. Setup automatically selects a model for meeting prep, summaries, and questions. Use **Advanced options** to review individual downloads and adjust transcription preferences. **Connections and name** is optional. **Try the sample** lets you explore without downloading models.
+Linux Calendar connections use Secret Service. Start and unlock a desktop keyring before connecting a Google account.
 
-Open **Settings → Connections** to connect Google Calendar. Agenda shows events from your primary calendar. For Drive, choose a dedicated synced folder in **Settings → Shared notebooks** on Windows or macOS. On Linux, save a full notebook backup and transfer the ZIP through Drive in your browser. [Privacy policy](https://sonafolio.acourtiol.com/privacy/) · [Drive setup](https://sonafolio.acourtiol.com/#drive)
+## First use
 
-Open **Today** for your next recording and recent meetings. Fresh installs use **Automatic** meeting audio. Review the source before your first recording. Once your setup is ready, you can start a current or imminent calendar meeting by name with one click. **Record another meeting** starts an unscheduled session. You can accept or edit a suggested title inside its notebook after saving.
+On first launch, Sonafolio checks your computer and shows the combined download size for transcription and the local assistant. **Download and open sample** starts those downloads and opens a bilingual meeting while they run. Setup selects models for transcription, meeting preparation, summaries, and questions. Choose **Advanced options** to review individual downloads or adjust transcription settings. **Connections and name** is optional.
 
-During recording, type in the private notepad. Select a phrase or leave your cursor on a line and choose **Mark text as decision**. Saved notebooks open on their decisions, actions and available recap. Use a timestamp to review the source, or **Copy decision** to copy just the meeting title, time and decision. Private notes stay in the notebook.
+Choose **Try the sample** to explore the app without downloading models. When the sample opens, review the recording source before you record a real meeting. In **Settings**, choose English or French for the interface and light or dark appearance. Both follow your system by default.
 
-For the unpublished Chrome pilot, **Add to Chrome…** opens Chrome’s extension manager and copies the companion’s folder path. Turn on **Developer mode**, choose **Load unpacked** and paste the path. On each call, open the extension on the meeting tab and approve the displayed tab and capture mode in Sonafolio. The app brings this request forward once, including when its main window is in the tray. The last successful mode is preselected. On Windows, **Use Teams desktop audio…** can select a visible Teams window even while the call is quiet. Audio follows the Teams process tree. On macOS, this action uses identified active Teams playback. [Pilot setup and pairing](../browser/chrome/README.md)
+Open **Today** for recent meetings and your next recording. During a recording, use the private notepad and mark actions, decisions, questions, or bookmarks. Afterward, review the transcript and use **Share minutes** to choose what to export.
 
-To name voices, enable meeting speaker suggestions for the selected tab or select a Teams window for cues. Open **Review speaker names** from the saved notebook when a proposal is ready. **People** also lets you listen, type a different name, or mark a shared room or account for that meeting. Confirming a name updates the meeting. To enroll a sample for future meetings, choose **Edit name → Remember this voice**. [Speaker evidence and test matrix](reviews/meeting-speaker-evidence.md)
+Google has verified Sonafolio's branding. Its review of Calendar access is still pending, so Google Calendar linking is not available yet. To use Google Drive, choose a dedicated synced folder in **Settings → Shared notebooks** on Windows or macOS. On Linux, save a full backup ZIP and transfer it through the Drive website. See [Drive setup](https://sonafolio.acourtiol.com/#drive).
 
-Sonafolio can update supported AI runtimes independently in **Settings → Advanced → Models & hardware → Local runtime updates**. To update the desktop app from the standard release, download the newer installer from the release page and quit Sonafolio before installing it.
+## Verify a download
 
-### Verify a download
-
-Every tagged release includes `SHA256SUMS` and `SHA256SUMS.sigstore.json`. GitHub grants the release workflow a short-lived identity. Sigstore records its signature over the exact filenames and checksums. This verifies the release origin independently of your operating system's publisher checks. [Sigstore verification](https://docs.sigstore.dev/cosign/verifying/verify/)
-
-For an IT or technical check, download both files from the same release. With Cosign 3 installed, substitute the actual tag for `v0.1.0` in the identity below. The command works as a single line in a shell or PowerShell.
+Each tagged release includes a checksum file and a Sigstore signature bundle. To verify the release signature, install Cosign 3 and replace `v0.1.0` below with the release tag. The command checks that GitHub Actions signed the checksum file for this repository and tag.
 
 ```sh
 cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity "https://github.com/acourtiol/sonafolio/.github/workflows/desktop-preview.yml@refs/tags/v0.1.0" --certificate-oidc-issuer "https://token.actions.githubusercontent.com" SHA256SUMS
 ```
 
-After verification succeeds, compare the entry for your download with `shasum -a 256 <filename>` on Mac, `Get-FileHash -Algorithm SHA256 <filename>` in PowerShell, or `sha256sum <filename>` on Linux. Discard a download whose digest differs.
+Then compare your installer with its entry in `SHA256SUMS`. Use `shasum -a 256 <filename>` on Mac, `Get-FileHash -Algorithm SHA256 <filename>` in PowerShell, or `sha256sum <filename>` on Linux. Discard the installer if the checksum differs. [Sigstore verification](https://docs.sigstore.dev/cosign/verifying/verify/)

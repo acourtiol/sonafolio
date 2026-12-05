@@ -8,4 +8,4 @@ Install the signed package on each supported platform. Use a synthetic meeting t
 
 Use a fresh Google account to check the release client after Google approves the brand and scope. Check denial, disconnect, revocation, and reconnect. Round-trip a synthetic notebook through a synced folder on Windows or macOS, and transfer a backup ZIP through the Drive website on Linux.
 
-[Installer and OAuth checks](../../packaging/README.md#public-release-qualification)
+[Installer and OAuth checks](https://github.com/acourtiol/sonafolio/blob/main/packaging/README.md#public-release-qualification)

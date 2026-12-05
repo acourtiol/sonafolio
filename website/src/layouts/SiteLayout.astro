@@ -1,0 +1,45 @@
+---
+import "../styles/site.css";
+
+interface Props {
+  title: string;
+  description?: string;
+}
+
+const { title, description } = Astro.props;
+const canonical = new URL(Astro.url.pathname, Astro.site ?? Astro.url);
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    {description && <meta name="description" content={description} />}
+    <title>{title}</title>
+    <link rel="canonical" href={canonical.href} />
+    <link rel="icon" href="/mark.png" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="frame site-header">
+      <a class="brand" href="/"><img src="/mark.png" width="36" height="36" alt="" />Sonafolio</a>
+      <nav aria-label="Main">
+        <a href="/#notebook">Notebook</a>
+        <a href="/#calendar">Calendar</a>
+        <a href="/#drive">Drive</a>
+        <a href="/docs/">Docs</a>
+      </nav>
+    </header>
+    <slot />
+    <footer class="frame site-footer">
+      <a class="brand" href="/"><img src="/mark.png" width="30" height="30" alt="" />Sonafolio</a>
+      <nav aria-label="Footer">
+        <a href="/privacy/">Privacy</a>
+        <a href="/terms/">Terms</a>
+        <a href="mailto:sonafolio@acourtiol.com">Contact</a>
+        <a href="https://github.com/acourtiol/sonafolio">GitHub</a>
+      </nav>
+    </footer>
+  </body>
+</html>

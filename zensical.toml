@@ -1,0 +1,87 @@
+[project]
+site_name = "Sonafolio"
+site_description = "Help and reference for recording, reviewing, and sharing meetings with Sonafolio."
+extra_css = ["stylesheets/brand.css"]
+site_url = "https://sonafolio.acourtiol.com/docs/"
+site_dir = "website/dist/docs"
+docs_dir = "docs"
+repo_url = "https://github.com/acourtiol/sonafolio"
+repo_name = "acourtiol/sonafolio"
+edit_uri = "edit/main/docs/"
+strict = true
+nav = [
+  { "Back to Sonafolio" = "https://sonafolio.acourtiol.com/" },
+  { "Install" = "install.md" },
+  { "User guide" = "user-guide.md" },
+  { "Documentation index" = "README.md" },
+  { "Reference" = [
+    "voice-qualification.md",
+    "accelerators/ryzen-ai-400-fastflowlm.md",
+  ] },
+  { "Development" = [
+    "development.md",
+    { "Packaging and release" = "https://github.com/acourtiol/sonafolio/blob/main/packaging/README.md" },
+    { "Chrome capture" = "https://github.com/acourtiol/sonafolio/blob/main/browser/chrome/README.md" },
+  ] },
+  { "Engineering notes" = [
+    "reviews/README.md",
+    "reviews/release-qualification.md",
+    "reviews/google-oauth.md",
+    "reviews/assistant-writing.md",
+    "reviews/desktop-journey.md",
+    "reviews/library-retrieval.md",
+    "reviews/meeting-speaker-evidence.md",
+  ] },
+]
+
+[project.extra]
+homepage = "https://sonafolio.acourtiol.com/"
+
+[project.theme]
+language = "en"
+font = false
+logo = "sonafolio-mark.svg"
+favicon = "sonafolio-mark.svg"
+features = [
+  "content.code.copy",
+  "content.tabs.link",
+  "navigation.footer",
+  "navigation.indexes",
+  "navigation.instant",
+  "navigation.path",
+  "navigation.sections",
+  "navigation.top",
+  "navigation.tracking",
+  "search.highlight",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+primary = "indigo"
+accent = "deep orange"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+primary = "indigo"
+accent = "deep orange"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to light mode"
+
+[project.markdown_extensions]
+admonition = {}
+attr_list = {}
+def_list = {}
+footnotes = {}
+md_in_html = {}
+toc.permalink = true
+pymdownx.details = {}
+pymdownx.highlight.anchor_linenums = true
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
+pymdownx.tabbed.alternate_style = true
+pymdownx.tasklist.custom_checkbox = true

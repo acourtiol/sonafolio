@@ -19,7 +19,7 @@ The extension’s single purpose is to add user-selected audio and presentation 
 | `scripting` | Show the capture indicator, detect leaving a call, and read visible status or speaker cues when the user enables them. |
 | `nativeMessaging` | Pair with the Sonafolio desktop app and send the selected media and enabled cues to its current recording on the same computer. |
 
-The extension remembers only the last successfully connected capture mode in its Chrome profile. It does not store a tab URL, approval, token, headset choice, or cue preference. All executable code and fonts ship in the ZIP. There are no persistent site permissions. The privacy notice describes the meeting content, URL, optional speaker names and local retention. Use it when completing the dashboard’s current privacy questions.
+The extension remembers the last capture mode that connected in its Chrome profile. It does not save the tab URL, approval, token, headset choice or cue preference. Executable code and fonts ship in the ZIP. The extension has no persistent site permissions. The privacy notice describes meeting content, URLs, optional speaker names and local retention.
 
 ## Screenshot
 
@@ -27,9 +27,9 @@ Caption: After approving the selected meeting tab in Sonafolio, tab audio is act
 
 ## First publication
 
-1. Generate the upload with `python3 packaging/build-chrome.py --store --output target/Sonafolio-Chrome-Web-Store.zip`. In the Chrome Web Store Developer Dashboard, choose **Add new item** and upload that ZIP. The dashboard assigns the new item ID. The bundled unpacked pilot retains its existing ID.
+1. Generate the upload with `python3 packaging/build-chrome.py --store --output target/Sonafolio-Chrome-Web-Store.zip`. In the Chrome Web Store Developer Dashboard, choose **Add new item** and upload the ZIP. The dashboard assigns the listing its extension ID. The bundled unpacked extension keeps its existing ID.
 2. Use the store description above, the 128 × 128 icon, and a 1280 × 800 screenshot of the real companion. Host the accompanying `privacy.html` at a publicly accessible HTTPS address. Enter that URL and the publisher’s support contact in the dashboard.
 3. Before submitting, build a reviewer copy of the desktop app and native host with `SONAFOLIO_CHROME_STORE_ID` set to the assigned ID. Use the item’s public key from the dashboard in a separate unpacked verification copy to exercise the exact store identity. Supply the reviewer with the compatible desktop build and the pairing steps above. Choose the distribution settings and submit for review.
-4. Once the listing is available to the intended users, set the repository Actions variable `SONAFOLIO_CHROME_STORE_ID` to that item ID and build the desktop release. Verify **Add to Chrome…** on the installed release, then pair from the published extension. Existing pilot installs still work.
+4. Once the listing is available to users, set the repository Actions variable `SONAFOLIO_CHROME_STORE_ID` to its ID and build the desktop release. Verify **Add to Chrome…** on the installed release, then pair from the published extension. Existing unpacked installations continue to work.
 
 Google documents upload, required listing assets and testing an item’s assigned identity. [Publish an item](https://developer.chrome.com/docs/webstore/publish/) · [Listing assets](https://developer.chrome.com/docs/webstore/cws-dashboard-listing) · [Verify the extension ID](https://developer.chrome.com/docs/extensions/reference/manifest/key)

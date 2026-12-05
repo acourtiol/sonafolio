@@ -1,22 +1,10 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Terms | Sonafolio</title>
-  <link rel="icon" href="../mark.png">
-  <link rel="stylesheet" href="../site.css">
-</head>
-<body>
-  <header class="frame">
-    <a class="brand" href="../"><img src="../mark.png" width="36" height="36" alt="">Sonafolio</a>
-    <nav aria-label="Main">
-      <a href="../#calendar">Calendar</a>
-      <a href="../#drive">Drive</a>
-    </nav>
-  </header>
-  <main class="frame">
-<h1>Terms of use</h1>
+---
+import SiteLayout from "../layouts/SiteLayout.astro";
+---
+
+<SiteLayout title="Terms | Sonafolio">
+  <main class="frame legal" id="main">
+    <h1>Terms of use</h1>
     <p>Effective December 5, 2026</p>
     <p>These terms cover the Sonafolio website and optional integrations. The desktop software is available under the <a href="https://github.com/acourtiol/sonafolio/blob/main/LICENSE">MIT License</a>.</p>
     <h2>Recordings and notebooks</h2>
@@ -27,10 +15,4 @@
     <p>Sonafolio is provided as is, subject to the MIT License and applicable law. These terms do not limit any rights you have under law that cannot be waived.</p>
     <p>Questions about these terms can go to <a href="mailto:sonafolio@acourtiol.com">sonafolio@acourtiol.com</a>.</p>
   </main>
-  <footer class="frame">
-    <a href="../privacy/">Privacy</a>
-    <a href="../terms/">Terms</a>
-    <a href="mailto:sonafolio@acourtiol.com">Contact</a>
-  </footer>
-</body>
-</html>
+</SiteLayout>

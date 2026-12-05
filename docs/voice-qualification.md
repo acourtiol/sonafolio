@@ -10,7 +10,7 @@ sonafolio-desktop.exe --evaluate-voices .\voice-holdouts.json 'C:\your-storage-r
 
 The repository also includes `tools/evaluate-voices.ps1`. Its `AppPath`, `DatasetPath` and `ReportPath` parameters run the GUI executable as a headless child, wait for completion and return its exit code in PowerShell.
 
-Exit code 0 means the policy qualified, 2 means the evaluation completed below the acceptance thresholds, and 1 means the input could not be evaluated. Open Split speakers, enable **Use qualified known voices for this review**, and run diarisation. Inspect the proposed names and press Confirm to save. Remember voice controls enrollment independently.
+Exit code 0 means the policy qualified, 2 means the evaluation completed below the acceptance thresholds, and 1 means the input could not be evaluated. In **Split speakers**, enable **Use qualified known voices for this review** and run diarisation. Review proposed names and select **Confirm** to save. Saving a voice sample for future meetings is a separate choice.
 
 ## Dataset
 
