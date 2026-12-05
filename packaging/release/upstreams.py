@@ -55,7 +55,7 @@ def sources():
     media = pin("crates/speech/src/runtime_tools.rs", r'FFmpeg-Builds/releases/download/(autobuild-[^/]+)')
     intel = json.loads((ROOT / "build/OpenVinoRuntime.json").read_text())
     return [
-        ("Whisper source", "v" + pin("packaging/build-whisper.py", r'UPSTREAM_VERSION = "([\d.]+)"'),
+        ("Whisper source", "v" + pin("packaging/build-whisper.py", r'BASELINE_VERSION = "([\d.]+)"'),
          lambda: release("ggml-org/whisper.cpp")),
         ("Whisper Windows CPU", whisper, lambda: build("ggml-org/whisper.cpp", r"b\d+", r"whisper-bin-x64.zip")),
         ("Whisper Linux x86-64 CPU", None,
@@ -71,7 +71,7 @@ def sources():
         ("Sherpa ONNX", "v" + json.loads((ROOT / "build/SpeakerRuntime.json").read_text())["version"],
          lambda: release("k2-fsa/sherpa-onnx")),
         ("FastFlowLM", "v" + pin("crates/speech/src/managed_runtime/fastflowlm.rs", r'VERSION: &str = "([\d.]+)"'),
-         lambda: release("FastFlowLM/FastFlowLM")),
+         lambda: release("ROCm/FastFlowLM")),
         ("Unsloth Windows ROCm GGML", None,
          lambda: build("unslothai/llama.cpp", r"b\d+-mix-[0-9a-f]+",
                        r"app-b\d+-mix-[0-9a-f]+-windows-x64-rocm-gfx120X\.zip")),
