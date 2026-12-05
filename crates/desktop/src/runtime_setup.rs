@@ -618,7 +618,7 @@ impl LocalSetup {
                 )?;
                 Some((engine, elapsed))
             })
-            .min_by_key(|(_, elapsed)| *elapsed)
+            .min_by_key(|((backend, _), elapsed)| (backend.preference_tier(), *elapsed))
     }
 
     pub(super) fn library_assistant_rank(&self, model: AssistantModel) -> usize {
@@ -681,21 +681,24 @@ impl LocalSetup {
             AssistantModel::bytes,
         );
         let needed = assistant_memory(bytes);
-        let default = if needed > self.engine_budget(default.0) {
+        let eligible = || {
             self.automatic_engines()
-                .find(|(backend, _)| needed <= self.engine_budget(*backend))
-                .unwrap_or(default)
-        } else {
-            default
+                .filter(move |(backend, _)| needed <= self.engine_budget(*backend))
         };
+        let best_tier = eligible()
+            .map(|(backend, _)| backend.preference_tier())
+            .min();
+        let preferred = eligible()
+            .find(|(backend, _)| Some(backend.preference_tier()) == best_tier)
+            .unwrap_or(default);
         let primary = model
             .0
             .and_then(|model| self.fastest_engine(model, task))
-            .map_or(default, |(engine, _)| engine);
-        let fallback = std::iter::once(default)
-            .chain(self.installed_engine(Compute::Cpu))
-            .chain(self.automatic_engines())
-            .find(|engine| *engine != primary && needed <= self.engine_budget(engine.0));
+            .filter(|(engine, _)| engine.0.preference_tier() == preferred.0.preference_tier())
+            .map_or(preferred, |(engine, _)| engine);
+        let fallback = eligible()
+            .filter(|engine| *engine != primary)
+            .min_by_key(|(backend, _)| backend.preference_tier());
         AssistantRoute { primary, fallback }
     }
 

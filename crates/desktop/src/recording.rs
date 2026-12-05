@@ -708,6 +708,29 @@ impl RecordingPanel {
         let dual_stage_live = matches!(&self.setup, AudioSetup::Record)
             && self.audio_retention != AudioRetention::TranscriptOnly;
         let automatic = self.model_guide.choice == ModelChoice::Automatic;
+        // A ready NPU may have no comparable benchmark, especially FastFlowLM's service.
+        // Prefer it in Automatic when it supports the selected installed model.
+        if !self.mlx
+            && let Ok((model, family)) =
+                self.model_guide
+                    .model_file(self.model.as_deref(), false, locale)
+            && family != Some(Family::Parakeet)
+            && let Some(engine) = self.engines.ready_automatic_npu(
+                self.custom_whisper(),
+                &model,
+                self.model_guide.language_code().as_deref(),
+            )
+        {
+            let model = if engine.backend == Compute::FastFlowLmNpu {
+                self.engines.fastflowlm_model_directory().unwrap_or(model)
+            } else {
+                model
+            };
+            let mut config =
+                whisper_configuration(&engine, model, false, self.model_guide.language_code());
+            config.fallbacks = self.engines.fallbacks(&engine);
+            return Ok(Some(config));
+        }
         if let Some((mut configuration, engine)) = (if automatic && dual_stage_live {
             self.model_guide.automatic_configuration(true)
         } else {

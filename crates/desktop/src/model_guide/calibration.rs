@@ -234,27 +234,36 @@ impl Benchmarks {
                             .then_with(|| a.2.total_cmp(&b.2))
                     }
                 };
-                order.then(b.1.measured_at.cmp(&a.1.measured_at))
+                a.0.device_tier()
+                    .cmp(&b.0.device_tier())
+                    .then(order)
+                    .then(b.1.measured_at.cmp(&a.1.measured_at))
             })
             .map(|(target, _, _, _)| target)
     }
 
     pub fn target_for_model(&self, model: &ModelCandidate, live: bool) -> Option<&Target> {
-        let measured = self
-            .targets
+        self.targets
             .iter()
             .filter(|target| target.model.path == model.path)
-            .filter_map(|target| {
-                let factor = target.eligible_factor(target.profile.as_ref()?, live)?;
-                Some((target, factor))
+            .filter(|target| {
+                target
+                    .profile
+                    .as_ref()
+                    .is_none_or(|profile| target.eligible_factor(profile, live).is_some())
             })
-            .min_by(|left, right| left.1.total_cmp(&right.1))
-            .map(|(target, _)| target);
-        measured.or_else(|| {
-            self.targets
-                .iter()
-                .find(|target| target.model.path == model.path)
-        })
+            .min_by(|a, b| {
+                let speed = |target: &Target| {
+                    target
+                        .profile
+                        .as_ref()
+                        .and_then(|profile| target.eligible_factor(profile, live))
+                        .unwrap_or(f64::INFINITY)
+                };
+                a.device_tier()
+                    .cmp(&b.device_tier())
+                    .then_with(|| speed(a).total_cmp(&speed(b)))
+            })
     }
 
     fn for_choice(&self, choice: ModelChoice) -> impl Iterator<Item = &Target> {
@@ -274,6 +283,17 @@ impl Benchmarks {
 }
 
 impl Target {
+    fn device_tier(&self) -> u8 {
+        if matches!(self.configuration.runtime, Runtime::MlxWhisper) {
+            Compute::Metal.preference_tier()
+        } else {
+            self.engine
+                .as_ref()
+                .map_or(Compute::Cpu, |engine| engine.backend)
+                .preference_tier()
+        }
+    }
+
     pub fn measured_backend(&self) -> Option<&str> {
         self.profile
             .as_ref()

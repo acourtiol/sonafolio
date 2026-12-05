@@ -275,6 +275,28 @@ impl SpeechEngines {
         }
     }
 
+    pub(super) fn ready_automatic_npu(
+        &self,
+        external: Option<&Path>,
+        model: &Path,
+        language: Option<&str>,
+    ) -> Option<Engine> {
+        (self.preference == Compute::Automatic && external.is_none()).then_some(())?;
+        [
+            Compute::OpenVinoNpu,
+            Compute::FastFlowLmNpu,
+            Compute::CoreMl,
+        ]
+        .into_iter()
+        .filter(|backend| *backend != Compute::FastFlowLmNpu || self.fastflowlm_engine_available())
+        .find_map(|backend| {
+            self.engine(backend).filter(|engine| {
+                engine_supports_model(engine.backend, model)
+                    && engine_supports_language(engine.backend, language)
+            })
+        })
+    }
+
     /// Resolve an installed engine that can actually consume the selected
     /// model. An unavailable accelerator-specific encoder/model falls through
     /// to another compatible GPU path and then the CPU helper.

@@ -990,7 +990,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_routes_questions_and_summaries_independently_for_the_same_model() {
+    fn automatic_routes_within_accelerated_tier_before_cpu() {
         let fixture = tempfile::tempdir().unwrap();
         let mut setup = LocalSetup::from_preferences(&Preferences::default());
         let model = AssistantModel::GemmaE4B;
@@ -1043,10 +1043,10 @@ mod tests {
             route(&setup, AssistantTask::Question),
             (Compute::Vulkan, Some(Compute::Cuda))
         );
-        assert_eq!(route(&setup, AssistantTask::Summary).0, Compute::Cpu);
+        assert_eq!(route(&setup, AssistantTask::Summary).0, Compute::Vulkan);
         let local = setup.assistant(AssistantTask::Summary).unwrap();
         assert_eq!(local.model, weights);
-        assert_eq!(local.runtime.gpu_layers, Some(0));
+        assert_eq!(local.runtime.gpu_layers, None);
 
         setup.compute = Compute::Cuda;
         assert_eq!(route(&setup, AssistantTask::Summary), (Compute::Cuda, None));
