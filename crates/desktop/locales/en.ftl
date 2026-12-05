@@ -1911,3 +1911,7 @@ choose-transcript-files = Choose transcript files
 
 include-transcript-quotes = Include transcript quotes
 transcript-quote = Transcript quote
+
+meeting-timeline = Meeting timeline
+timeline-action = Action
+show-more-timeline = Show more of the timeline

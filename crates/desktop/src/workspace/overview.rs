@@ -16,6 +16,7 @@ pub(crate) struct OverviewPreview {
     pub(crate) loaded: bool,
     pub(crate) load_error: bool,
     pub(super) more_open: bool,
+    timeline_limit: usize,
     _load: gpui::Task<()>,
 }
 
@@ -27,6 +28,44 @@ pub(crate) fn current_summary(path: &Path, version: &str) -> io::Result<String> 
         .find(|s| !s.stale && s.source_transcript_version == version)
         .map(|s| s.content_markdown)
         .unwrap_or_default())
+}
+
+const TIMELINE_PAGE: usize = 25;
+
+#[derive(Clone, Copy)]
+enum TimelineSource {
+    Moment(usize),
+    Slide(usize),
+    Speech(usize),
+}
+
+fn meeting_timeline(book: &Notebook, moments: &[NotebookMoment]) -> Vec<(u64, TimelineSource)> {
+    let mut events = Vec::new();
+    events.extend(
+        moments
+            .iter()
+            .enumerate()
+            .map(|(index, moment)| (moment.elapsed_ms, TimelineSource::Moment(index))),
+    );
+    events.extend(
+        book.slides
+            .iter()
+            .enumerate()
+            .map(|(index, slide)| (slide.elapsed_ms, TimelineSource::Slide(index))),
+    );
+    let mut previous_speaker = None;
+    for (index, row) in book.transcript.iter().enumerate() {
+        if row.marker || row.timing_unavailable || row.text.trim().is_empty() {
+            continue;
+        }
+        let speaker = row.label.as_str();
+        if previous_speaker != Some(speaker) {
+            events.push((row.start_ms, TimelineSource::Speech(index)));
+        }
+        previous_speaker = Some(speaker);
+    }
+    events.sort_by_key(|(time, _)| *time);
+    events
 }
 
 impl Reader {
@@ -79,11 +118,7 @@ impl Reader {
                             })
                             .map(|draft| draft.text.clone())
                             .unwrap_or_default();
-                        let mut moments: Vec<_> = annotations
-                            .entries
-                            .into_iter()
-                            .filter(|m| matches!(m.kind.as_str(), "Decision" | "Action"))
-                            .collect();
+                        let mut moments = annotations.entries;
                         moments.sort_by_key(|moment| moment.elapsed_ms);
                         (moments, draft)
                     });
@@ -118,6 +153,7 @@ impl Reader {
             loaded: false,
             load_error: false,
             more_open: false,
+            timeline_limit: 0,
             _load: load,
         });
     }
@@ -137,14 +173,18 @@ impl Reader {
             .bg(p.surface)
             .border_1()
             .border_color(p.border);
-        if !preview.moments.is_empty() {
+        let highlights = preview
+            .moments
+            .iter()
+            .filter(|moment| matches!(moment.kind.as_str(), "Decision" | "Action"));
+        if highlights.clone().next().is_some() {
             panel = panel.child(
                 div()
                     .font_family(DISPLAY)
                     .text_size(px(25.))
                     .child(l.text("actions-decisions")),
             );
-            for (index, moment) in preview.moments.iter().enumerate() {
+            for (index, moment) in highlights.enumerate() {
                 let kind = if moment.kind == "Decision" {
                     l.text("decision")
                 } else if moment.completed() {
@@ -201,6 +241,9 @@ impl Reader {
                         }),
                 );
             }
+        }
+        if let Some(timeline) = self.render_meeting_timeline(preview, cx) {
+            panel = panel.child(timeline);
         }
         if self.local_path.is_some()
             && self
@@ -286,6 +329,111 @@ impl Reader {
         }
         Some(panel.into_any_element())
     }
+    fn render_meeting_timeline(
+        &self,
+        preview: &OverviewPreview,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let book = self.notebook.as_ref()?;
+        if !preview.loaded
+            || (book.transcript.is_empty() && book.slides.is_empty() && preview.moments.is_empty())
+        {
+            return None;
+        }
+        let l = language(cx);
+        let expanded = preview.timeline_limit > 0;
+        let mut section = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .child(
+                super::super::button(
+                    "meeting-timeline-toggle",
+                    l.text("meeting-timeline").into(),
+                    move |r, cx| {
+                        if let Some(preview) = &mut r.overview_preview {
+                            preview.timeline_limit = if expanded { 0 } else { TIMELINE_PAGE };
+                            cx.notify();
+                        }
+                    },
+                    cx,
+                )
+                .aria_expanded(expanded),
+            );
+        if !expanded {
+            return Some(section.into_any_element());
+        }
+        let events = meeting_timeline(book, &preview.moments);
+        for (index, &(at, source)) in events.iter().take(preview.timeline_limit).enumerate() {
+            let (category, text) = match source {
+                TimelineSource::Moment(index) => {
+                    let moment = &preview.moments[index];
+                    let label = match moment.kind.as_str() {
+                        "Decision" => l.text("decision"),
+                        "Action" => l.text("timeline-action"),
+                        "Question" => l.text("question"),
+                        "Bookmark" => l.text("bookmark"),
+                        other => other,
+                    };
+                    (label.to_owned(), moment.text.as_str())
+                }
+                TimelineSource::Slide(index) => {
+                    let slide = &book.slides[index];
+                    (
+                        l.text("presented-material").to_owned(),
+                        slide
+                            .ocr_text
+                            .as_deref()
+                            .and_then(|text| text.lines().find(|line| !line.trim().is_empty()))
+                            .unwrap_or(""),
+                    )
+                }
+                TimelineSource::Speech(index) => {
+                    let row = &book.transcript[index];
+                    (row.label.clone(), row.text.as_str())
+                }
+            };
+            let text: String = text.chars().take(180).collect();
+            section = section.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(super::super::button(
+                        ("meeting-timeline-source", index),
+                        format!("{} · {category}", timestamp(at)),
+                        move |r, cx| match source {
+                            TimelineSource::Moment(_) => r.open_moment_transcript(at, cx),
+                            TimelineSource::Speech(row) => r.focus_transcript_row(row, cx),
+                            TimelineSource::Slide(index) => {
+                                r.notebook_tab = NotebookTab::Presentations;
+                                r.slide_index = Some(index);
+                                cx.notify();
+                            }
+                        },
+                        cx,
+                    ))
+                    .child(div().flex_1().min_w(px(140.)).child(text)),
+            );
+        }
+        if events.len() > preview.timeline_limit {
+            section = section.child(super::super::button(
+                "meeting-timeline-more",
+                l.text("show-more-timeline").into(),
+                |r, cx| {
+                    if let Some(preview) = &mut r.overview_preview {
+                        preview.timeline_limit += TIMELINE_PAGE;
+                        cx.notify();
+                    }
+                },
+                cx,
+            ));
+        }
+        Some(section.into_any_element())
+    }
 }
 
 fn decision_copy(title: &str, moment: &NotebookMoment, l: Language) -> String {
@@ -303,6 +451,36 @@ mod tests {
     use super::*;
     use sonafolio_assistant::{ModelRef, SummaryVersion};
     use sonafolio_notebook::MomentKind;
+
+    #[test]
+    fn timeline_interleaves_marked_moments_and_speaker_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path();
+        std::fs::write(
+            path.join("session.json"),
+            r#"{"schemaVersion":4,"id":"meeting","endedAtUtc":"2026-12-01T10:00:00Z"}"#,
+        )
+        .unwrap();
+        std::fs::write(path.join("transcript.jsonl"), concat!(
+            r#"{"seq":1,"kind":"Segment","source":"Local","startMs":100,"endMs":180,"text":"First"}"#, "
+",
+            r#"{"seq":2,"kind":"Segment","source":"Local","startMs":210,"endMs":270,"text":"Second"}"#, "
+",
+            r#"{"seq":3,"kind":"Segment","source":"Remote","startMs":300,"endMs":500,"text":"Third"}"#, "
+"
+        )).unwrap();
+        let book = Notebook::open(path).unwrap();
+        let moments = [NotebookMoment::new(200, MomentKind::Decision, "Ship").unwrap()];
+        let timeline = meeting_timeline(&book, &moments);
+        assert!(matches!(
+            timeline.as_slice(),
+            [
+                (100, TimelineSource::Speech(0)),
+                (200, TimelineSource::Moment(0)),
+                (300, TimelineSource::Speech(2)),
+            ]
+        ));
+    }
 
     #[test]
     fn decision_copy_contains_only_meeting_context_and_decision() {

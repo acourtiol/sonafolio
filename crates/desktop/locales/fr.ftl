@@ -1911,3 +1911,7 @@ choose-transcript-files = Choisir des fichiers de transcription
 
 include-transcript-quotes = Inclure des citations de la transcription
 transcript-quote = Citation de la transcription
+
+meeting-timeline = Chronologie de la réunion
+timeline-action = Action
+show-more-timeline = Afficher la suite
