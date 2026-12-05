@@ -34,16 +34,15 @@ python3 packaging/build-whisper.py --backend coreml --output target/release/runt
 python3 packaging/build-whisper.py --backend cpu --output target/release/runtimes/whisper/cpu
 ```
 
-Windows setup downloads the CPU and CUDA Whisper CLI builds from ggml.org.
-Linux setup downloads ggml.org’s x86-64 CPU build.
-Compatible Vulkan devices can use the paired Whisper server and GGML Vulkan
-builds from Unsloth releases. The Windows installer provisions the Visual C++
-runtime required by the publisher binaries. The portable ZIP needs that
-runtime on the host.
+Windows and x86-64 Linux setup download the Whisper CPU build from ggml.org.
+Unsloth publishes matched Whisper server and GGML builds for Vulkan and ROCm on
+both platforms and for CUDA on Linux. Windows uses ggml.org's CUDA CLI build.
+The Windows installer provisions the Visual C++ runtime required by the
+publisher binaries. The portable ZIP needs that runtime on the host.
 
 ## Runtime updates
 
-The app reads package metadata from each publisher. ggml.org supplies llama.cpp assistant binaries and Whisper CPU and CUDA builds. Unsloth supplies matched Windows Vulkan and ROCm Whisper packages. PyPI supplies Intel OpenVINO packages. FastFlowLM supplies eligible AMD NPU updates. BtbN and Martin Riedl supply Windows and macOS FFmpeg tools. Recording and inference use local files. The updater requests packages without sending meeting content. Before activating a Windows CUDA, ROCm or Vulkan build, Sonafolio runs a bundled sample through a local model and checks the requested GPU backend. A failed check leaves the current engine active.
+Sonafolio reads release metadata from each publisher and verifies the download against its recorded digest before extraction. It sends no meeting content to runtime or model publishers. Before activating a CUDA, ROCm or Vulkan speech update on Windows or Linux, the app checks that the staged build can transcribe a sample on the requested backend. If the check fails, the current engine stays active. The [runtime publisher workflow](../.github/workflows/dependency-audit.yml) audits versions and exercises Linux downloads on a standard runner.
 
 The Windows and Linux packages download their Sherpa SDK and speaker models as
 needed. Apple Silicon downloads a signed SDK pack and obtains the two speaker
@@ -75,9 +74,9 @@ accelerator models retain their qualified pins.
 | Intel Core Ultra 200V | OpenVINO NPU or Intel GPU, Vulkan and CPU fallback | Native Windows adapter and model execution on CPU. Physical Intel NPU and GPU tests remain open |
 | Supported AMD XDNA2 laptops | FastFlowLM Whisper Turbo on the XDNA2 NPU, Radeon GPU and CPU | Pinned runtime and model verified. Positive device attribution requires a physical 400-series laptop |
 | Apple Silicon M2–M5 | Core ML encoder with CPU decoder, Metal GPU, standalone CPU | Runtime packs use the independent macOS channel. Physical Mac transcription, scheduling and thermal qualification remain open |
-| Ubuntu 24.04 and Fedora 44 on x86-64 | CPU transcription and CPU assistant | Native Linux package installation and desktop startup qualified |
+| Ubuntu 24.04, Fedora 44 and compatible x86-64 Linux | CPU, Vulkan, CUDA and ROCm for transcription and assistant inference. OpenVINO and FastFlowLM for supported devices | CPU packaging and desktop startup qualified. Verified runtime downloads and software probes on WSL. Physical accelerator tests remain open |
 
-On compatible Intel devices, recommended setup downloads a private CPython interpreter from Python.org and compatible OpenVINO wheels from PyPI. It discovers devices through installed drivers and requests one plugin explicitly during recognition. Intel Whisper graphs are downloaded with SHA-256 verification. A device missing from the probe or a failed inference leaves Sonafolio free to select the next verified backend. Selecting ROCm in Settings downloads Unsloth’s Whisper server and the matched GGML kernel package for the detected GPU. [Intel OpenVINO NPU support](https://docs.openvino.ai/nightly/openvino-workflow-generative/inference-with-genai/inference-with-genai-on-npu.html) · [AMD Windows hardware support](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/shared/hipsdk/reference/system-requirements.html)
+On compatible Intel devices, setup downloads a private CPython interpreter and OpenVINO wheels from PyPI. Windows uses Python.org and Linux uses Astral's Python Standalone Builds. Sonafolio checks device support through the installed drivers, verifies the downloaded Whisper graphs and requests the chosen device during recognition. Selecting ROCm downloads Unsloth’s Whisper server and a matched GGML kernel package for the detected GPU. [Intel OpenVINO NPU support](https://docs.openvino.ai/nightly/openvino-workflow-generative/inference-with-genai/inference-with-genai-on-npu.html) · [AMD GPU support](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/reference/system-requirements.html)
 
 Qualify the optional Windows OpenVINO runtime before packaging.
 
@@ -100,15 +99,14 @@ or whose model has no matching Core ML encoder.
 
 ## Ryzen AI NPU setup
 
-Compatible AMD XDNA2 devices use FastFlowLM. Setup downloads about 695 MB for the runtime and Whisper Turbo. Sonafolio checks the files and starts a private local process for transcription. A transcript receives an NPU label only when the runtime reports active NPU use by its own process. [400-series driver requirements and qualification](../docs/accelerators/ryzen-ai-400-fastflowlm.md)
+Compatible AMD XDNA2 devices use FastFlowLM. Setup downloads the portable runtime and Whisper Turbo. A transcript receives an NPU label only when the runtime reports active NPU use by its own process. [FastFlowLM requirements](https://github.com/ROCm/FastFlowLM)
 
 ## Media imports and local assistant
 
-On Apple Silicon, media import offers a matched FFmpeg and ffprobe release from Martin Riedl’s
-build server when the decoder is missing. Windows downloads the BtbN LGPL shared build.
-Linux media import can use the tools provided by the system package manager.
-Assistant Settings downloads llama.cpp for Metal on Apple Silicon or CPU,
-Vulkan, CUDA, or ROCm on Windows x64.
+Media import can download FFmpeg and ffprobe. Sonafolio uses builds from Martin Riedl
+on Apple silicon, BtbN on Windows and FFmpeg-Builds on Linux. Linux can also use
+the system's FFmpeg installation. Assistant settings download llama.cpp for Metal
+on Apple silicon or CPU, Vulkan, CUDA or ROCm on Windows and x86-64 Linux.
 
 ## Google Calendar and Drive
 
