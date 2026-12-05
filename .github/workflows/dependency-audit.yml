@@ -18,3 +18,4 @@ jobs:
       - run: python3 packaging/release/upstreams.py
         env:
           GH_TOKEN: ${{ github.token }}
+      - run: python3 packaging/release/model_pins.py
