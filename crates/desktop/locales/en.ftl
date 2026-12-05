@@ -1908,3 +1908,6 @@ transcript-import-batch-duplicate = Duplicate of { $value1 }; skipped.
 transcript-import-batch-special-file = Open this file by itself to use its specialized importer.
 transcript-import-batch-failed = Import failed: { $value1 }
 choose-transcript-files = Choose transcript files
+
+include-transcript-quotes = Include transcript quotes
+transcript-quote = Transcript quote

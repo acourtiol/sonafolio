@@ -1315,6 +1315,12 @@ mod tests {
             title: "Compte rendu — réunion café".into(),
             summary: "Résumé partagé: the café is open.".into(),
             selected_notes: "Échéance confirmée".into(),
+            transcript_quotes: vec![crate::minutes::TranscriptQuote {
+                id: "2:0".into(),
+                elapsed_ms: 2_000,
+                speaker: "Élodie".into(),
+                text: "Le café ouvre vendredi.".into(),
+            }],
             items: vec![crate::minutes::MinuteItem {
                 id: "decision-1".into(),
                 kind: "Decision".into(),
@@ -1345,6 +1351,7 @@ mod tests {
             .unwrap();
         assert!(xml.contains("Compte rendu — réunion café"));
         assert!(xml.contains("Échéance confirmée"));
+        assert!(xml.contains("Le café ouvre vendredi."));
         assert!(!xml.contains("Private notebook note"));
 
         let pdf_path = temp.path().join("reviewed.pdf");
@@ -1362,7 +1369,25 @@ mod tests {
         let text = pdf.extract_text(&[1]).unwrap();
         assert!(text.contains("Compte rendu — réunion café"));
         assert!(text.contains("Échéance confirmée"));
+        assert!(text.contains("Le café ouvre vendredi."));
         assert!(!text.contains("Private notebook note"));
+
+        for kind in [ExportKind::Markdown, ExportKind::Text] {
+            let output = temp.path().join(format!("reviewed.{}", kind.extension()));
+            export_minutes(
+                &session,
+                &minutes,
+                &output,
+                kind,
+                PaperSize::A4,
+                true,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            let text = fs::read_to_string(output).unwrap();
+            assert!(text.contains("Le café ouvre vendredi."));
+            assert!(!text.contains("Private notebook note"));
+        }
     }
 
     #[test]

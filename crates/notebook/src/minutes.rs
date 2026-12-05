@@ -14,6 +14,7 @@ pub struct Selection {
     pub private_notes: bool,
     pub moments: Vec<String>,
     pub slides: Vec<String>,
+    pub transcript_quotes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -29,6 +30,15 @@ pub struct MinuteItem {
     pub completed: bool,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptQuote {
+    pub id: String,
+    pub elapsed_ms: u64,
+    pub speaker: String,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Minutes {
@@ -40,6 +50,8 @@ pub struct Minutes {
     pub title: String,
     pub summary: String,
     pub selected_notes: String,
+    #[serde(default)]
+    pub transcript_quotes: Vec<TranscriptQuote>,
     pub items: Vec<MinuteItem>,
 }
 
@@ -59,14 +71,16 @@ impl Minutes {
             title: book.title.clone(),
             summary: String::new(),
             selected_notes: String::new(),
+            transcript_quotes: Vec::new(),
             items: Vec::new(),
         };
-        minutes.select(annotations, transcript_summary, selection);
+        minutes.select(book, annotations, transcript_summary, selection);
         minutes
     }
 
     pub fn select(
         &mut self,
+        book: &Notebook,
         annotations: &NotebookAnnotations,
         transcript_summary: &str,
         selection: &Selection,
@@ -102,6 +116,21 @@ impl Minutes {
                 .filter(|s| !s.text.is_empty()),
         );
         items.sort_by_key(|item| item.elapsed_ms);
+        let allowed_quotes: Vec<_> = book
+            .transcript
+            .iter()
+            .filter(|row| !row.marker && !row.text.trim().is_empty())
+            .map(|row| TranscriptQuote {
+                id: quote_id(row),
+                elapsed_ms: row.start_ms,
+                speaker: row.label.clone(),
+                text: row.text.clone(),
+            })
+            .collect();
+        self.transcript_quotes = allowed_quotes
+            .into_iter()
+            .filter(|quote| selection.transcript_quotes.contains(&quote.id))
+            .collect();
         self.revision = Uuid::new_v4();
         self.summary = if selection.summary {
             transcript_summary.trim().to_owned()
@@ -121,11 +150,29 @@ impl Minutes {
             && self.session_id == book.id
             && self.transcript_version == book.active_version
             && self.transcript_digest == digest(book)
+            && self.transcript_quotes
+                == book
+                    .transcript
+                    .iter()
+                    .filter(|row| !row.marker && !row.text.trim().is_empty())
+                    .map(|row| TranscriptQuote {
+                        id: quote_id(row),
+                        elapsed_ms: row.start_ms,
+                        speaker: row.label.clone(),
+                        text: row.text.clone(),
+                    })
+                    .filter(|quote| {
+                        self.transcript_quotes
+                            .iter()
+                            .any(|selected| selected.id == quote.id)
+                    })
+                    .collect::<Vec<_>>()
     }
 
     pub fn has_content(&self) -> bool {
         !(self.summary.trim().is_empty()
             && self.selected_notes.trim().is_empty()
+            && self.transcript_quotes.is_empty()
             && self.items.is_empty())
     }
 
@@ -136,6 +183,23 @@ impl Minutes {
             if !part.trim().is_empty() {
                 blocks.push(part.clone());
             }
+        }
+        for quote in &self.transcript_quotes {
+            let speaker = if quote.speaker.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", quote.speaker)
+            };
+            let heading = if french {
+                "Citation de la transcription"
+            } else {
+                "Transcript quote"
+            };
+            blocks.push(format!(
+                "{} · {heading}{speaker}\n“{}”",
+                crate::exports::elapsed_stamp(quote.elapsed_ms),
+                quote.text
+            ));
         }
         for item in &self.items {
             let kind = match (item.kind.as_str(), french) {
@@ -213,6 +277,101 @@ impl Minutes {
             fs::remove_file(path)?;
         }
         Ok(())
+    }
+}
+
+pub fn quote_id(row: &crate::TranscriptRow) -> String {
+    format!("{}:{}", row.seq, row.part_index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(seq: u64, text: &str, marker: bool) -> crate::TranscriptRow {
+        crate::TranscriptRow {
+            timing_unavailable: false,
+            seq,
+            part_index: 0,
+            insertion_id: None,
+            speaker_participant_id: None,
+            cluster_key: None,
+            machine_cluster_key: None,
+            pinned: false,
+            original_text: None,
+            start_ms: seq * 1000,
+            end_ms: seq * 1000 + 500,
+            source: "Local".into(),
+            label: "Alex".into(),
+            text: text.into(),
+            marker,
+            split: false,
+        }
+    }
+
+    fn book() -> Notebook {
+        Notebook {
+            id: "meeting".into(),
+            title: "Planning".into(),
+            active_version: "v2".into(),
+            default_version: "v1".into(),
+            versions: vec!["v1".into(), "v2".into()],
+            app: String::new(),
+            language: String::new(),
+            backend: String::new(),
+            started_at_utc: None,
+            utc_offset_minutes: 0,
+            duration_ms: 5000,
+            archived: false,
+            recovered: false,
+            matter_ids: Vec::new(),
+            participants: Vec::new(),
+            notes: "PRIVATE: do not share by default".into(),
+            notes_rich: None,
+            transcript: vec![
+                row(1, "We will ship on Friday.", false),
+                row(2, "private marker", true),
+            ],
+            audio: Vec::new(),
+            voice_ranges: Default::default(),
+            speaker_hints: Vec::new(),
+            meeting_cues: Default::default(),
+            slides: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn transcript_quotes_are_opt_in_cited_and_exclude_private_notes() {
+        let book = book();
+        let annotations = NotebookAnnotations {
+            notes: "PRIVATE: do not share by default".into(),
+            ..NotebookAnnotations::default()
+        };
+        let empty = Minutes::prepare(&book, &annotations, "", &Selection::default());
+        assert!(empty.transcript_quotes.is_empty());
+        assert!(!empty.has_content());
+
+        let selected_id = quote_id(&book.transcript[0]);
+        let selected = Minutes::prepare(
+            &book,
+            &annotations,
+            "",
+            &Selection {
+                transcript_quotes: vec![selected_id, quote_id(&book.transcript[1])],
+                ..Selection::default()
+            },
+        );
+        assert!(selected.matches_transcript(&book));
+        assert_eq!(selected.transcript_quotes.len(), 1);
+        let text = selected.text(false);
+        assert!(text.contains("00:00:01 · Transcript quote · Alex"));
+        assert!(text.contains("“We will ship on Friday.”"));
+        assert!(!text.contains("private marker"));
+        assert!(!text.contains("PRIVATE: do not share by default"));
+
+        let mut tampered = selected.clone();
+        tampered.transcript_quotes[0].text = "Words absent from the source".into();
+        assert!(!tampered.matches_transcript(&book));
     }
 }
 

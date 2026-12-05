@@ -133,6 +133,7 @@ mod tests {
             title: "Meeting".into(),
             summary: String::new(),
             selected_notes: String::new(),
+            transcript_quotes: Vec::new(),
             items: Vec::new(),
         };
         fs::write(

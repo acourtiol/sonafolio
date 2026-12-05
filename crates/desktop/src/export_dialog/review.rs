@@ -1,12 +1,13 @@
 use super::*;
 use gpui::ClipboardItem;
 use sonafolio_notebook::{
-    NotebookAnnotations,
-    minutes::{Minutes, Selection},
+    Notebook, NotebookAnnotations,
+    minutes::{Minutes, Selection, quote_id},
 };
 use uuid::Uuid;
 
 pub(super) struct MinutesReview {
+    book: Notebook,
     annotations: NotebookAnnotations,
     summary: String,
     selection: Selection,
@@ -71,6 +72,49 @@ impl MinutesReview {
                 move |r, cx| r.update_minutes(cx, |s| toggle(&mut s.slides, &id)),
                 cx,
             ));
+        }
+        if !self.book.transcript.is_empty() {
+            let mut quotes = div()
+                .id("minutes-transcript-quotes")
+                .flex()
+                .flex_col()
+                .gap_1()
+                .max_h(gpui::px(180.))
+                .overflow_y_scroll();
+            for (i, row) in self
+                .book
+                .transcript
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| !row.marker && !row.text.trim().is_empty())
+            {
+                let id = quote_id(row);
+                let excerpt: String = row.text.chars().take(100).collect();
+                let excerpt = if row.text.chars().count() > 100 {
+                    format!("{excerpt}…")
+                } else {
+                    excerpt
+                };
+                quotes = quotes.child(crate::controls::checkbox(
+                    ("minutes-quote", i),
+                    format!(
+                        "{} · {} · {} · “{excerpt}”",
+                        l.text("transcript-quote"),
+                        elapsed_stamp(row.start_ms),
+                        row.label,
+                    ),
+                    self.selection.transcript_quotes.contains(&id),
+                    move |r, cx| {
+                        r.update_minutes(cx, |selection| {
+                            toggle(&mut selection.transcript_quotes, &id)
+                        })
+                    },
+                    cx,
+                ));
+            }
+            panel = panel
+                .child(l.text("include-transcript-quotes"))
+                .child(quotes);
         }
         let palette = crate::appearance::colors(cx);
         let preview = l.text("outgoing-preview");
@@ -261,6 +305,7 @@ impl Reader {
                             let preview =
                                 Minutes::prepare(book, &annotations, &summary, &selection);
                             dialog.minutes = Some(MinutesReview {
+                                book: book.clone(),
                                 advanced: false,
                                 annotations,
                                 previous,
@@ -286,9 +331,12 @@ impl Reader {
     fn update_minutes(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Selection)) {
         if let Some(review) = self.export_dialog.as_mut().and_then(|d| d.minutes.as_mut()) {
             change(&mut review.selection);
-            review
-                .preview
-                .select(&review.annotations, &review.summary, &review.selection);
+            review.preview.select(
+                &review.book,
+                &review.annotations,
+                &review.summary,
+                &review.selection,
+            );
             self.status.clear();
             cx.notify();
         }
