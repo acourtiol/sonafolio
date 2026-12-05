@@ -23,6 +23,7 @@ pub(crate) fn active_path(id: &str) -> Option<PathBuf> {
 }
 
 mod health;
+mod models;
 mod view;
 
 use crate::Reader;
@@ -58,6 +59,7 @@ pub(super) struct Settings {
     mode: Mode,
     recommended: bool,
     last_checked: u64,
+    last_model_check: u64,
     pending: bool,
     held_revisions: BTreeMap<String, u64>,
 }
@@ -122,6 +124,7 @@ struct Installed {
 struct Job {
     cancel: Arc<AtomicBool>,
     installing: bool,
+    checking_models: bool,
 }
 pub(super) struct Manager {
     pub settings: Settings,
@@ -136,6 +139,7 @@ pub(super) struct Manager {
     authorize_scan: Option<BTreeSet<String>>,
     retry_after: u64,
     next_discovery: u64,
+    next_model_check: u64,
 }
 #[derive(Debug, PartialEq, Eq)]
 enum Work {
@@ -193,6 +197,7 @@ impl Manager {
             authorize_scan: None,
             retry_after: 0,
             next_discovery: 0,
+            next_model_check: 0,
         }
     }
 }
@@ -461,6 +466,7 @@ impl Reader {
     }
 
     pub(super) fn rescan_after_speech_model_download(&mut self) {
+        self.runtime_updates.next_model_check = 0;
         let rocm_selected =
             self.recording.engines.preference == sonafolio_speech::managed_runtime::Compute::Rocm;
         let recommended = self.runtime_updates.settings.recommended;
@@ -616,6 +622,7 @@ impl Reader {
         self.runtime_updates.job = Some(Job {
             cancel: cancel.clone(),
             installing: true,
+            checking_models: false,
         });
         cx.notify();
         cx.spawn(async move |reader, cx| {
@@ -689,9 +696,10 @@ impl Reader {
         match s.next_work(now(), has_offer) {
             Some(Work::Scan) => self.scan_runtime_updates(cx),
             Some(Work::Install) => self.install_runtime_update(cx),
-            None if s.settings.recommended
-                && s.settings.mode == Mode::Automatic
-                && s.retry_after <= now() =>
+            None if self.check_managed_models_when_due(cx) => (),
+            None if self.runtime_updates.settings.recommended
+                && self.runtime_updates.settings.mode == Mode::Automatic
+                && self.runtime_updates.retry_after <= now() =>
             {
                 self.calibrate_speech_if_idle(cx);
                 if !self.recording.model_guide.testing_models() {
@@ -751,6 +759,7 @@ impl Reader {
         self.runtime_updates.job = Some(Job {
             cancel: cancel.clone(),
             installing: false,
+            checking_models: false,
         });
         cx.notify();
         cx.spawn(async move |reader, cx| {
@@ -819,6 +828,7 @@ impl Reader {
         self.runtime_updates.job = Some(Job {
             cancel: cancel.clone(),
             installing: true,
+            checking_models: false,
         });
         cx.notify();
         cx.spawn(async move |reader, cx| {

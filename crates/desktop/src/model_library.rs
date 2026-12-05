@@ -244,6 +244,7 @@ impl Reader {
             && !self.recording.model_guide.testing_models()
             && !self.local_setup.installing()
             && !self.local_setup.scanning()
+            && !self.checking_managed_models()
             && !self.assistant_testing()
             && !self.assistant.generating()
             && !self.chat_working()

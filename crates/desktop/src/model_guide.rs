@@ -979,6 +979,39 @@ pub(super) fn size_label(bytes: u64, locale: Language) -> String {
     }
 }
 
+pub(super) fn qualify_publisher_model(
+    executable: &Path,
+    candidate: &Path,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<()> {
+    use sonafolio_speech::{Configuration, Runtime, Transcriber};
+    use std::{io, time::Duration};
+
+    let sample = calibration::bundled_pilot_sample(cancelled)?;
+    let config = Configuration {
+        executable: executable.to_owned(),
+        model: candidate.to_owned(),
+        language: Some("en".into()),
+        prompt: None,
+        runtime: Runtime::WhisperCpp { cpu_only: true },
+        fallbacks: Vec::new(),
+        timeout: Duration::from_secs(60),
+    };
+    let transcript = Transcriber::new(&config)
+        .transcribe_wav_bytes(sample.full_wav_bytes().to_vec(), cancelled)?;
+    if transcript.backend != "cpu"
+        || !transcript
+            .segments
+            .iter()
+            .any(|segment| segment.text.chars().any(char::is_alphanumeric))
+    {
+        return Err(io::Error::other(
+            "The updated model did not transcribe the health sample.",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn default_models() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("SONAFOLIO_MODELS") {
         return Some(path.into());
@@ -1044,9 +1077,6 @@ impl Reader {
         family: Family,
         cx: &mut Context<Self>,
     ) {
-        use sonafolio_speech::{Configuration, Runtime, Transcriber};
-        use std::{io, time::Duration};
-
         let Some((directory, engine)) = default_models().zip(self.recording.engines.cpu_engine())
         else {
             return;
@@ -1071,31 +1101,7 @@ impl Reader {
                         &download.cancelled,
                         &download.received,
                         |candidate| {
-                            let sample = calibration::bundled_pilot_sample(&download.cancelled)?;
-                            let config = Configuration {
-                                executable: engine.path,
-                                model: candidate.to_owned(),
-                                language: Some("en".into()),
-                                prompt: None,
-                                runtime: Runtime::WhisperCpp { cpu_only: true },
-                                fallbacks: Vec::new(),
-                                timeout: Duration::from_secs(60),
-                            };
-                            let transcript = Transcriber::new(&config).transcribe_wav_bytes(
-                                sample.full_wav_bytes().to_vec(),
-                                &download.cancelled,
-                            )?;
-                            if transcript.backend != "cpu"
-                                || !transcript
-                                    .segments
-                                    .iter()
-                                    .any(|segment| segment.text.chars().any(char::is_alphanumeric))
-                            {
-                                return Err(io::Error::other(
-                                    "The updated model did not transcribe the health sample.",
-                                ));
-                            }
-                            Ok(())
+                            qualify_publisher_model(&engine.path, candidate, &download.cancelled)
                         },
                     )
                 })
@@ -1110,7 +1116,7 @@ impl Reader {
                         locale.text("publisher-model-revision-ready").into()
                     }
                     Ok(false) => locale.text("this-model-is-current").into(),
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
                         locale.text("model-check-cancelled").into()
                     }
                     Err(error) => locale.message(
