@@ -268,6 +268,7 @@ impl Reader {
         }
 
         let can_open_saved = self.can_open_saved_recording();
+        let open_notebook_id = self.notebook.as_ref().map(|notebook| notebook.id.clone());
         let connection = self
             .companion
             .connection
@@ -298,9 +299,11 @@ impl Reader {
         else {
             if matches!(request.command, Command::OpenNotebook)
                 && connection.session == self.companion.saved_session
-                && can_open_saved
+                && (can_open_saved || connection.session == open_notebook_id)
             {
-                self.open_saved_recording(cx);
+                if can_open_saved {
+                    self.open_saved_recording(cx);
+                }
                 self.show_companion_setup(cx);
                 return ok("opened");
             }
