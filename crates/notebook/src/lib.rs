@@ -3,6 +3,7 @@ mod annotations;
 pub mod backup;
 pub mod calendar_import;
 mod correction;
+pub mod decision_history;
 pub mod document_import;
 pub mod exports;
 pub mod granola_import;

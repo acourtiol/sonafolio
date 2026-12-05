@@ -1974,3 +1974,8 @@ could-not-link-notebook-to-series = Could not link the notebook to this series. 
 
 draft-minutes-email = Draft email
 minutes-copied-for-long-email = Minutes copied. Paste them into the email draft.
+
+choose-earlier-decision = This replaces an earlier decision…
+open-earlier-decision = Open earlier decision
+clear-earlier-decision = Remove decision link
+no-earlier-decisions-in-scope = No earlier decisions in this meeting series or collection.

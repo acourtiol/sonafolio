@@ -28,6 +28,10 @@ pub(super) struct NotebookExtras {
     annotations: NotebookAnnotations,
     view: View,
     recap_template: RecapTemplate,
+    earlier_decisions: Option<(
+        String,
+        Vec<sonafolio_notebook::decision_history::EarlierDecision>,
+    )>,
 }
 
 enum View {
@@ -50,6 +54,7 @@ enum MomentEdit {
     },
     Deadline(Option<chrono::NaiveDate>, Option<String>),
     QuestionResolution(bool),
+    Supersedes(Option<sonafolio_notebook::decision_history::DecisionReference>),
 }
 
 fn read_action_due_date(
@@ -490,6 +495,67 @@ impl NotebookExtras {
                     cx,
                 ));
             }
+            if entry.kind == "Decision" {
+                let decision = entry.clone();
+                item = item.child(button(
+                    ("choose-earlier-decision", index),
+                    locale.text("choose-earlier-decision").into(),
+                    move |r, cx| r.choose_earlier_decision(decision.id.clone(), cx),
+                    cx,
+                ));
+                if let Some(link) = entry.supersedes() {
+                    let decision = entry.clone();
+                    item = item
+                        .child(button(
+                            ("open-earlier-decision", index),
+                            locale.text("open-earlier-decision").into(),
+                            move |r, cx| r.open_earlier_decision(link.clone(), cx),
+                            cx,
+                        ))
+                        .child(button(
+                            ("clear-earlier-decision", index),
+                            locale.text("clear-earlier-decision").into(),
+                            move |r, cx| {
+                                r.save_moment_edit(
+                                    decision.clone(),
+                                    MomentEdit::Supersedes(None),
+                                    cx,
+                                )
+                            },
+                            cx,
+                        ));
+                }
+                if let Some((id, options)) = &self.earlier_decisions
+                    && id == &entry.id
+                {
+                    let mut choices = div().flex().flex_col().items_start().gap_1();
+                    if options.is_empty() {
+                        choices = choices.child(locale.text("no-earlier-decisions-in-scope"));
+                    }
+                    for (candidate_index, candidate) in options.iter().enumerate() {
+                        let link = candidate.reference.clone();
+                        let decision = entry.clone();
+                        choices = choices.child(button(
+                            ("link-earlier-decision", candidate_index),
+                            format!(
+                                "{} · {} · {}",
+                                candidate.title,
+                                timestamp(candidate.moment.elapsed_ms),
+                                candidate.moment.text
+                            ),
+                            move |r, cx| {
+                                r.save_moment_edit(
+                                    decision.clone(),
+                                    MomentEdit::Supersedes(Some(link.clone())),
+                                    cx,
+                                )
+                            },
+                            cx,
+                        ));
+                    }
+                    item = item.child(choices);
+                }
+            }
             panel = panel.child(item);
         }
         panel
@@ -787,6 +853,7 @@ impl Reader {
                     annotations,
                     view,
                     recap_template,
+                    earlier_decisions: None,
                 });
             }
             Err(error) => {
@@ -928,6 +995,80 @@ impl Reader {
         self.save_moment_edit(expected, MomentEdit::Assignment { owner, completed }, cx);
     }
 
+    fn choose_earlier_decision(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(path) = self.local_path.clone() else {
+            return;
+        };
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        (cx.notify());
+        cx.spawn(async move |reader, cx| {
+            let input = path.clone();
+            let result = cx
+                .background_spawn(async move {
+                    sonafolio_notebook::decision_history::earlier_decisions(&input)
+                })
+                .await;
+            let _ = reader.update(cx, |r, cx| {
+                r.loading = false;
+                if r.local_path.as_ref() == Some(&path)
+                    && let Some(view) = &mut r.notebook_extras
+                {
+                    match result {
+                        Ok(choices) => view.earlier_decisions = Some((id, choices)),
+                        Err(error) => r.status = error.to_string(),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_earlier_decision(
+        &mut self,
+        link: sonafolio_notebook::decision_history::DecisionReference,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.local_path.clone() else {
+            return;
+        };
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        cx.notify();
+        cx.spawn(async move |reader, cx| {
+            let source = path.clone();
+            let result = cx
+                .background_spawn(async move {
+                    sonafolio_notebook::decision_history::resolve_earlier_decision(&source, &link)
+                })
+                .await;
+            let _ = reader.update(cx, |r, cx| {
+                r.loading = false;
+                if r.local_path.as_ref() == Some(&path) {
+                    match result {
+                        Ok(earlier) => {
+                            r.hide_notebook_extras(cx);
+                            r.open_tool_session_at(
+                                earlier.path,
+                                None,
+                                Some(earlier.moment.elapsed_ms),
+                                cx,
+                            );
+                        }
+                        Err(error) => r.status = error.to_string(),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn save_moment_edit(
         &mut self,
         expected: NotebookMoment,
@@ -960,6 +1101,9 @@ impl Reader {
                         MomentEdit::QuestionResolution(resolved) => {
                             Notebook::set_question_resolved(&path, &expected, resolved)?;
                         }
+                        MomentEdit::Supersedes(old) => {
+                            Notebook::link_superseded_decision(&path, &expected, old.as_ref())?;
+                        }
                     }
                     Notebook::read_annotations(&path)
                 })
@@ -971,6 +1115,7 @@ impl Reader {
                         r.refresh_today_commitments(cx);
                         if let Some(extras) = &mut r.notebook_extras {
                             extras.annotations = annotations;
+                            extras.earlier_decisions = None;
                         }
                     }
                     Err(error) => r.status = error.to_string(),

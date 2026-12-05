@@ -1974,3 +1974,8 @@ could-not-link-notebook-to-series = Impossible d’associer le carnet à cette s
 
 draft-minutes-email = Préparer un e-mail
 minutes-copied-for-long-email = Compte rendu copié. Collez-le dans le brouillon de l’e-mail.
+
+choose-earlier-decision = Cette décision en remplace une autre…
+open-earlier-decision = Ouvrir la décision précédente
+clear-earlier-decision = Retirer le lien entre les décisions
+no-earlier-decisions-in-scope = Aucune décision antérieure dans cette série ou collection.
