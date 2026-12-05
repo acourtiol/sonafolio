@@ -1,4 +1,4 @@
-use super::LibraryTools;
+use super::{LibraryTools, saved_searches::SavedSearch};
 use crate::{Reader, appearance::language, button, text_entry::TextEntry};
 use chrono::{Local, NaiveDate, SecondsFormat, TimeZone, Utc};
 use gpui::{Context, Entity, Role, div, prelude::*};
@@ -19,6 +19,10 @@ pub(super) struct Filters {
 }
 
 impl Filters {
+    pub(super) fn selected_collection(&self) -> Option<&str> {
+        self.collection.as_deref()
+    }
+
     pub fn scope(&self, cx: &Context<Reader>) -> String {
         let locale = language(cx);
         let collection = self
@@ -26,9 +30,12 @@ impl Filters {
             .as_deref()
             .and_then(|id| self.collections.as_ref()?.iter().find(|item| item.id == id));
         let mut parts = vec![
-            collection
-                .map_or(locale.text("all-meetings"), |item| item.name.as_str())
-                .to_owned(),
+            match (collection, self.collection.is_some()) {
+                (Some(item), _) => item.name.as_str(),
+                (None, false) => locale.text("all-meetings"),
+                (None, true) => locale.text("saved-collection-scope"),
+            }
+            .to_owned(),
         ];
         if let Some(app) = self.app {
             parts.push(
@@ -150,6 +157,27 @@ impl Filters {
                 .child(self.from.clone())
                 .child(self.through.clone()),
         )
+    }
+
+    pub(super) fn snapshot(&self, text: String, cx: &Context<Reader>) -> SavedSearch {
+        SavedSearch {
+            text,
+            collection: self.collection.clone(),
+            app: self.app.map(str::to_owned),
+            from: self.from.read(cx).value().trim().to_owned(),
+            through: self.through.read(cx).value().trim().to_owned(),
+        }
+    }
+
+    pub(super) fn restore(&mut self, search: &SavedSearch, cx: &mut Context<Reader>) {
+        self.collection.clone_from(&search.collection);
+        self.app = APPS
+            .into_iter()
+            .find(|app| Some(*app) == search.app.as_deref());
+        self.from
+            .update(cx, |field, cx| field.set_value(&search.from, cx));
+        self.through
+            .update(cx, |field, cx| field.set_value(&search.through, cx));
     }
 
     pub fn query(&self, text: String, cx: &Context<Reader>) -> Result<SearchQuery, String> {

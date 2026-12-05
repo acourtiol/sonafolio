@@ -1,4 +1,5 @@
 //! Local-library search and shared notebook navigation for library tools.
+mod saved_searches;
 mod search_filters;
 
 use super::{
@@ -9,6 +10,7 @@ use crate::text_entry::TextEntry;
 use gpui::{Context, Entity, Focusable, Role, Window, div, prelude::*};
 use sonafolio_notebook::{
     Notebook, NotebookListing,
+    document_import::{self, DocumentMatch},
     search::{self, SearchHit, SearchResult, SearchSession},
 };
 use std::{
@@ -36,6 +38,11 @@ pub(super) struct SearchTool {
     generation: u64,
     related: Related,
     filters: search_filters::Filters,
+    saved: Vec<saved_searches::SavedSearch>,
+    saved_open: bool,
+    documents: Vec<DocumentMatch>,
+    document_page: Option<(String, String)>,
+    document_generation: u64,
 }
 
 #[derive(Default)]
@@ -65,6 +72,17 @@ impl Related {
     }
 }
 
+fn preferences_dir() -> io::Result<PathBuf> {
+    preference_file()
+        .and_then(|path| path.parent().map(PathBuf::from))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "The app settings folder is unavailable.",
+            )
+        })
+}
+
 impl Reader {
     pub(super) fn show_search(&mut self, cx: &mut Context<Self>) {
         if self.loading || self.notes_editor.is_some() {
@@ -81,13 +99,28 @@ impl Reader {
             TextEntry::localized(cx.focus_handle(), "search-transcripts-speakers-and-slides")
         });
         let filters = search_filters::Filters::new(cx);
+        let (saved, message) = match saved_searches::load(&root) {
+            Ok(saved) => (saved, String::new()),
+            Err(error) => (
+                Vec::new(),
+                language(cx).message(
+                    "could-not-update-saved-searches",
+                    &[("error", error.to_string())],
+                ),
+            ),
+        };
         self.tools = Some(LibraryTools::Search(Box::new(SearchTool {
             root,
             query,
             listings: Vec::new(),
             results: Vec::new(),
             loading: false,
-            message: String::new(),
+            message,
+            saved,
+            saved_open: false,
+            documents: Vec::new(),
+            document_page: None,
+            document_generation: 0,
             needs_focus: true,
             generation: 0,
             related: Related::default(),
@@ -97,6 +130,115 @@ impl Reader {
         self.status.clear();
         self.refresh_local_setup(cx);
         cx.notify();
+    }
+
+    fn pick_search_document(&mut self, cx: &mut Context<Self>) {
+        let Some(LibraryTools::Search(tool)) = &mut self.tools else {
+            return;
+        };
+        if tool.loading {
+            return;
+        }
+        let root = tool.root.clone();
+        let collection = tool.filters.selected_collection().map(str::to_owned);
+        let query_id = tool.query.entity_id();
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(language(cx).text("import-search-document").into()),
+        });
+        cx.spawn(async move |reader, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let ready = reader
+                .update(cx, |r, cx| {
+                    let Some(LibraryTools::Search(tool)) = &mut r.tools else {
+                        return false;
+                    };
+                    if tool.query.entity_id() != query_id || tool.loading {
+                        return false;
+                    }
+                    tool.loading = true;
+                    tool.message = language(cx).text("reading-search-document").into();
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !ready {
+                return;
+            }
+            let result = cx
+                .background_spawn(async move {
+                    document_import::import_document(&root, &path, collection.as_deref())
+                })
+                .await;
+            let _ = reader.update(cx, |r, cx| {
+                let Some(LibraryTools::Search(tool)) = &mut r.tools else {
+                    return;
+                };
+                if tool.query.entity_id() != query_id {
+                    return;
+                }
+                tool.loading = false;
+                tool.message = match result {
+                    Ok(doc) => {
+                        language(cx).message("search-document-imported", &[("name", doc.title)])
+                    }
+                    Err(error) => language(cx).message(
+                        "could-not-import-search-document",
+                        &[("error", error.to_string())],
+                    ),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_search_document_page(
+        &mut self,
+        id: String,
+        page: u32,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(LibraryTools::Search(tool)) = &mut self.tools else {
+            return;
+        };
+        let root = tool.root.clone();
+        let query_id = tool.query.entity_id();
+        tool.document_generation = tool.document_generation.wrapping_add(1);
+        let generation = tool.document_generation;
+        cx.spawn(async move |reader, cx| {
+            let text = cx
+                .background_spawn(
+                    async move { document_import::read_document_page(&root, &id, page) },
+                )
+                .await;
+            let _ = reader.update(cx, |r, cx| {
+                let Some(LibraryTools::Search(tool)) = &mut r.tools else {
+                    return;
+                };
+                if tool.query.entity_id() == query_id && tool.document_generation == generation {
+                    match text {
+                        Ok(text) => tool.document_page = Some((title, text)),
+                        Err(error) => {
+                            tool.message = language(cx).message(
+                                "could-not-open-document-page",
+                                &[("error", error.to_string())],
+                            )
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -148,13 +290,21 @@ impl Reader {
                         cx,
                     ))
                     .child(button(
+                        "search-add-document",
+                        language(cx).text("import-search-document").into(),
+                        Reader::pick_search_document,
+                        cx,
+                    ))
+                    .child(button(
                         "search-close",
                         language(cx).text("close").into(),
                         Reader::close_library_tools,
                         cx,
                     )),
             );
-        panel = panel.child(tool.filters.render(cx));
+        panel = panel
+            .child(tool.filters.render(cx))
+            .child(self.render_saved_searches(tool, cx));
         if tool.loading {
             panel = panel.child(
                 div()
@@ -178,6 +328,54 @@ impl Reader {
             .gap_2()
             .min_h_0()
             .overflow_y_scroll();
+        let l = language(cx);
+        if let Some((heading, page)) = &tool.document_page {
+            hits_view = hits_view
+                .child(crate::workspace::heading(
+                    "document-page-heading",
+                    heading.clone(),
+                ))
+                .child(button(
+                    "close-document-page",
+                    l.text("back-to-search-results").into(),
+                    |r, cx| {
+                        if let Some(LibraryTools::Search(tool)) = &mut r.tools {
+                            tool.document_page = None;
+                            tool.document_generation = tool.document_generation.wrapping_add(1);
+                            cx.notify();
+                        }
+                    },
+                    cx,
+                ))
+                .child(div().child(page.clone()));
+            return panel.child(hits_view);
+        }
+        if !tool.documents.is_empty() {
+            hits_view = hits_view.child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(l.text("matching-document-pages")),
+            );
+            for (index, hit) in tool.documents.iter().enumerate() {
+                let id = hit.document_id.clone();
+                let page = hit.page_number;
+                let title = l.message(
+                    "document-page-label",
+                    &[("name", hit.title.clone()), ("page", page.to_string())],
+                );
+                let heading = title.clone();
+                hits_view = hits_view.child(button(
+                    ("document-hit", index),
+                    format!(
+                        "{title}
+{}",
+                        hit.text
+                    ),
+                    move |r, cx| r.open_search_document_page(id.clone(), page, heading.clone(), cx),
+                    cx,
+                ));
+            }
+        }
         if self.local_setup.semantic_enabled() && !tool.results.is_empty() {
             hits_view = hits_view.child(
                 div()
@@ -382,6 +580,9 @@ impl Reader {
         tool.loading = true;
         tool.message.clear();
         tool.results.clear();
+        tool.documents.clear();
+        tool.document_page = None;
+        tool.document_generation = tool.document_generation.wrapping_add(1);
         tool.listings.clear();
         tool.related.clear_query();
         let root = tool.root.clone();
@@ -419,6 +620,18 @@ impl Reader {
                         }
                     }
                     let results = search::search(&projected, &query);
+                    let documents = if query.app.is_none()
+                        && query.from_utc.is_none()
+                        && query.to_utc.is_none()
+                    {
+                        document_import::search_documents(
+                            &root,
+                            &query.text,
+                            query.matter_id.as_deref(),
+                        )
+                    } else {
+                        Ok(Vec::new())
+                    };
                     let material = semantic_search::Material {
                         library: root,
                         known_paths: listings
@@ -432,7 +645,7 @@ impl Reader {
                             .collect(),
                         query,
                     };
-                    Ok::<_, io::Error>((listings, results, material, skipped))
+                    Ok::<_, io::Error>((listings, results, material, skipped, documents))
                 })
                 .await;
             _ =
@@ -443,7 +656,7 @@ impl Reader {
                     {
                         tool.loading = false;
                         match result {
-                            Ok((listings, results, material, skipped)) => {
+                            Ok((listings, results, material, skipped, documents)) => {
                                 tool.listings = listings;
                                 tool.results = results;
                                 let locale = language(cx);
@@ -455,6 +668,16 @@ impl Reader {
                                         "unreadable",
                                         &[("skipped", (skipped).to_string())],
                                     ));
+                                }
+                                match documents {
+                                    Ok(documents) => tool.documents = documents,
+                                    Err(error) => {
+                                        tool.message.push_str(" · ");
+                                        tool.message.push_str(&locale.message(
+                                            "could-not-search-documents",
+                                            &[("error", error.to_string())],
+                                        ));
+                                    }
                                 }
                                 if reader.local_setup.semantic_enabled() {
                                     tool.related.waiting = Some(material);
