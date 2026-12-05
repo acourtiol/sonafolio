@@ -15,6 +15,7 @@ docker_args=(
     --volume "$toolchain:/toolchain:ro"
     --env "BUILD_UID=$(id -u)" --env "BUILD_GID=$(id -g)"
     --env CARGO_INCREMENTAL --env SONAFOLIO_GOOGLE_CLIENT_ID --env SONAFOLIO_GOOGLE_CLIENT_SECRET
+    --env SONAFOLIO_CHROME_STORE_ID
 )
 docker run "${docker_args[@]}" ubuntu:24.04 bash -es <<'CONTAINER'
 dependencies=(
@@ -31,6 +32,26 @@ builder=(
 )
 "${builder[@]}" bash -es <<'BUILD'
 cargo build --locked --release -p sonafolio-desktop -p sonafolio-browser-bridge -p sonafolio-speakers -p sonafolio-mcp
+
+if [[ -n "${SONAFOLIO_CHROME_STORE_ID:-}" ]]; then
+    python3 - <<'PYTHON'
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+origin = "chrome-extension://" + os.environ["SONAFOLIO_CHROME_STORE_ID"] + "/"
+with tempfile.TemporaryDirectory() as directory:
+    manifest = Path(directory) / "native.json"
+    subprocess.run(
+        ["target/release/sonafolio-browser-host", "--write-manifest", str(manifest)],
+        check=True,
+    )
+    if origin not in json.loads(manifest.read_text())["allowed_origins"]:
+        raise SystemExit("Packaged Chrome native host did not include the configured store origin")
+PYTHON
+fi
 
 BUILD
 CONTAINER
