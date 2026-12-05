@@ -1185,8 +1185,8 @@ impl Reader {
         if backend == Compute::Rocm {
             self.request_rocm_runtime_check(cx);
         } else if backend == Compute::Vulkan
-            && self.graphics.available.is_some()
-            && self.engine(backend).is_none()
+            && self.recording.engines.graphics.available.is_some()
+            && self.recording.engines.engine(backend).is_none()
         {
             self.request_runtime_component("speech-vulkan", cx);
         } else if sonafolio_speech::supports_mlx() {
