@@ -719,6 +719,10 @@ impl RecordingPanel {
                 self.custom_whisper(),
                 &model,
                 self.model_guide.language_code().as_deref(),
+                matches!(
+                    self.model_guide.choice,
+                    ModelChoice::Automatic | ModelChoice::Family(Family::Turbo)
+                ),
             )
         {
             let model = if engine.backend == Compute::FastFlowLmNpu {

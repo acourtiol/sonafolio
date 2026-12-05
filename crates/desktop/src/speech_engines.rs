@@ -280,6 +280,7 @@ impl SpeechEngines {
         external: Option<&Path>,
         model: &Path,
         language: Option<&str>,
+        allow_fastflow: bool,
     ) -> Option<Engine> {
         (self.preference == Compute::Automatic && external.is_none()).then_some(())?;
         [
@@ -288,7 +289,10 @@ impl SpeechEngines {
             Compute::CoreMl,
         ]
         .into_iter()
-        .filter(|backend| *backend != Compute::FastFlowLmNpu || self.fastflowlm_engine_available())
+        .filter(|backend| {
+            *backend != Compute::FastFlowLmNpu
+                || (allow_fastflow && self.fastflowlm_engine_available())
+        })
         .find_map(|backend| {
             self.engine(backend).filter(|engine| {
                 engine_supports_model(engine.backend, model)
