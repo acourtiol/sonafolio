@@ -107,7 +107,7 @@ impl Cache {
                     self.automatic_drive_backups_since = None;
                     self.automatic_drive_backfill_library = None;
                     self.automatic_backups.clear();
-                    self.backup_libraries.clear();
+                    self.automatic_drive_canonical_root = None;
                 }
                 self.drive = conn;
             }
@@ -606,13 +606,13 @@ mod grant_tests {
         cache.automatic_drive_backups = true;
         cache.automatic_drive_backups_since = Some(123);
         cache.automatic_drive_backfill_library = Some("library".into());
-        cache.backup_libraries.insert("library".into());
+        cache.automatic_drive_canonical_root = Some("library".into());
         cache.set_grant(Scope::Calendar, Some(second));
         assert!(cache.automatic_drive_backups);
         cache.set_grant(Scope::Drive, Some(second));
         assert!(!cache.automatic_drive_backups);
         assert!(cache.automatic_drive_backups_since.is_none());
         assert!(cache.automatic_drive_backfill_library.is_none());
-        assert!(cache.backup_libraries.is_empty());
+        assert!(cache.automatic_drive_canonical_root.is_none());
     }
 }

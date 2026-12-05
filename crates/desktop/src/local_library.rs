@@ -210,6 +210,20 @@ impl Drop for LocalLibrary {
 }
 
 pub(super) fn restore_into(archive: &Path, library: &Path) -> io::Result<PathBuf> {
+    restore_into_cancellable(archive, library, &AtomicBool::new(false))
+}
+
+pub(super) fn restore_into_cancellable(
+    archive: &Path,
+    library: &Path,
+    cancel: &AtomicBool,
+) -> io::Result<PathBuf> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Drive restore cancelled.",
+        ));
+    }
     match std::fs::create_dir_all(library) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -235,55 +249,7 @@ pub(super) fn restore_into(archive: &Path, library: &Path) -> io::Result<PathBuf
         }
         Err(error) => return Err(error),
     }
-    sonafolio_notebook::backup::restore_backup(archive, &sessions)
-}
-
-#[cfg(test)]
-mod restore_tests {
-    use super::*;
-    use std::fs;
-
-    #[test]
-    fn restores_to_a_fresh_local_library() {
-        let temp = tempfile::tempdir().unwrap();
-        let source = temp.path().join("source");
-        fs::create_dir(&source).unwrap();
-        fs::write(
-            source.join("session.json"),
-            br#"{"schemaVersion":4,"id":"meeting","endedAtUtc":"2026-12-01T10:00:00Z"}"#,
-        )
-        .unwrap();
-        fs::write(source.join("transcript.jsonl"), b"").unwrap();
-        let archive = temp.path().join("backup.zip");
-        sonafolio_notebook::backup::export_backup(&source, &archive).unwrap();
-
-        let root = temp.path().join("notebooks/library");
-        let restored = restore_into(&archive, &root).unwrap();
-        assert_eq!(
-            restored,
-            root.join("sessions/meeting").canonicalize().unwrap()
-        );
-        assert_eq!(
-            restore_into(&archive, &root).unwrap_err().kind(),
-            io::ErrorKind::AlreadyExists
-        );
-    }
-
-    #[test]
-    fn rejects_a_notebook_or_shared_store_as_a_restore_root() {
-        let root = tempfile::tempdir().unwrap();
-        for marker in ["session.json", "library-id"] {
-            fs::write(root.path().join(marker), b"").unwrap();
-            let error = restore_into(&root.path().join("backup.zip"), root.path()).unwrap_err();
-            assert!(
-                error
-                    .to_string()
-                    .contains("Choose a local notebook library")
-            );
-            assert!(!root.path().join("sessions").exists());
-            fs::remove_file(root.path().join(marker)).unwrap();
-        }
-    }
+    sonafolio_notebook::backup::restore_backup_cancellable(archive, &sessions, cancel)
 }
 
 impl Reader {
@@ -1184,4 +1150,52 @@ fn listing_details(item: &NotebookListing, locale: Language) -> Vec<String> {
         }
     }
     details
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn restores_to_a_fresh_local_library() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(
+            source.join("session.json"),
+            br#"{"schemaVersion":4,"id":"meeting","endedAtUtc":"2026-12-01T10:00:00Z"}"#,
+        )
+        .unwrap();
+        fs::write(source.join("transcript.jsonl"), b"").unwrap();
+        let archive = temp.path().join("backup.zip");
+        sonafolio_notebook::backup::export_backup(&source, &archive).unwrap();
+
+        let root = temp.path().join("notebooks/library");
+        let restored = restore_into(&archive, &root).unwrap();
+        assert_eq!(
+            restored,
+            root.join("sessions/meeting").canonicalize().unwrap()
+        );
+        assert_eq!(
+            restore_into(&archive, &root).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+    }
+
+    #[test]
+    fn rejects_a_notebook_or_shared_store_as_a_restore_root() {
+        let root = tempfile::tempdir().unwrap();
+        for marker in ["session.json", "library-id"] {
+            fs::write(root.path().join(marker), b"").unwrap();
+            let error = restore_into(&root.path().join("backup.zip"), root.path()).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("Choose a local notebook library")
+            );
+            assert!(!root.path().join("sessions").exists());
+            fs::remove_file(root.path().join(marker)).unwrap();
+        }
+    }
 }

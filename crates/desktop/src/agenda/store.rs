@@ -48,7 +48,7 @@ pub(super) struct Cache {
     #[serde(default)]
     pub automatic_drive_backfill_library: Option<PathBuf>,
     pub automatic_backups: BTreeMap<String, AutomaticBackupState>,
-    pub backup_libraries: BTreeSet<PathBuf>,
+    pub automatic_drive_canonical_root: Option<PathBuf>,
     pub backup_device: Option<Uuid>,
     pub refreshed: Option<i64>,
     pub meetings: Vec<Meeting>,
@@ -68,7 +68,7 @@ impl Default for Cache {
             automatic_drive_backups_since: None,
             automatic_drive_backfill_library: None,
             automatic_backups: BTreeMap::new(),
-            backup_libraries: BTreeSet::new(),
+            automatic_drive_canonical_root: None,
             backup_device: None,
             refreshed: None,
             meetings: vec![],
@@ -85,6 +85,7 @@ pub(super) struct AutomaticBackupState {
     pub fingerprint: String,
     pub backed_up_at: Option<String>,
     pub retention_pending: bool,
+    pub too_large: bool,
 }
 
 pub(super) fn changed() -> io::Error {
@@ -209,6 +210,7 @@ mod tests {
                     fingerprint: "archive-fingerprint".into(),
                     backed_up_at: Some("2026-12-04T10:00:00Z".into()),
                     retention_pending: true,
+                    too_large: false,
                 },
             );
             Ok(())

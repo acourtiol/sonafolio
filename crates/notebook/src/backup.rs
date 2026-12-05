@@ -5,8 +5,9 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 use tempfile::NamedTempFile;
 use walkdir::WalkDir;
@@ -84,12 +85,13 @@ fn regular_file_entry(mode: Option<u32>) -> bool {
     mode.is_none_or(|mode| matches!(mode & 0o170000, 0 | 0o100000))
 }
 
-fn digest_file(path: &Path) -> io::Result<(u64, String)> {
+fn digest_file(path: &Path, cancel: &AtomicBool) -> io::Result<(u64, String)> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut size = 0u64;
     let mut buffer = [0u8; 64 * 1024];
     loop {
+        check_cancelled(cancel)?;
         let count = file.read(&mut buffer)?;
         if count == 0 {
             break;
@@ -98,7 +100,10 @@ fn digest_file(path: &Path) -> io::Result<(u64, String)> {
             .checked_add(count as u64)
             .ok_or_else(|| invalid("backup size overflow"))?;
         if size > MAX_FILE_SIZE {
-            return Err(invalid("notebook file exceeds backup size limit"));
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "Notebook file exceeds the backup size limit.",
+            ));
         }
         hasher.update(&buffer[..count]);
     }
@@ -141,9 +146,73 @@ fn check_notebook_seals(
     Ok(())
 }
 
+fn check_cancelled(cancel: &AtomicBool) -> io::Result<()> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Notebook backup operation cancelled.",
+        ));
+    }
+    Ok(())
+}
+
+fn zip_io(error: zip::result::ZipError) -> io::Error {
+    match error {
+        zip::result::ZipError::Io(error) => error,
+        error => io::Error::other(error),
+    }
+}
+
+struct ArchiveOutput<'a> {
+    file: &'a mut File,
+    limit: u64,
+    position: u64,
+}
+
+impl Write for ArchiveOutput<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() as u64 > self.limit.saturating_sub(self.position) {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "Notebook backup exceeds the archive size limit.",
+            ));
+        }
+        let count = self.file.write(buf)?;
+        self.position += count as u64;
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl Seek for ArchiveOutput<'_> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.position = self.file.seek(position)?;
+        Ok(self.position)
+    }
+}
+
 /// Write a full local backup archive, preserving private notebook contents and excluding local
 /// sync ancestry and voice embeddings. The destination is published atomically and never replaced.
 pub fn export_backup(notebook: &Path, destination: &Path) -> io::Result<()> {
+    export_backup_with_limit(
+        notebook,
+        destination,
+        MAX_TOTAL_SIZE,
+        &AtomicBool::new(false),
+    )
+}
+
+/// Write a backup with a caller-specific compressed size limit and cancellation.
+pub fn export_backup_with_limit(
+    notebook: &Path,
+    destination: &Path,
+    archive_limit: u64,
+    cancel: &AtomicBool,
+) -> io::Result<()> {
+    check_cancelled(cancel)?;
     let root_metadata = fs::symlink_metadata(notebook)?;
     if !root_metadata.file_type().is_dir() {
         return Err(invalid("notebook must be a real directory"));
@@ -170,6 +239,7 @@ pub fn export_backup(notebook: &Path, destination: &Path) -> io::Result<()> {
     let mut portable_names = BTreeSet::new();
     let mut total = 0u64;
     for item in WalkDir::new(&notebook).follow_links(false).min_depth(1) {
+        check_cancelled(cancel)?;
         let item = item.map_err(io::Error::other)?;
         if item.file_type().is_symlink() {
             return Err(invalid("notebook contains a symbolic link"));
@@ -197,12 +267,15 @@ pub fn export_backup(notebook: &Path, destination: &Path) -> io::Result<()> {
         {
             return Err(invalid("notebook contains an unsafe path"));
         }
-        let (size, sha256) = digest_file(item.path())?;
+        let (size, sha256) = digest_file(item.path(), cancel)?;
         total = total
             .checked_add(size)
             .ok_or_else(|| invalid("backup size overflow"))?;
         if total > MAX_TOTAL_SIZE || files.len() >= MAX_FILES {
-            return Err(invalid("notebook exceeds backup limits"));
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "Notebook exceeds the backup file count or size limit.",
+            ));
         }
         files.insert(name, FileRecord { size, sha256 });
     }
@@ -226,19 +299,24 @@ pub fn export_backup(notebook: &Path, destination: &Path) -> io::Result<()> {
         .unwrap_or(Path::new("."));
     let mut temp = NamedTempFile::new_in(parent)?;
     {
-        let mut zip = ZipWriter::new(temp.as_file_mut());
+        let mut zip = ZipWriter::new(ArchiveOutput {
+            file: temp.as_file_mut(),
+            limit: archive_limit.min(MAX_TOTAL_SIZE),
+            position: 0,
+        });
         // Drive uses the archive digest to recognize a notebook version. The
         // time of export must not create another copy of identical content.
         let options = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
             .last_modified_time(zip::DateTime::default());
         for (name, record) in &manifest.files {
-            zip.start_file(name, options)?;
+            zip.start_file(name, options).map_err(zip_io)?;
             let mut input = File::open(archive_path(&notebook, name))?;
             let mut hasher = Sha256::new();
             let mut size = 0u64;
             let mut buffer = [0u8; 64 * 1024];
             loop {
+                check_cancelled(cancel)?;
                 let count = input.read(&mut buffer)?;
                 if count == 0 {
                     break;
@@ -251,14 +329,12 @@ pub fn export_backup(notebook: &Path, destination: &Path) -> io::Result<()> {
                 return Err(invalid("notebook changed while backup was being written"));
             }
         }
-        zip.start_file(MANIFEST, options)?;
+        zip.start_file(MANIFEST, options).map_err(zip_io)?;
         zip.write_all(&manifest_bytes)?;
-        zip.finish()?;
-    }
-    if temp.as_file().metadata()?.len() > MAX_TOTAL_SIZE {
-        return Err(invalid("notebook backup archive is too large"));
+        zip.finish().map_err(zip_io)?;
     }
     temp.as_file().sync_all()?;
+    check_cancelled(cancel)?;
     temp.persist_noclobber(destination)
         .map_err(|error| error.error)?;
     Ok(())
@@ -267,6 +343,15 @@ pub fn export_backup(notebook: &Path, destination: &Path) -> io::Result<()> {
 /// Verify and restore a backup under its original identity in `sessions_dir`.
 /// Publishing to an existing destination is refused, preserving both the source and its citations.
 pub fn restore_backup(archive_file: &Path, sessions_dir: &Path) -> io::Result<PathBuf> {
+    restore_backup_cancellable(archive_file, sessions_dir, &AtomicBool::new(false))
+}
+
+pub fn restore_backup_cancellable(
+    archive_file: &Path,
+    sessions_dir: &Path,
+    cancel: &AtomicBool,
+) -> io::Result<PathBuf> {
+    check_cancelled(cancel)?;
     let metadata = fs::symlink_metadata(archive_file)?;
     if !metadata.file_type().is_file() || metadata.len() > MAX_TOTAL_SIZE {
         return Err(invalid(
@@ -356,6 +441,7 @@ pub fn restore_backup(archive_file: &Path, sessions_dir: &Path) -> io::Result<Pa
         let mut size = 0u64;
         let mut buffer = [0u8; 64 * 1024];
         loop {
+            check_cancelled(cancel)?;
             let count = entry.read(&mut buffer)?;
             if count == 0 {
                 break;
@@ -398,6 +484,7 @@ pub fn restore_backup(archive_file: &Path, sessions_dir: &Path) -> io::Result<Pa
             ));
         }
     }
+    check_cancelled(cancel)?;
     crate::rename_noclobber(stage.path(), &destination)?;
     Ok(destination)
 }
@@ -405,6 +492,40 @@ pub fn restore_backup(archive_file: &Path, sessions_dir: &Path) -> io::Result<Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_limit_and_cancellation_leave_no_published_output() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(
+            source.join("session.json"),
+            br#"{"schemaVersion":4,"id":"meeting","endedAtUtc":"2026-12-01T10:00:00Z"}"#,
+        )
+        .unwrap();
+        fs::write(source.join("transcript.jsonl"), b"").unwrap();
+        let destination = temp.path().join("backup.zip");
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            export_backup_with_limit(&source, &destination, 64, &cancel)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::FileTooLarge
+        );
+        assert!(!destination.exists());
+
+        export_backup(&source, &destination).unwrap();
+        let sessions = temp.path().join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        cancel.store(true, Ordering::Release);
+        assert_eq!(
+            restore_backup_cancellable(&destination, &sessions, &cancel)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert!(fs::read_dir(sessions).unwrap().next().is_none());
+    }
 
     #[test]
     fn full_backup_round_trips_private_notebook_data_as_a_fresh_copy() {
@@ -429,7 +550,8 @@ mod tests {
         )
         .unwrap();
         fs::write(source.join(".sonafolio-shared-abc.json"), b"sync ancestry").unwrap();
-        let (size, hash) = digest_file(&source.join("session.json")).unwrap();
+        let (size, hash) =
+            digest_file(&source.join("session.json"), &AtomicBool::new(false)).unwrap();
         fs::write(source.join("versions/v2/manifest.json"), serde_json::to_vec(&serde_json::json!({
             "schemaVersion": 1, "sessionId": "meeting", "versionId": "v2", "files":[
                 {"name":"session.json","sizeBytes":size,"sha256":hash},
@@ -441,8 +563,8 @@ mod tests {
         let repeated = temp.path().join("same-private-backup.zip");
         export_backup(&source, &repeated).unwrap();
         assert_eq!(
-            digest_file(&archive).unwrap(),
-            digest_file(&repeated).unwrap()
+            digest_file(&archive, &AtomicBool::new(false)).unwrap(),
+            digest_file(&repeated, &AtomicBool::new(false)).unwrap()
         );
         let sessions = temp.path().join("restored/sessions");
         fs::create_dir_all(&sessions).unwrap();

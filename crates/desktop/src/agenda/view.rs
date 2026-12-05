@@ -188,7 +188,7 @@ impl Reader {
         let l = language(cx);
         let p = colors(cx);
         let enabled = self.onboarding_drive_backups_enabled();
-        let includes_existing = self.onboarding_drive_backups_include_existing();
+        let library_approved = self.drive_backup_library_approved();
         let mut content = div()
             .flex()
             .flex_col()
@@ -207,10 +207,10 @@ impl Reader {
             ));
         }
         if let Some(root) = self.onboarding_drive_backup_library() {
-            let disclosure = if enabled && !includes_existing {
+            let disclosure = if enabled && !library_approved {
                 l.pick(
-                    "New or edited notebooks are backed up automatically.",
-                    "Les carnets nouveaux ou modifiés sont sauvegardés automatiquement.",
+                    "Confirm this folder to resume automatic backups.",
+                    "Confirmez ce dossier pour reprendre les sauvegardes automatiques.",
                 )
                 .to_owned()
             } else {
@@ -220,17 +220,17 @@ impl Reader {
                 )
             };
             content = content.child(div().text_sm().text_color(p.muted).child(disclosure));
-            if enabled && !includes_existing {
+            if enabled && !library_approved {
                 let label = l.pick(
-                    format!("Include existing notebooks in {}", root.display()),
-                    format!("Inclure les carnets existants dans {}", root.display()),
+                    format!("Resume backups for {}", root.display()),
+                    format!("Reprendre les sauvegardes pour {}", root.display()),
                 );
                 content = content
                     .child(div().text_sm().text_color(p.muted).child(l.pick(
                         "Includes transcripts, private notes, slides and retained audio.",
                         "Inclut les transcriptions, notes privées, diapositives et l’audio conservé.",
                     )))
-                    .child(button("drive-include-existing", label, Reader::onboarding_include_existing_drive_backups, cx));
+                    .child(button("drive-include-existing", label, Reader::approve_legacy_drive_backup_library, cx));
             }
         } else if !enabled {
             content = content.child(div().text_sm().child(l.pick(
@@ -238,7 +238,7 @@ impl Reader {
                 "Choisissez un dossier d’enregistrement local pour activer les sauvegardes automatiques.",
             )));
         }
-        if enabled && self.agenda.drive_op.is_none() {
+        if enabled && library_approved && self.agenda.drive_op.is_none() {
             content = content.child(button(
                 "drive-retry-backups",
                 l.pick(

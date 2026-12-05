@@ -6,7 +6,7 @@ use sonafolio_google::DriveBackup;
 use std::{
     fs::File,
     io::{self, Read, Seek, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -16,7 +16,10 @@ fn digest(file: &mut File, cancel: &AtomicBool) -> io::Result<String> {
     let mut buf = [0u8; 64 * 1024];
     loop {
         if cancel.load(Ordering::Acquire) {
-            return Err(io::Error::other("Drive operation cancelled."));
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Drive operation cancelled.",
+            ));
         }
         let n = file.read(&mut buf)?;
         if n == 0 {
@@ -26,6 +29,53 @@ fn digest(file: &mut File, cancel: &AtomicBool) -> io::Result<String> {
     }
     file.rewind()?;
     Ok(hex::encode(sha.finalize()))
+}
+
+pub(super) fn upload_notebook(
+    client: &sonafolio_google::GoogleClient,
+    token: &str,
+    source: &Path,
+    title: &str,
+    automatic_owner: Option<&str>,
+    cancel: &AtomicBool,
+    before_upload: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let archive = dir.path().join("notebook.zip");
+    sonafolio_notebook::backup::export_backup_with_limit(
+        source,
+        &archive,
+        sonafolio_google::MAX_DRIVE_BACKUP_BYTES,
+        cancel,
+    )?;
+    let mut file = File::open(archive)?;
+    let size = file.metadata()?.len();
+    let id = digest(&mut file, cancel)?;
+    let title: String = title
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(120)
+        .collect();
+    let title = title.trim();
+    let name = format!(
+        "{}.sonafolio.zip",
+        if title.is_empty() { "Notebook" } else { title }
+    );
+    before_upload()?;
+    client
+        .upload_backup_archive(
+            token,
+            sonafolio_google::BackupArchive {
+                id: &id,
+                name: &name,
+                size,
+                automatic_owner,
+            },
+            &mut file,
+            cancel,
+        )
+        .map_err(io::Error::other)?;
+    Ok(())
 }
 
 enum DriveAction {
@@ -110,23 +160,15 @@ impl Reader {
                     let mut restored = None;
                     let message = match action {
                         DriveAction::Upload(source, title) => {
-                            let dir = tempfile::tempdir()?;
-                            let archive = dir.path().join("notebook.zip");
-                            sonafolio_notebook::backup::export_backup(&source, &archive)?;
-                            let mut file = File::open(archive)?;
-                            let size = file.metadata()?.len();
-                            let id = digest(&mut file, &cancel)?;
-                            let name = format!(
-                                "{}.sonafolio.zip",
-                                title
-                                    .chars()
-                                    .filter(|c| !c.is_control())
-                                    .take(120)
-                                    .collect::<String>()
-                            );
-                            client
-                                .upload_drive_backup(token, &id, &name, &mut file, size, &cancel)
-                                .map_err(fail)?;
+                            upload_notebook(
+                                &client,
+                                token,
+                                &source,
+                                &title,
+                                None,
+                                &cancel,
+                                || Ok(()),
+                            )?;
                             l.pick(
                                 "Notebook backed up to Google Drive.",
                                 "Carnet sauvegardé sur Google Drive.",
@@ -150,7 +192,11 @@ impl Reader {
                                     "The downloaded notebook did not pass its integrity check.",
                                 ));
                             }
-                            let local = crate::local_library::restore_into(file.path(), &root)?;
+                            let local = crate::local_library::restore_into_cancellable(
+                                file.path(),
+                                &root,
+                                &cancel,
+                            )?;
                             let message = l.pick(
                                 format!("Restored a new local copy at {}.", local.display()),
                                 format!(

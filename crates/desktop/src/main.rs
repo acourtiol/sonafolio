@@ -591,9 +591,6 @@ impl Reader {
                 self.library = None;
                 self.snapshot = None;
                 self.shared_revision = None;
-                if let Some(root) = self.notebook_library_path() {
-                    self.remember_backup_library(&root);
-                }
                 self.resume_automatic_refinement(cx);
             }
             Ok(OpenedFolder::Shared(library)) => {
@@ -621,7 +618,6 @@ impl Reader {
                 self.library = None;
                 self.diagnostics.recovery_finished(library.recovery());
                 self.status = library.recovery_status(language(cx));
-                self.remember_backup_library(library.root());
                 self.local_library = Some(*library);
                 self.refresh_today_commitments(cx);
                 self.search_local_library(cx);

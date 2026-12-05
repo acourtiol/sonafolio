@@ -1,6 +1,7 @@
 use super::{
     Agenda, Reader, Scope,
     access::access,
+    drive::upload_notebook,
     language,
     store::{AutomaticBackupState, Cache, changed, library_key},
 };
@@ -9,8 +10,7 @@ use gpui::{AppContext, Context, Task};
 use sha2::{Digest, Sha256};
 use sonafolio_notebook::Notebook;
 use std::{
-    fs,
-    io::{self, Read, Seek},
+    fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, UNIX_EPOCH},
@@ -48,14 +48,13 @@ fn files(root: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(result)
 }
 
-fn fingerprint(session: &Path) -> io::Result<(String, i64)> {
+fn fingerprint(session: &Path) -> io::Result<String> {
     let mut files = files(session)?;
     files.retain(|path| {
         path.strip_prefix(session)
             .is_ok_and(|relative| !sonafolio_notebook::backup::is_excluded_path(relative))
     });
     let mut hash = Sha256::new();
-    let mut latest = i64::MIN;
     for path in files {
         let relative = path.strip_prefix(session).map_err(io::Error::other)?;
         let metadata = fs::metadata(&path)?;
@@ -64,60 +63,19 @@ fn fingerprint(session: &Path) -> io::Result<(String, i64)> {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let millis = modified
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64;
-        latest = latest.max(millis);
         hash.update(relative.as_os_str().as_encoded_bytes());
         hash.update(metadata.len().to_le_bytes());
         hash.update(nanos.to_le_bytes());
     }
-    Ok((hex::encode(hash.finalize()), latest))
+    Ok(hex::encode(hash.finalize()))
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BackupDecision {
-    Baseline,
-    Unchanged,
-    Upload,
-}
-
-fn backup_decision(
-    state: Option<&AutomaticBackupState>,
-    library: &str,
-    fingerprint: &str,
-    modified_ms: i64,
-    created_after_opt_in: bool,
-    since_ms: i64,
-    backfill: bool,
-) -> BackupDecision {
-    if let Some(state) = state {
-        if state.library == library
-            && state.fingerprint == fingerprint
-            && (!backfill || state.backed_up_at.is_some())
-        {
-            return BackupDecision::Unchanged;
-        }
-        return BackupDecision::Upload;
+fn approved_root(root: &Path) -> io::Result<PathBuf> {
+    let root = root.canonicalize()?;
+    if !root.is_dir() {
+        return Err(io::Error::other("Choose a local recording folder first."));
     }
-    if !backfill && !created_after_opt_in && modified_ms < since_ms {
-        BackupDecision::Baseline
-    } else {
-        BackupDecision::Upload
-    }
-}
-
-fn should_backfill_library(selected: Option<&Path>, current: &Path) -> bool {
-    selected.is_some_and(|selected| selected == current)
-}
-
-fn directory_created_after(path: &Path, timestamp_ms: i64) -> bool {
-    fs::metadata(path)
-        .and_then(|metadata| metadata.created())
-        .ok()
-        .and_then(|created| created.duration_since(UNIX_EPOCH).ok())
-        .is_some_and(|created| created.as_millis() as i64 >= timestamp_ms)
+    Ok(root)
 }
 
 impl Agenda {
@@ -142,10 +100,11 @@ impl Agenda {
                 if !cache.automatic_drive_backups {
                     cache.automatic_drive_backups = true;
                     cache.automatic_drive_backups_since = Some(now);
-                    cache.backup_device.get_or_insert_with(uuid::Uuid::new_v4);
                 }
-                if cache.automatic_drive_backfill_library.is_none() {
-                    cache.backup_libraries.insert(root.clone());
+                cache.backup_device.get_or_insert_with(uuid::Uuid::new_v4);
+                if cache.automatic_drive_canonical_root.is_none() {
+                    fs::create_dir_all(&root)?;
+                    cache.automatic_drive_canonical_root = Some(approved_root(&root)?);
                     cache.automatic_drive_backfill_library = Some(root);
                 }
             } else {
@@ -153,15 +112,15 @@ impl Agenda {
                 cache.automatic_drive_backups_since = None;
                 cache.automatic_drive_backfill_library = None;
                 cache.automatic_backups.clear();
-                cache.backup_libraries.clear();
+                cache.automatic_drive_canonical_root = None;
             }
             Ok(())
         })?;
         if !enabled {
             self.backup_timer = None;
-            if self.drive_op.as_ref().is_some_and(|op| op.automatic_backup) {
-                self.drive_op = None;
-            }
+        }
+        if self.drive_op.as_ref().is_some_and(|op| op.automatic_backup) {
+            self.drive_op = None;
         }
         Ok(())
     }
@@ -194,21 +153,21 @@ impl Reader {
         self.agenda.cache.automatic_drive_backups
     }
 
-    pub(crate) fn onboarding_drive_backups_include_existing(&self) -> bool {
-        self.agenda.cache.automatic_drive_backfill_library.is_some()
+    pub(crate) fn drive_backup_library_approved(&self) -> bool {
+        self.agenda.cache.automatic_drive_canonical_root.is_some()
     }
 
     pub(crate) fn onboarding_drive_backup_library(&self) -> Option<PathBuf> {
         self.agenda
             .cache
-            .automatic_drive_backfill_library
+            .automatic_drive_canonical_root
             .clone()
             .or_else(|| self.local_recordings_path())
             .or_else(|| self.recording.library.clone())
             .or_else(|| crate::recording::fallback_library(None))
     }
 
-    pub(crate) fn onboarding_include_existing_drive_backups(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn approve_legacy_drive_backup_library(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.onboarding_drive_backup_library() else {
             self.agenda.drive_message = language(cx)
                 .pick(
@@ -226,41 +185,37 @@ impl Reader {
         cx.notify();
     }
 
-    pub(crate) fn remember_backup_library(&mut self, root: &Path) {
-        if !self.agenda.cache.automatic_drive_backups
-            || self.agenda.cache.backup_libraries.contains(root)
-        {
-            return;
-        }
-        let Some(grant) = self.agenda.cache.drive else {
-            return;
-        };
-        let result = self.agenda.path().and_then(|path| {
-            Cache::update(&path, |cache| {
-                if cache.drive != Some(grant) || !cache.automatic_drive_backups {
-                    return Err(changed());
-                }
-                cache.backup_libraries.insert(root.to_owned());
-                cache.backup_device.get_or_insert_with(uuid::Uuid::new_v4);
-                Ok(())
-            })
-        });
-        match result {
-            Ok(cache) => self.agenda.reconcile(cache),
-            Err(error) => self.agenda.drive_message = error.to_string(),
-        }
-    }
-
     pub(crate) fn refresh_drive_backup_jobs(&mut self, cx: &mut Context<Self>) {
         if !self.agenda.cache.automatic_drive_backups || self.agenda.cache.drive.is_none() {
             self.agenda.backup_timer = None;
             return;
         }
-        if let Some(root) = self
-            .local_recordings_path()
-            .or_else(|| self.recording.library.clone())
-        {
-            self.remember_backup_library(&root);
+        if self.agenda.cache.automatic_drive_canonical_root.is_none() {
+            let Some(legacy) = self.agenda.cache.automatic_drive_backfill_library.clone() else {
+                return;
+            };
+            let grant = self.agenda.cache.drive;
+            let migrated = self.agenda.path().and_then(|path| {
+                Cache::update(&path, |cache| {
+                    if cache.drive != grant
+                        || !cache.automatic_drive_backups
+                        || cache.automatic_drive_backfill_library.as_ref() != Some(&legacy)
+                    {
+                        return Err(changed());
+                    }
+                    if cache.automatic_drive_canonical_root.is_none() {
+                        cache.automatic_drive_canonical_root = Some(approved_root(&legacy)?);
+                    }
+                    Ok(())
+                })
+            });
+            match migrated {
+                Ok(cache) => self.agenda.reconcile(cache),
+                Err(error) => {
+                    self.agenda.drive_message = error.to_string();
+                    return;
+                }
+            }
         }
         if self.agenda.backup_timer.is_some() {
             self.reconcile_automatic_backups(cx);
@@ -296,9 +251,9 @@ impl Reader {
         let Some(grant) = self.agenda.cache.drive else {
             return;
         };
-        if self.agenda.cache.backup_libraries.is_empty() {
+        let Some(root) = self.agenda.cache.automatic_drive_canonical_root.clone() else {
             return;
-        }
+        };
         let Ok(path) = self.agenda.path() else {
             return;
         };
@@ -317,94 +272,68 @@ impl Reader {
                     let cache = Cache::load(&path)?;
                     let consent = BackupConsent {
                         grant,
+                        root,
                         since: cache.automatic_drive_backups_since,
                         backfill_library: cache.automatic_drive_backfill_library.clone(),
                     };
                     consent.check(&cache, &stopped)?;
-                    let since = cache.automatic_drive_backups_since.ok_or_else(changed)?;
                     let mut candidates = Vec::new();
                     let mut owners = Vec::new();
-                    let mut baselines = Vec::new();
                     let mut notices = Vec::new();
                     let device = cache.backup_device.ok_or_else(changed)?;
-                    for library_root in &cache.backup_libraries {
-                        let library = library_key(library_root);
-                        let listings = match Notebook::discover(library_root) {
-                            Ok(listings) => listings,
-                            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                            Err(error) => {
-                                add_notice(&mut notices, error.to_string());
-                                continue;
-                            }
-                        };
-                        for listing in listings {
-                            if stopped.load(Ordering::Acquire) {
-                                break;
-                            }
-                            let Ok((current_fingerprint, modified)) = fingerprint(&listing.path)
-                            else {
-                                add_notice(
-                                    &mut notices,
-                                    format!("{} could not be checked", listing.title),
-                                );
-                                continue;
-                            };
-                            let key = format!("{library}:{}", listing.id);
-                            // IDs alone are shared when a notebook is copied to another device.
-                            // Scope ownership to this local library so retention can never remove
-                            // an automatic copy made from a different device/library.
-                            let owner_id =
-                                hex::encode(Sha256::digest(format!("{device}:{key}").as_bytes()));
-                            // The invitation or imported recording date can be in the future.
-                            // Eligibility follows local creation and edits.
-                            let created = directory_created_after(&listing.path, since);
-                            let state = cache.automatic_backups.get(&key);
-                            let backfill_library = should_backfill_library(
-                                cache.automatic_drive_backfill_library.as_deref(),
-                                library_root,
-                            );
-                            let decision = backup_decision(
-                                state,
-                                &library,
-                                &current_fingerprint,
-                                modified,
-                                created,
-                                since,
-                                backfill_library,
-                            );
-                            if state.is_some_and(|state| state.retention_pending) {
-                                owners.push((key.clone(), owner_id.clone()));
-                            }
-                            match decision {
-                                BackupDecision::Baseline => baselines.push((
-                                    key,
-                                    AutomaticBackupState {
-                                        library: library.clone(),
-                                        fingerprint: current_fingerprint,
-                                        backed_up_at: None,
-                                        retention_pending: false,
-                                    },
-                                )),
-                                BackupDecision::Unchanged => {}
-                                BackupDecision::Upload => candidates.push(Candidate {
-                                    key,
-                                    library: library.clone(),
-                                    path: listing.path,
-                                    title: listing.title,
-                                    fingerprint: current_fingerprint,
-                                    owner_id,
-                                }),
-                            }
-                        }
+                    let legacy_root = consent.backfill_library.as_ref().ok_or_else(changed)?;
+                    let library = library_key(legacy_root);
+                    let sessions = consent.root.join("sessions");
+                    if consent.root.canonicalize()? != consent.root {
+                        return Err(changed());
                     }
-                    if !baselines.is_empty() {
-                        Cache::update(&path, |cache| {
-                            consent.check(cache, &stopped)?;
-                            for (key, baseline) in baselines {
-                                cache.automatic_backups.entry(key).or_insert(baseline);
-                            }
-                            Ok(())
-                        })?;
+                    match sessions.canonicalize() {
+                        Ok(path) if path == sessions => {}
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                            return Ok(String::new());
+                        }
+                        Err(error) => return Err(error),
+                        Ok(_) => return Err(changed()),
+                    }
+                    let listings = Notebook::discover(&consent.root)?;
+                    for listing in listings {
+                        if stopped.load(Ordering::Acquire) {
+                            break;
+                        }
+                        if !consent.permits_session(&listing.path) {
+                            continue;
+                        }
+                        let Ok(current_fingerprint) = fingerprint(&listing.path) else {
+                            add_notice(
+                                &mut notices,
+                                format!("{} could not be checked", listing.title),
+                            );
+                            continue;
+                        };
+                        let key = format!("{library}:{}", listing.id);
+                        // IDs alone are shared when a notebook is copied to another device.
+                        // Scope ownership to this local library so retention can never remove
+                        // an automatic copy made from a different device/library.
+                        let owner_id =
+                            hex::encode(Sha256::digest(format!("{device}:{key}").as_bytes()));
+                        let state = cache.automatic_backups.get(&key);
+                        if state.is_some_and(|state| state.retention_pending) {
+                            owners.push((key.clone(), owner_id.clone()));
+                        }
+                        if state.is_some_and(|state| {
+                            state.fingerprint == current_fingerprint
+                                && (state.backed_up_at.is_some() || state.too_large)
+                        }) {
+                            continue;
+                        }
+                        candidates.push(Candidate {
+                            key,
+                            library: library.clone(),
+                            path: listing.path,
+                            title: listing.title,
+                            fingerprint: current_fingerprint,
+                            owner_id,
+                        });
                     }
                     owners.sort();
                     owners.dedup();
@@ -428,6 +357,21 @@ impl Reader {
                                 )
                             {
                                 return Err(error);
+                            }
+                            if error.kind() == io::ErrorKind::FileTooLarge {
+                                Cache::update(&path, |cache| {
+                                    consent.check(cache, &stopped)?;
+                                    cache.automatic_backups.insert(
+                                        candidate.key.clone(),
+                                        AutomaticBackupState {
+                                            library: candidate.library.clone(),
+                                            fingerprint: candidate.fingerprint.clone(),
+                                            too_large: true,
+                                            ..AutomaticBackupState::default()
+                                        },
+                                    );
+                                    Ok(())
+                                })?;
                             }
                             add_notice(&mut notices, error.to_string());
                             continue;
@@ -481,11 +425,17 @@ impl Reader {
 
 struct BackupConsent {
     grant: super::Connection,
+    root: PathBuf,
     since: Option<i64>,
     backfill_library: Option<PathBuf>,
 }
 
 impl BackupConsent {
+    fn permits_session(&self, path: &Path) -> bool {
+        path.parent() == Some(self.root.join("sessions").as_path())
+            && path.canonicalize().ok().as_deref() == Some(path)
+    }
+
     fn check(&self, cache: &Cache, stopped: &AtomicBool) -> io::Result<()> {
         if stopped.load(Ordering::Acquire) {
             return Err(io::Error::new(
@@ -495,6 +445,7 @@ impl BackupConsent {
         }
         if !cache.automatic_drive_backups
             || cache.drive != Some(self.grant)
+            || cache.automatic_drive_canonical_root.as_ref() != Some(&self.root)
             || cache.automatic_drive_backups_since != self.since
             || cache.automatic_drive_backfill_library != self.backfill_library
         {
@@ -520,28 +471,25 @@ fn upload_candidate(
     stopped: &AtomicBool,
 ) -> io::Result<()> {
     consent.check_latest(path, stopped)?;
-    let temp = tempfile::tempdir()?;
-    let archive_path = temp.path().join("notebook.zip");
-    sonafolio_notebook::backup::export_backup(&candidate.path, &archive_path)?;
-    let mut archive = fs::File::open(&archive_path)?;
-    let size = archive.metadata()?.len();
-    let id = archive_digest(&mut archive, stopped)?;
-    consent.check_latest(path, stopped)?;
-    let title = format!("{}.sonafolio.zip", safe_title(&candidate.title));
-    google
-        .upload_backup_archive(
-            token,
-            sonafolio_google::BackupArchive {
-                id: &id,
-                name: &title,
-                size,
-                automatic_owner: Some(&candidate.owner_id),
-            },
-            &mut archive,
-            stopped,
-        )
-        .map_err(io::Error::other)?;
-    let (latest, _) = fingerprint(&candidate.path)?;
+    if !consent.permits_session(&candidate.path) {
+        return Err(changed());
+    }
+    upload_notebook(
+        google,
+        token,
+        &candidate.path,
+        &candidate.title,
+        Some(&candidate.owner_id),
+        stopped,
+        || {
+            consent.check_latest(path, stopped)?;
+            if !consent.permits_session(&candidate.path) {
+                return Err(changed());
+            }
+            Ok(())
+        },
+    )?;
+    let latest = fingerprint(&candidate.path)?;
     if latest != candidate.fingerprint {
         return Ok(());
     }
@@ -555,6 +503,7 @@ fn upload_candidate(
                 fingerprint: candidate.fingerprint.clone(),
                 backed_up_at: Some(Utc::now().to_rfc3339()),
                 retention_pending: true,
+                too_large: false,
             },
         );
         Ok(())
@@ -648,41 +597,6 @@ fn add_notice(notices: &mut Vec<String>, message: String) {
     }
 }
 
-fn archive_digest(file: &mut fs::File, cancel: &AtomicBool) -> io::Result<String> {
-    file.rewind()?;
-    let mut hash = Sha256::new();
-    let mut bytes = [0; 64 * 1024];
-    loop {
-        if cancel.load(Ordering::Acquire) {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "Drive backup cancelled.",
-            ));
-        }
-        let count = file.read(&mut bytes)?;
-        if count == 0 {
-            break;
-        }
-        hash.update(&bytes[..count]);
-    }
-    file.rewind()?;
-    Ok(hex::encode(hash.finalize()))
-}
-
-fn safe_title(title: &str) -> String {
-    let title: String = title
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(120)
-        .collect();
-    let title = title.trim();
-    if title.is_empty() {
-        "Notebook".to_owned()
-    } else {
-        title.to_owned()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -701,82 +615,16 @@ mod tests {
     }
 
     #[test]
-    fn backup_decision_baselines_pre_opt_in_and_skips_unchanged_notebooks() {
-        assert_eq!(
-            backup_decision(None, "library", "one", 100, false, 200, false),
-            BackupDecision::Baseline
-        );
-        assert_eq!(
-            backup_decision(None, "library", "one", 100, true, 200, false),
-            BackupDecision::Upload
-        );
-        assert_eq!(
-            backup_decision(None, "library", "one", 200, false, 200, false),
-            BackupDecision::Upload
-        );
-        let state = AutomaticBackupState {
-            library: "library".into(),
-            fingerprint: "one".into(),
-            backed_up_at: Some("2026-12-04T10:00:00Z".into()),
-            retention_pending: false,
-        };
-        assert_eq!(
-            backup_decision(Some(&state), "library", "one", 500, true, 200, false),
-            BackupDecision::Unchanged
-        );
-        assert_eq!(
-            backup_decision(Some(&state), "library", "two", 500, true, 200, false),
-            BackupDecision::Upload
-        );
-    }
-
-    #[test]
-    fn backfill_uploads_old_baselines_and_skips_successful_copies() {
-        let baseline = AutomaticBackupState {
-            library: "library".into(),
-            fingerprint: "one".into(),
-            ..Default::default()
-        };
-        assert_eq!(
-            backup_decision(None, "library", "one", 100, false, 200, true),
-            BackupDecision::Upload
-        );
-        assert_eq!(
-            backup_decision(Some(&baseline), "library", "one", 100, false, 200, true),
-            BackupDecision::Upload
-        );
-        let uploaded = AutomaticBackupState {
-            backed_up_at: Some("last success".into()),
-            ..baseline
-        };
-        assert_eq!(
-            backup_decision(Some(&uploaded), "library", "one", 100, false, 200, true),
-            BackupDecision::Unchanged
-        );
-    }
-
-    #[test]
-    fn existing_notebook_backfill_is_limited_to_the_selected_library() {
-        let selected = Path::new("/recordings/primary");
-        assert!(should_backfill_library(Some(selected), selected));
-        assert!(!should_backfill_library(
-            Some(selected),
-            Path::new("/recordings/other")
-        ));
-        assert!(!should_backfill_library(None, selected));
-    }
-
-    #[test]
     fn fingerprint_ignores_files_excluded_from_the_archive() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("session.json"), "session").unwrap();
-        let first = fingerprint(dir.path()).unwrap().0;
+        let first = fingerprint(dir.path()).unwrap();
         fs::write(dir.path().join("embeddings.json"), "first").unwrap();
         fs::write(dir.path().join(".sonafolio-shared-cache"), "first").unwrap();
-        let after_excluded = fingerprint(dir.path()).unwrap().0;
+        let after_excluded = fingerprint(dir.path()).unwrap();
         assert_eq!(first, after_excluded);
         fs::write(dir.path().join("notes.json"), "private notebook notes").unwrap();
-        let after_included = fingerprint(dir.path()).unwrap().0;
+        let after_included = fingerprint(dir.path()).unwrap();
         assert_ne!(after_excluded, after_included);
     }
 
@@ -805,7 +653,8 @@ mod tests {
     #[test]
     fn backup_permission_guard_rejects_cancellation_and_changed_consent() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("agenda.json");
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("agenda.json");
         let grant = super::super::Connection {
             id: uuid::Uuid::new_v4(),
             method: super::super::Method::Feed,
@@ -814,14 +663,22 @@ mod tests {
         Cache::update(&path, |cache| {
             cache.automatic_drive_backups = true;
             cache.drive = Some(grant);
+            cache.automatic_drive_canonical_root = Some(root.clone());
             Ok(())
         })
         .unwrap();
         let consent = BackupConsent {
             grant,
+            root,
             since: None,
             backfill_library: None,
         };
+        let approved = consent.root.join("sessions/one");
+        let other = consent.root.join("second-library/sessions/two");
+        fs::create_dir_all(&approved).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        assert!(consent.permits_session(&approved));
+        assert!(!consent.permits_session(&other));
         let cancel = AtomicBool::new(false);
         assert!(consent.check_latest(&path, &cancel).is_ok());
         cancel.store(true, Ordering::Release);
