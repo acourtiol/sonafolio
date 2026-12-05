@@ -80,6 +80,13 @@ impl Offer {
             Self::Github(c) => c.version(),
         }
     }
+    fn revision(&self) -> u64 {
+        match self {
+            Self::Component(component) => component.revision(),
+            Self::Github(update) => update.revision(),
+        }
+    }
+
     fn bytes(&self) -> u64 {
         match self {
             Self::Component(c) => c.bytes(),
@@ -125,8 +132,8 @@ pub(super) struct Manager {
     installed: Vec<Installed>,
     pub installed_history_open: bool,
     scan_requested: bool,
-    install_requested: bool,
-    requested_component: Option<&'static str>,
+    approved_offers: BTreeMap<String, u64>,
+    authorize_scan: Option<BTreeSet<String>>,
     retry_after: u64,
     next_discovery: u64,
 }
@@ -137,18 +144,31 @@ enum Work {
 }
 
 impl Manager {
-    fn next_work(&self, time: u64, offers: bool) -> Option<Work> {
+    fn offer_is_authorized(&self, id: &str, revision: u64) -> bool {
+        self.settings.mode == Mode::Automatic || self.approved_offers.get(id) == Some(&revision)
+    }
+
+    fn approve_available_offers(&mut self) {
+        self.approved_offers = self
+            .offers
+            .iter()
+            .map(|offer| (offer.id().to_owned(), offer.revision()))
+            .collect();
+    }
+
+    fn clear_install_approval(&mut self) {
+        self.approved_offers.clear();
+        self.authorize_scan = None;
+    }
+
+    fn next_work(&self, time: u64, authorized_offer: bool) -> Option<Work> {
         if self.scan_requested {
             return Some(Work::Scan);
         }
         if self.retry_after > time {
             return None;
         }
-        if offers
-            && (self.install_requested
-                || self.requested_component.is_some()
-                || self.settings.mode == Mode::Automatic)
-        {
+        if authorized_offer {
             return Some(Work::Install);
         }
         let due = self.settings.mode != Mode::Manual
@@ -169,8 +189,8 @@ impl Manager {
             installed: Vec::new(),
             installed_history_open: false,
             scan_requested,
-            install_requested: false,
-            requested_component: None,
+            approved_offers: BTreeMap::new(),
+            authorize_scan: None,
             retry_after: 0,
             next_discovery: 0,
         }
@@ -405,7 +425,12 @@ impl Reader {
         self.runtime_updates.settings.recommended = true;
         self.runtime_updates.retry_after = 0;
         self.runtime_updates.scan_requested = true;
-        self.runtime_updates.install_requested = true;
+        self.runtime_updates.authorize_scan = Some(
+            self.recommended_components()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        );
         self.save_preferences();
         self.start_runtime_updates(cx);
         self.runtime_tick(cx);
@@ -420,7 +445,7 @@ impl Reader {
     }
 
     fn request_runtime_component(&mut self, component: &'static str, cx: &mut Context<Self>) {
-        self.runtime_updates.requested_component = Some(component);
+        self.runtime_updates.authorize_scan = Some([component.to_owned()].into());
         self.runtime_updates.retry_after = 0;
         self.runtime_updates.scan_requested = true;
         self.start_runtime_updates(cx);
@@ -475,7 +500,7 @@ impl Reader {
                         Duration::from_millis(350)
                     } else if manager.job.is_some()
                         || manager.scan_requested
-                        || manager.install_requested
+                        || !manager.approved_offers.is_empty()
                         || (manager.settings.mode == Mode::Automatic && !manager.offers.is_empty())
                     {
                         Duration::from_secs(2)
@@ -584,7 +609,7 @@ impl Reader {
         let has_offer = s
             .offers
             .iter()
-            .any(|offer| s.requested_component.is_none_or(|id| id == offer.id()));
+            .any(|offer| s.offer_is_authorized(offer.id(), offer.revision()));
         match s.next_work(now(), has_offer) {
             Some(Work::Scan) => self.scan_runtime_updates(cx),
             Some(Work::Install) => self.install_runtime_update(cx),
@@ -618,7 +643,10 @@ impl Reader {
         if self.runtime_updates.settings.recommended {
             ids.extend(self.recommended_components().into_iter().map(str::to_owned));
         }
-        ids.extend(self.runtime_updates.requested_component.map(str::to_owned));
+        let authorize_scan = self.runtime_updates.authorize_scan.take();
+        if let Some(components) = &authorize_scan {
+            ids.extend(components.iter().cloned());
+        }
         for &id in COMPONENTS {
             if root.join(id).is_dir() {
                 ids.insert(id.into());
@@ -664,20 +692,26 @@ impl Reader {
                     updates.offers = result.offers;
                     updates.installed = result.installed;
                     updates.errors = result.errors;
-                    if let Some(id) = updates.requested_component
-                        && !updates.offers.iter().any(|offer| offer.id() == id)
-                        && !updates.scan_requested
-                    {
-                        updates.requested_component = None;
+                    updates.approved_offers.retain(|id, revision| {
+                        updates
+                            .offers
+                            .iter()
+                            .any(|offer| offer.id() == id && offer.revision() == *revision)
+                    });
+                    if let Some(components) = authorize_scan {
+                        updates.approved_offers.extend(
+                            updates
+                                .offers
+                                .iter()
+                                .filter(|offer| components.contains(offer.id()))
+                                .map(|offer| (offer.id().to_owned(), offer.revision())),
+                        );
                     }
                     if updates.errors.is_empty() {
                         updates.settings.last_checked = now();
                         updates.next_discovery = 0;
                     } else {
                         updates.next_discovery = now() + 3600;
-                    }
-                    if updates.offers.is_empty() {
-                        updates.install_requested = false;
                     }
                     reader.save_preferences();
                 }
@@ -688,12 +722,14 @@ impl Reader {
     }
 
     fn install_runtime_update(&mut self, cx: &mut Context<Self>) {
-        let requested = self.runtime_updates.requested_component;
         let Some(offer) = self
             .runtime_updates
             .offers
             .iter()
-            .find(|offer| requested.is_none_or(|id| id == offer.id()))
+            .find(|offer| {
+                self.runtime_updates
+                    .offer_is_authorized(offer.id(), offer.revision())
+            })
             .cloned()
         else {
             return;
@@ -736,13 +772,8 @@ impl Reader {
                 updates.job = None;
                 match result {
                     Ok(_) => {
-                        if updates.requested_component == Some(offer.id()) {
-                            updates.requested_component = None;
-                        }
+                        updates.approved_offers.remove(offer.id());
                         updates.offers.retain(|p| p.id() != offer.id());
-                        if updates.offers.is_empty() {
-                            updates.install_requested = false;
-                        }
                         updates
                             .installed
                             .retain(|installed| installed.id != offer.id());
@@ -762,9 +793,7 @@ impl Reader {
                         if e.kind() == io::ErrorKind::Interrupted
                             || cancel.load(Ordering::Acquire) => {}
                     Err(e) => {
-                        if updates.requested_component == Some(offer.id()) {
-                            updates.requested_component = None;
-                        }
+                        updates.approved_offers.clear();
                         updates.errors.push(format!("{} · {e}", offer.id()));
                         updates.offers.retain(|p| p.id() != offer.id());
                         updates.retry_after = now() + 300;
@@ -772,6 +801,8 @@ impl Reader {
                 }
                 cx.notify();
             });
+                        updates.settings.pending = !updates.offers.is_empty();
+                        reader.save_preferences();
         })
         .detach();
     }
@@ -832,11 +863,26 @@ mod tests {
     fn one_offline_publisher_does_not_block_known_updates_or_spin() {
         let mut manager = Manager::new(Settings::default());
         let today = DAY * 10;
+    #[test]
+    fn install_approval_applies_only_to_the_requested_revision() {
+        for mode in [Mode::Notify, Mode::Manual] {
+            let mut manager = Manager::new(Settings {
+                mode,
+                ..Settings::default()
+            });
+            manager.approved_offers.insert("speakers".into(), 12);
+            assert!(manager.offer_is_authorized("speakers", 12));
+            assert!(!manager.offer_is_authorized("speakers", 13));
+            assert!(!manager.offer_is_authorized("media-ffmpeg", 12));
+            manager.clear_install_approval();
+            assert!(!manager.offer_is_authorized("speakers", 12));
+        }
+    }
+
         manager.next_discovery = today + 3600;
         assert_eq!(manager.next_work(today, true), Some(Work::Install));
         manager.settings.mode = Mode::Notify;
-        assert_eq!(manager.next_work(today, true), None);
-        manager.install_requested = true;
+        assert_eq!(manager.next_work(today, false), None);
         assert_eq!(manager.next_work(today, true), Some(Work::Install));
         assert_eq!(manager.next_work(today, false), None);
         manager.settings.mode = Mode::Manual;

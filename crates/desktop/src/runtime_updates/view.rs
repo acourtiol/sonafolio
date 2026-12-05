@@ -65,7 +65,7 @@ impl Reader {
                 if let Some(job) = &reader.runtime_updates.job {
                     job.cancel.store(true, Ordering::Release);
                 }
-                reader.runtime_updates.install_requested = false;
+                reader.runtime_updates.clear_install_approval();
                 reader.runtime_updates.retry_after = 0;
                 reader.save_preferences();
                 cx.notify();
@@ -99,7 +99,7 @@ impl Reader {
                     if let Some(job) = &reader.runtime_updates.job {
                         job.cancel.store(true, Ordering::Release);
                     }
-                    reader.runtime_updates.install_requested = false;
+                    reader.runtime_updates.clear_install_approval();
                     reader.runtime_updates.retry_after = super::now() + super::DAY;
                     cx.notify();
                 },
@@ -138,7 +138,7 @@ impl Reader {
                     )
                     .into(),
                     |reader, cx| {
-                        reader.runtime_updates.install_requested = true;
+                        reader.runtime_updates.approve_available_offers();
                         reader.runtime_updates.retry_after = 0;
                         reader.runtime_tick(cx);
                         cx.notify();
