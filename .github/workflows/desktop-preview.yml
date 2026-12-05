@@ -244,6 +244,19 @@ jobs:
             --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
           sha256sum --strict --check SHA256SUMS
+      - name: Check that the installer can provision Mac runtimes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -e '
+            any(.[]; .prerelease and (.draft | not)
+              and (.tag_name | test("^runtime-macos-v1-[0-9]+$"))
+              and ([.assets[] | select(.state == "uploaded")
+                | select(.digest // "" | test("^sha256:[a-f0-9]{64}$")) | .name]
+                | contains(["sonafolio-speech-cpu-macos-arm64.tar.gz",
+                            "sonafolio-speech-metal-macos-arm64.tar.gz",
+                            "sonafolio-speech-coreml-macos-arm64.tar.gz",
+                            "sonafolio-speakers-macos-arm64.tar.gz"])))'
       - name: Publish the verified installer set
         env:
           GH_TOKEN: ${{ github.token }}
