@@ -570,6 +570,7 @@ pub(super) fn render_revision_feedback(
     }
     div()
         .id("shared-revision-feedback")
+        .w_full()
         .flex()
         .flex_col()
         .gap_2()

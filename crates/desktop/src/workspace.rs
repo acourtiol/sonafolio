@@ -865,6 +865,9 @@ impl Reader {
                 ))
             })
             .children(self.overview_highlights(cx))
+            .when(self.shared_revision.is_some(), |panel| {
+                panel.child(crate::sharing::render_revision_feedback(self, cx))
+            })
             .child(note);
         let mut follow = div().w_full().flex().flex_wrap().gap_2();
         follow = follow.child(super::button(
