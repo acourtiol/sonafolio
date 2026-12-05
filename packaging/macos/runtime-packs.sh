@@ -7,9 +7,6 @@ fi
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 output=${1:?Usage: runtime-packs.sh OUTPUT_DIRECTORY}
 mkdir -p "$output"
-source_cache=$(mktemp -d)
-stage=$(mktemp -d)
-trap 'rm -rf "$source_cache" "$stage"' EXIT
 sign_code() {
     if [ -n "${SONAFOLIO_MAC_SIGN_IDENTITY:-}" ]; then
         codesign --force --options runtime --timestamp --sign "$SONAFOLIO_MAC_SIGN_IDENTITY" "$1"
@@ -37,10 +34,22 @@ files = {
     "speaker_model_campplus_sha256": pins["models"]["campplus"]["sha256"],
     "speaker_model_segmentation_sha256": pins["models"]["segmentation_archive"]["sha256"],
 }
-for path in ("packaging/build-whisper.py", "packaging/build-speakers.py", "build/SpeakerRuntime.json"):
+for path in (
+    "packaging/build-whisper.py", "packaging/build-speakers.py",
+    "packaging/macos/runtime-packs.sh", "build/SpeakerRuntime.json",
+):
     files[path] = hashlib.sha256((root / path).read_bytes()).hexdigest()
 Path(sys.argv[2]).write_text("".join(f"{files[name]}  {name}\n" for name in sorted(files)))
 PY
+if [ "${2:-}" = "--fingerprint" ]; then
+    exit 0
+fi
+source_cache=$(mktemp -d)
+stage=$(mktemp -d)
+trap 'rm -rf "$source_cache" "$stage"' EXIT
+if [ -n "${SONAFOLIO_WHISPER_SOURCE_ARCHIVE:-}" ]; then
+    cp "$SONAFOLIO_WHISPER_SOURCE_ARCHIVE" "$source_cache/whisper.cpp.tar.gz"
+fi
 for backend in metal coreml cpu; do
     id="speech-$backend"
     runtime="$stage/$id"
@@ -50,6 +59,7 @@ for backend in metal coreml cpu; do
     install -m 755 "$runtime/build/whisper-cli" "$runtime/bin/whisper-cli"
     install -m 644 "$runtime/build/whisper.cpp-LICENSE" "$runtime/LICENSE"
     sign_code "$runtime/bin/whisper-cli"
+    "$runtime/bin/whisper-cli" --help >/dev/null 2>&1
     otool -L "$runtime/bin/whisper-cli" > "$runtime/dependencies.txt"
     tar -C "$runtime" -czf "$output/sonafolio-$id-macos-arm64.tar.gz" bin LICENSE dependencies.txt
 done
