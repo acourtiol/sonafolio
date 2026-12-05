@@ -53,8 +53,13 @@ sh packaging/macos/bundle.sh target/release/sonafolio-desktop "target/Sonafolio.
 open "target/Sonafolio.app"
 ```
 
-For Linux development, install the ALSA, fontconfig, XCB, and xkbcommon
-development packages.
+On Ubuntu or Debian, install the Linux build dependencies used by CI.
+
+```sh
+sudo apt-get install cmake pkg-config libasound2-dev libfontconfig1-dev libfreetype-dev \
+  libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+  libxcb-xkb-dev libxrandr-dev libxi-dev libxfixes-dev
+```
 
 Runtime paths, transcription language, and model preferences are remembered in
 per-user preview settings on each computer.
