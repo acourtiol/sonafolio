@@ -65,7 +65,7 @@ pub(super) fn discover(platform: RuntimePlatform) -> io::Result<Component> {
         version: pins.version,
         revision: 2_000_003,
         entry,
-        recipe: Recipe::Speakers(pack),
+        recipe: Recipe::Speakers(Box::new(pack)),
     })
 }
 

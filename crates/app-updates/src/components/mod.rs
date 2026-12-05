@@ -33,7 +33,7 @@ pub struct Component {
 enum Recipe {
     OpenVino(Vec<Asset>),
     MacosMedia(Vec<Asset>),
-    Speakers(speakers::Pack),
+    Speakers(Box<speakers::Pack>),
 }
 
 impl Component {
