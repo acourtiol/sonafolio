@@ -435,21 +435,24 @@ impl Reader {
         if self.speakers.automatic && sonafolio_speakers::LocalSpeakers::discover().is_err() {
             ids.push("speakers");
         }
-        if self.recording.engines.onboarding_cuda_asset().is_some() {
-            ids.push("speech-cuda");
-        }
+        let cuda = self.recording.engines.onboarding_cuda_asset().is_some();
         let suggested = self.recording.engines.suggested_runtime_pack_ids();
-        for id in [
-            "speech-cpu",
-            "speech-metal",
-            "speech-coreml",
-            "speech-vulkan",
-            "speech-openvino",
-        ] {
-            if suggested.iter().any(|candidate| candidate == id) {
-                ids.push(id);
-            }
+        if suggested.iter().any(|id| id == "speech-cpu") {
+            ids.push("speech-cpu");
         }
+        let accelerator = if cuda {
+            Some("speech-cuda")
+        } else {
+            [
+                "speech-coreml",
+                "speech-metal",
+                "speech-openvino",
+                "speech-vulkan",
+            ]
+            .into_iter()
+            .find(|id| suggested.iter().any(|candidate| candidate == *id))
+        };
+        ids.extend(accelerator);
         ids
     }
 

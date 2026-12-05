@@ -358,8 +358,8 @@ impl Reader {
         l: Language,
     ) -> gpui::Div {
         let mut details = div().text_sm().flex().flex_col().gap_1().child(l.pick(
-            format!("Download total · {}", quoted_size(bytes, l)),
-            format!("Total du téléchargement · {}", quoted_size(bytes, l)),
+            format!("Estimated download · {}", quoted_size(bytes, l)),
+            format!("Téléchargement estimé · {}", quoted_size(bytes, l)),
         ));
         if draft.estimated_fastflowlm_runtime.is_some() {
             details = details.child(l.pick(

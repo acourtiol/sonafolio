@@ -657,6 +657,7 @@ impl SpeechEngines {
             let available = matches!(backend, Compute::Automatic | Compute::Cpu)
                 || self.asset_for_backend(backend).is_some()
                 || (backend == Compute::Rocm && self.rocm_runtime_id().is_some())
+                || (backend == Compute::Vulkan && self.graphics.available.is_some())
                 || (sonafolio_speech::supports_mlx()
                     && matches!(backend, Compute::Metal | Compute::CoreMl))
                 || self.engine(backend).is_some();
@@ -1183,6 +1184,11 @@ impl Reader {
         self.status.clear();
         if backend == Compute::Rocm {
             self.request_rocm_runtime_check(cx);
+        } else if backend == Compute::Vulkan
+            && self.graphics.available.is_some()
+            && self.engine(backend).is_none()
+        {
+            self.request_runtime_component("speech-vulkan", cx);
         } else if sonafolio_speech::supports_mlx() {
             let component = match backend {
                 Compute::Metal => Some("speech-metal"),
