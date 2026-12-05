@@ -127,7 +127,7 @@ impl CatalogModel {
                 "The managed model directory is unavailable.",
             ));
         }
-        let mut entries = Vec::new();
+        let mut paths = Vec::new();
         for (filename, _) in self.artifacts() {
             let relative = Path::new(filename);
             if !relative
@@ -138,25 +138,33 @@ impl CatalogModel {
                     "The model catalog contains an invalid path.",
                 ));
             }
-            // The Windows .NET app uses the same managed directory and can leave
-            // resumable downloads here. Rust's cancellable temporary files self-clean.
-            for path in [
-                relative.to_owned(),
-                relative.with_added_extension("partial"),
-            ] {
-                let full = root.join(&path);
-                guard_links(&full)?;
-                match fs::symlink_metadata(full) {
-                    Ok(metadata) if regular(&metadata) => entries.push(ManagedFile {
-                        relative: path,
-                        bytes: metadata.len(),
-                        modified: metadata.modified().ok(),
-                        created: metadata.created().ok(),
-                    }),
-                    Ok(_) => return Err(protected_path()),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error),
-                }
+            // Older versions can leave a resumable partial beside the pinned file.
+            paths.push(root.join(relative));
+            paths.push(root.join(relative.with_added_extension("partial")));
+            if matches!(self, Self::Speech(family) if family != Family::Parakeet)
+                && let Some(artifact) = artifacts()
+                    .iter()
+                    .find(|artifact| artifact.file == filename)
+            {
+                paths.extend(crate::publisher_models::installed_paths(root, artifact)?);
+            }
+        }
+        let mut entries = Vec::new();
+        for full in paths {
+            guard_links(&full)?;
+            match fs::symlink_metadata(&full) {
+                Ok(metadata) if regular(&metadata) => entries.push(ManagedFile {
+                    relative: full
+                        .strip_prefix(root)
+                        .map_err(io::Error::other)?
+                        .to_owned(),
+                    bytes: metadata.len(),
+                    modified: metadata.modified().ok(),
+                    created: metadata.created().ok(),
+                }),
+                Ok(_) => return Err(protected_path()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
             }
         }
         Ok(ManagedDownloads {
@@ -256,7 +264,7 @@ fn regular(metadata: &Metadata) -> bool {
     metadata.is_file() && !linked(metadata)
 }
 
-fn guard_links(path: &Path) -> io::Result<()> {
+pub(crate) fn guard_links(path: &Path) -> io::Result<()> {
     for ancestor in path.ancestors() {
         match fs::symlink_metadata(ancestor) {
             Ok(info) if linked(&info) => return Err(protected_path()),

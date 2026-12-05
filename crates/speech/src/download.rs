@@ -511,8 +511,36 @@ pub fn download_assistant_model(
     Ok(path)
 }
 
-/// Verify an existing local embedding asset before using it for notebook search.
-/// Verify an installed single-file speech model against its catalog size and digest.
+/// Check a downloaded Whisper family for a new immutable publisher revision.
+pub fn refresh_whisper_model(
+    family: Family,
+    directory: &Path,
+    cancelled: &AtomicBool,
+    received: &AtomicU64,
+    qualify: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<bool> {
+    let candidate = crate::catalog::catalog_models(directory)
+        .into_iter()
+        .filter(|candidate| candidate.family == family && candidate.path.is_file())
+        .filter(|candidate| candidate.artifact.is_some())
+        .min_by_key(ModelCandidate::file_bytes)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Download a catalog Whisper model first.",
+            )
+        })?;
+    verify_speech_model(&candidate, cancelled)?;
+    crate::publisher_models::refresh(
+        directory,
+        candidate.artifact.unwrap(),
+        cancelled,
+        received,
+        qualify,
+    )
+}
+
+/// Verify an installed single-file speech model against its recorded size and digest.
 pub fn verify_speech_model(model: &ModelCandidate, cancelled: &AtomicBool) -> io::Result<()> {
     let artifact = model.artifact.ok_or_else(|| {
         io::Error::new(
@@ -520,12 +548,13 @@ pub fn verify_speech_model(model: &ModelCandidate, cancelled: &AtomicBool) -> io
             "Expected a catalog Whisper model file",
         )
     })?;
-    verify_contents(
-        &mut File::open(&model.path)?,
-        artifact.bytes,
-        &artifact.sha256,
-        cancelled,
-    )
+    let (bytes, hash) = model
+        .revision
+        .as_ref()
+        .map_or((artifact.bytes, artifact.sha256.as_str()), |revision| {
+            (revision.bytes, revision.sha256.as_str())
+        });
+    verify_contents(&mut File::open(&model.path)?, bytes, hash, cancelled)
 }
 
 #[test]
@@ -761,7 +790,7 @@ fn fetch_to_temp(
     Ok(temporary)
 }
 
-fn curl_executable() -> PathBuf {
+pub(crate) fn curl_executable() -> PathBuf {
     #[cfg(windows)]
     if let Some(directory) = std::env::var_os("SystemRoot") {
         return PathBuf::from(directory).join("System32/curl.exe");

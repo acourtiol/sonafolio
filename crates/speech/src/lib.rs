@@ -9,11 +9,12 @@ pub mod model_storage;
 pub mod openvino;
 mod parakeet;
 mod parakeet_audio;
+mod publisher_models;
 pub mod runtime_tools;
 pub use download::{
     SpeechAccelerator, accelerator_download_bytes, download_assistant_model,
     download_catalog_component, download_model, download_model_with_accelerator,
-    verify_embedding_model, verify_speech_model,
+    refresh_whisper_model, verify_embedding_model, verify_speech_model,
 };
 pub use openvino::OpenVinoDevice;
 

@@ -346,6 +346,7 @@ pub struct ModelCandidate {
     bytes: u64,
     variant_order: usize,
     pub(crate) artifact: Option<&'static Artifact>,
+    pub(crate) revision: Option<crate::publisher_models::ModelRevision>,
 }
 
 impl ModelCandidate {
@@ -381,6 +382,7 @@ pub fn catalog_models(directory: &Path) -> Vec<ModelCandidate> {
                         bytes: artifact.bytes,
                         variant_order,
                         artifact: Some(artifact),
+                        revision: None,
                     })
                 })
         })
@@ -391,6 +393,7 @@ pub fn catalog_models(directory: &Path) -> Vec<ModelCandidate> {
         bytes: parakeet_artifacts().map(|artifact| artifact.bytes).sum(),
         variant_order: 0,
         artifact: None,
+        revision: None,
     });
     models
 }
@@ -399,21 +402,34 @@ pub fn installed_models(directory: &Path, mlx: bool) -> Vec<ModelCandidate> {
     if mlx {
         return installed_mlx_models(directory);
     }
-    catalog_models(directory)
-        .into_iter()
-        .filter(|model| {
-            let has_file = |path: &Path, bytes| {
-                path.metadata()
-                    .is_ok_and(|file| file.is_file() && file.len() == bytes)
-            };
-            if model.family == Family::Parakeet {
-                parakeet_artifacts()
-                    .all(|artifact| has_file(&directory.join(&artifact.file), artifact.bytes))
-            } else {
-                has_file(&model.path, model.bytes)
-            }
-        })
-        .collect()
+    let mut installed = Vec::new();
+    let has_file = |path: &Path, bytes: u64| {
+        path.metadata()
+            .is_ok_and(|file| file.is_file() && file.len() == bytes)
+    };
+    for model in catalog_models(directory) {
+        if let Some((path, revision)) = model
+            .artifact
+            .and_then(|artifact| crate::publisher_models::installed(directory, artifact))
+        {
+            installed.push(ModelCandidate {
+                path,
+                bytes: revision.bytes,
+                revision: Some(revision),
+                ..model.clone()
+            });
+        }
+        let present = if model.family == Family::Parakeet {
+            parakeet_artifacts()
+                .all(|artifact| has_file(&directory.join(&artifact.file), artifact.bytes))
+        } else {
+            has_file(&model.path, model.bytes)
+        };
+        if present {
+            installed.push(model);
+        }
+    }
+    installed
 }
 
 fn mlx_family(name: &str) -> Option<Family> {
@@ -461,6 +477,7 @@ fn installed_mlx_models(directory: &Path) -> Vec<ModelCandidate> {
                 bytes,
                 variant_order: 0,
                 artifact: None,
+                revision: None,
             })
         })
         .collect()
@@ -516,7 +533,14 @@ pub fn choose_model<'a>(
                 Priority::Detail => u64::MAX - model.bytes,
             };
             Some((
-                (rank, !accelerated, variant, model.bytes, &model.path),
+                (
+                    rank,
+                    !accelerated,
+                    variant,
+                    model.revision.is_none(),
+                    model.bytes,
+                    &model.path,
+                ),
                 model,
             ))
         })

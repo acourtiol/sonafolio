@@ -759,6 +759,27 @@ impl Reader {
                         .child(locale.pick("Download unavailable", "Téléchargement indisponible")),
                 );
             }
+            if row.managed_here
+                && !self.recording.model_runtime().0
+                && self.recording.engines.cpu_engine().is_some()
+                && let CatalogModel::Speech(family) = model
+                && family != Family::Parakeet
+            {
+                let update = locale.pick("Check for update", "Vérifier les mises à jour");
+                availability = availability.child(
+                    button(
+                        ("check-publisher-model", index),
+                        update.into(),
+                        move |reader, cx| {
+                            if reader.can_change_downloads() {
+                                reader.check_whisper_publisher_revision(family, cx);
+                            }
+                        },
+                        cx,
+                    )
+                    .accessibility_label(format!("{update} · {name}")),
+                );
+            }
             if row.managed.is_some() {
                 let remove = locale.pick("Remove downloads", "Supprimer les téléchargements");
                 availability = availability.child(

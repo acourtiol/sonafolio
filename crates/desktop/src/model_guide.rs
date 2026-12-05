@@ -1077,6 +1077,98 @@ impl Reader {
         }
     }
 
+    pub(super) fn check_whisper_publisher_revision(
+        &mut self,
+        family: Family,
+        cx: &mut Context<Self>,
+    ) {
+        use sonafolio_speech::{Configuration, Runtime, Transcriber};
+        use std::{io, time::Duration};
+
+        let Some((directory, engine)) = default_models().zip(self.recording.engines.cpu_engine())
+        else {
+            return;
+        };
+        if self.recording.downloading_tools() || self.recording.model_guide.testing_models() {
+            return;
+        }
+        let download = Arc::new(Download {
+            family,
+            bytes: sonafolio_speech::model_storage::CatalogModel::Speech(family).download_bytes(),
+            received: AtomicU64::new(0),
+            cancelled: AtomicBool::new(false),
+        });
+        self.recording.model_guide.download = Some(Arc::clone(&download));
+        cx.notify();
+        cx.spawn(async move |reader, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    sonafolio_speech::refresh_whisper_model(
+                        family,
+                        &directory,
+                        &download.cancelled,
+                        &download.received,
+                        |candidate| {
+                            let sample = calibration::bundled_pilot_sample(&download.cancelled)?;
+                            let config = Configuration {
+                                executable: engine.path,
+                                model: candidate.to_owned(),
+                                language: Some("en".into()),
+                                prompt: None,
+                                runtime: Runtime::WhisperCpp { cpu_only: true },
+                                fallbacks: Vec::new(),
+                                timeout: Duration::from_secs(60),
+                            };
+                            let transcript = Transcriber::new(&config).transcribe_wav_bytes(
+                                sample.full_wav_bytes().to_vec(),
+                                &download.cancelled,
+                            )?;
+                            if transcript.backend != "cpu"
+                                || !transcript
+                                    .segments
+                                    .iter()
+                                    .any(|segment| segment.text.chars().any(char::is_alphanumeric))
+                            {
+                                return Err(io::Error::other(
+                                    "The updated model did not transcribe the health sample.",
+                                ));
+                            }
+                            Ok(())
+                        },
+                    )
+                })
+                .await;
+            _ = reader.update(cx, |reader, cx| {
+                reader.recording.model_guide.download = None;
+                let locale = language(cx);
+                reader.status = match result {
+                    Ok(true) => {
+                        reader.scan_models(cx);
+                        reader.refresh_model_library(cx);
+                        locale
+                            .pick(
+                                "Publisher model revision ready.",
+                                "Révision du modèle prête.",
+                            )
+                            .into()
+                    }
+                    Ok(false) => locale
+                        .pick("This model is current.", "Ce modèle est à jour.")
+                        .into(),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => locale
+                        .pick("Model check cancelled.", "Vérification du modèle annulée.")
+                        .into(),
+                    Err(error) => locale.pick(
+                        format!("Could not update the model. {error}"),
+                        format!("Impossible de mettre à jour le modèle. {error}"),
+                    ),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn download_speech_model(
         &mut self,
         model: ModelCandidate,
