@@ -1967,3 +1967,7 @@ recap-template-interview = Interview
 
 weekly-review-auto-show = Show this review automatically once a week
 could-not-update-weekly-review = Could not save your weekly review settings. { $error }
+
+link-open-notebook-to-series = Link “{ $title }” to this series
+notebook-linked-to-series = Linked the notebook to this series.
+could-not-link-notebook-to-series = Could not link the notebook to this series. { $error }

@@ -231,6 +231,47 @@ fn select_prep_sources(
 }
 
 impl Reader {
+    pub(super) fn link_open_notebook_to_series(&mut self, cx: &mut Context<Self>) {
+        if self.loading || self.agenda.cache.calendar.is_none() {
+            return;
+        }
+        let Some(series) = self
+            .agenda
+            .event()
+            .and_then(|event| event.series_id.clone())
+        else {
+            return;
+        };
+        let Some(path) = self.local_path.clone().filter(|path| {
+            self.agenda.source_list.iter().any(|source| {
+                &source.path == path && !source.archived && source.calendar_series_id.is_none()
+            })
+        }) else {
+            return;
+        };
+        self.loading = true;
+        cx.notify();
+        cx.spawn(async move |reader, cx| {
+            let result = cx
+                .background_spawn(async move { Notebook::set_calendar_series_id(&path, &series) })
+                .await;
+            let _ = reader.update(cx, |r, cx| {
+                r.loading = false;
+                let locale = language(cx);
+                r.agenda.calendar_message = match result {
+                    Ok(_) => locale.text("notebook-linked-to-series").into(),
+                    Err(error) => locale.message(
+                        "could-not-link-notebook-to-series",
+                        &[("error", error.to_string())],
+                    ),
+                };
+                r.load_agenda_sources(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn load_agenda_sources(&mut self, cx: &mut Context<Self>) {
         let root = self.local_recordings_path();
         if self.agenda.source_root != root {

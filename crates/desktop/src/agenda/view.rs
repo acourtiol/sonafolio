@@ -706,6 +706,22 @@ impl Reader {
         if !event.description.trim().is_empty() {
             panel = panel.child(div().child(event.description.clone()));
         }
+        if event.series_id.is_some()
+            && let Some(path) = &self.local_path
+            && let Some(source) = self.agenda.source_list.iter().find(|source| {
+                &source.path == path && !source.archived && source.calendar_series_id.is_none()
+            })
+        {
+            panel = panel.child(button(
+                "link-current-notebook-to-series",
+                l.message(
+                    "link-open-notebook-to-series",
+                    &[("title", source.title.clone())],
+                ),
+                Reader::link_open_notebook_to_series,
+                cx,
+            ));
+        }
         let brief = self.agenda.brief_for(event);
         if let Some(saved) = brief {
             let mut card = div()

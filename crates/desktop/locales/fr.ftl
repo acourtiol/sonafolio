@@ -1967,3 +1967,7 @@ recap-template-interview = Entretien
 
 weekly-review-auto-show = Afficher automatiquement cette revue une fois par semaine
 could-not-update-weekly-review = Impossible d’enregistrer vos réglages du bilan hebdomadaire. { $error }
+
+link-open-notebook-to-series = Associer « { $title } » à cette série
+notebook-linked-to-series = Le carnet a été associé à cette série.
+could-not-link-notebook-to-series = Impossible d’associer le carnet à cette série. { $error }
