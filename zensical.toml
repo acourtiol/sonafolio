@@ -22,15 +22,6 @@ nav = [
     "development.md",
     { "Packaging and release" = "https://github.com/acourtiol/sonafolio/blob/main/packaging/README.md" },
   ] },
-  { "Engineering notes" = [
-    "reviews/README.md",
-    "reviews/release-qualification.md",
-    "reviews/google-oauth.md",
-    "reviews/assistant-writing.md",
-    "reviews/desktop-journey.md",
-    "reviews/library-retrieval.md",
-    "reviews/meeting-speaker-evidence.md",
-  ] },
 ]
 
 [project.extra]

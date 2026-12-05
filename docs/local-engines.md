@@ -18,8 +18,6 @@ For OpenVINO, Sonafolio downloads a private Python runtime, compatible OpenVINO 
 
 Parakeet v3 is a CPU transcription option that uses Sherpa-ONNX. On Apple silicon, you can also use MLX Whisper with your own Python environment containing `mlx_whisper` and a compatible local model directory. [Whisper.cpp](https://github.com/ggml-org/whisper.cpp) · [Sherpa-ONNX](https://github.com/k2-fsa/sherpa-onnx) · [MLX Whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper)
 
-The release qualification log lists the hardware and backends tested on physical devices. [Native runtime qualification](reviews/release-qualification.md)
-
 ## Speaker detection and names
 
 Choose **Install speaker detection** when prompted in a notebook. Sonafolio downloads Sherpa-ONNX and separate models for speaker segmentation and voice matching. Then choose **Detect speakers** to split the transcript by voice. You can review suggested names in **People** and save a voice for future meetings. Automatic naming requires a labelled evaluation for your current saved voices and embedding model. [Qualify automatic speaker names](voice-qualification.md)

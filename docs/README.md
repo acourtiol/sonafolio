@@ -16,7 +16,3 @@
 - [Native runtime packaging](https://github.com/acourtiol/sonafolio/blob/main/packaging/README.md) covers runtime builds and installer qualification.
 - [Synthetic Teams accessibility fixture](https://github.com/acourtiol/sonafolio/blob/main/crates/capture/tests/fixtures/README.md) describes the Windows UI Automation test provider.
 - [Google client crate](https://github.com/acourtiol/sonafolio/blob/main/crates/google/README.md) describes OAuth and Calendar helpers.
-
-## Engineering notes
-
-The engineering notes cover design decisions, synthetic qualification, and checks that are still open.
