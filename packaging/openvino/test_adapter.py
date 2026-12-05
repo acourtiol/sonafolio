@@ -2,6 +2,7 @@
 import io
 import struct
 import unittest
+from unittest.mock import MagicMock
 from types import SimpleNamespace
 import wave
 
@@ -27,6 +28,27 @@ class AdapterTests(unittest.TestCase):
         pipe = SimpleNamespace(read=io.BytesIO(data).read)
         with wave.open(ForwardReader(pipe), "rb") as wav:
             self.assertEqual(wav.readframes(1), b"\x34\x12")
+
+    def test_fixed_language_is_passed_to_the_graph(self):
+        for language in ("ja", "auto"):
+            with self.subTest(language=language):
+                input_wav = io.BytesIO()
+                with wave.open(input_wav, "wb") as writer:
+                    writer.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                    writer.writeframes(b"\x34\x12")
+                input_wav.seek(0)
+                calls = []
+
+                def generate(audio, **settings):
+                    calls.append(settings)
+                    return SimpleNamespace(chunks=[], texts=["日本語"])
+
+                np = MagicMock()
+                np.frombuffer.return_value.astype.return_value.__truediv__.return_value = [1]
+                result = transcribe(input_wav, SimpleNamespace(generate=generate), np, language, "")
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0].get("language"), "<|ja|>" if language == "ja" else None)
+                self.assertEqual(result["result"]["language"], "ja" if language == "ja" else "")
 
     def test_wrong_input_format_is_rejected_before_inference(self):
         input_wav = io.BytesIO()

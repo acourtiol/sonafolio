@@ -8,6 +8,10 @@ Choose **Try a bilingual sample** to explore the reader. Choose **New recording*
 
 The recommended setup selects transcription and assistant models for the computer. Choose **Advanced options** to review individual downloads, languages, and recording sources. The **Test microphone** check shows input levels and does not save audio.
 
+Choose **Transcription language** in recording setup or advanced onboarding. Use **Detect language** when the language is uncertain or the meeting switches languages. For a fixed language, Sonafolio selects a compatible model. Whisper Large-v3 and Turbo offer up to 100 languages. Parakeet detects speech automatically within its 25-language coverage.
+
+Use **Output language** in the assistant panel to choose the language of a summary or recap. **Follow transcript language** is the default. Writing quality depends on the selected assistant model and language.
+
 Recordings and transcripts are saved in your local library. A new library starts in the Sonafolio folder in your home directory. You can open a different library from the app. Disk encryption depends on your operating system and storage settings.
 
 ## Agenda and Calendar

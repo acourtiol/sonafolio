@@ -154,10 +154,12 @@ printf '%s' '{"transcription":[{"offsets":{"from":0,"to":100},"text":"Bonjour"}]
         let (_package, cpu) = fixture(
             r#"
         case "$*" in *-ng*) ;; *) exit 8 ;; esac
+        case "$*" in *"-l ja"*) ;; *) exit 9 ;; esac
         while [ "$#" -gt 0 ]; do if [ "$1" = "-of" ]; then out="$2"; shift; fi; shift; done
         printf '%s' '{"transcription":[]}' > "$out.json"
     "#,
         );
+        unavailable.language = Some("ja".into());
         unavailable.runtime = Runtime::WhisperCpp { cpu_only: false };
         unavailable.fallbacks = vec![sonafolio_speech::RuntimeFallback {
             executable: cpu.executable,

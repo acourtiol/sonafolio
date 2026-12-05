@@ -890,6 +890,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn summary_instructions_resolve_codes_and_follow_mixed_or_unknown_speech() {
+        let explicit = language_instruction(Some("ja"), Some("fr")).unwrap();
+        assert!(explicit.contains("in Japanese"));
+        assert!(!explicit.contains(writing::FRENCH));
+
+        let detected = language_instruction(None, Some("ar")).unwrap();
+        assert!(detected.contains("in Arabic"));
+        for source in [None, Some("mixed")] {
+            let inferred = language_instruction(None, source).unwrap();
+            assert!(inferred.contains("language of the transcript"));
+            assert!(inferred.contains("Preserve mixed-language speech"));
+        }
+        assert!(
+            language_instruction(None, Some("fr"))
+                .unwrap()
+                .contains(writing::FRENCH)
+        );
+    }
+
+    #[test]
     fn model_verification_fits_a_small_background_thread_stack() {
         let file = tempfile::NamedTempFile::new().unwrap();
         fs::write(file.path(), b"catalog model fixture").unwrap();

@@ -621,13 +621,22 @@ impl Client {
                 }
             }
         }
-        let language = root
+        let reported_language = root
             .get("language")
             .and_then(Value::as_str)
             .and_then(whisper_language_code);
+        let requested_language = language.and_then(whisper_language_code);
+        if !text.is_empty()
+            && let (Some(requested), Some(reported)) = (&requested_language, &reported_language)
+            && requested != reported
+        {
+            return Err(Error::Protocol(
+                "transcription endpoint reported a different language from the fixed choice",
+            ));
+        }
         Ok(Transcription {
             text,
-            language,
+            language: reported_language,
             no_speech_probability,
         })
     }
@@ -1072,6 +1081,30 @@ mod tests {
         assert!(request.contains("name=\"file\"; filename=\"segment.wav\""));
         assert!(request.contains("name=\"response_format\"\r\n\r\nverbose_json"));
         assert!(request.contains("name=\"language\"\r\n\r\nfr"));
+    }
+
+    #[test]
+    fn fixed_transcription_rejects_a_conflicting_server_language() {
+        let body = r#"{"text":"Bonjour","language":"French"}"#;
+        let response = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .into_boxed_str(),
+        );
+        let (address, worker) = server(response);
+        let result = client(&address, "whisper", None).transcribe(
+            b"RIFFfake",
+            Some("ja"),
+            None,
+            Duration::from_secs(3),
+            &AtomicBool::new(false),
+        );
+        assert!(matches!(result, Err(Error::Protocol(_))));
+        let (_, request) = worker.join().unwrap();
+        assert!(request.contains("name=\"language\"\r\n\r\nja"));
     }
 
     #[test]
