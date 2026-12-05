@@ -530,7 +530,6 @@ pub fn refresh_whisper_model(
                 "Download a catalog Whisper model first.",
             )
         })?;
-    verify_speech_model(&candidate, cancelled)?;
     crate::publisher_models::refresh(
         directory,
         candidate.artifact.unwrap(),

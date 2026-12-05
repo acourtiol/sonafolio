@@ -135,10 +135,6 @@ pub(crate) fn refresh(
     let (repo, baseline_revision, filename) = source(artifact)
         .ok_or_else(|| io::Error::other("This model has no publisher revision channel."))?;
     check_cancelled(cancel)?;
-    let baseline = directory.join(filename);
-    guard_links(&baseline)?;
-    let mut baseline_header = [0; 48];
-    File::open(&baseline)?.read_exact(&mut baseline_header)?;
     let root = managed_root(directory, artifact).unwrap();
     guard_links(&root)?;
     fs::create_dir_all(&root)?;
@@ -224,6 +220,16 @@ pub(crate) fn refresh(
     {
         return Ok(false);
     }
+    let baseline = directory.join(filename);
+    guard_links(&baseline)?;
+    let mut baseline_header = [0; 48];
+    verify_contents(
+        &mut File::open(&baseline)?,
+        artifact.bytes,
+        &artifact.sha256,
+        cancel,
+    )?;
+    File::open(&baseline)?.read_exact(&mut baseline_header)?;
     let version = root.join(&revision.revision);
     guard_links(&version)?;
     fs::create_dir_all(&version)?;
