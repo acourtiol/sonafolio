@@ -329,6 +329,16 @@ impl ModelGuide {
         self.scan.is_some()
     }
 
+    pub(super) fn has_managed_whisper(&self, directory: &Path) -> bool {
+        self.scan.as_ref().is_some_and(|scan| {
+            scan.models.iter().any(|model| {
+                model.family != Family::Parakeet
+                    && model.download_bytes().is_some()
+                    && model.path.starts_with(directory)
+            })
+        })
+    }
+
     fn begin_scan(&mut self, keep_current: bool) -> u64 {
         self.scan_id = self.scan_id.wrapping_add(1);
         if !keep_current {

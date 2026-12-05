@@ -44,7 +44,9 @@ impl Reader {
         else {
             return false;
         };
-        if self.recording.model_runtime().0 {
+        if self.recording.model_runtime().0
+            || !self.recording.model_guide.has_managed_whisper(&directory)
+        {
             return false;
         }
         self.runtime_updates.next_model_check = current.saturating_add(3600);
@@ -56,6 +58,7 @@ impl Reader {
         });
         cx.notify();
         cx.spawn(async move |reader, cx| {
+            let job_cancel = Arc::clone(&cancel);
             let (changed, checked_all) = cx
                 .background_spawn(async move {
                     let installed = installed_models(&directory, false);
@@ -90,6 +93,14 @@ impl Reader {
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
+                if !reader
+                    .runtime_updates
+                    .job
+                    .as_ref()
+                    .is_some_and(|job| Arc::ptr_eq(&job.cancel, &job_cancel))
+                {
+                    return;
+                }
                 reader.runtime_updates.job = None;
                 if checked_all {
                     reader.runtime_updates.settings.last_model_check = now();
