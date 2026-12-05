@@ -21,6 +21,21 @@ pub struct Service {
 
 impl Service {
     pub fn bind(name: &str, receive: impl Fn(&[u8]) -> bool + Send + 'static) -> io::Result<Self> {
+        Self::listen(name, false, move |bytes| vec![u8::from(receive(bytes))])
+    }
+
+    pub fn bind_rpc(
+        name: &str,
+        receive: impl Fn(&[u8]) -> Vec<u8> + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::listen(name, true, receive)
+    }
+
+    fn listen(
+        name: &str,
+        framed: bool,
+        receive: impl Fn(&[u8]) -> Vec<u8> + Send + 'static,
+    ) -> io::Result<Self> {
         let endpoint = transport::private_endpoint(name)?;
         let listener = transport::bind_named(&endpoint)?;
         let stopping = Arc::new(AtomicBool::new(false));
@@ -31,7 +46,7 @@ impl Service {
                 while !stop.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok(mut pipe) => {
-                            let _ = receive_one(&mut pipe, &stop, &receive);
+                            let _ = receive_one(&mut pipe, &stop, framed, &receive);
                         }
                         Err(_) => thread::sleep(POLL_INTERVAL),
                     }
@@ -61,7 +76,7 @@ pub fn send(name: &str, request: &[u8]) -> io::Result<()> {
     if request.is_empty() || request.len() > MAX_REQUEST {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut pipe = transport::connect_named(&transport::private_endpoint(name)?)?;
+    let mut pipe = connect(name)?;
     let mut frame = Vec::with_capacity(2 + request.len());
     frame.extend_from_slice(&(request.len() as u16).to_le_bytes());
     frame.extend_from_slice(request);
@@ -74,20 +89,42 @@ pub fn send(name: &str, request: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+fn connect(name: &str) -> io::Result<File> {
+    transport::connect_named(&transport::private_endpoint(name)?)
+}
+
+pub fn exchange(name: &str, request: &[u8]) -> io::Result<Vec<u8>> {
+    let mut pipe = connect(name)?;
+    super::write_packet(&mut pipe, request)?;
+    read_packet(&mut pipe, None, true)
+}
+
 fn receive_one(
     pipe: &mut File,
     stop: &AtomicBool,
-    receive: &impl Fn(&[u8]) -> bool,
+    framed: bool,
+    receive: &impl Fn(&[u8]) -> Vec<u8>,
 ) -> io::Result<()> {
-    let mut length = [0; 2];
-    read_bounded(pipe, &mut length, Some(stop))?;
-    let length = usize::from(u16::from_le_bytes(length));
-    if length == 0 || length > MAX_REQUEST {
+    let request = read_packet(pipe, Some(stop), framed)?;
+    let reply = receive(&request);
+    if framed {
+        super::write_packet(pipe, &reply)
+    } else {
+        pipe.write_all(&reply)
+    }
+}
+
+fn read_packet(pipe: &mut File, stop: Option<&AtomicBool>, framed: bool) -> io::Result<Vec<u8>> {
+    let mut length = [0; 4];
+    let size = if framed { 4 } else { 2 };
+    read_bounded(pipe, &mut length[..size], stop)?;
+    let length = u32::from_le_bytes(length) as usize;
+    if length == 0 || length > crate::MAXIMUM_MESSAGE_BYTES {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut request = vec![0; length];
-    read_bounded(pipe, &mut request, Some(stop))?;
-    pipe.write_all(&[u8::from(receive(&request))])
+    read_bounded(pipe, &mut request, stop)?;
+    Ok(request)
 }
 
 fn read_bounded(pipe: &mut File, bytes: &mut [u8], stop: Option<&AtomicBool>) -> io::Result<()> {

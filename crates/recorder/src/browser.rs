@@ -103,6 +103,10 @@ impl BrowserSession {
         self.bridge.set_tab_audio(enabled);
     }
 
+    pub(crate) fn revoke(&mut self) {
+        self.bridge.invalidate_binding();
+    }
+
     pub(crate) fn set_paused(&mut self, paused: bool) {
         self.paused.store(paused, Ordering::Release);
         if paused {

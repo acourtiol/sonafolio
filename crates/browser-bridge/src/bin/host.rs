@@ -34,21 +34,28 @@ fn run(origin: Option<&str>) -> io::Result<()> {
 
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
+    let mut launched = false;
     while let Some(bytes) = read_frame(&mut input)? {
-        let reply = match transport_connect().and_then(|mut stream| {
-            stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
-            stream.write_all(&bytes)?;
-            stream.flush()?;
-            read_frame(&mut stream)?.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "Bridge closed without a response",
-                )
-            })
-        }) {
-            Ok(reply) => reply,
-            Err(_) => serde_json::to_vec(&Response::new_for_host(false, "app-unavailable"))
-                .map_err(io::Error::other)?,
+        let reply = if let Ok(request) =
+            serde_json::from_slice::<sonafolio_browser_bridge::companion::Request>(&bytes)
+        {
+            companion(origin.unwrap_or_default(), request, &mut launched)?
+        } else {
+            match transport_connect().and_then(|mut stream| {
+                stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
+                stream.write_all(&bytes)?;
+                stream.flush()?;
+                read_frame(&mut stream)?.ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "Bridge closed without a response",
+                    )
+                })
+            }) {
+                Ok(reply) => reply,
+                Err(_) => serde_json::to_vec(&Response::new_for_host(false, "app-unavailable"))
+                    .map_err(io::Error::other)?,
+            }
         };
         write_frame_bytes(&mut output, &reply)?;
     }
@@ -65,4 +72,60 @@ fn write_frame_bytes(output: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
     output.write_all(&(bytes.len() as u32).to_le_bytes())?;
     output.write_all(bytes)?;
     output.flush()
+}
+
+fn companion(
+    origin: &str,
+    request: sonafolio_browser_bridge::companion::Request,
+    launched: &mut bool,
+) -> io::Result<Vec<u8>> {
+    use sonafolio_browser_bridge::{
+        companion::{Command, ENDPOINT, Envelope},
+        desktop_ipc,
+    };
+    if !request.valid() {
+        return serde_json::to_vec(&Response::new_for_host(false, "unsupported-page"))
+            .map_err(io::Error::other);
+    }
+    let hello = matches!(request.command, Command::Hello);
+    let bytes = serde_json::to_vec(&Envelope {
+        origin: origin.to_owned(),
+        request,
+    })
+    .map_err(io::Error::other)?;
+    match desktop_ipc::exchange(ENDPOINT, &bytes) {
+        Ok(reply) => Ok(reply),
+        Err(error) => {
+            if hello
+                && !*launched
+                && matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                )
+            {
+                *launched = true;
+                let exe = std::env::current_exe()?.canonicalize()?;
+                let desktop = exe.with_file_name(if cfg!(windows) {
+                    "sonafolio-desktop.exe"
+                } else {
+                    "sonafolio-desktop"
+                });
+                if desktop.is_file() {
+                    let child = std::process::Command::new(desktop)
+                        .arg("--chrome-companion")
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn();
+                    if let Ok(mut child) = child {
+                        std::thread::spawn(move || {
+                            let _ = child.wait();
+                        });
+                    }
+                }
+            }
+            serde_json::to_vec(&Response::new_for_host(false, "app-unavailable"))
+                .map_err(io::Error::other)
+        }
+    }
 }

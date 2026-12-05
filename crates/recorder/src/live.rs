@@ -116,6 +116,35 @@ impl LiveFeed {
         }
     }
 
+    /// Advance each source independently so a late segment on one track is never skipped.
+    pub(crate) fn page(&self, mut cursor: [usize; 2]) -> (Vec<Caption>, [usize; 2]) {
+        let state = lock(&self.state);
+        let mut rows = Vec::new();
+        let mut bytes = 0;
+        while rows.len() < 48 {
+            let Some((source, row)) = cursor
+                .iter()
+                .enumerate()
+                .filter_map(|(source, &index)| {
+                    state.tracks[source]
+                        .captions
+                        .get(index)
+                        .map(|row| (source, row))
+                })
+                .min_by_key(|(_, row)| caption_order(row))
+            else {
+                break;
+            };
+            bytes += row.text.len();
+            if bytes > 32 * 1024 {
+                break;
+            }
+            cursor[source] += 1;
+            rows.push(row.clone());
+        }
+        (rows, cursor)
+    }
+
     pub(crate) fn latest(&self) -> (CaptionStatus, Option<Caption>) {
         let state = lock(&self.state);
         let caption = state

@@ -178,6 +178,7 @@ enum Control {
         source: RemoteAudio,
         ack: remote::Reply,
     },
+    BrowserRevoke,
     BrowserTabAudio {
         session_id: String,
         expires_at: Instant,
@@ -208,6 +209,7 @@ pub struct Recording {
     retention: AudioRetention,
     corrections: vocabulary::Corrections,
     title: String,
+    session_id: String,
     pending_mutes: Arc<AtomicUsize>,
 }
 
@@ -248,7 +250,7 @@ impl Recording {
         }
         let corrections = vocabulary::Corrections::with_global(Some(&global), &collections);
         let (control, controls) = mpsc::channel();
-        let (ready, readiness) = mpsc::sync_channel::<io::Result<String>>(1);
+        let (ready, readiness) = mpsc::sync_channel::<io::Result<(String, String)>>(1);
         let browser_companion =
             options.browser_companion || options.remote.target == RemoteTarget::Browser;
         let pending_mutes = Arc::new(AtomicUsize::new(0));
@@ -301,7 +303,7 @@ impl Recording {
                 )
             })?;
         match readiness.recv() {
-            Ok(Ok(title)) => Ok(Self {
+            Ok(Ok((title, session_id))) => Ok(Self {
                 control,
                 worker: Some(worker),
                 state,
@@ -313,6 +315,7 @@ impl Recording {
                 retention,
                 corrections,
                 title,
+                session_id,
                 pending_mutes,
             }),
             _ => match worker.join() {
@@ -360,6 +363,23 @@ impl Recording {
             && matches!(&self.captions, Some(Ok(feed)) if feed.status() == CaptionStatus::Degraded)
     }
 
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn revoke_companion_capture(&self) {
+        let _ = self.send(Control::BrowserRevoke);
+    }
+
+    pub fn approve_companion_capture(&self, url: &str, mode: &str) -> Option<String> {
+        (self.progress().phase == Phase::Recording)
+            .then(|| {
+                self.pairing_approval
+                    .approve_companion(self.session_id(), url, mode)
+            })
+            .flatten()
+    }
+
     pub fn captions(&self) -> Option<CaptionSnapshot> {
         if !self.show_captions {
             return None;
@@ -380,6 +400,17 @@ impl Recording {
                 last_error: Some(error.clone()),
             },
         })
+    }
+
+    pub fn live_caption_page(&self, cursor: [usize; 2]) -> (Vec<Caption>, [usize; 2]) {
+        let Some(Ok(feed)) = self.captions.as_ref().filter(|_| self.show_captions) else {
+            return (Vec::new(), cursor);
+        };
+        let (mut rows, next) = feed.page(cursor);
+        for row in &mut rows {
+            self.correct_live_caption(row);
+        }
+        (rows, next)
     }
 
     pub fn pause(&self) -> io::Result<()> {
@@ -727,7 +758,7 @@ fn run(
     options: RecordingOptions,
     retention: AudioRetention,
     controls: Receiver<Control>,
-    ready: mpsc::SyncSender<io::Result<String>>,
+    ready: mpsc::SyncSender<io::Result<(String, String)>>,
     pairing_code: String,
     live: Option<LiveCaptions>,
     worker: WorkerState,
@@ -797,7 +828,10 @@ fn run(
         inputs.drain_device_mute(&mut writer, &clock, state);
     }
     checkpoint(&mut writer, clock.elapsed(), state)?;
-    let _ = ready.send(Ok(writer.title().to_owned()));
+    let _ = ready.send(Ok((
+        writer.title().to_owned(),
+        writer.session_id().to_owned(),
+    )));
     let mut last_checkpoint = Duration::ZERO;
     let mut last_disk_poll = Duration::ZERO;
     let mut disk_space = disk_space::DiskSpaceGuard::new();
@@ -904,6 +938,11 @@ fn run(
                 }
                 Ok(Control::MeetingAudio { source, ack }) => {
                     ready_change = meeting.request(source, paused, clock, state, ack);
+                }
+                Ok(Control::BrowserRevoke) => {
+                    if let Some(browser) = &mut meeting.browser {
+                        browser.revoke();
+                    }
                 }
                 Ok(Control::BrowserTabAudio {
                     session_id,
@@ -1695,6 +1734,7 @@ mod mute_boundary_tests {
             retention: AudioRetention::Wav,
             corrections: vocabulary::Corrections::default(),
             title: String::new(),
+            session_id: String::new(),
             pending_mutes: Arc::new(AtomicUsize::new(0)),
         };
         let reply = recording.request_microphone_mute(true).unwrap();

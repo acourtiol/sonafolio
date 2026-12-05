@@ -25,6 +25,21 @@ pub struct Service {
 
 impl Service {
     pub fn bind(name: &str, receive: impl Fn(&[u8]) -> bool + Send + 'static) -> io::Result<Self> {
+        Self::listen(name, false, move |bytes| vec![u8::from(receive(bytes))])
+    }
+
+    pub fn bind_rpc(
+        name: &str,
+        receive: impl Fn(&[u8]) -> Vec<u8> + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::listen(name, true, receive)
+    }
+
+    fn listen(
+        name: &str,
+        framed: bool,
+        receive: impl Fn(&[u8]) -> Vec<u8> + Send + 'static,
+    ) -> io::Result<Self> {
         let socket = endpoint(name)?;
         let lease = OpenOptions::new()
             .read(true)
@@ -58,7 +73,7 @@ impl Service {
                 while !stop.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
-                            let _ = receive_one(&mut stream, &stop, &receive);
+                            let _ = receive_one(&mut stream, &stop, framed, &receive);
                         }
                         Err(_) => thread::sleep(POLL_INTERVAL),
                     }
@@ -87,22 +102,7 @@ pub fn send(name: &str, request: &[u8]) -> io::Result<()> {
     if request.is_empty() || request.len() > MAX_REQUEST {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let path = endpoint(name)?;
-    let deadline = Instant::now() + READ_TIMEOUT;
-    let mut stream = loop {
-        match UnixStream::connect(&path) {
-            Ok(stream) => break stream,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                ) && Instant::now() < deadline =>
-            {
-                thread::sleep(POLL_INTERVAL)
-            }
-            Err(error) => return Err(error),
-        }
-    };
+    let mut stream = connect(name)?;
     stream.set_write_timeout(Some(READ_TIMEOUT))?;
     stream.write_all(&(request.len() as u16).to_le_bytes())?;
     stream.write_all(request)?;
@@ -113,6 +113,32 @@ pub fn send(name: &str, request: &[u8]) -> io::Result<()> {
     } else {
         Err(io::ErrorKind::WouldBlock.into())
     }
+}
+
+fn connect(name: &str) -> io::Result<UnixStream> {
+    let path = endpoint(name)?;
+    let deadline = Instant::now() + READ_TIMEOUT;
+    loop {
+        match UnixStream::connect(&path) {
+            Ok(stream) => return Ok(stream),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) && Instant::now() < deadline =>
+            {
+                thread::sleep(POLL_INTERVAL);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+pub fn exchange(name: &str, request: &[u8]) -> io::Result<Vec<u8>> {
+    let mut stream = connect(name)?;
+    stream.set_write_timeout(Some(READ_TIMEOUT))?;
+    super::write_packet(&mut stream, request)?;
+    read_packet(&mut stream, None, true)
 }
 
 fn endpoint(name: &str) -> io::Result<PathBuf> {
@@ -138,18 +164,34 @@ fn endpoint(name: &str) -> io::Result<PathBuf> {
 fn receive_one(
     stream: &mut UnixStream,
     stop: &AtomicBool,
-    receive: &impl Fn(&[u8]) -> bool,
+    framed: bool,
+    receive: &impl Fn(&[u8]) -> Vec<u8>,
 ) -> io::Result<()> {
-    let mut length = [0; 2];
-    read_bounded(stream, &mut length, Some(stop))?;
-    let length = usize::from(u16::from_le_bytes(length));
-    if length == 0 {
+    let request = read_packet(stream, Some(stop), framed)?;
+    stream.set_write_timeout(Some(READ_TIMEOUT))?;
+    let reply = receive(&request);
+    if framed {
+        super::write_packet(stream, &reply)
+    } else {
+        stream.write_all(&reply)
+    }
+}
+
+fn read_packet(
+    stream: &mut UnixStream,
+    stop: Option<&AtomicBool>,
+    framed: bool,
+) -> io::Result<Vec<u8>> {
+    let mut length = [0; 4];
+    let size = if framed { 4 } else { 2 };
+    read_bounded(stream, &mut length[..size], stop)?;
+    let length = u32::from_le_bytes(length) as usize;
+    if length == 0 || length > crate::MAXIMUM_MESSAGE_BYTES {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut request = vec![0; length];
-    read_bounded(stream, &mut request, Some(stop))?;
-    stream.set_write_timeout(Some(READ_TIMEOUT))?;
-    stream.write_all(&[u8::from(receive(&request))])
+    read_bounded(stream, &mut request, stop)?;
+    Ok(request)
 }
 
 fn read_bounded(

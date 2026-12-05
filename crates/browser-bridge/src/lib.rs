@@ -1,4 +1,5 @@
 //! Same-user local bridge for the packaged Chrome companion.
+pub mod companion;
 #[cfg(any(windows, unix))]
 pub mod desktop_ipc;
 mod transport;
@@ -170,6 +171,30 @@ pub struct PairingRequest {
 #[derive(Default)]
 pub struct PairingApproval(Mutex<Option<PairingRequest>>);
 impl PairingApproval {
+    pub fn approve_companion(&self, session_id: &str, url: &str, mode: &str) -> Option<String> {
+        if provider_for(url).is_none() || !matches!(mode, "audio-only" | "slides-audio" | "slides")
+        {
+            return None;
+        }
+        let mut pending = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if pending
+            .as_ref()
+            .is_some_and(|request| request.expires > Instant::now())
+        {
+            return None;
+        }
+        let id = random_token();
+        *pending = Some(PairingRequest {
+            id: id.clone(),
+            session_id: session_id.into(),
+            url: url.into(),
+            mode: mode.into(),
+            expires: Instant::now() + Duration::from_secs(12),
+            approved: true,
+        });
+        Some(id)
+    }
+
     pub fn pending(&self) -> Option<PairingRequest> {
         let mut pending = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if pending
@@ -922,8 +947,54 @@ pub fn provider_for(address: &str) -> Option<&'static str> {
             Some("Google Meet")
         }
         "teams.microsoft.com" | "teams.live.com" | "teams.cloud.microsoft" => Some("Teams web"),
+        host if zoom_host(host) && zoom_id(url.path(), false).is_some() => Some("Zoom web"),
         _ => None,
     }
+}
+
+fn zoom_host(host: &str) -> bool {
+    host == "zoom.us"
+        || host
+            .strip_suffix(".zoom.us")
+            .is_some_and(|label| !label.is_empty())
+}
+
+fn zoom_id(path: &str, invitation: bool) -> Option<&str> {
+    let parts: Vec<_> = path
+        .strip_prefix('/')?
+        .trim_end_matches('/')
+        .split('/')
+        .collect();
+    let id = match parts.as_slice() {
+        ["wc", id, "join" | "start"] | ["wc", "join", id] => *id,
+        ["j", id] if invitation => *id,
+        _ => return None,
+    };
+    ((9..=11).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_digit())).then_some(id)
+}
+
+pub fn meeting_identity(address: &str) -> Option<String> {
+    let url = Url::parse(address).ok()?;
+    let host = url.host_str()?;
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    if zoom_host(host) {
+        return Some(format!("Zoom · {}", zoom_id(url.path(), true)?));
+    }
+    let provider = provider_for(address)?;
+    let path = url.path().trim_end_matches('/');
+    if provider == "Teams web"
+        && !path.starts_with("/l/meetup-join/")
+        && !path.starts_with("/meet/")
+    {
+        return None;
+    }
+    Some(format!("{host}{path}"))
 }
 
 fn process_one(stream: &mut impl ReadWrite, handler: &Mutex<Handler>) -> io::Result<Response> {
