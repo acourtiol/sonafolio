@@ -1896,3 +1896,7 @@ commitments-overdue = Overdue
 commitments-upcoming = Upcoming
 commitments-undated = No due date
 agenda-open-from-last-time = Open from earlier meetings
+
+preparing-private-recap = Preparing your recap on this device…
+private-recap-draft = Private recap draft
+review-recap-drafts = Review drafts

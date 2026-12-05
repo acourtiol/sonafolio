@@ -358,6 +358,40 @@ impl Notebook {
         })
     }
 
+    /// Append an automatic recap only when no recap exists for its source transcript version.
+    pub fn append_automatic_draft_if_absent(
+        session_path: &Path,
+        draft: &NotebookDraft,
+        version_id: &str,
+    ) -> io::Result<bool> {
+        validate_draft(draft)?;
+        let mut appended = false;
+        update_annotations(session_path, |annotations| {
+            if draft.version_id != version_id
+                || Notebook::read_default_version(session_path)? != version_id
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "The transcript changed while preparing the recap.",
+                ));
+            }
+            let exists = annotations.drafts.iter().any(|existing| {
+                existing
+                    .extra
+                    .get("sonafolioAutomaticVersion")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(version_id)
+            });
+            if exists {
+                return Ok(());
+            }
+            annotations.drafts.push(draft.clone());
+            appended = true;
+            Ok(())
+        })?;
+        Ok(appended)
+    }
+
     /// Save recognized text for the exact slide projection that was sent for OCR.
     /// Returns true only when a new annotation was committed. Empty output and an existing
     /// successful result without `replace` are no-ops; errors never clear prior text.
@@ -687,6 +721,49 @@ mod tests {
         assert_eq!(stored["entries"][1]["text"], "Agree");
         assert_eq!(stored["drafts"][0]["createdUtc"], "2026-12-01T10:00:00Z");
         assert_eq!(stored["drafts"][0]["included"], 1);
+    }
+
+    #[test]
+    fn automatic_draft_is_deduplicated_by_source_version() {
+        let dir = tempfile::tempdir().unwrap();
+        completed_session(dir.path());
+        fs::create_dir(dir.path().join("notebook")).unwrap();
+        fs::write(
+            dir.path().join("notebook/notebook.json"),
+            r#"{"schemaVersion":1,"notes":"","entries":[],"slides":[],"drafts":[]}"#,
+        )
+        .unwrap();
+        let mut draft = NotebookDraft {
+            id: "00000000-0000-0000-0000-000000000004".into(),
+            created_utc: "2026-12-01T10:00:00Z".into(),
+            version_id: "v1".into(),
+            input_hash: "b".repeat(64),
+            model: "gemma".into(),
+            backend: "cpu".into(),
+            text: "Generated recap".into(),
+            ..Default::default()
+        };
+        draft.extra.insert(
+            "sonafolioAutomaticVersion".into(),
+            serde_json::Value::String("v1".into()),
+        );
+        assert!(Notebook::append_automatic_draft_if_absent(dir.path(), &draft, "v1").unwrap());
+        assert!(!Notebook::append_automatic_draft_if_absent(dir.path(), &draft, "v1").unwrap());
+        assert_eq!(
+            Notebook::read_annotations(dir.path()).unwrap().drafts.len(),
+            1
+        );
+        fs::write(
+            dir.path().join("session.json"),
+            r#"{"schemaVersion":4,"id":"meeting","endedAtUtc":"2026-12-01T10:00:00Z","activeVersion":"v2"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Notebook::append_automatic_draft_if_absent(dir.path(), &draft, "v1")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
     }
 
     #[test]

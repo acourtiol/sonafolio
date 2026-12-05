@@ -11,6 +11,7 @@ pub(crate) struct OverviewPreview {
     pub(crate) path: PathBuf,
     pub(crate) version: String,
     summary: String,
+    automatic_draft: String,
     pub(crate) moments: Vec<NotebookMoment>,
     pub(crate) loaded: bool,
     pub(crate) load_error: bool,
@@ -60,22 +61,36 @@ impl Reader {
         let expected_path = path.clone();
         let expected_version = version.clone();
         let load = cx.spawn(async move |reader, cx| {
-            let (summary, moments, load_error) = cx
+            let (summary, annotations, load_error) = cx
                 .background_spawn(async move {
                     let summary = current_summary(&book_path, &transcript);
-                    let moments = Notebook::read_annotations(&book_path).map(|annotations| {
+                    let annotations = Notebook::read_annotations(&book_path).map(|annotations| {
+                        let draft = annotations
+                            .drafts
+                            .iter()
+                            .rev()
+                            .find(|draft| {
+                                draft.version_id == transcript
+                                    && draft
+                                        .extra
+                                        .get("sonafolioAutomaticVersion")
+                                        .and_then(|v| v.as_str())
+                                        == Some(transcript.as_str())
+                            })
+                            .map(|draft| draft.text.clone())
+                            .unwrap_or_default();
                         let mut moments: Vec<_> = annotations
                             .entries
                             .into_iter()
                             .filter(|m| matches!(m.kind.as_str(), "Decision" | "Action"))
                             .collect();
                         moments.sort_by_key(|moment| moment.elapsed_ms);
-                        moments
+                        (moments, draft)
                     });
-                    let load_error = summary.is_err() || moments.is_err();
+                    let load_error = summary.is_err() || annotations.is_err();
                     (
                         summary.unwrap_or_default(),
-                        moments.unwrap_or_default(),
+                        annotations.unwrap_or_default(),
                         load_error,
                     )
                 })
@@ -86,7 +101,8 @@ impl Reader {
                     && preview.version == expected_version
                 {
                     preview.summary = summary;
-                    preview.moments = moments;
+                    preview.moments = annotations.0;
+                    preview.automatic_draft = annotations.1;
                     preview.loaded = true;
                     preview.load_error = load_error;
                     c.notify();
@@ -97,6 +113,7 @@ impl Reader {
             path,
             version,
             summary: String::new(),
+            automatic_draft: String::new(),
             moments: Vec::new(),
             loaded: false,
             load_error: false,
@@ -183,6 +200,43 @@ impl Reader {
                             ))
                         }),
                 );
+            }
+        }
+        if self.local_path.is_some()
+            && self
+                .recording
+                .automatic_recaps
+                .contains(&(preview.path.clone(), preview.version.clone()))
+        {
+            panel = panel.child(
+                div()
+                    .id("auto-recap-waiting")
+                    .role(Role::Status)
+                    .text_sm()
+                    .text_color(p.muted)
+                    .child(l.text("preparing-private-recap")),
+            );
+        }
+        if self.local_path.is_some() && !preview.automatic_draft.is_empty() {
+            panel = panel
+                .child(
+                    div()
+                        .id("auto-recap-heading")
+                        .role(Role::Heading)
+                        .aria_level(2)
+                        .font_family(DISPLAY)
+                        .text_size(px(25.))
+                        .child(l.text("private-recap-draft")),
+                )
+                .child(crate::assistant::render_markdown(&preview.automatic_draft))
+                .child(super::super::button(
+                    "review-auto-recap",
+                    l.text("review-recap-drafts").into(),
+                    Reader::show_notebook_drafts,
+                    cx,
+                ));
+            if preview.summary.trim().is_empty() {
+                return Some(panel.into_any_element());
             }
         }
         panel = panel.child(

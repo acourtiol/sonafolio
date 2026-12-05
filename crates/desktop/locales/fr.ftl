@@ -1896,3 +1896,7 @@ commitments-overdue = En retard
 commitments-upcoming = À venir
 commitments-undated = Sans échéance
 agenda-open-from-last-time = Points ouverts des réunions précédentes
+
+preparing-private-recap = Préparation du compte rendu sur cet appareil…
+private-recap-draft = Brouillon de compte rendu privé
+review-recap-drafts = Relire les brouillons

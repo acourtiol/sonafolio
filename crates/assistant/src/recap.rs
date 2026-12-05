@@ -28,6 +28,42 @@ pub fn generate_and_append(
     cancel: Arc<AtomicBool>,
     mut progress: impl FnMut(SummaryPhase),
 ) -> Result<NotebookDraft, SummaryError> {
+    generate_and_append_inner(request, runtime, cancel, &mut progress, false)
+}
+
+/// Generate a recap that can be recognized and deduplicated after an app restart.
+pub fn generate_automatic_and_append(
+    request: DraftRequest<'_>,
+    runtime: &SummaryRuntime,
+    cancel: Arc<AtomicBool>,
+    mut progress: impl FnMut(SummaryPhase),
+) -> Result<NotebookDraft, SummaryError> {
+    if runtime.is_remote() {
+        return Err(SummaryError::Invalid(
+            "Automatic recaps run on this device.".into(),
+        ));
+    }
+    generate_and_append_inner(request, runtime, cancel, &mut progress, true)
+}
+
+pub fn has_automatic_draft(session_dir: &Path, version_id: &str) -> Result<bool, SummaryError> {
+    let annotations = Notebook::read_annotations(session_dir)?;
+    Ok(annotations.drafts.iter().any(|draft| {
+        draft
+            .extra
+            .get("sonafolioAutomaticVersion")
+            .and_then(|value| value.as_str())
+            == Some(version_id)
+    }))
+}
+
+fn generate_and_append_inner(
+    request: DraftRequest<'_>,
+    runtime: &SummaryRuntime,
+    cancel: Arc<AtomicBool>,
+    progress: &mut impl FnMut(SummaryPhase),
+    automatic: bool,
+) -> Result<NotebookDraft, SummaryError> {
     let started = Instant::now();
     check(&cancel, started, runtime.job_timeout)?;
     if !runtime.is_remote() && (!request.model_path.is_file() || !runtime.has_local_executable()) {
@@ -89,6 +125,13 @@ pub fn generate_and_append(
         |text| evidence.has_valid_times(text),
     )?;
     check(&cancel, started, runtime.job_timeout)?;
+    let mut extra: std::collections::BTreeMap<String, serde_json::Value> = Default::default();
+    if automatic {
+        extra.insert(
+            "sonafolioAutomaticVersion".to_owned(),
+            serde_json::Value::String(book.active_version.clone()),
+        );
+    }
     let draft = NotebookDraft {
         id: uuid::Uuid::new_v4().to_string(),
         created_utc: timestamp_now(),
@@ -108,9 +151,17 @@ pub fn generate_and_append(
         excerpted: evidence.excerpted,
         requested_language: request.requested_language.map(str::to_owned),
         source_language: source_language.map(str::to_owned),
-        extra: Default::default(),
+        extra,
     };
-    Notebook::append_draft(request.session_dir, &draft)?;
+    if automatic {
+        Notebook::append_automatic_draft_if_absent(
+            request.session_dir,
+            &draft,
+            &book.active_version,
+        )?;
+    } else {
+        Notebook::append_draft(request.session_dir, &draft)?;
+    }
     Ok(draft)
 }
 

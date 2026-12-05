@@ -8,6 +8,7 @@ use super::{
     preferences::{Preferences, RuntimeFiles},
     recording_indicator::microphone_button,
     remote_inference::{self, Work},
+    runtime_setup::AssistantTask,
     settings::option,
     speech_engines::{Engine, SpeechEngines, describe_backend},
     text_entry::{TextEntry, multiline::MultilineTextInput},
@@ -17,6 +18,10 @@ use crate::appearance::{Language, colors, language};
 use gpui::{
     AnyElement, ClipboardItem, Context, Entity, FontWeight, PathPromptOptions, Role, Task, div,
     prelude::*,
+};
+use sonafolio_assistant::{
+    calibration,
+    recap::{DraftRequest, generate_automatic_and_append},
 };
 use sonafolio_notebook::{
     MomentKind, Notebook,
@@ -191,6 +196,7 @@ pub(super) struct RecordingPanel {
     job_cancel: Option<Arc<AtomicBool>>,
     remote_transcription: Option<RemoteTranscriptionChoice>,
     automatic_refinement: Option<PathBuf>,
+    pub(crate) automatic_recaps: std::collections::BTreeSet<(PathBuf, String)>,
 }
 
 struct RemoteTranscriptionChoice {
@@ -3483,6 +3489,7 @@ impl Reader {
                         if !reader.queue_automatic_refinement(&path, &notebook, cx) {
                             reader.queue_new_slide_recognition(&path, &notebook, cx);
                             reader.queue_recording_speakers(&path, &notebook, cx);
+                            reader.queue_automatic_recap(&path, &notebook, cx);
                         }
                         if keep_workspace {
                             reader.recording.saved_recording = Some(path);
@@ -3705,6 +3712,7 @@ impl Reader {
                 let selected = notebook.as_ref().unwrap_or(&original);
                 reader.queue_new_slide_recognition(&path, selected, cx);
                 reader.queue_recording_speakers(&path, selected, cx);
+                reader.queue_automatic_recap(&path, selected, cx);
                 if let Some(notebook) = notebook
                     && reader.local_path.as_deref() == Some(path.as_path())
                 {
@@ -3715,6 +3723,82 @@ impl Reader {
                         "automatic-transcript-refinement-failed",
                         &[("error", (error).to_string())],
                     );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn queue_automatic_recap(&mut self, path: &Path, notebook: &Notebook, cx: &mut Context<Self>) {
+        if !self.assistant.enabled
+            || !notebook
+                .transcript
+                .iter()
+                .any(|row| !row.marker && !row.text.trim().is_empty())
+        {
+            return;
+        }
+        let Some(engine) = self.local_setup.assistant(AssistantTask::Summary) else {
+            return;
+        };
+        let job = (path.to_owned(), notebook.active_version.clone());
+        if !self.recording.automatic_recaps.insert(job.clone()) {
+            return;
+        }
+        let path = path.to_owned();
+        let notebook = notebook.clone();
+        let locale = language(cx);
+        let requested_language = self.assistant.requested_language();
+        let (handle, ticket) = self.assistant_queue.request();
+        cx.spawn(async move |reader, cx| {
+            let result = ticket
+                .run(
+                    &reader,
+                    cx,
+                    |_| {},
+                    move |cancelled| {
+                        if sonafolio_assistant::recap::has_automatic_draft(
+                            &path,
+                            &notebook.active_version,
+                        )? {
+                            return Ok(None);
+                        }
+                        let draft = generate_automatic_and_append(
+                            DraftRequest {
+                                session_dir: &path,
+                                notebook: &notebook,
+                                requested_language,
+                                model_path: &engine.model,
+                                model_sha256: engine.sha256,
+                                model_context: calibration::CONTEXT,
+                                previous_structure: &[],
+                            },
+                            &engine.runtime,
+                            cancelled,
+                            |_| {},
+                        )?;
+                        Ok(Some(draft))
+                    },
+                )
+                .await;
+            drop(handle);
+            let _ = reader.update(cx, |reader, cx| {
+                reader.recording.automatic_recaps.remove(&job);
+                if reader.local_path.as_ref() == Some(&job.0)
+                    && reader
+                        .notebook
+                        .as_ref()
+                        .is_some_and(|book| book.active_version == job.1)
+                {
+                    if let Err(error) = &result {
+                        if !matches!(error, sonafolio_assistant::SummaryError::Cancelled) {
+                            reader.status = super::assistant::assistant_error(error, locale);
+                        }
+                    } else {
+                        reader.overview_preview = None;
+                        reader.sync_overview(cx);
+                    }
                 }
                 cx.notify();
             });
