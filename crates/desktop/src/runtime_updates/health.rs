@@ -4,7 +4,7 @@ use std::{
     io::{self, Read},
     path::Path,
     process::{Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -35,17 +35,79 @@ pub(super) fn verify(
         }
         "speech-openvino" => {
             let probe = sonafolio_speech::openvino::probe(path)?;
-            if !probe.devices.iter().any(|d| d == "NPU" || d == "GPU") {
+            let device = ["NPU", "GPU"]
+                .into_iter()
+                .find(|device| probe.devices.iter().any(|reported| reported == device))
+                .ok_or_else(|| {
+                    failure("Intel OpenVINO reported no usable GPU or NPU on this device")
+                })?;
+            let model = local_whisper_candidates()?
+                .into_iter()
+                .find(|model| {
+                    matches!(
+                        model.family,
+                        sonafolio_speech::catalog::Family::Base
+                            | sonafolio_speech::catalog::Family::BaseEnglish
+                            | sonafolio_speech::catalog::Family::Small
+                            | sonafolio_speech::catalog::Family::SmallEnglish
+                    )
+                })
+                .ok_or_else(|| {
+                    failure("Install a compatible Whisper Base or Small model to qualify OpenVINO.")
+                })?;
+            sonafolio_speech::verify_speech_model(&model, cancel)?;
+            sonafolio_speech::openvino::download_model(&model.path, 0, cancel, &AtomicU64::new(0))?;
+            let sample = crate::model_guide::calibration::bundled_pilot_sample(cancel)?;
+            let config = sonafolio_speech::Configuration {
+                executable: path.to_owned(),
+                model: model.path,
+                language: Some("en".into()),
+                prompt: None,
+                runtime: sonafolio_speech::Runtime::WhisperOpenVino {
+                    device: if device == "NPU" {
+                        sonafolio_speech::OpenVinoDevice::Npu
+                    } else {
+                        sonafolio_speech::OpenVinoDevice::Gpu
+                    },
+                },
+                fallbacks: Vec::new(),
+                timeout: Duration::from_secs(60),
+            };
+            let transcript = sonafolio_speech::Transcriber::new(&config)
+                .transcribe_wav_bytes(sample.full_wav_bytes().to_vec(), cancel)?;
+            if !transcript
+                .segments
+                .iter()
+                .any(|segment| segment.text.chars().any(char::is_alphanumeric))
+            {
                 return Err(failure(
-                    "Intel OpenVINO reported no usable GPU or NPU on this device",
+                    "OpenVINO did not transcribe the health sample on the selected device.",
                 ));
             }
         }
-        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
         "speech-cpu" => {
-            if !valid_whisper_cli_help(&run(Command::new(path).arg("--help"), cancel)?) {
+            let model = local_whisper_model(cancel)?
+                .ok_or_else(|| failure("Install a Whisper model to qualify the CPU runtime."))?;
+            let sample = crate::model_guide::calibration::bundled_pilot_sample(cancel)?;
+            let config = sonafolio_speech::Configuration {
+                executable: path.to_owned(),
+                model,
+                language: Some("en".into()),
+                prompt: None,
+                runtime: sonafolio_speech::Runtime::WhisperCpp { cpu_only: true },
+                fallbacks: Vec::new(),
+                timeout: Duration::from_secs(60),
+            };
+            let transcript = sonafolio_speech::Transcriber::new(&config)
+                .transcribe_wav_bytes(sample.full_wav_bytes().to_vec(), cancel)?;
+            if transcript.backend != "cpu"
+                || !transcript
+                    .segments
+                    .iter()
+                    .any(|segment| segment.text.chars().any(char::is_alphanumeric))
+            {
                 return Err(failure(
-                    "The publisher CPU engine failed its command-line health check.",
+                    "The publisher CPU engine did not transcribe the health sample.",
                 ));
             }
         }
@@ -254,7 +316,7 @@ fn has_backend(output: &str, backend: &str) -> bool {
         })
 }
 
-#[cfg(any(test, all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
+#[cfg(test)]
 fn valid_whisper_cli_help(help: &str) -> bool {
     help.contains("whisper-cli") && help.contains("-m") && help.contains("-f")
 }
@@ -279,7 +341,6 @@ fn verify_cuda_inference(output: &str, transcript: &str) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) fn local_whisper_candidates()
 -> io::Result<Vec<sonafolio_speech::catalog::ModelCandidate>> {
     let preferences = crate::preferences::Preferences::load()?;
@@ -307,7 +368,6 @@ pub(super) fn local_whisper_candidates()
     Ok(candidates)
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
 fn local_whisper_model(cancel: &AtomicBool) -> io::Result<Option<std::path::PathBuf>> {
     for model in local_whisper_candidates()? {
         match sonafolio_speech::verify_speech_model(&model, cancel) {
