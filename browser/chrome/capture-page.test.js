@@ -5,9 +5,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as utils from './capture-utils.js';
 
-async function page(mode, capability = 800, meetingLabels = [], denyMedia = false, language = 'en', approval = false, storage = undefined, selectMode = undefined) {
+async function page(mode, capability = 800, meetingLabels = [], denyMedia = false, language = 'en', approval = false, storage = undefined, selectMode = undefined, fault = undefined) {
   const elements = {};
-  let draws = 0, constraints, tick, node, receiver, posted = [];
+  let draws = 0, constraints, tick, node, receiver, disconnects = 0, posted = [];
   const ids = [...fs.readFileSync(new URL('capture.html', import.meta.url), 'utf8').matchAll(/id="([^"]+)"/g)].map(m => m[1]);
   for (const id of ids) elements[id] = { id, value: id === 'capture-mode' ? mode : id === 'audio-output' ? 'default' : id === 'code' && approval ? '' : 'ABCD1234',
     hidden: true, checked: false, disabled: true, listeners: {},
@@ -24,8 +24,10 @@ async function page(mode, capability = 800, meetingLabels = [], denyMedia = fals
   }
   const port = {
     onMessage: { addListener(callback) { receiver = callback; } }, onDisconnect: { addListener() {} },
+    disconnect() { disconnects++; },
     postMessage(request) {
       posted.push(request);
+      if (fault === "status-timeout" && request.kind === "status") return;
       queueMicrotask(() => receiver(request.kind === 'pair-request' ? { ok: true, status: 'approval-needed', bindingToken: 'request-token' } : ['pair', 'pair-approved'].includes(request.kind) ? { ok: true, bindingToken: 'token', sessionId: 'session' }
         : { ok: true, status: 'recording', ...(request.kind === 'audio-start' ? { audioPacketSamples: capability } : {}) }));
     }
@@ -56,13 +58,14 @@ async function page(mode, capability = 800, meetingLabels = [], denyMedia = fals
       } } },
     navigator: { language, mediaDevices: { addEventListener() {}, async getUserMedia(value) {
       constraints = value;
+      if (fault === "stop-during-media") await elements.stop.listeners.click();
       if (denyMedia) throw new Error('Tab capture permission was denied');
       return new Stream();
     } } },
     Audio: SilentAudio, MediaStream: Stream, AudioContext: SilentContext,
     AudioWorkletNode: class { constructor(_context, _name, options) { this.port = {}; this.options = options; node = this; } connect(destination) { return destination; } },
     setInterval(callback) { tick = callback; return 1; }, clearInterval() {},
-    setTimeout(callback, ms) { return ms === 750 ? queueMicrotask(callback) : setTimeout(callback, ms); }, clearTimeout,
+    setTimeout(callback, ms) { return ms === 750 || (fault === "status-timeout" && posted.at(-1)?.kind === "audio-start" && ms === 5000) ? queueMicrotask(callback) : setTimeout(callback, ms); }, clearTimeout,
     window: { localStorage: storage, addEventListener() {} }, btoa: value => Buffer.from(value, 'binary').toString('base64')
   };
   const source = fs.readFileSync(new URL('capture.js', import.meta.url), 'utf8').replace(/^import .*;\r?\n/, '');
@@ -70,7 +73,7 @@ async function page(mode, capability = 800, meetingLabels = [], denyMedia = fals
   if (selectMode) elements['capture-mode'].value = selectMode;
   await elements['capture-mode'].listeners.change();
   await elements['pair-form'].listeners.submit({ preventDefault() {} });
-  return { elements, constraints, posted, node, tick, track, draws: () => draws };
+  return { elements, constraints, posted, node, tick, track, disconnects: () => disconnects, draws: () => draws };
 }
 
 test('remembers only a successfully connected allowed capture mode', async () => {
@@ -169,6 +172,20 @@ test('a failed tab media permission never requests a desktop audio-source switch
   assert.equal(p.posted.some(request => request.kind === 'pair'), true);
   assert.equal(p.posted.some(request => request.kind === 'audio-start'), false);
   assert.match(p.elements.status.textContent, /Tab capture permission was denied/);
+});
+
+test("a local port timeout rejects the pending request and stops tab capture", async () => {
+  const p = await page("audio-only", 800, [], false, "en", false, undefined, undefined, "status-timeout");
+  await p.tick();
+  assert.equal(p.disconnects(), 1);
+  assert.equal(p.track.stopped, true);
+});
+
+test("Stop during media acquisition releases the late track before switching desktop audio", async () => {
+  const p = await page("audio-only", 800, [], false, "en", true, undefined, undefined, "stop-during-media");
+  assert.equal(p.track.stopped, true);
+  assert.equal(p.posted.some(request => request.kind === "audio-start"), false);
+  assert.equal(p.tick, undefined);
 });
 
 test('speaker cues require an explicit choice and a single visible speaking name', async () => {
