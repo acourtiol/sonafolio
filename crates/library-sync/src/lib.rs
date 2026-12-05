@@ -438,6 +438,24 @@ impl Library {
         Ok(library)
     }
 
+    /// Return a confined destination for one reviewed HTML revision.
+    pub fn reviewed_minutes_destination(&self, revision: Uuid) -> io::Result<PathBuf> {
+        let root = self.root.canonicalize()?;
+        let directory = root.join("reviewed-minutes");
+        match fs::create_dir(&directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let metadata = fs::symlink_metadata(&directory)?;
+        if !metadata.file_type().is_dir() || directory.canonicalize()?.parent() != Some(&root) {
+            return Err(invalid(
+                "The reviewed minutes folder must be inside the connected library.",
+            ));
+        }
+        Ok(directory.join(format!("{revision}.html")))
+    }
+
     /// Connect a user-selected sync folder. A new marker is created only in a dedicated empty
     /// directory, and concurrent Sonafolio processes adopt the same atomically-published ID.
     pub fn connect(root: &Path, local_library: Option<&Path>) -> io::Result<Self> {
@@ -1034,6 +1052,26 @@ mod tests {
         )
         .unwrap();
         fs::write(path.join("transcript.txt"), text).unwrap();
+    }
+
+    #[test]
+    fn reviewed_minutes_destination_is_distinct_from_full_notebooks() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let library = Library::initialize(root).unwrap();
+        let revision = Uuid::new_v4();
+        let path = library.reviewed_minutes_destination(revision).unwrap();
+        assert_eq!(
+            path,
+            root.canonicalize()
+                .unwrap()
+                .join("reviewed-minutes")
+                .join(format!("{revision}.html"))
+        );
+        assert!(!path.exists());
+        fs::remove_dir(path.parent().unwrap()).unwrap();
+        fs::write(path.parent().unwrap(), b"Unexpected file").unwrap();
+        assert!(library.reviewed_minutes_destination(revision).is_err());
     }
 
     #[test]

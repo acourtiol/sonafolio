@@ -18,7 +18,12 @@ pub(super) struct MinutesReview {
 }
 
 impl MinutesReview {
-    pub(super) fn render(&self, format: ExportKind, cx: &mut Context<Reader>) -> impl IntoElement {
+    pub(super) fn render(
+        &self,
+        format: ExportKind,
+        shared: Option<&crate::sharing::SharedFolder>,
+        cx: &mut Context<Reader>,
+    ) -> impl IntoElement {
         let l = language(cx);
         let mut panel = div()
             .flex()
@@ -185,6 +190,29 @@ impl MinutesReview {
                         cx,
                     )),
             );
+            if self.advanced
+                && let Some(folder) = shared
+            {
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(button(
+                            "minutes-save-to-shared",
+                            l.text("save-html-to-shared-folder").into(),
+                            Reader::save_reviewed_minutes_to_shared,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(palette.muted)
+                                .child(folder.path().display().to_string()),
+                        ),
+                );
+            }
             if self.advanced && self.writable && self.previous != Some(self.preview.revision) {
                 panel = panel.child(button(
                     "minutes-approve",
@@ -260,6 +288,77 @@ fn toggle(ids: &mut Vec<String>, id: &str) {
 }
 
 impl Reader {
+    fn save_reviewed_minutes_to_shared(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        let (Some(folder), Some(book), Some(dialog)) = (
+            self.shared_folder.clone(),
+            self.notebook.as_ref(),
+            self.export_dialog.as_mut(),
+        ) else {
+            return;
+        };
+        let Some(minutes) = dialog
+            .minutes
+            .as_ref()
+            .map(|review| review.preview.clone())
+            .filter(|minutes| minutes.has_content() && minutes.matches_transcript(book))
+        else {
+            return;
+        };
+        let Some(session) = self.local_path.clone().or_else(|| {
+            self.snapshot
+                .as_ref()
+                .map(|directory| directory.path().join("notebook"))
+        }) else {
+            return;
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        dialog.cancelled = Some(Arc::clone(&cancelled));
+        let locale = language(cx);
+        let paper = dialog.options.paper;
+        self.loading = true;
+        self.status.clear();
+        cx.notify();
+        cx.spawn(async move |reader, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let library = folder.open()?;
+                    let path = library.reviewed_minutes_destination(minutes.revision)?;
+                    sonafolio_notebook::exports::export_minutes(
+                        &session,
+                        &minutes,
+                        &path,
+                        ExportKind::Html,
+                        paper,
+                        locale.is_french(),
+                        &cancelled,
+                    )?;
+                    Ok::<_, io::Error>(path)
+                })
+                .await;
+            let _ = reader.update(cx, |r, cx| {
+                r.loading = false;
+                if let Some(dialog) = &mut r.export_dialog {
+                    dialog.cancelled = None;
+                }
+                r.status = match result {
+                    Ok(path) => language(cx).message(
+                        "reviewed-minutes-saved-to-shared-folder",
+                        &[("path", path.display().to_string())],
+                    ),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                        locale.text("export-cancelled").into()
+                    }
+                    Err(error) => format!("{} {error}", locale.text("could-not-export")),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn review_minutes(&mut self, cx: &mut Context<Self>) {
         let Some(book) = self.notebook.as_ref() else {
             return;

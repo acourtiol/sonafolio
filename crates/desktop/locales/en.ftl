@@ -1950,3 +1950,6 @@ matching-document-pages = Matching document pages
 back-to-search-results = Back to search results
 document-page-label = { $name } · Page { $page }
 saved-searches = Saved searches
+
+save-html-to-shared-folder = Save HTML to shared folder
+reviewed-minutes-saved-to-shared-folder = Saved reviewed minutes to { $path }.

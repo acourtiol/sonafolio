@@ -37,7 +37,11 @@ impl ExportDialog {
         self.cancelled.is_some()
     }
 
-    pub fn render(&self, cx: &mut Context<Reader>) -> impl IntoElement {
+    pub fn render(
+        &self,
+        shared: Option<&crate::sharing::SharedFolder>,
+        cx: &mut Context<Reader>,
+    ) -> impl IntoElement {
         let locale = language(cx);
         let title = if self.minutes.is_some() || self.loading_minutes {
             locale.text("review-meeting-minutes")
@@ -74,7 +78,7 @@ impl ExportDialog {
         }
 
         if let Some(review) = &self.minutes {
-            return panel.child(review.render(self.options.kind, cx));
+            return panel.child(review.render(self.options.kind, shared, cx));
         }
         if let Some(share) = &self.notebook_share {
             return panel.child(share.render(cx));

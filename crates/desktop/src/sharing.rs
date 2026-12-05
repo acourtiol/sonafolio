@@ -17,6 +17,10 @@ pub(super) struct SharedFolder {
 }
 
 impl SharedFolder {
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
     fn connect(path: PathBuf, local_library: Option<&Path>) -> io::Result<Self> {
         let library = Library::connect(&path, local_library)?;
         Ok(Self {

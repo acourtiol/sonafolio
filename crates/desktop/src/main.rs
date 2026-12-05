@@ -1005,7 +1005,7 @@ impl Render for Reader {
                 cx,
             ));
         } else if let Some(dialog) = &self.export_dialog {
-            body = body.child(dialog.render(cx));
+            body = body.child(dialog.render(self.shared_folder.as_ref(), cx));
         } else if let Some(dialog) = &self.shared_publish {
             body = body.child(dialog.render(self.loading, cx));
         } else if let Some(editor) = &self.details_editor {
