@@ -10,6 +10,16 @@ mkdir -p "$output"
 source_cache=$(mktemp -d)
 stage=$(mktemp -d)
 trap 'rm -rf "$source_cache" "$stage"' EXIT
+sign_code() {
+    if [ -n "${SONAFOLIO_MAC_SIGN_IDENTITY:-}" ]; then
+        codesign --force --options runtime --timestamp --sign "$SONAFOLIO_MAC_SIGN_IDENTITY" "$1"
+    else
+        codesign --force --sign - "$1"
+    fi
+    codesign --verify --strict "$1"
+}
+export COPYFILE_DISABLE=1
+export MACOSX_DEPLOYMENT_TARGET=15.0
 python3 - "$root" "$output/INPUTS.sha256" <<'PY'
 import hashlib
 import json
@@ -39,9 +49,7 @@ for backend in metal coreml cpu; do
         --output "$runtime/build" --source-archive "$source_cache/whisper.cpp.tar.gz"
     install -m 755 "$runtime/build/whisper-cli" "$runtime/bin/whisper-cli"
     install -m 644 "$runtime/build/whisper.cpp-LICENSE" "$runtime/LICENSE"
-    codesign --force --options runtime --timestamp --sign "${SONAFOLIO_MAC_SIGN_IDENTITY:--}" \
-        "$runtime/bin/whisper-cli"
-    codesign --verify --strict "$runtime/bin/whisper-cli"
+    sign_code "$runtime/bin/whisper-cli"
     otool -L "$runtime/bin/whisper-cli" > "$runtime/dependencies.txt"
     tar -C "$runtime" -czf "$output/sonafolio-$id-macos-arm64.tar.gz" bin LICENSE dependencies.txt
 done
@@ -53,12 +61,10 @@ for library in libonnxruntime.dylib libsherpa-onnx-c-api.dylib; do
     if ! otool -l "$speaker/lib/$library" | grep -A2 LC_RPATH | grep -Fq '@loader_path'; then
         install_name_tool -add_rpath @loader_path "$speaker/lib/$library"
     fi
-    codesign --force --options runtime --timestamp --sign "${SONAFOLIO_MAC_SIGN_IDENTITY:--}" \
-        "$speaker/lib/$library"
-    codesign --verify --strict "$speaker/lib/$library"
+    sign_code "$speaker/lib/$library"
     otool -L "$speaker/lib/$library" >> "$speaker/dependencies.txt"
 done
 cp "$speaker/licenses/Apache-2.0.txt" "$speaker/LICENSE"
 tar -C "$speaker" -czf "$output/sonafolio-speakers-macos-arm64.tar.gz" \
-    lib LICENSE THIRD_PARTY_NOTICES.txt manifest.json models
+    lib/libonnxruntime.dylib lib/libsherpa-onnx-c-api.dylib LICENSE THIRD_PARTY_NOTICES.txt
 (cd "$output" && shasum -a 256 sonafolio-*-macos-arm64.tar.gz > SHA256SUMS)
