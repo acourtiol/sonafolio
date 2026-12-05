@@ -19,7 +19,9 @@ pub(crate) fn child_owns_connection(pid: u32, stream: &TcpStream) -> bool {
     let (Ok(local), Ok(peer)) = (stream.local_addr(), stream.peer_addr()) else {
         return false;
     };
-    if !local.ip().is_loopback() || !peer.ip().is_loopback() {
+    let local_ip = local.ip().to_canonical();
+    let peer_ip = peer.ip().to_canonical();
+    if !local_ip.is_loopback() || !peer_ip.is_loopback() {
         return false;
     }
     let Ok(inodes) = process_socket_inodes(pid) else {
@@ -28,24 +30,15 @@ pub(crate) fn child_owns_connection(pid: u32, stream: &TcpStream) -> bool {
     if inodes.is_empty() {
         return false;
     }
-    let mut tables = vec![PathBuf::from("/proc/net/tcp")];
-    if local.is_ipv6() || peer.is_ipv6() {
-        tables.push(PathBuf::from("/proc/net/tcp6"));
-    }
-    tables.into_iter().any(|table| {
-        fs::read_to_string(table).ok().is_some_and(|text| {
-            text.lines().skip(1).any(|line| {
-                tcp_row_matches(
-                    line,
-                    &inodes,
-                    local.ip(),
-                    local.port(),
-                    peer.ip(),
-                    peer.port(),
-                )
+    ["/proc/net/tcp", "/proc/net/tcp6"]
+        .into_iter()
+        .any(|table| {
+            fs::read_to_string(table).ok().is_some_and(|text| {
+                text.lines().skip(1).any(|line| {
+                    tcp_row_matches(line, &inodes, local_ip, local.port(), peer_ip, peer.port())
+                })
             })
         })
-    })
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -123,7 +116,7 @@ fn parse_endpoint(value: &str) -> Option<(IpAddr, u16)> {
             bytes[index * 4..index * 4 + 4]
                 .copy_from_slice(&u32::from_str_radix(word, 16).ok()?.to_le_bytes());
         }
-        Some((IpAddr::V6(bytes.into()), port))
+        Some((IpAddr::V6(bytes.into()).to_canonical(), port))
     } else {
         None
     }
@@ -169,6 +162,10 @@ mod tests {
     fn proc_tcp_ipv4_addresses_are_decoded_in_kernel_byte_order() {
         assert_eq!(
             parse_endpoint("0100007F:1F90"),
+            Some((IpAddr::V4("127.0.0.1".parse().unwrap()), 8080))
+        );
+        assert_eq!(
+            parse_endpoint("0000000000000000FFFF00000100007F:1F90"),
             Some((IpAddr::V4("127.0.0.1".parse().unwrap()), 8080))
         );
     }
