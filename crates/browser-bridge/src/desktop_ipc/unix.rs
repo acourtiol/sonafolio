@@ -3,6 +3,8 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, DirBuilder, File, OpenOptions, TryLockError},
     io::{self, Read, Write},
+    ops::Range,
+    os::fd::AsRawFd,
     os::unix::{
         fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
         net::{UnixListener, UnixStream},
@@ -73,7 +75,9 @@ impl Service {
                 while !stop.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
-                            let result = receive_one(&mut stream, &stop, framed, &receive);
+                            let result = stream
+                                .set_nonblocking(true)
+                                .and_then(|_| receive_one(&mut stream, &stop, framed, &receive));
                             #[cfg(test)]
                             if let Err(error) = &result {
                                 eprintln!("Desktop IPC server: {error}");
@@ -108,11 +112,21 @@ pub fn send(name: &str, request: &[u8]) -> io::Result<()> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut stream = connect(name)?;
-    stream.set_write_timeout(Some(READ_TIMEOUT))?;
-    stream.write_all(&(request.len() as u16).to_le_bytes())?;
-    stream.write_all(request)?;
+    let deadline = Instant::now() + READ_TIMEOUT;
+    write_bounded(
+        &mut stream,
+        &(request.len() as u16).to_le_bytes(),
+        deadline,
+        None,
+    )?;
+    write_bounded(&mut stream, request, deadline, None)?;
     let mut response = [0];
-    read_bounded(&mut stream, &mut response, None)?;
+    read_bounded(
+        &mut stream,
+        &mut response,
+        Instant::now() + READ_TIMEOUT,
+        None,
+    )?;
     if response == [1] {
         Ok(())
     } else {
@@ -125,7 +139,10 @@ fn connect(name: &str) -> io::Result<UnixStream> {
     let deadline = Instant::now() + READ_TIMEOUT;
     loop {
         match UnixStream::connect(&path) {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => {
+                stream.set_nonblocking(true)?;
+                return Ok(stream);
+            }
             Err(error)
                 if matches!(
                     error.kind(),
@@ -141,9 +158,10 @@ fn connect(name: &str) -> io::Result<UnixStream> {
 
 pub fn exchange(name: &str, request: &[u8]) -> io::Result<Vec<u8>> {
     let mut stream = connect(name)?;
-    stream.set_write_timeout(Some(READ_TIMEOUT))?;
-    super::write_packet(&mut stream, request)?;
+    write_packet(&mut stream, request, None)
+        .map_err(|error| io::Error::new(error.kind(), format!("write request: {error}")))?;
     read_packet(&mut stream, None, true)
+        .map_err(|error| io::Error::new(error.kind(), format!("read response: {error}")))
 }
 
 fn endpoint(name: &str) -> io::Result<PathBuf> {
@@ -174,14 +192,24 @@ fn receive_one(
 ) -> io::Result<()> {
     let request = read_packet(stream, Some(stop), framed)
         .map_err(|error| io::Error::new(error.kind(), format!("read request: {error}")))?;
-    stream.set_write_timeout(Some(READ_TIMEOUT))?;
     let reply = receive(&request);
     if framed {
-        super::write_packet(stream, &reply)
-            .map_err(|error| io::Error::new(error.kind(), format!("write response: {error}")))
+        write_packet(stream, &reply, Some(stop))
     } else {
-        stream.write_all(&reply)
+        write_bounded(stream, &reply, Instant::now() + READ_TIMEOUT, Some(stop))
     }
+    .map_err(|error| io::Error::new(error.kind(), format!("write response: {error}")))
+}
+
+fn write_packet(
+    stream: &mut UnixStream,
+    bytes: &[u8],
+    stop: Option<&AtomicBool>,
+) -> io::Result<()> {
+    let length = super::packet_header(bytes)?;
+    let deadline = Instant::now() + READ_TIMEOUT;
+    write_bounded(stream, &length, deadline, stop)?;
+    write_bounded(stream, bytes, deadline, stop)
 }
 
 fn read_packet(
@@ -189,44 +217,100 @@ fn read_packet(
     stop: Option<&AtomicBool>,
     framed: bool,
 ) -> io::Result<Vec<u8>> {
+    let deadline = Instant::now() + READ_TIMEOUT;
     let mut length = [0; 4];
     let size = if framed { 4 } else { 2 };
-    read_bounded(stream, &mut length[..size], stop)?;
+    read_bounded(stream, &mut length[..size], deadline, stop)?;
     let length = u32::from_le_bytes(length) as usize;
-    if length == 0 || length > crate::MAXIMUM_MESSAGE_BYTES {
+    let limit = if framed {
+        crate::MAXIMUM_MESSAGE_BYTES
+    } else {
+        MAX_REQUEST
+    };
+    if length == 0 || length > limit {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut request = vec![0; length];
-    read_bounded(stream, &mut request, stop)?;
+    read_bounded(stream, &mut request, deadline, stop)?;
     Ok(request)
 }
 
 fn read_bounded(
     stream: &mut UnixStream,
-    mut buffer: &mut [u8],
+    buffer: &mut [u8],
+    deadline: Instant,
     stop: Option<&AtomicBool>,
 ) -> io::Result<()> {
-    stream.set_read_timeout(Some(POLL_INTERVAL))?;
-    let deadline = Instant::now() + READ_TIMEOUT;
-    while !buffer.is_empty() {
-        if Instant::now() >= deadline {
+    transfer(
+        stream,
+        buffer.len(),
+        deadline,
+        stop,
+        libc::POLLIN,
+        |stream, range| match stream.read(&mut buffer[range])? {
+            0 => Err(io::ErrorKind::UnexpectedEof.into()),
+            count => Ok(count),
+        },
+    )
+}
+
+fn write_bounded(
+    stream: &mut UnixStream,
+    bytes: &[u8],
+    deadline: Instant,
+    stop: Option<&AtomicBool>,
+) -> io::Result<()> {
+    transfer(
+        stream,
+        bytes.len(),
+        deadline,
+        stop,
+        libc::POLLOUT,
+        |stream, range| match stream.write(&bytes[range])? {
+            0 => Err(io::ErrorKind::WriteZero.into()),
+            count => Ok(count),
+        },
+    )
+}
+
+/// The socket is nonblocking on both sides. A full kernel buffer is temporary
+/// and all chunks share the original operation deadline.
+fn transfer(
+    stream: &mut UnixStream,
+    len: usize,
+    deadline: Instant,
+    stop: Option<&AtomicBool>,
+    events: libc::c_short,
+    mut operation: impl FnMut(&mut UnixStream, Range<usize>) -> io::Result<usize>,
+) -> io::Result<()> {
+    let mut offset = 0;
+    while offset < len {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
         if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        // Use the same transfer bound on both sides of the Unix stream.
-        let chunk = buffer.len().min(IO_CHUNK);
-        match stream.read(&mut buffer[..chunk]) {
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(count) => buffer = &mut buffer[count..],
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::TimedOut
-                        | io::ErrorKind::WouldBlock
-                        | io::ErrorKind::Interrupted
-                ) => {}
+        let end = offset.saturating_add(IO_CHUNK).min(len);
+        match operation(stream, offset..end) {
+            Ok(count) => offset += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let mut descriptor = libc::pollfd {
+                    fd: stream.as_raw_fd(),
+                    events,
+                    revents: 0,
+                };
+                let wait = remaining.min(POLL_INTERVAL).as_millis().max(1) as libc::c_int;
+                // SAFETY: The live stream owns the descriptor during this synchronous call.
+                if unsafe { libc::poll(&mut descriptor, 1, wait) } < 0 {
+                    let error = io::Error::last_os_error();
+                    if error.kind() != io::ErrorKind::Interrupted {
+                        return Err(error);
+                    }
+                }
+            }
             Err(error) => return Err(error),
         }
     }
@@ -236,6 +320,20 @@ fn read_bounded(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn framed_write_waits_for_a_slow_peer_to_drain_the_socket() {
+        let (mut writer, mut reader) = UnixStream::pair().unwrap();
+        writer.set_nonblocking(true).unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let data = vec![b'x'; crate::MAXIMUM_MESSAGE_BYTES];
+        let pending = thread::spawn(move || write_packet(&mut writer, &data, None));
+        thread::sleep(POLL_INTERVAL);
+        let received = read_packet(&mut reader, None, true).unwrap();
+        pending.join().unwrap().unwrap();
+        assert_eq!(received.len(), crate::MAXIMUM_MESSAGE_BYTES);
+        assert!(received.iter().all(|byte| *byte == b'x'));
+    }
 
     #[test]
     fn retains_ownership_and_delivers_a_full_request() {

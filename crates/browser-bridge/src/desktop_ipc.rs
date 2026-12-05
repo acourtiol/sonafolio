@@ -17,11 +17,16 @@ pub use unix::{Service, exchange, send};
 #[cfg(windows)]
 pub use windows::{Service, exchange, send};
 
-fn write_packet(stream: &mut impl std::io::Write, bytes: &[u8]) -> std::io::Result<()> {
+fn packet_header(bytes: &[u8]) -> std::io::Result<[u8; 4]> {
     if bytes.is_empty() || bytes.len() > crate::MAXIMUM_MESSAGE_BYTES {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
-    stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
+    Ok((bytes.len() as u32).to_le_bytes())
+}
+
+#[cfg(windows)]
+fn write_packet(stream: &mut impl std::io::Write, bytes: &[u8]) -> std::io::Result<()> {
+    stream.write_all(&packet_header(bytes)?)?;
     for block in bytes.chunks(IO_CHUNK) {
         stream.write_all(block)?;
     }
