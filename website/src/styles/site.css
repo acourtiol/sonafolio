@@ -163,7 +163,6 @@ p { margin: .85rem 0 0; }
 .sample-player-heading { display: flex; justify-content: space-between; align-items: start; }
 .sample-player-heading div { display: grid; }
 .sample-player-heading span, .sample-slide figcaption { color: var(--muted); font-size: .88rem; }
-.sample-tag { color: var(--accent); font-size: .72rem; font-weight: 700; letter-spacing: .08em; }
 .sample-player audio { display: block; width: 100%; margin-top: 1rem; }
 .sample-track { --progress: 0%; position: relative; height: .45rem; margin: .55rem .15rem .2rem; border-radius: 999px; background: #e8dfd3; }
 .sample-track-fill { position: absolute; inset: 0 auto 0 0; width: var(--progress); border-radius: inherit; background: var(--accent); }
