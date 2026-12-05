@@ -3,6 +3,7 @@ use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{BTreeMap, HashSet},
     io,
     path::{Path, PathBuf},
 };
@@ -23,10 +24,27 @@ pub struct EarlierDecision {
     pub moment: NotebookMoment,
 }
 
-impl NotebookMoment {
-    pub fn supersedes(&self) -> Option<DecisionReference> {
-        (self.kind == "Decision").then_some(())?;
-        serde_json::from_value(self.extra.get("supersedes")?.clone()).ok()
+const DECISION_LINKS_FILE: &str = ".sonafolio-decision-links.json";
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct DecisionLinks(BTreeMap<String, DecisionLink>);
+
+#[derive(Deserialize, Serialize)]
+struct DecisionLink {
+    fingerprint: String,
+    replaces: DecisionReference,
+}
+
+impl DecisionLinks {
+    pub fn load(session: &Path) -> io::Result<Self> {
+        crate::read_optional(&session.join(DECISION_LINKS_FILE))
+    }
+
+    pub fn for_moment(&self, moment: &NotebookMoment) -> Option<&DecisionReference> {
+        let link = self.0.get(&moment.id)?;
+        (moment.kind == "Decision" && link.fingerprint == fingerprint(moment))
+            .then_some(&link.replaces)
     }
 }
 
@@ -65,35 +83,56 @@ fn eligible(current: &NotebookListing, earlier: &NotebookListing) -> bool {
                 .any(|id| earlier.matter_ids.contains(id)))
 }
 
+fn fingerprint(moment: &NotebookMoment) -> String {
+    hex::encode(
+        Sha256::new()
+            .chain_update(moment.elapsed_ms.to_le_bytes())
+            .chain_update(moment.text.as_bytes())
+            .finalize(),
+    )
+}
+
 fn reference(notebook: &NotebookListing, moment: &NotebookMoment) -> DecisionReference {
-    let fingerprint = Sha256::new()
-        .chain_update(moment.elapsed_ms.to_le_bytes())
-        .chain_update(moment.text.as_bytes())
-        .finalize();
     DecisionReference {
         notebook_id: notebook.id.clone(),
         moment_id: moment.id.clone(),
-        fingerprint: hex::encode(fingerprint),
+        fingerprint: fingerprint(moment),
     }
+}
+
+fn duplicates<'a>(ids: impl IntoIterator<Item = &'a str>) -> HashSet<&'a str> {
+    let mut seen = HashSet::new();
+    ids.into_iter().filter(|id| !seen.insert(*id)).collect()
 }
 
 pub fn earlier_decisions(session: &Path) -> io::Result<Vec<EarlierDecision>> {
     let (listings, current) = history(session)?;
     let mut results = Vec::new();
-    for earlier in listings
+    let ambiguous_notebooks = duplicates(listings.iter().map(|listing| listing.id.as_str()));
+    let mut eligible_notebooks: Vec<_> = listings
         .iter()
-        .filter(|earlier| eligible(&current, earlier))
-        .take(20)
-    {
+        .filter(|earlier| {
+            eligible(&current, earlier) && !ambiguous_notebooks.contains(earlier.id.as_str())
+        })
+        .collect();
+    eligible_notebooks.sort_by_cached_key(|listing| {
+        std::cmp::Reverse(
+            listing
+                .started_at_utc
+                .as_deref()
+                .and_then(|date| DateTime::parse_from_rfc3339(date).ok()),
+        )
+    });
+    for earlier in eligible_notebooks {
         let Ok(notes) = Notebook::read_annotations(&earlier.path) else {
             continue;
         };
-        for moment in notes
-            .entries
-            .iter()
-            .rev()
-            .filter(|m| m.kind == "Decision" && !m.id.is_empty())
-        {
+        let ambiguous_moments = duplicates(notes.entries.iter().map(|entry| entry.id.as_str()));
+        for moment in notes.entries.iter().rev().filter(|m| {
+            m.kind == "Decision"
+                && !m.id.trim().is_empty()
+                && !ambiguous_moments.contains(m.id.as_str())
+        }) {
             if results.len() == 24 {
                 return Ok(results);
             }
@@ -112,6 +151,9 @@ pub fn resolve_earlier_decision(
     session: &Path,
     link: &DecisionReference,
 ) -> io::Result<EarlierDecision> {
+    if link.notebook_id.trim().is_empty() || link.moment_id.trim().is_empty() {
+        return Err(invalid("The decision link has no source identity."));
+    }
     let (listings, current) = history(session)?;
     let mut notebooks = listings
         .iter()
@@ -151,27 +193,49 @@ impl Notebook {
     pub fn link_superseded_decision(
         session: &Path,
         expected: &NotebookMoment,
+        expected_link: Option<&DecisionReference>,
         old: Option<&DecisionReference>,
     ) -> io::Result<()> {
         if let Some(old) = old {
             resolve_earlier_decision(session, old)?;
         }
-        Self::edit_moment(session, expected, "Decision", |moment| {
-            if moment.extra.get("supersedes") != expected.extra.get("supersedes") {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "The decision link changed. Reopen this notebook before saving.",
-                ));
-            }
-            if let Some(old) = old {
-                moment
-                    .extra
-                    .insert("supersedes".into(), serde_json::to_value(old)?);
-            } else {
-                moment.extra.remove("supersedes");
-            }
-            Ok(())
-        })
+        let _lock = crate::lock_session(session)?;
+        let annotations = Self::read_annotations(session)?;
+        let mut matching = annotations
+            .entries
+            .iter()
+            .filter(|item| item.id == expected.id);
+        let moment = matching
+            .next()
+            .filter(|item| !item.id.trim().is_empty() && item.kind == "Decision")
+            .ok_or_else(|| invalid("This decision is no longer available."))?;
+        let mut links = DecisionLinks::load(session)?;
+        if matching.next().is_some()
+            || moment.elapsed_ms != expected.elapsed_ms
+            || moment.text != expected.text
+            || links.for_moment(moment) != expected_link
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "This decision or its link changed. Reopen the notebook before saving.",
+            ));
+        }
+        if let Some(old) = old {
+            links.0.insert(
+                moment.id.clone(),
+                DecisionLink {
+                    fingerprint: fingerprint(moment),
+                    replaces: old.clone(),
+                },
+            );
+        } else {
+            links.0.remove(&moment.id);
+        }
+        let file = session.join(DECISION_LINKS_FILE);
+        crate::stage_json(&file, &serde_json::to_value(links)?)?
+            .persist(file)
+            .map_err(|error| error.error)?;
+        Ok(())
     }
 }
 
@@ -218,9 +282,9 @@ mod tests {
             .entries
             .remove(0);
         let link = &choices[0].reference;
-        Notebook::link_superseded_decision(&newer, &current, Some(link)).unwrap();
+        Notebook::link_superseded_decision(&newer, &current, None, Some(link)).unwrap();
         assert_eq!(
-            Notebook::link_superseded_decision(&newer, &current, None)
+            Notebook::link_superseded_decision(&newer, &current, None, None)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::WouldBlock
@@ -229,7 +293,15 @@ mod tests {
             .unwrap()
             .entries
             .remove(0);
-        assert_eq!(updated.supersedes().as_ref(), Some(link));
+        assert_eq!(
+            DecisionLinks::load(&newer).unwrap().for_moment(&updated),
+            Some(link)
+        );
+        assert!(
+            !fs::read_to_string(newer.join("notebook/notebook.json"))
+                .unwrap()
+                .contains(&link.moment_id)
+        );
         assert_eq!(
             resolve_earlier_decision(&newer, link)
                 .unwrap()
@@ -238,12 +310,14 @@ mod tests {
             1200
         );
 
-        Notebook::edit_moment(&older, &choices[0].moment, "Decision", |moment| {
-            moment.text.push_str(" edited");
-            Ok(())
-        })
+        let older_annotations = older.join("notebook/notebook.json");
+        let text = fs::read_to_string(&older_annotations).unwrap();
+        fs::write(
+            &older_annotations,
+            text.replace("\"text\": \"older\"", "\"text\": \"edited\""),
+        )
         .unwrap();
         assert!(resolve_earlier_decision(&newer, link).is_err());
-        Notebook::link_superseded_decision(&newer, &updated, None).unwrap();
+        Notebook::link_superseded_decision(&newer, &updated, Some(link), None).unwrap();
     }
 }

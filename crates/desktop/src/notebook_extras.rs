@@ -15,7 +15,9 @@ use sonafolio_assistant::{
     recap::{DraftRequest, RecapTemplate, generate_and_append},
 };
 use sonafolio_notebook::{
-    MomentKind, Notebook, NotebookAnnotations, NotebookMoment, exports::parse_elapsed,
+    MomentKind, Notebook, NotebookAnnotations, NotebookMoment,
+    decision_history::{DecisionLinks, DecisionReference, EarlierDecision},
+    exports::parse_elapsed,
 };
 use std::{
     cmp::Reverse,
@@ -28,10 +30,8 @@ pub(super) struct NotebookExtras {
     annotations: NotebookAnnotations,
     view: View,
     recap_template: RecapTemplate,
-    earlier_decisions: Option<(
-        String,
-        Vec<sonafolio_notebook::decision_history::EarlierDecision>,
-    )>,
+    earlier_decisions: Option<(String, Vec<EarlierDecision>)>,
+    decision_links: DecisionLinks,
 }
 
 enum View {
@@ -54,7 +54,7 @@ enum MomentEdit {
     },
     Deadline(Option<chrono::NaiveDate>, Option<String>),
     QuestionResolution(bool),
-    Supersedes(Option<sonafolio_notebook::decision_history::DecisionReference>),
+    Supersedes(Option<DecisionReference>),
 }
 
 fn read_action_due_date(
@@ -503,7 +503,7 @@ impl NotebookExtras {
                     move |r, cx| r.choose_earlier_decision(decision.id.clone(), cx),
                     cx,
                 ));
-                if let Some(link) = entry.supersedes() {
+                if let Some(link) = self.decision_links.for_moment(entry).cloned() {
                     let decision = entry.clone();
                     item = item
                         .child(button(
@@ -809,6 +809,7 @@ impl Reader {
         let locale = language(cx);
         match Notebook::read_annotations(path) {
             Ok(annotations) => {
+                let decision_links = DecisionLinks::load(path).unwrap_or_default();
                 let recap_template = if drafting {
                     saved_recap_template(&annotations)
                 } else {
@@ -854,6 +855,7 @@ impl Reader {
                     view,
                     recap_template,
                     earlier_decisions: None,
+                    decision_links,
                 });
             }
             Err(error) => {
@@ -1027,11 +1029,7 @@ impl Reader {
         .detach();
     }
 
-    fn open_earlier_decision(
-        &mut self,
-        link: sonafolio_notebook::decision_history::DecisionReference,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_earlier_decision(&mut self, link: DecisionReference, cx: &mut Context<Self>) {
         let Some(path) = self.local_path.clone() else {
             return;
         };
@@ -1081,6 +1079,11 @@ impl Reader {
         if self.loading {
             return;
         }
+        let expected_link = self
+            .notebook_extras
+            .as_ref()
+            .and_then(|extras| extras.decision_links.for_moment(&expected))
+            .cloned();
         self.loading = true;
         cx.notify();
         cx.spawn(async move |reader, cx| {
@@ -1102,19 +1105,28 @@ impl Reader {
                             Notebook::set_question_resolved(&path, &expected, resolved)?;
                         }
                         MomentEdit::Supersedes(old) => {
-                            Notebook::link_superseded_decision(&path, &expected, old.as_ref())?;
+                            Notebook::link_superseded_decision(
+                                &path,
+                                &expected,
+                                expected_link.as_ref(),
+                                old.as_ref(),
+                            )?;
                         }
                     }
-                    Notebook::read_annotations(&path)
+                    Ok::<_, std::io::Error>((
+                        Notebook::read_annotations(&path)?,
+                        DecisionLinks::load(&path).unwrap_or_default(),
+                    ))
                 })
                 .await;
             _ = reader.update(cx, |r, cx| {
                 r.loading = false;
                 match result {
-                    Ok(annotations) => {
+                    Ok((annotations, decision_links)) => {
                         r.refresh_today_commitments(cx);
                         if let Some(extras) = &mut r.notebook_extras {
                             extras.annotations = annotations;
+                            extras.decision_links = decision_links;
                             extras.earlier_decisions = None;
                         }
                     }

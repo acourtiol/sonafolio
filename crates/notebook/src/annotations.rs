@@ -359,7 +359,7 @@ impl Notebook {
         })
     }
 
-    pub(crate) fn edit_moment(
+    fn edit_moment(
         session: &Path,
         expected: &NotebookMoment,
         kind: &str,
