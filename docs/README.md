@@ -8,8 +8,6 @@
 ## Reference
 
 - [Local engines and models](local-engines.md) covers hardware support, downloads, and updates.
-- [Qualify automatic speaker names](voice-qualification.md) explains how to evaluate saved voices.
-- [AMD XDNA2 transcription](accelerators/ryzen-ai-400-fastflowlm.md) covers FastFlowLM requirements and device checks.
 
 ## Development and release
 
