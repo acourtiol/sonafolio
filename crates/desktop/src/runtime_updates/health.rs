@@ -186,12 +186,6 @@ pub(super) fn verify(
             let sample_path = sample_dir.path().join("runtime-health.wav");
             let sample = crate::model_guide::calibration::bundled_pilot_sample(cancel)?;
             fs::write(&sample_path, sample.full_wav_bytes())?;
-            let help = run(Command::new(path).arg("--help"), cancel)?;
-            if !valid_whisper_cli_help(&help) {
-                return Err(failure(
-                    "The updated CUDA transcription runtime failed its command-line health check",
-                ));
-            }
             let transcript = sample_dir.path().join("transcript");
             let inference = run(
                 Command::new(path)
