@@ -15,7 +15,7 @@ Recordings, transcripts, notes and remembered voices stay on this computer by de
 
 Download the Apple Silicon DMG, Windows x64 Setup, Debian package or Fedora RPM. On Mac, drag **Sonafolio** onto **Applications**. The install guide covers first-launch prompts, work-managed devices and verification. [Install Sonafolio](docs/install.md)
 
-[Sonafolio website, privacy policy, and terms](https://acourtiol.github.io/sonafolio/)
+[Sonafolio website, privacy policy, and terms](https://sonafolio.acourtiol.com/)
 
 1. Choose **Try a bilingual sample** to explore a meeting before downloading any models.
 2. Choose **Review recommended setup** to see the live transcription model, final transcript model, assistant tools and download sizes for this computer. Confirm the download once. Open **Advanced preferences** to choose languages, recording sources or a different speed and detail preference.
@@ -74,9 +74,9 @@ and summary languages have their own controls.
 
 **Today → Your commitments** brings together the open actions assigned to you in your collections. Choose a timestamp to revisit the conversation or **Done** to update the original action. Sonafolio uses your meeting identity and leaves ambiguous assignments out of the list.
 
-During setup or in **Settings → Connections**, you can connect Google Calendar. Sonafolio opens consent in your browser and reads the next 14 days from your primary calendar. Choose **Use a calendar link** to subscribe using a secret iCal address. Select **Prepare on this device** to build a brief from an event and local notebooks. **Use in new recording** adds the invitation and brief to the private notepad. [Privacy policy](https://acourtiol.github.io/sonafolio/privacy/)
+During setup or in **Settings → Connections**, you can connect Google Calendar. Sonafolio opens consent in your browser and reads the next 14 days from your primary calendar. Choose **Use a calendar link** to subscribe using a secret iCal address. Select **Prepare on this device** to build a brief from an event and local notebooks. **Use in new recording** adds the invitation and brief to the private notepad. [Privacy policy](https://sonafolio.acourtiol.com/privacy/)
 
-On Windows or macOS, you can publish selected notebook revisions to a folder synced by Google Drive for desktop. On Linux, save a full backup ZIP and transfer it through Drive in your browser. [Drive instructions](https://acourtiol.github.io/sonafolio/#drive)
+On Windows or macOS, you can publish selected notebook revisions to a folder synced by Google Drive for desktop. On Linux, save a full backup ZIP and transfer it through Drive in your browser. [Drive instructions](https://sonafolio.acourtiol.com/#drive)
 
 1. Use **New recording** to give the meeting a title and start a private notepad. Use headings, bold, italic, underline, bulleted or numbered lists and checklists. The same notepad carries into the recording and remains editable afterward.
 2. While recording, mark a decision, action, question or bookmark. In **Notebook moments**, assign an action or mark it complete. Open a collection’s **Actions, decisions and questions** to follow up across meetings and jump to the source.

@@ -1,8 +1,8 @@
 mod access;
 
 pub(crate) const DIRECT_DRIVE_AVAILABLE: bool = false;
-const SITE: &str = "https://acourtiol.github.io/sonafolio/";
-const PRIVACY: &str = "https://acourtiol.github.io/sonafolio/privacy/";
+const SITE: &str = "https://sonafolio.acourtiol.com/";
+const PRIVACY: &str = "https://sonafolio.acourtiol.com/privacy/";
 
 mod automatic;
 mod drive;
