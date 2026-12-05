@@ -12,6 +12,7 @@ signed-updates = ["sonafolio-app-updates/signed-updates"]
 embed-resource = "=3.0.12"
 
 [dependencies]
+sonafolio-languages = { path = "../languages" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 chrono-tz = "0.10"
 gpui = { package = "gpui-pre", version = "0.3.15" }

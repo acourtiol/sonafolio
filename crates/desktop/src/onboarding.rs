@@ -254,23 +254,7 @@ impl Reader {
                     "welcome-language",
                     languages,
                     Some(draft.language),
-                    vec![
-                        (
-                            LanguagePreference::Detect,
-                            l.pick("Auto-detect", "Détection automatique").into(),
-                            true,
-                        ),
-                        (
-                            LanguagePreference::English,
-                            l.pick("English", "Anglais").into(),
-                            true,
-                        ),
-                        (
-                            LanguagePreference::French,
-                            l.pick("French", "Français").into(),
-                            true,
-                        ),
-                    ],
+                    super::model_guide::speech_language_options(l),
                     None,
                     |reader, choice, cx| {
                         if let Some(draft) = &mut reader.onboarding {
@@ -280,7 +264,8 @@ impl Reader {
                         }
                     },
                     cx,
-                ),
+                )
+                .searchable(),
             ))
             .child(field(
                 priority,

@@ -633,19 +633,23 @@ fn language_instruction(
     } else {
         value
     };
+    let named_language = sonafolio_languages::Language::from_code_or_name(selected);
     let mut instruction = if auto {
-        format!(
-            "Write headings and all content in the transcript language (detected language: {}). Preserve mixed-language speech naturally.",
-            source
-                .filter(|s| valid_language(s.trim()))
-                .unwrap_or("unknown")
-        )
+        if let Some(language) = named_language {
+            format!(
+                "Write headings and all content in {}. Preserve mixed-language speech naturally.",
+                language.name
+            )
+        } else {
+            "Write headings and all content in the language of the transcript. Preserve mixed-language speech naturally.".to_owned()
+        }
     } else if !valid_language(value) {
         return Err(SummaryError::Invalid(
             "Enter a language name of up to 80 letters.".into(),
         ));
     } else {
-        format!("Write the entire output in {value}; preserve names and quotations.")
+        let name = named_language.map_or(value, |language| language.name);
+        format!("Write the entire output in {name}; preserve names and quotations.")
     };
     let tag = selected
         .split(['-', ' ', '('])

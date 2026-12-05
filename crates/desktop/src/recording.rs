@@ -746,8 +746,11 @@ impl RecordingPanel {
         let engine = (if self.mlx {
             self.resolve_whisper()
         } else {
-            self.engines
-                .resolve_for_model(self.custom_whisper(), &model)
+            self.engines.resolve_for_model(
+                self.custom_whisper(),
+                &model,
+                self.model_guide.language_code().as_deref(),
+            )
         })
         .ok_or_else(|| {
             locale
@@ -2169,43 +2172,27 @@ impl RecordingPanel {
                 ));
             }
         }
-        let mut languages = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(locale.pick("Language", "Langue"));
-        for (index, (choice, label)) in [
-            (
-                LanguagePreference::Detect,
-                locale.pick("Detect language", "Détecter la langue"),
-            ),
-            (
-                LanguagePreference::English,
-                locale.pick("English", "Anglais"),
-            ),
-            (
-                LanguagePreference::French,
-                locale.pick("French", "Français"),
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            languages = languages.child(option(
-                ("remote-transcription-language", index),
+        let label = locale.pick("Transcription language", "Langue de transcription");
+        section
+            .child(remote.model.clone())
+            .child(crate::controls::field(
                 label,
-                remote.language == choice,
-                move |reader, cx| {
-                    if let Some(remote) = &mut reader.recording.remote_transcription {
-                        remote.language = choice;
-                        cx.notify();
-                    }
-                },
-                cx,
-            ));
-        }
-        section.child(remote.model.clone()).child(languages)
+                crate::controls::select(
+                    "remote-transcription-language",
+                    label,
+                    Some(remote.language),
+                    super::model_guide::speech_language_options(locale),
+                    None,
+                    |reader, choice, cx| {
+                        if let Some(remote) = &mut reader.recording.remote_transcription {
+                            remote.language = choice;
+                            cx.notify();
+                        }
+                    },
+                    cx,
+                )
+                .searchable(),
+            ))
     }
 }
 
@@ -2695,11 +2682,13 @@ impl Reader {
         }
         self.recording.remote_transcription =
             if remote && self.remote_inference.transcription.enabled {
-                let language = match self.recording.model_guide.language_code().as_deref() {
-                    Some("en") => LanguagePreference::English,
-                    Some("fr") => LanguagePreference::French,
-                    _ => LanguagePreference::Detect,
-                };
+                let language = self
+                    .recording
+                    .model_guide
+                    .language_code()
+                    .as_deref()
+                    .and_then(sonafolio_languages::Language::from_code_or_name)
+                    .map_or(LanguagePreference::Detect, LanguagePreference::Fixed);
                 Some(RemoteTranscriptionChoice {
                     model: cx.new(|cx| {
                         TextEntry::localized(

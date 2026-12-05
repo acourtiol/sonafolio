@@ -18,6 +18,7 @@ struct State {
     scroll: ScrollHandle,
     active: Option<usize>,
     open: bool,
+    query: String,
 }
 
 type OpenSelect = Rc<dyn Fn(&mut App)>;
@@ -30,6 +31,7 @@ pub(crate) struct Select<T: Clone + Eq + 'static> {
     placeholder: SharedString,
     selected: Option<T>,
     options: Vec<(T, SharedString, bool)>,
+    search_hint: Option<SharedString>,
     leading_icon: Option<AnyElement>,
     palette: Palette,
     on_open: Option<OpenSelect>,
@@ -53,6 +55,7 @@ pub(crate) fn select<T: Clone + Eq + 'static>(
         placeholder: language(cx).pick("Choose…", "Choisir…").into(),
         selected,
         options,
+        search_hint: None,
         leading_icon: None,
         palette: colors(cx),
         on_open: on_open.map(|open| {
@@ -67,6 +70,11 @@ pub(crate) fn select<T: Clone + Eq + 'static>(
 }
 
 impl<T: Clone + Eq + 'static> Select<T> {
+    pub(crate) fn searchable(mut self) -> Self {
+        self.search_hint = Some("Type to filter languages".into());
+        self
+    }
+
     pub(crate) fn leading_icon(mut self, icon: impl IntoElement) -> Self {
         self.leading_icon = Some(icon.into_any_element());
         self
@@ -97,19 +105,26 @@ impl<T: Clone + Eq + 'static> RenderOnce for Select<T> {
             scroll: ScrollHandle::new(),
             active: None,
             open: false,
+            query: String::new(),
         });
         let State {
             open,
             active,
             focus,
             scroll,
+            query,
         } = state.read(cx);
+        let query = query.clone();
+        let needle = query.to_lowercase();
+        let visible = |label: &SharedString| label.to_lowercase().contains(&needle);
         let (open, active, focus, scroll) = (*open, *active, focus.clone(), scroll.clone());
         let enabled: Vec<_> = self
             .options
             .iter()
             .enumerate()
-            .filter_map(|(index, (_, _, enabled))| enabled.then_some(index))
+            .filter_map(|(index, (_, label, enabled))| {
+                (*enabled && visible(label)).then_some(index)
+            })
             .collect();
         let selected = self
             .options
@@ -120,7 +135,7 @@ impl<T: Clone + Eq + 'static> RenderOnce for Select<T> {
             .or_else(|| selected.filter(|index| enabled.contains(index)))
             .or_else(|| enabled.first().copied());
         let value = selected.map_or(self.placeholder, |index| self.options[index].1.clone());
-        let disabled = enabled.is_empty();
+        let disabled = self.options.iter().all(|(_, _, enabled)| !enabled);
         let p = self.palette;
         let change = {
             let state = state.clone();
@@ -134,6 +149,7 @@ impl<T: Clone + Eq + 'static> RenderOnce for Select<T> {
                         }
                     } else {
                         state.active = None;
+                        state.query.clear();
                     }
                     cx.notify();
                 });
@@ -196,7 +212,25 @@ impl<T: Clone + Eq + 'static> RenderOnce for Select<T> {
                 .border_1()
                 .border_color(p.border)
                 .bg(p.surface);
+            if let Some(hint) = self.search_hint.clone() {
+                let display = if query.is_empty() {
+                    hint
+                } else {
+                    query.clone().into()
+                };
+                list = list.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_sm()
+                        .text_color(p.muted)
+                        .child(display),
+                );
+            }
             for (index, (value, label, enabled)) in self.options.iter().enumerate() {
+                if !visible(label) {
+                    continue;
+                }
                 let chosen = selected == Some(index);
                 let mut row = div()
                     .id((self.id.clone(), index.to_string()))
@@ -255,12 +289,21 @@ impl<T: Clone + Eq + 'static> RenderOnce for Select<T> {
                 }
             })
             .child(popup);
+        let displayed: Vec<_> = self
+            .options
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, label, _))| visible(label).then_some(i))
+            .collect();
+        let filter_state = state.clone();
+        let searchable = self.search_hint.is_some();
         let step = move |forward, app: &mut App| {
             let next = next_option(&enabled, active, forward);
             state.update(app, |state, cx| {
                 state.active = next;
-                if let Some(index) = next {
-                    state.scroll.scroll_to_item(index);
+                if let Some(index) = next.and_then(|next| displayed.iter().position(|&i| i == next))
+                {
+                    state.scroll.scroll_to_item(index + usize::from(searchable));
                 }
                 cx.notify();
             });
@@ -276,6 +319,29 @@ impl<T: Clone + Eq + 'static> RenderOnce for Select<T> {
                 host.on_key_down(move |event, _, app| {
                     if event.keystroke.key == "tab" {
                         close_on_tab(false, app);
+                    } else if searchable
+                        && !event.keystroke.modifiers.control
+                        && !event.keystroke.modifiers.platform
+                        && !event.keystroke.modifiers.alt
+                    {
+                        let key = &event.keystroke;
+                        let character = key
+                            .key_char
+                            .as_deref()
+                            .filter(|value| !value.chars().any(char::is_control));
+                        if key.key == "backspace" || character.is_some() {
+                            filter_state.update(app, |state, cx| {
+                                if key.key == "backspace" {
+                                    state.query.pop();
+                                } else if let Some(character) = character {
+                                    state.query.push_str(character);
+                                }
+                                state.active = None;
+                                state.scroll.scroll_to_item(0);
+                                cx.notify();
+                            });
+                            app.stop_propagation();
+                        }
                     }
                 })
                 .on_action({

@@ -4,6 +4,25 @@ use gpui::{Context, SharedString, div, prelude::*, px};
 mod select;
 pub(crate) use select::{Select, select};
 
+pub(super) fn meeting_languages() -> Vec<(sonafolio_languages::Language, SharedString)> {
+    let mut languages = sonafolio_languages::ALL.to_vec();
+    languages.sort_unstable_by_key(|language| language.name);
+    languages
+        .into_iter()
+        .map(|language| {
+            let label = if language.name == language.native_name {
+                format!("{} · {}", language.name, language.code)
+            } else {
+                format!(
+                    "{} · {} · {}",
+                    language.name, language.native_name, language.code
+                )
+            };
+            (language, label.into())
+        })
+        .collect()
+}
+
 pub(super) fn field(label: impl Into<SharedString>, control: impl IntoElement) -> gpui::Div {
     div()
         .w_full()

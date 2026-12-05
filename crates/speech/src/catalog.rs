@@ -126,30 +126,49 @@ impl AssistantModel {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LanguagePreference {
     #[default]
     Detect,
-    English,
-    French,
+    Fixed(sonafolio_languages::Language),
 }
 
 impl LanguagePreference {
+    pub const ENGLISH: Self = Self::Fixed(sonafolio_languages::Language::ENGLISH);
+    pub const FRENCH: Self = Self::Fixed(sonafolio_languages::Language::FRENCH);
+
     pub fn code(self) -> Option<&'static str> {
         match self {
             Self::Detect => None,
-            Self::English => Some("en"),
-            Self::French => Some("fr"),
+            Self::Fixed(language) => Some(language.code),
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Detect => "Detect language",
-            Self::English => "English",
-            Self::French => "French",
+            Self::Fixed(language) => language.name,
         }
+    }
+}
+
+impl Serialize for LanguagePreference {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match *self {
+            Self::ENGLISH => "english",
+            Self::FRENCH => "french",
+            other => other.code().unwrap_or("detect"),
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for LanguagePreference {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Option::<String>::deserialize(deserializer)?;
+        Ok(value
+            .as_deref()
+            .and_then(sonafolio_languages::Language::from_code_or_name)
+            .map_or(Self::Detect, Self::Fixed))
     }
 }
 
@@ -252,7 +271,22 @@ impl Family {
     }
 
     pub fn supports(self, language: LanguagePreference) -> bool {
-        !self.english_only() || language == LanguagePreference::English
+        let code = language.code();
+        match self {
+            Self::Parakeet => code.is_none(),
+            Self::Base | Self::Small => code != Some("yue"),
+            Self::TheWhisper => code.is_none_or(|code| {
+                // Published language coverage of the pinned TheWhisper GGML weights.
+                const SUPPORTED: &[&str] = &[
+                    "en", "ar", "bg", "bn", "cs", "da", "de", "el", "es", "et", "fi", "fr", "hi",
+                    "hu", "id", "it", "lt", "lv", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv",
+                    "uk", "vi",
+                ];
+                SUPPORTED.contains(&code)
+            }),
+            _ if self.english_only() => language == LanguagePreference::ENGLISH,
+            _ => true,
+        }
     }
 
     fn english_only(self) -> bool {
@@ -556,17 +590,8 @@ pub fn recommendation_rank(
     hardware: HardwareBudget,
 ) -> usize {
     if family == Family::Parakeet {
-        // Prefer Parakeet for French on a capable CPU. Whisper provides broader
-        // language coverage in Detect mode and can take advantage of a GPU.
-        return if preferences.language == LanguagePreference::French
-            && preferences.priority != Priority::Detail
-            && hardware.gpu_budget.is_none()
-            && hardware.cpu_threads >= 6
-        {
-            0
-        } else {
-            Family::ALL.len()
-        };
+        // Prefer the broader coverage of Whisper when the language is unknown.
+        return Family::ALL.len();
     }
     1 + family_rank(
         family,
@@ -643,6 +668,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fixed_languages_respect_model_coverage_and_legacy_settings() {
+        let parse = |value: &str| serde_json::from_str::<LanguagePreference>(value).unwrap();
+        assert_eq!(parse(r#""english""#), LanguagePreference::ENGLISH);
+        assert_eq!(parse(r#""french""#), LanguagePreference::FRENCH);
+        assert_eq!(parse(r#""unknown""#), LanguagePreference::Detect);
+        let cantonese = parse(r#""yue""#);
+        assert_eq!(serde_json::to_string(&cantonese).unwrap(), r#""yue""#);
+        assert!(Family::Turbo.supports(cantonese));
+        assert!(!Family::Small.supports(cantonese));
+        assert!(!Family::TheWhisper.supports(parse(r#""ja""#)));
+        assert!(!Family::SmallEnglish.supports(parse(r#""es""#)));
+        assert!(!Family::Parakeet.supports(LanguagePreference::FRENCH));
+        assert!(Family::Parakeet.supports(LanguagePreference::Detect));
+    }
+
+    #[test]
     fn chooses_distinct_families_for_language_compute_and_priority() {
         let models = catalog_models(Path::new(""));
         let hardware = HardwareBudget {
@@ -665,11 +706,11 @@ mod tests {
             Family::Turbo
         );
         assert_eq!(
-            choice(LanguagePreference::English, Priority::Balanced, hardware),
+            choice(LanguagePreference::ENGLISH, Priority::Balanced, hardware),
             Family::DistilEnglish
         );
         assert_eq!(
-            choice(LanguagePreference::French, Priority::Detail, hardware),
+            choice(LanguagePreference::FRENCH, Priority::Detail, hardware),
             Family::Large
         );
         let cpu = HardwareBudget {
@@ -677,8 +718,8 @@ mod tests {
             ..hardware
         };
         assert_eq!(
-            choice(LanguagePreference::French, Priority::Balanced, cpu),
-            Family::Parakeet
+            choice(LanguagePreference::FRENCH, Priority::Balanced, cpu),
+            Family::Small
         );
         assert_eq!(
             choice(LanguagePreference::Detect, Priority::Balanced, cpu),

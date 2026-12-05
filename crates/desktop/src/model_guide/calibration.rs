@@ -138,6 +138,12 @@ impl Benchmarks {
                 .iter()
                 .filter(|model| model.family != Family::Parakeet)
             {
+                if !crate::speech_engines::engine_supports_language(
+                    engine.backend,
+                    speech_language.code(),
+                ) {
+                    continue;
+                }
                 if engine.backend == Compute::CoreMl && !has_coreml_encoder(&model.path) {
                     continue;
                 }
@@ -185,7 +191,7 @@ impl Benchmarks {
             family.is_none()
                 && matches!(
                     preference.language,
-                    LanguagePreference::Detect | LanguagePreference::English
+                    LanguagePreference::Detect | LanguagePreference::ENGLISH
                 )
                 && target.model.family == Family::Parakeet
                 && self
@@ -1025,7 +1031,7 @@ mod tests {
             ],
         };
         let detail = ModelPreferences {
-            language: LanguagePreference::French,
+            language: LanguagePreference::FRENCH,
             priority: Priority::Detail,
         };
         assert_eq!(
@@ -1081,7 +1087,7 @@ mod tests {
         };
         assert!(bench.best(None, detect, HARDWARE, false).is_none());
         let french = ModelPreferences {
-            language: LanguagePreference::French,
+            language: LanguagePreference::FRENCH,
             ..detect
         };
         assert_eq!(

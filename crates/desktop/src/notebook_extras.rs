@@ -355,12 +355,7 @@ impl NotebookExtras {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(button(
-                        "recap-language",
-                        assistant.language_label(locale).into(),
-                        Reader::change_summary_language,
-                        cx,
-                    ))
+                    .child(assistant.language_picker("recap-language", cx))
                     .child(button(
                         "generate-recap",
                         locale.pick("Generate draft", "Générer le brouillon").into(),

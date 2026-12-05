@@ -66,7 +66,7 @@ fn native_local_meeting_prep_uses_only_synthetic_invite_and_notebook() {
         meeting_prep::Request {
             invitation,
             sources: &[source],
-            french: true,
+            output_language: "French",
             model: &model,
             expected_sha256: None,
         },

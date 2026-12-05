@@ -6474,6 +6474,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "sonafolio-inference",
+ "sonafolio-languages",
  "sonafolio-library-index",
  "sonafolio-notebook",
  "sonafolio-speech",
@@ -6558,6 +6559,7 @@ dependencies = [
  "sonafolio-capture",
  "sonafolio-google",
  "sonafolio-inference",
+ "sonafolio-languages",
  "sonafolio-library-index",
  "sonafolio-library-sync",
  "sonafolio-mcp",
@@ -6600,9 +6602,14 @@ dependencies = [
  "bytes",
  "reqwest",
  "serde_json",
+ "sonafolio-languages",
  "tokio",
  "url",
 ]
+
+[[package]]
+name = "sonafolio-languages"
+version = "0.1.0"
 
 [[package]]
 name = "sonafolio-library-index"
@@ -6742,6 +6749,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "sonafolio-languages",
  "tar",
  "tempfile",
  "windows-sys 0.101.0",

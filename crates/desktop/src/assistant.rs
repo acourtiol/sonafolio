@@ -24,7 +24,7 @@ use std::{
 pub(super) struct AssistantPanel {
     pub enabled: bool,
     source: Option<SummarySource>,
-    language: Language,
+    language: Option<sonafolio_languages::Language>,
     summaries: Vec<SummaryVersion>,
     selected: usize,
     job: Option<Job>,
@@ -85,23 +85,6 @@ impl SummarySource {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Language {
-    Transcript,
-    English,
-    French,
-}
-
-impl Language {
-    fn choice(self) -> Option<&'static str> {
-        match self {
-            Self::Transcript => None,
-            Self::English => Some("English"),
-            Self::French => Some("French"),
-        }
-    }
-}
-
 struct Job {
     handle: JobHandle,
     progress: Arc<Mutex<Generation>>,
@@ -127,11 +110,10 @@ impl AssistantPanel {
         Self {
             enabled: preferences.assistant_enabled.unwrap_or(true),
             source: None,
-            language: match preferences.summary_language.as_deref() {
-                Some("English") => Language::English,
-                Some("French") => Language::French,
-                _ => Language::Transcript,
-            },
+            language: preferences
+                .summary_language
+                .as_deref()
+                .and_then(sonafolio_languages::Language::from_code_or_name),
             summaries: Vec::new(),
             selected: 0,
             job: None,
@@ -142,7 +124,10 @@ impl AssistantPanel {
 
     pub fn save_to(&self, preferences: &mut Preferences) {
         preferences.assistant_enabled = Some(self.enabled);
-        preferences.summary_language = self.language.choice().map(str::to_owned);
+        preferences.summary_language = self.language.map(|language| match language.code {
+            "en" | "fr" => language.name.to_owned(),
+            code => code.to_owned(),
+        });
     }
 
     pub fn generating(&self) -> bool {
@@ -167,18 +152,45 @@ impl AssistantPanel {
     }
 
     pub fn requested_language(&self) -> Option<&'static str> {
-        self.language.choice()
+        self.language.map(|language| language.name)
     }
 
-    pub fn language_label(&self, locale: UiLanguage) -> &'static str {
-        match self.language {
-            Language::Transcript => locale.pick(
-                "Follow transcript language",
-                "Utiliser la langue de la transcription",
-            ),
-            Language::English => locale.pick("English", "Anglais"),
-            Language::French => locale.pick("French", "Français"),
-        }
+    pub(super) fn language_picker(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Reader>,
+    ) -> impl IntoElement {
+        let locale = language(cx);
+        let choices = std::iter::once((
+            None,
+            locale
+                .pick(
+                    "Follow transcript language",
+                    "Utiliser la langue de la transcription",
+                )
+                .into(),
+            true,
+        ))
+        .chain(
+            crate::controls::meeting_languages()
+                .into_iter()
+                .map(|(language, label)| (Some(language), label, true)),
+        )
+        .collect();
+        crate::controls::select(
+            id,
+            locale.pick("Output language", "Langue de rédaction"),
+            Some(self.language),
+            choices,
+            None,
+            |reader, choice, cx| {
+                reader.assistant.language = choice;
+                reader.save_preferences();
+                cx.notify();
+            },
+            cx,
+        )
+        .searchable()
     }
 
     pub fn render(
@@ -298,12 +310,7 @@ impl AssistantPanel {
             }
             if writable && self.enabled {
                 actions = actions
-                    .child(button(
-                        "summary-language",
-                        self.language_label(language(cx)).into(),
-                        Reader::change_summary_language,
-                        cx,
-                    ))
+                    .child(self.language_picker("summary-language", cx))
                     .when(
                         (setup.ready() || remote.enabled) && !setup.installing(),
                         |actions| {
@@ -797,16 +804,6 @@ impl Reader {
         .detach();
     }
 
-    pub(super) fn change_summary_language(&mut self, cx: &mut Context<Self>) {
-        self.assistant.language = match self.assistant.language {
-            Language::Transcript => Language::English,
-            Language::English => Language::French,
-            Language::French => Language::Transcript,
-        };
-        self.save_preferences();
-        cx.notify();
-    }
-
     fn cancel_summary(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = &self.assistant.job {
             job.handle.cancel();
@@ -844,7 +841,7 @@ impl Reader {
                 return;
             }
         };
-        let requested_language = self.assistant.language.choice();
+        let requested_language = self.assistant.requested_language();
         let (handle, ticket) = self.assistant_queue.request();
         let flag = handle.flag();
         let locale = language(cx);

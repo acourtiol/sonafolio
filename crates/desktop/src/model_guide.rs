@@ -157,7 +157,10 @@ impl ModelGuide {
         });
         let choice = match choice {
             ModelChoice::Family(family) if !family.supports(preferences.speech_language) => {
-                if preferences.speech_choice.is_none() {
+                if preferences.speech_choice.is_none()
+                    && preferences.speech_language == LanguagePreference::Detect
+                    && family != Family::Parakeet
+                {
                     ModelChoice::Family(family)
                 } else {
                     ModelChoice::Automatic
@@ -167,7 +170,7 @@ impl ModelGuide {
         };
         let language = match choice {
             ModelChoice::Family(family) if !family.supports(preferences.speech_language) => {
-                LanguagePreference::English
+                LanguagePreference::ENGLISH
             }
             _ => preferences.speech_language,
         };
@@ -390,7 +393,7 @@ impl ModelGuide {
         let scan = self.scan.as_ref()?;
         let mut preference = self.model_preferences();
         if !family.supports(preference.language) {
-            preference.language = LanguagePreference::English;
+            preference.language = LanguagePreference::ENGLISH;
         }
         choose_model(&scan.downloads, Some(family), preference, scan.hardware)
     }
@@ -725,24 +728,12 @@ impl ModelGuide {
                 "speech-language",
                 languages,
                 Some(self.language),
-                [
-                    LanguagePreference::Detect,
-                    LanguagePreference::English,
-                    LanguagePreference::French,
-                ]
-                .into_iter()
-                .map(|language| {
-                    (
-                        language,
-                        speech_language_label(language, locale).into(),
-                        true,
-                    )
-                })
-                .collect(),
+                speech_language_options(locale),
                 None,
                 Reader::set_speech_language,
                 cx,
-            ),
+            )
+            .searchable(),
         ));
         if matches!(self.choice, ModelChoice::Automatic | ModelChoice::Family(_)) {
             let priority = locale.pick("Preference", "Préférence");
@@ -951,9 +942,27 @@ pub(super) fn family_label(family: Family, locale: Language) -> &'static str {
 fn speech_language_label(choice: LanguagePreference, locale: Language) -> &'static str {
     match choice {
         LanguagePreference::Detect => locale.pick("Detect language", "Détecter la langue"),
-        LanguagePreference::English => locale.pick("English", "Anglais"),
-        LanguagePreference::French => locale.pick("French", "Français"),
+        LanguagePreference::ENGLISH => locale.pick("English", "Anglais"),
+        LanguagePreference::FRENCH => locale.pick("French", "Français"),
+        LanguagePreference::Fixed(language) => language.name,
     }
+}
+
+pub(super) fn speech_language_options(
+    locale: Language,
+) -> Vec<(LanguagePreference, gpui::SharedString, bool)> {
+    let choices = crate::controls::meeting_languages();
+    std::iter::once((
+        LanguagePreference::Detect,
+        speech_language_label(LanguagePreference::Detect, locale).into(),
+        true,
+    ))
+    .chain(
+        choices
+            .into_iter()
+            .map(|(language, label)| (LanguagePreference::Fixed(language), label, true)),
+    )
+    .collect()
 }
 
 pub(super) fn priority_label(choice: Priority, locale: Language) -> &'static str {
@@ -1314,17 +1323,9 @@ impl Reader {
             && !family.supports(selection)
         {
             guide.choice = ModelChoice::Automatic;
-            self.status = format!(
-                "{} {} {}",
-                language(cx).pick(
-                    "Automatic is now on.",
-                    "La sélection automatique est activée."
-                ),
-                family.label(),
-                language(cx).pick(
-                    "uses English audio.",
-                    "utilise des enregistrements en anglais."
-                )
+            self.status = language(cx).pick(
+                format!("Automatic model selection is on. {} cannot use this language setting.", family.label()),
+                format!("La sélection automatique est activée. {} ne prend pas en charge ce réglage de langue.", family.label()),
             );
         }
         self.save_preferences();
@@ -1467,8 +1468,8 @@ mod tests {
 
         // CPU laptop and accelerated desktop/Mac budgets use the same language-aware ranking.
         for (ram, gpu, threads, language) in [
-            (16 * GIB, None, 4, LanguagePreference::French),
-            (32 * GIB, Some(16 * GIB), 24, LanguagePreference::English),
+            (16 * GIB, None, 4, LanguagePreference::FRENCH),
+            (32 * GIB, Some(16 * GIB), 24, LanguagePreference::ENGLISH),
             (16 * GIB, Some(8 * GIB), 10, LanguagePreference::Detect),
         ] {
             let (live, final_target) = stages(ram, gpu, threads, language);

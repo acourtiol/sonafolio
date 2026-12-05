@@ -278,12 +278,17 @@ impl SpeechEngines {
     /// Resolve an installed engine that can actually consume the selected
     /// model. An unavailable accelerator-specific encoder/model falls through
     /// to another compatible GPU path and then the CPU helper.
-    pub fn resolve_for_model(&self, external: Option<&Path>, model: &Path) -> Option<Engine> {
+    pub fn resolve_for_model(
+        &self,
+        external: Option<&Path>,
+        model: &Path,
+        language: Option<&str>,
+    ) -> Option<Engine> {
         let primary = self.resolve(external);
-        if let Some(engine) = primary
-            .as_ref()
-            .filter(|engine| engine_supports_model(engine.backend, model))
-        {
+        if let Some(engine) = primary.as_ref().filter(|engine| {
+            engine_supports_model(engine.backend, model)
+                && engine_supports_language(engine.backend, language)
+        }) {
             return Some(engine.clone());
         }
         automatic_order(
@@ -300,12 +305,16 @@ impl SpeechEngines {
                 .is_none_or(|engine| engine.backend != *backend)
         })
         .find_map(|backend| {
-            self.engine(backend)
-                .filter(|engine| engine_supports_model(engine.backend, model))
+            self.engine(backend).filter(|engine| {
+                engine_supports_model(engine.backend, model)
+                    && engine_supports_language(engine.backend, language)
+            })
         })
         .or_else(|| {
-            self.cpu_engine()
-                .filter(|engine| engine_supports_model(engine.backend, model))
+            self.cpu_engine().filter(|engine| {
+                engine_supports_model(engine.backend, model)
+                    && engine_supports_language(engine.backend, language)
+            })
         })
     }
 
@@ -826,6 +835,10 @@ fn backend_label(backend: Compute, locale: Language) -> &'static str {
         Compute::OpenVinoNpu => "Intel OpenVINO NPU",
         Compute::OpenVinoGpu => "OpenVINO GPU",
     }
+}
+
+pub(super) fn engine_supports_language(backend: Compute, language: Option<&str>) -> bool {
+    !matches!(backend, Compute::OpenVinoNpu | Compute::OpenVinoGpu) || language != Some("yue")
 }
 
 fn engine_supports_model(backend: Compute, model: &Path) -> bool {
@@ -1437,7 +1450,7 @@ mod tests {
             ],
             ..SpeechEngines::default()
         };
-        let resolved = engines.resolve_for_model(None, &model).unwrap();
+        let resolved = engines.resolve_for_model(None, &model, None).unwrap();
         assert_eq!(resolved.backend, Compute::Cpu);
         assert_eq!(resolved.path, cpu);
     }

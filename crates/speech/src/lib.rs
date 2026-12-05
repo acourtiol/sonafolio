@@ -864,12 +864,7 @@ fn command_for(
                 .arg(wav)
                 .args(["--output"])
                 .arg(output);
-            let language = match config.language.as_deref() {
-                Some("en") => "en",
-                Some("fr") => "fr",
-                _ => "auto",
-            };
-            command.args(["--language", language]);
+            command.args(["--language", config.language.as_deref().unwrap_or("auto")]);
             if let Some(prompt) = &config.prompt {
                 command.args(["--prompt", prompt]);
             }

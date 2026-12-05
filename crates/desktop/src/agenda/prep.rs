@@ -199,11 +199,10 @@ impl Reader {
             return;
         };
         let sources = self.agenda.prep_sources_for(&event);
-        let french = match self.assistant.requested_language() {
-            Some("French") => true,
-            Some("English") => false,
-            _ => l == Language::French,
-        };
+        let output_language = self
+            .assistant
+            .requested_language()
+            .unwrap_or(l.pick("English", "French"));
         let text = invitation(&event, l);
         let fingerprint = invitation_hash(&event);
         let event_id = event.id.clone();
@@ -224,7 +223,7 @@ impl Reader {
                             meeting_prep::Request {
                                 invitation: &text,
                                 sources: &sources,
-                                french,
+                                output_language,
                                 model: &engine.model,
                                 expected_sha256: engine.sha256,
                             },

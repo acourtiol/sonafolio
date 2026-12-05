@@ -405,8 +405,7 @@ fn retranscribe_inner(
                         let response = client
                             .transcribe(
                                 &request,
-                                requested_language
-                                    .or(session.get("language").and_then(Value::as_str)),
+                                *requested_language,
                                 prompt.as_deref(),
                                 std::time::Duration::from_secs(300),
                                 cancelled,
@@ -484,9 +483,7 @@ fn retranscribe_inner(
             Mode::Local(_) => string(&session, "language").unwrap_or(""),
             Mode::Remote {
                 requested_language, ..
-            } => requested_language
-                .or_else(|| session.get("language").and_then(Value::as_str))
-                .unwrap_or(""),
+            } => requested_language.unwrap_or(""),
         };
         let language = if detected_languages.len() > 1 {
             "mixed".to_owned()
@@ -1288,6 +1285,23 @@ mod tests {
         symlink(&outside, &linked).unwrap();
         let result = validate_remote_audio_paths(&session, &[("Local", linked)]);
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn remote_auto_detect_omits_the_saved_notebook_language() {
+        let temp = tempfile::tempdir().unwrap();
+        let session = temp.path();
+        write_remote_session(session, &["Local"]);
+        let descriptor = session.join("session.json");
+        let mut saved: Value = serde_json::from_slice(&fs::read(&descriptor).unwrap()).unwrap();
+        saved["language"] = json!("fr");
+        write_json(&descriptor, &saved).unwrap();
+        let (endpoint, requests, server) = local_remote_fixture(&[200]);
+        retranscribe_remote(session, endpoint, None, &AtomicBool::new(false), |_| {}).unwrap();
+        server.join().unwrap();
+        let requests = requests.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(!String::from_utf8_lossy(&requests[0]).contains("name=\"language\""));
     }
 
     #[test]

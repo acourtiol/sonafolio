@@ -155,7 +155,7 @@ pub struct Request<'a> {
     /// Event details as plain text, in the order displayed in the agenda.
     pub invitation: &'a str,
     pub sources: &'a [NotebookListing],
-    pub french: bool,
+    pub output_language: &'a str,
     pub model: &'a Path,
     pub expected_sha256: Option<&'a str>,
 }
@@ -203,11 +203,7 @@ pub fn generate(
             records.push(serde_json::json!({"source": format!("M{}",sources.len()), "title": excerpt(&listing.title, 100), "meeting_date": listing.started_at_utc.as_deref().map(|v| excerpt(v, 32)), "content": content}));
         }
     }
-    let language = if request.french {
-        format!("Write the brief in French. {}", writing::FRENCH)
-    } else {
-        "Write the brief in English.".into()
-    };
+    let language = crate::language_instruction(Some(request.output_language), None)?;
     let prompt = format!(
         "{}\n{}\n{language} Cite each factual point with a supplied source label in square brackets, such as [Invite]. Use [M1] only if M1 is present. Write section headings in the requested language. Finish with the literal marker {COMPLETE} on its own line.\n\n{}",
         writing::PREP,

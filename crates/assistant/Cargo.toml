@@ -5,6 +5,7 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
+sonafolio-languages = { path = "../languages" }
 sonafolio-inference = { path = "../inference" }
 sonafolio-library-index = { path = "../library-index" }
 sonafolio-notebook = { path = "../notebook" }
