@@ -1713,6 +1713,43 @@ mod tests {
     use std::io::Read;
 
     #[test]
+    fn mac_runtime_packs_bind_component_platform_tag_and_repository() {
+        let version = "runtime-macos-v1-42";
+        let platform = RuntimePlatform::MacosAarch64;
+        let spec = asset_spec("speech-metal", platform).unwrap();
+        assert_eq!(spec.revision_for(version), Some(42));
+        assert!(spec.assets_for("v1.0.0").is_empty());
+        assert!(asset_spec("speech-metal", RuntimePlatform::LinuxX86_64).is_none());
+        let name = "sonafolio-speech-metal-macos-arm64.tar.gz";
+        assert_eq!(spec.assets_for(version), [name]);
+        let mut update = RuntimeUpdate {
+            id: "speech-metal".into(),
+            revision: 42,
+            version: version.into(),
+            platform,
+            owner: spec.owner,
+            repo: spec.repo,
+            bytes: 42,
+            assets: vec![ArchivePin {
+                id: 21,
+                name: name.into(),
+                url: Url::parse(&format!(
+                    "https://github.com/acourtiol/sonafolio/releases/download/{version}/{name}"
+                ))
+                .unwrap(),
+                size: 42,
+                sha256: [0; 32],
+            }],
+            entry: "bin/whisper-cli".into(),
+        };
+        assert!(validate_update(&update).is_ok());
+        update.assets[0].url.set_path(&format!(
+            "/other/sonafolio/releases/download/{version}/{name}"
+        ));
+        assert!(validate_update(&update).is_err());
+    }
+
+    #[test]
     fn recipe_activation_is_transactional_and_rollback_keeps_old_revision() {
         let temp = tempfile::tempdir().unwrap();
         let cancel = AtomicBool::new(false);
