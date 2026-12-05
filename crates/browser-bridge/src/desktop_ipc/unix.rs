@@ -1,4 +1,4 @@
-use super::{MAX_REQUEST, POLL_INTERVAL, READ_TIMEOUT};
+use super::{IO_CHUNK, MAX_REQUEST, POLL_INTERVAL, READ_TIMEOUT};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, DirBuilder, File, OpenOptions, TryLockError},
@@ -73,7 +73,12 @@ impl Service {
                 while !stop.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
-                            let _ = receive_one(&mut stream, &stop, framed, &receive);
+                            let result = receive_one(&mut stream, &stop, framed, &receive);
+                            #[cfg(test)]
+                            if let Err(error) = &result {
+                                eprintln!("Desktop IPC server: {error}");
+                            }
+                            let _ = result;
                         }
                         Err(_) => thread::sleep(POLL_INTERVAL),
                     }
@@ -167,11 +172,13 @@ fn receive_one(
     framed: bool,
     receive: &impl Fn(&[u8]) -> Vec<u8>,
 ) -> io::Result<()> {
-    let request = read_packet(stream, Some(stop), framed)?;
+    let request = read_packet(stream, Some(stop), framed)
+        .map_err(|error| io::Error::new(error.kind(), format!("read request: {error}")))?;
     stream.set_write_timeout(Some(READ_TIMEOUT))?;
     let reply = receive(&request);
     if framed {
         super::write_packet(stream, &reply)
+            .map_err(|error| io::Error::new(error.kind(), format!("write response: {error}")))
     } else {
         stream.write_all(&reply)
     }
@@ -208,7 +215,9 @@ fn read_bounded(
         if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        match stream.read(buffer) {
+        // Use the same transfer bound on both sides of the Unix stream.
+        let chunk = buffer.len().min(IO_CHUNK);
+        match stream.read(&mut buffer[..chunk]) {
             Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(count) => buffer = &mut buffer[count..],
             Err(error)

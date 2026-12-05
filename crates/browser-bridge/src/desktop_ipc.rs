@@ -5,6 +5,7 @@ use std::time::Duration;
 const MAX_REQUEST: usize = u16::MAX as usize;
 const READ_TIMEOUT: Duration = Duration::from_secs(1);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+const IO_CHUNK: usize = 16 * 1024;
 
 #[cfg(unix)]
 mod unix;
@@ -21,8 +22,7 @@ fn write_packet(stream: &mut impl std::io::Write, bytes: &[u8]) -> std::io::Resu
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
-    // Darwin can reject a single stream write larger than its socket buffer.
-    for block in bytes.chunks(16 * 1024) {
+    for block in bytes.chunks(IO_CHUNK) {
         stream.write_all(block)?;
     }
     Ok(())
