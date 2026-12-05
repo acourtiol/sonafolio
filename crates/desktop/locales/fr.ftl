@@ -1887,3 +1887,12 @@ captions-unavailable = La transcription en direct est indisponible pour cet enre
 companion-allow-profile = Autoriser le profil Chrome
 companion-deferred = En attente de la transcription…
 companion-use-prep = Utiliser ce document dans la réunion
+
+action-due-date-optional = Échéance (AAAA-MM-JJ, facultative)
+invalid-action-due-date = Saisissez une date au format AAAA-MM-JJ ou laissez le champ vide.
+use-entered-due-date = Appliquer l’échéance
+commitment-due-date = Échéance le { $date }
+commitments-overdue = En retard
+commitments-upcoming = À venir
+commitments-undated = Sans échéance
+agenda-open-from-last-time = Points ouverts des réunions précédentes

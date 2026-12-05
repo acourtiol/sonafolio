@@ -1887,3 +1887,12 @@ captions-unavailable = Live transcription is unavailable for this recording.
 companion-allow-profile = Allow Chrome profile
 companion-deferred = Waiting for transcription to catch up…
 companion-use-prep = Use this brief in the meeting
+
+action-due-date-optional = Due date (YYYY-MM-DD, optional)
+invalid-action-due-date = Enter a date in YYYY-MM-DD format or leave it blank.
+use-entered-due-date = Apply due date
+commitment-due-date = Due { $date }
+commitments-overdue = Overdue
+commitments-upcoming = Upcoming
+commitments-undated = No due date
+agenda-open-from-last-time = Open from earlier meetings

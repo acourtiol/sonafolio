@@ -751,6 +751,78 @@ impl Reader {
             }
             panel = panel.child(card);
         }
+        if let Some(series) = event.series_id.as_deref()
+            && let Some(start) = event_instant(event, false)
+        {
+            let previous =
+                self.agenda.series_follow_up.iter().filter(|meeting| {
+                    meeting.started_at < start.min(chrono::Utc::now().timestamp())
+                });
+            let items = previous
+                .filter_map(|meeting| {
+                    let source = self.agenda.source_list.iter().find(|source| {
+                        source.id == meeting.session_id
+                            && source.calendar_series_id.as_deref() == Some(series)
+                    })?;
+                    Some(meeting.entries.iter().map(move |moment| (source, moment)))
+                })
+                .flatten();
+            let mut rows = div().flex().flex_col().items_start().gap_2();
+            let mut count = 0;
+            for (index, (source, moment)) in items.take(10).enumerate() {
+                let path = source.path.clone();
+                let at = moment.elapsed_ms;
+                let origin = format!("{} · {}", source.title, crate::timestamp(at));
+                let metadata = moment
+                    .owner()
+                    .map(str::to_owned)
+                    .into_iter()
+                    .chain(moment.due_date().map(|date| {
+                        l.message("commitment-due-date", &[("date", date.to_string())])
+                    }))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                rows = rows.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(moment.text.clone())
+                        .when(!metadata.is_empty(), |row| {
+                            row.child(div().text_sm().text_color(p.muted).child(metadata))
+                        })
+                        .child(button(
+                            ("series-follow-up", index),
+                            origin,
+                            move |r, c| {
+                                r.open_tool_session_at(path.clone(), None, Some(at), c);
+                            },
+                            cx,
+                        )),
+                );
+                count += 1;
+            }
+            if count > 0 {
+                panel = panel.child(
+                    div()
+                        .w_full()
+                        .p_4()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(p.border)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .bg(p.surface)
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(l.text("agenda-open-from-last-time")),
+                        )
+                        .child(rows),
+                );
+            }
+        }
         let candidates = self.agenda.sources_for(event);
         let previous_series_count = self.agenda.included_series_count(event);
         if previous_series_count > 0 {

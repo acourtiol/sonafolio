@@ -9,8 +9,62 @@ use sonafolio_assistant::{
     SummaryError,
     meeting_prep::{self, MAX_SOURCES},
 };
-use sonafolio_notebook::{Notebook, NotebookListing};
-use std::cmp::Reverse;
+use sonafolio_notebook::{Notebook, NotebookListing, NotebookMoment};
+use std::{cmp::Reverse, collections::BTreeMap};
+
+pub(super) struct SeriesFollowUp {
+    pub(super) session_id: String,
+    pub(super) started_at: i64,
+    pub(super) entries: Vec<NotebookMoment>,
+}
+
+fn load_series_follow_up(sources: &[NotebookListing]) -> Vec<SeriesFollowUp> {
+    let mut follow_up = Vec::new();
+    for source in sources
+        .iter()
+        .filter(|source| !source.archived && source.calendar_series_id.is_some())
+    {
+        let Some(started_at) = source
+            .started_at_utc
+            .as_deref()
+            .and_then(|date| DateTime::parse_from_rfc3339(date).ok())
+            .map(|date| date.timestamp())
+        else {
+            continue;
+        };
+        let Ok(notes) = Notebook::read_annotations(&source.path) else {
+            continue;
+        };
+        let mut ids = BTreeMap::new();
+        for entry in &notes.entries {
+            *ids.entry(entry.id.as_str()).or_insert(0_u32) += 1;
+        }
+        let entries = notes
+            .entries
+            .iter()
+            .filter(|entry| {
+                !entry.text.trim().is_empty()
+                    && !entry.id.trim().is_empty()
+                    && ids.get(entry.id.as_str()) == Some(&1)
+                    && match entry.kind.as_str() {
+                        "Question" => true,
+                        "Action" => !entry.completed(),
+                        _ => false,
+                    }
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if !entries.is_empty() {
+            follow_up.push(SeriesFollowUp {
+                session_id: source.id.clone(),
+                started_at,
+                entries,
+            });
+        }
+    }
+    follow_up.sort_by_key(|meeting| Reverse(meeting.started_at));
+    follow_up
+}
 
 pub(super) fn invitation(event: &Meeting, l: Language) -> String {
     let mut parts = vec![event.title.clone(), event_time(event, l)];
@@ -177,6 +231,7 @@ impl Reader {
         let root = self.local_recordings_path();
         if self.agenda.source_root != root {
             self.agenda.source_list.clear();
+            self.agenda.series_follow_up.clear();
             self.agenda.selected_sources.clear();
         }
         self.agenda.source_root = root.clone();
@@ -186,12 +241,19 @@ impl Reader {
         cx.spawn(async move |reader, cx| {
             let source = root.clone();
             let result = cx
-                .background_spawn(async move { Notebook::discover(&source) })
+                .background_spawn(async move {
+                    let notebooks = Notebook::discover(&source)?;
+                    let follow_up = load_series_follow_up(&notebooks);
+                    Ok::<_, std::io::Error>((notebooks, follow_up))
+                })
                 .await;
             _ = reader.update(cx, |r, c| {
                 if r.agenda.source_root.as_ref() == Some(&root) {
                     match result {
-                        Ok(items) => r.agenda.source_list = items,
+                        Ok((items, follow_up)) => {
+                            r.agenda.source_list = items;
+                            r.agenda.series_follow_up = follow_up;
+                        }
                         Err(_) => {
                             r.agenda.calendar_message = language(c)
                                 .text("previous-notebooks-could-not-be-read")

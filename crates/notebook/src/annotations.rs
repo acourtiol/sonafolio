@@ -111,6 +111,27 @@ impl NotebookMoment {
             .unwrap_or(false)
     }
 
+    pub fn due_date(&self) -> Option<chrono::NaiveDate> {
+        let value = self.extra.get("dueDate")?.as_str()?;
+        value
+            .parse()
+            .ok()
+            .filter(|date: &chrono::NaiveDate| value.len() == 10 && date.to_string() == value)
+    }
+
+    fn set_due_date(&mut self, date: Option<chrono::NaiveDate>) -> io::Result<()> {
+        if let Some(date) = date {
+            let value = date.to_string();
+            if value.len() != 10 {
+                return Err(invalid("Enter a date between 0000 and 9999."));
+            }
+            self.extra.insert("dueDate".into(), Value::String(value));
+        } else {
+            self.extra.remove("dueDate");
+        }
+        Ok(())
+    }
+
     fn set_action(&mut self, owner: Option<&str>, completed: bool) -> io::Result<()> {
         match owner.map(str::trim).filter(|name| !name.is_empty()) {
             Some(name) if name.chars().count() > 160 || name.chars().any(char::is_control) => {
@@ -252,8 +273,19 @@ impl Notebook {
         text: &str,
         owner: Option<&str>,
     ) -> io::Result<()> {
+        Self::add_dated_action(session, elapsed_ms, text, owner, None)
+    }
+
+    pub fn add_dated_action(
+        session: &Path,
+        elapsed_ms: u64,
+        text: &str,
+        owner: Option<&str>,
+        due: Option<chrono::NaiveDate>,
+    ) -> io::Result<()> {
         let mut moment = NotebookMoment::new(elapsed_ms, MomentKind::Action, text)?;
         moment.set_action(owner, false)?;
+        moment.set_due_date(due)?;
         update_annotations(session, |annotations| {
             annotations.entries.push(moment);
             Ok(())
@@ -265,6 +297,32 @@ impl Notebook {
         expected: &NotebookMoment,
         owner: Option<&str>,
         completed: bool,
+    ) -> io::Result<()> {
+        Self::edit_action(session, expected, |action| {
+            action.set_action(owner, completed)
+        })
+    }
+
+    pub fn update_action_deadline(
+        session: &Path,
+        expected: &NotebookMoment,
+        due: Option<chrono::NaiveDate>,
+    ) -> io::Result<()> {
+        Self::edit_action(session, expected, |action| {
+            if action.due_date() != expected.due_date() {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "The due date changed. Reopen the action before saving.",
+                ));
+            }
+            action.set_due_date(due)
+        })
+    }
+
+    fn edit_action(
+        session: &Path,
+        expected: &NotebookMoment,
+        edit: impl FnOnce(&mut NotebookMoment) -> io::Result<()>,
     ) -> io::Result<()> {
         update_annotations(session, |annotations| {
             let mut matching = annotations
@@ -287,7 +345,7 @@ impl Notebook {
                     "The action changed. Reopen it before saving.",
                 ));
             }
-            item.set_action(owner, completed)
+            edit(item)
         })
     }
 
@@ -531,6 +589,43 @@ mod tests {
             r#"{"schemaVersion":4,"id":"meeting","endedAtUtc":"2026-12-01T10:00:00Z"}"#,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn action_deadline_round_trips_and_protects_concurrent_date_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        completed_session(dir.path());
+        Notebook::add_action(dir.path(), 42, "Send the draft", Some("Alice")).unwrap();
+        let original = Notebook::read_annotations(dir.path())
+            .unwrap()
+            .entries
+            .remove(0);
+        assert!(original.due_date().is_none());
+
+        let date = "2028-02-29".parse().unwrap();
+        Notebook::update_action_deadline(dir.path(), &original, Some(date)).unwrap();
+        assert_eq!(
+            Notebook::update_action_deadline(dir.path(), &original, None)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        Notebook::update_action(dir.path(), &original, Some("Alice"), true).unwrap();
+        let completed = Notebook::read_annotations(dir.path())
+            .unwrap()
+            .entries
+            .remove(0);
+        assert_eq!(completed.id, original.id);
+        assert_eq!(completed.due_date(), Some(date));
+        assert!(completed.completed());
+
+        Notebook::update_action_deadline(dir.path(), &completed, None).unwrap();
+        let cleared = Notebook::read_annotations(dir.path())
+            .unwrap()
+            .entries
+            .remove(0);
+        assert!(cleared.due_date().is_none());
+        assert!(cleared.completed());
     }
 
     #[test]

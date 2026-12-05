@@ -34,11 +34,28 @@ enum View {
         time: Entity<TextEntry>,
         text: Entity<TextEntry>,
         owner: Entity<TextEntry>,
+        due: Entity<TextEntry>,
     },
     Drafts {
         selected: Option<usize>,
         job: Option<DraftJob>,
     },
+}
+
+enum ActionEdit {
+    Assignment {
+        owner: Option<String>,
+        completed: bool,
+    },
+    Deadline(Option<chrono::NaiveDate>),
+}
+
+fn read_action_due_date(text: &str) -> Option<Option<chrono::NaiveDate>> {
+    if text.is_empty() {
+        return Some(None);
+    }
+    let date: chrono::NaiveDate = text.parse().ok()?;
+    (text.len() == 10 && date.to_string() == text).then_some(Some(date))
 }
 
 fn recap_headings(text: &str) -> Vec<String> {
@@ -166,9 +183,12 @@ impl NotebookExtras {
             ));
         }
         match &self.view {
-            View::Moments { time, text, owner } => {
-                panel.child(self.render_moments(time, text, owner, cx))
-            }
+            View::Moments {
+                time,
+                text,
+                owner,
+                due,
+            } => panel.child(self.render_moments(time, text, owner, due, cx)),
             View::Drafts { selected, job } => panel.child(self.render_drafts(
                 *selected,
                 job.as_ref(),
@@ -189,6 +209,7 @@ impl NotebookExtras {
         time: &Entity<TextEntry>,
         text: &Entity<TextEntry>,
         owner: &Entity<TextEntry>,
+        due: &Entity<TextEntry>,
         cx: &mut Context<Reader>,
     ) -> impl IntoElement {
         let locale = language(cx);
@@ -225,6 +246,7 @@ impl NotebookExtras {
             )
             .child(text.clone())
             .child(owner.clone())
+            .child(due.clone())
             .child(controls);
         if self.annotations.entries.is_empty() {
             return panel.child(locale.text("no-moments-saved-yet"));
@@ -257,10 +279,36 @@ impl NotebookExtras {
                 if let Some(name) = entry.owner() {
                     item = item.child(name.to_owned());
                 }
+                if let Some(date) = entry.due_date() {
+                    item = item.child(
+                        locale.message("commitment-due-date", &[("date", date.to_string())]),
+                    );
+                }
+                let deadline_entry = entry.clone();
+                let deadline = due.clone();
                 let expected = entry.clone();
                 let assign = entry.clone();
                 let input = owner.clone();
                 item = item
+                    .child(button(
+                        ("action-deadline", index),
+                        locale.text("use-entered-due-date").into(),
+                        move |r, cx| {
+                            let value = deadline.read(cx).value().trim();
+                            match read_action_due_date(value) {
+                                Some(date) => r.save_action_edit(
+                                    deadline_entry.clone(),
+                                    ActionEdit::Deadline(date),
+                                    cx,
+                                ),
+                                None => {
+                                    r.status = language(cx).text("invalid-action-due-date").into();
+                                    cx.notify();
+                                }
+                            }
+                        },
+                        cx,
+                    ))
                     .child(button(
                         ("action-toggle", index),
                         if entry.completed() {
@@ -475,6 +523,9 @@ impl Reader {
                         owner: cx.new(|cx| {
                             TextEntry::localized(cx.focus_handle(), "action-owner-optional")
                         }),
+                        due: cx.new(|cx| {
+                            TextEntry::localized(cx.focus_handle(), "action-due-date-optional")
+                        }),
                         text: cx.new(|cx| {
                             TextEntry::localized(
                                 cx.focus_handle(),
@@ -527,7 +578,13 @@ impl Reader {
         let (Some(path), Some(extras)) = (&self.local_path, &mut self.notebook_extras) else {
             return;
         };
-        let View::Moments { time, text, owner } = &extras.view else {
+        let View::Moments {
+            time,
+            text,
+            owner,
+            due,
+        } = &extras.view
+        else {
             return;
         };
         let locale = language(cx);
@@ -540,6 +597,17 @@ impl Reader {
         let path = path.clone();
         let input = text.clone();
         let owner = owner.read(cx).value().to_owned();
+        let due_date = if kind == MomentKind::Action {
+            let Some(date) = read_action_due_date(due.read(cx).value().trim()) else {
+                self.status = locale.text("invalid-action-due-date").into();
+                cx.notify();
+                return;
+            };
+            date
+        } else {
+            None
+        };
+        let due_input = due.clone();
         self.loading = true;
         self.status.clear();
         cx.notify();
@@ -547,7 +615,7 @@ impl Reader {
             let result = cx
                 .background_spawn(async move {
                     if kind == MomentKind::Action {
-                        Notebook::add_action(&path, at, &value, Some(&owner))?;
+                        Notebook::add_dated_action(&path, at, &value, Some(&owner), due_date)?;
                     } else {
                         Notebook::add_moment(&path, at, kind, &value)?;
                     }
@@ -561,6 +629,10 @@ impl Reader {
                         Ok(annotations) => {
                             extras.annotations = annotations;
                             input.update(cx, |input, cx| input.clear(cx));
+                            if kind == MomentKind::Action {
+                                due_input.update(cx, |input, cx| input.clear(cx));
+                            }
+                            reader.refresh_today_commitments(cx);
                             reader.status = locale.message(
                                 "moment-saved-at",
                                 &[("value1", (timestamp(at)).to_string())],
@@ -587,6 +659,15 @@ impl Reader {
         completed: bool,
         cx: &mut Context<Self>,
     ) {
+        self.save_action_edit(expected, ActionEdit::Assignment { owner, completed }, cx);
+    }
+
+    fn save_action_edit(
+        &mut self,
+        expected: NotebookMoment,
+        edit: ActionEdit,
+        cx: &mut Context<Self>,
+    ) {
         let Some(path) = self.local_path.clone() else {
             return;
         };
@@ -598,7 +679,14 @@ impl Reader {
         cx.spawn(async move |reader, cx| {
             let result = cx
                 .background_spawn(async move {
-                    Notebook::update_action(&path, &expected, owner.as_deref(), completed)?;
+                    match edit {
+                        ActionEdit::Assignment { owner, completed } => {
+                            Notebook::update_action(&path, &expected, owner.as_deref(), completed)?;
+                        }
+                        ActionEdit::Deadline(date) => {
+                            Notebook::update_action_deadline(&path, &expected, date)?;
+                        }
+                    }
                     Notebook::read_annotations(&path)
                 })
                 .await;
@@ -606,6 +694,7 @@ impl Reader {
                 r.loading = false;
                 match result {
                     Ok(annotations) => {
+                        r.refresh_today_commitments(cx);
                         if let Some(extras) = &mut r.notebook_extras {
                             extras.annotations = annotations;
                         }

@@ -37,25 +37,24 @@ impl CommitmentList {
             .first()
             .and_then(|item| sonafolio_notebook::vocabulary::session_library(&item.path))
             .and_then(|root| sonafolio_library_index::LibraryIndex::open_read_only(root).ok());
-        for session in sessions
-            .into_iter()
-            .filter(|s| !s.archived && !s.matter_ids.is_empty())
-        {
+        for session in sessions.into_iter().filter(|s| !s.archived) {
             if cancelled.load(Ordering::Relaxed) {
                 break;
             }
             let indexed = index
                 .as_ref()
                 .and_then(|i| i.current_actions(&session).ok().flatten());
-            let (people, entries) = match indexed {
-                Some((people, entries)) => (Some(people), entries),
-                None => match Notebook::read_annotations(&session.path) {
-                    Ok(notes) => (None, notes.entries),
-                    Err(_) => {
-                        list.unavailable += 1;
-                        continue;
-                    }
-                },
+            let people = match indexed {
+                Some((_, entries)) if entries.is_empty() => continue,
+                Some((people, _)) => Some(people),
+                None => None,
+            };
+            let entries = match Notebook::read_annotations(&session.path) {
+                Ok(notes) => notes.entries,
+                Err(_) => {
+                    list.unavailable += 1;
+                    continue;
+                }
             };
             let mut ids = BTreeSet::new();
             let duplicates: BTreeSet<String> = entries
@@ -67,7 +66,10 @@ impl CommitmentList {
             let open: Vec<_> = entries
                 .into_iter()
                 .filter(|moment| {
-                    moment.kind == "Action" && !moment.completed() && moment.owner().is_some()
+                    moment.kind == "Action"
+                        && !moment.text.trim().is_empty()
+                        && !moment.completed()
+                        && moment.owner().is_some()
                 })
                 .collect();
             if open.is_empty() {
@@ -142,9 +144,6 @@ impl Reader {
         let library = self.local_library.as_ref()?;
         let locale = language(cx);
         let p = colors(cx);
-        if library.collections.is_empty() {
-            return None;
-        }
         let mut section = div()
             .id("today-commitments")
             .w_full()
@@ -164,7 +163,7 @@ impl Reader {
                             .text_size(px(27.))
                             .child(locale.text("your-commitments")),
                     )
-                    .when(library.collections.len() > 1, |row| {
+                    .when(!library.collections.is_empty(), |row| {
                         let chosen = library
                             .view
                             .commitment_collection
@@ -252,11 +251,15 @@ impl Reader {
                     .into_any_element(),
             );
         };
-        let matching: Vec<_> = list
+        let mut matching: Vec<_> = list
             .entries
             .iter()
             .filter(|entry| entry.in_collection(library.view.commitment_collection.as_deref()))
             .collect();
+        matching.sort_by_key(|entry| {
+            let due = entry.moment.due_date();
+            (due.is_none(), due)
+        });
         if matching.is_empty() && !list.needs_identity && list.unavailable == 0 {
             section = section.child(
                 div()
@@ -270,7 +273,24 @@ impl Reader {
         } else {
             matching.len().min(3)
         };
+        let today = chrono::Local::now().date_naive();
+        let mut previous_group = None;
         for (index, entry) in matching.iter().take(shown).enumerate() {
+            let due = entry.moment.due_date();
+            let group = match due {
+                Some(date) if date < today => "commitments-overdue",
+                Some(_) => "commitments-upcoming",
+                None => "commitments-undated",
+            };
+            if previous_group != Some(group) {
+                section = section.child(
+                    div()
+                        .text_sm()
+                        .text_color(p.muted)
+                        .child(locale.text(group)),
+                );
+                previous_group = Some(group);
+            }
             let path = entry.path.clone();
             let at = entry.moment.elapsed_ms;
             let source = locale.message(
@@ -307,6 +327,14 @@ impl Reader {
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(moment.text.clone()),
                             )
+                            .when_some(due, |row, date| {
+                                row.child(div().text_sm().text_color(p.muted).child(
+                                    locale.message(
+                                        "commitment-due-date",
+                                        &[("date", date.to_string())],
+                                    ),
+                                ))
+                            })
                             .child(
                                 workspace::action(
                                     ("today-commitment-source", index),
@@ -600,7 +628,7 @@ mod tests {
                 .iter()
                 .map(|e| e.moment.text.as_str())
                 .collect::<Vec<_>>(),
-            ["Send draft", "Call team"]
+            ["Send draft", "Call team", "Unlinked"]
         );
         assert!(list.needs_identity);
         assert!(list.entries[0].in_collection(None));
@@ -613,8 +641,10 @@ mod tests {
         let item = &list.entries[0];
         Notebook::update_action(&item.path, &item.moment, item.moment.owner(), true).unwrap();
         let refreshed = CommitmentList::load(sessions, String::new(), &cancel);
-        assert_eq!(refreshed.entries.len(), 1);
+        assert_eq!(refreshed.entries.len(), 2);
         assert_eq!(refreshed.entries[0].moment.text, "Call team");
+        assert_eq!(refreshed.entries[1].moment.text, "Unlinked");
+        assert!(!refreshed.entries[1].in_collection(Some("project-a")));
         assert!(
             Notebook::update_action(&item.path, &item.moment, item.moment.owner(), true).is_err()
         );
