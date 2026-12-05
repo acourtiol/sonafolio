@@ -42,6 +42,11 @@ pub(super) struct Cache {
     revision: u64,
     pub client: Option<Uuid>,
     pub calendar: Option<Connection>,
+    pub calendar_scope_current: bool,
+    #[serde(skip)]
+    pub oauth_deadline: Option<std::time::Instant>,
+    #[serde(skip)]
+    pub legacy_oauth_data: bool,
     pub drive: Option<Connection>,
     pub automatic_drive_backups: bool,
     pub automatic_drive_backups_since: Option<i64>,
@@ -63,6 +68,9 @@ impl Default for Cache {
             revision: 0,
             client: None,
             calendar: None,
+            calendar_scope_current: false,
+            oauth_deadline: None,
+            legacy_oauth_data: false,
             drive: None,
             automatic_drive_backups: false,
             automatic_drive_backups_since: None,
@@ -107,12 +115,17 @@ impl Cache {
         if bytes.len() as u64 > LIMIT {
             return Err(io::Error::other("The local agenda cache is too large."));
         }
-        let cache: Self = serde_json::from_slice(&bytes)
+        let mut cache: Self = serde_json::from_slice(&bytes)
             .map_err(|_| io::Error::other("The local agenda cache could not be read."))?;
         if cache.version != version() {
             return Err(io::Error::other(
                 "This agenda cache requires a different Sonafolio version.",
             ));
+        }
+        if cache.oauth_calendar() {
+            cache.legacy_oauth_data =
+                !cache.meetings.is_empty() || !cache.briefs.is_empty() || cache.refreshed.is_some();
+            cache.clear_agenda();
         }
         Ok(cache)
     }
@@ -141,7 +154,20 @@ impl Cache {
             .checked_add(1)
             .ok_or_else(|| io::Error::other("Agenda revision overflow."))?;
         let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(&mut tmp, &cache)?;
+        // Calendar API data and derived briefs are used only in the active app session.
+        // Leave the iCal cache and the connection metadata on disk.
+        if cache.oauth_calendar() {
+            let meetings = std::mem::take(&mut cache.meetings);
+            let briefs = std::mem::take(&mut cache.briefs);
+            let refreshed = cache.refreshed.take();
+            serde_json::to_writer(&mut tmp, &cache)?;
+            cache.meetings = meetings;
+            cache.briefs = briefs;
+            cache.refreshed = refreshed;
+            cache.legacy_oauth_data = false;
+        } else {
+            serde_json::to_writer(&mut tmp, &cache)?;
+        }
         tmp.flush()?;
         if tmp.as_file().metadata()?.len() > LIMIT {
             return Err(io::Error::other(
@@ -155,6 +181,17 @@ impl Cache {
 
     pub fn set_calendar(&mut self, connection: Option<Connection>) {
         self.calendar = connection;
+        self.calendar_scope_current = false;
+        self.clear_agenda();
+    }
+
+    pub fn oauth_calendar(&self) -> bool {
+        self.calendar
+            .is_some_and(|grant| grant.method == Method::OAuth)
+    }
+
+    pub fn clear_agenda(&mut self) {
+        self.oauth_deadline = None;
         self.meetings.clear();
         self.skipped = 0;
         self.briefs.clear();
@@ -195,6 +232,53 @@ pub(super) fn library_key(root: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oauth_agenda_keeps_events_out_of_settings_and_scrubs_legacy_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agenda.json");
+        let grant = Connection {
+            id: Uuid::new_v4(),
+            method: Method::OAuth,
+            client: None,
+        };
+        let meeting = Meeting {
+            id: "synthetic".into(),
+            title: "Synthetic invitation".into(),
+            ..Default::default()
+        };
+        let snapshot = Cache::update(&file, |cache| {
+            cache.set_calendar(Some(grant));
+            cache.calendar_scope_current = true;
+            cache.replace_events(
+                grant,
+                FeedWindow {
+                    meetings: vec![meeting],
+                    skipped: 0,
+                },
+                1,
+            )
+        })
+        .unwrap();
+        assert_eq!(snapshot.meetings.len(), 1);
+        assert!(
+            !fs::read_to_string(&file)
+                .unwrap()
+                .contains("Synthetic invitation")
+        );
+        let reloaded = Cache::load(&file).unwrap();
+        assert!(reloaded.meetings.is_empty());
+        assert!(reloaded.calendar_scope_current);
+
+        fs::write(&file, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        assert!(Cache::load(&file).unwrap().legacy_oauth_data);
+        Cache::update(&file, |_| Ok(())).unwrap();
+        assert!(
+            !fs::read_to_string(&file)
+                .unwrap()
+                .contains("Synthetic invitation")
+        );
+    }
 
     #[test]
     fn automatic_backup_opt_in_and_fingerprints_survive_cache_reload() {

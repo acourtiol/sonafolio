@@ -2,6 +2,9 @@
 
 use std::io;
 
+#[cfg(target_os = "linux")]
+pub(crate) use platform::check_unlocked;
+
 #[cfg(any(windows, target_os = "macos"))]
 const SERVICE: &str = "org.sonafolio.preview.inference";
 
@@ -155,6 +158,23 @@ mod platform {
 
     const SERVICE_ATTRIBUTE: &str = "application";
     const ENTRY_ATTRIBUTE: &str = "entry_id";
+
+    pub(crate) fn check_unlocked() -> io::Result<()> {
+        block_on(async {
+            let service = Service::new().await.map_err(io::Error::other)?;
+            let collection = service
+                .default_collection()
+                .await
+                .map_err(io::Error::other)?;
+            if collection.is_locked().await.map_err(io::Error::other)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "The desktop keyring is locked.",
+                ));
+            }
+            Ok(())
+        })
+    }
 
     pub fn save(id: &str, secret: &[u8]) -> io::Result<()> {
         block_on(async {

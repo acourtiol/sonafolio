@@ -173,6 +173,12 @@ impl Reader {
                             }),
                     )
                     .child(controls)
+                    .when(due.is_some(), |hero| {
+                        hero.child(div().text_sm().text_color(cream).child(l.pick(
+                            "Recording this meeting saves invitation details and any prepared brief in the notebook.",
+                            "L’enregistrement de cette réunion ajoute les détails de l’invitation et sa fiche au carnet.",
+                        )))
+                    })
                     .when(!busy, |s| {
                         s.when_some(self.today_playback_notice(cx), |s, status| {
                             s.child(div().text_sm().text_color(cream).child(status))

@@ -86,6 +86,9 @@ enum DriveAction {
 
 impl Reader {
     pub(super) fn open_drive_backups(&mut self, cx: &mut Context<Self>) {
+        if !super::DIRECT_DRIVE_AVAILABLE {
+            return;
+        }
         if self.settings_open {
             self.close_settings(cx);
         }
@@ -98,6 +101,9 @@ impl Reader {
     }
 
     pub(crate) fn drive_export(&mut self, cx: &mut Context<Self>) {
+        if !super::DIRECT_DRIVE_AVAILABLE {
+            return;
+        }
         let Some((path, title)) = self
             .local_path
             .clone()
@@ -129,6 +135,9 @@ impl Reader {
     }
 
     fn run_drive(&mut self, action: DriveAction, cx: &mut Context<Self>) {
+        if !super::DIRECT_DRIVE_AVAILABLE {
+            return;
+        }
         let Some(grant) = self.agenda.cache.drive else {
             return;
         };

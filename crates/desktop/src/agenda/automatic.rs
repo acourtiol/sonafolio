@@ -126,6 +126,10 @@ impl Agenda {
     }
 }
 
+fn automatic_backups_available(cache: &Cache) -> bool {
+    super::DIRECT_DRIVE_AVAILABLE && cache.automatic_drive_backups && cache.drive.is_some()
+}
+
 impl Reader {
     pub(crate) fn onboarding_enable_drive_backups(
         &mut self,
@@ -186,7 +190,7 @@ impl Reader {
     }
 
     pub(crate) fn refresh_drive_backup_jobs(&mut self, cx: &mut Context<Self>) {
-        if !self.agenda.cache.automatic_drive_backups || self.agenda.cache.drive.is_none() {
+        if !automatic_backups_available(&self.agenda.cache) {
             self.agenda.backup_timer = None;
             return;
         }
@@ -612,6 +616,22 @@ mod tests {
             md5_checksum: None,
             automatic_notebook_id: owner.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn saved_pilot_grant_cannot_enable_public_drive_jobs() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = Cache::update(&directory.path().join("agenda.json"), |cache| {
+            cache.drive = Some(super::super::Connection {
+                id: uuid::Uuid::new_v4(),
+                method: super::super::Method::OAuth,
+                client: None,
+            });
+            cache.automatic_drive_backups = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!automatic_backups_available(&cache));
     }
 
     #[test]

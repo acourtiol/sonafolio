@@ -24,6 +24,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use url::Url;
 
 const AUTHORIZATION_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+const REVOKE_ENDPOINT: &str = "https://oauth2.googleapis.com/revoke";
 const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 const CALENDAR_EVENTS_ENDPOINT: &str =
     "https://www.googleapis.com/calendar/v3/calendars/primary/events";
@@ -47,7 +48,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CALLBACK_SOCKET_TIMEOUT: Duration = Duration::from_secs(1);
 const DRIVE_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 
-const CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events.readonly";
+const CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events.owned.readonly";
 const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive.appdata";
 const PROFILE_SCOPE: &str = "openid profile";
 const PROFILE_SCOPE_URI: &str = "https://www.googleapis.com/auth/userinfo.profile";
@@ -139,6 +140,7 @@ pub enum Error {
     Timeout,
     Callback,
     AuthorizationDenied,
+    AdminPolicy,
     ScopeMissing,
     NeedsReconnect,
     HttpStatus { service: &'static str, status: u16 },
@@ -161,6 +163,7 @@ impl fmt::Display for Error {
             Self::Timeout => f.write_str("Google authorization or request exceeded its time limit."),
             Self::Callback => f.write_str("The Google authorization callback was invalid."),
             Self::AuthorizationDenied => f.write_str("Google authorization was denied."),
+            Self::AdminPolicy => f.write_str("Your Google Workspace administrator has blocked this connection."),
             Self::ScopeMissing => f.write_str("Google did not grant the requested permission."),
             Self::NeedsReconnect => f.write_str("Google access expired or was revoked. Reconnect this permission."),
             Self::HttpStatus { service, status } => write!(f, "Google {service} answered HTTP {status}."),
@@ -192,6 +195,39 @@ pub struct CalendarEvent {
     pub attendees: Vec<CalendarAttendee>,
     pub recurring_event_id: Option<String>,
     pub original_start_time: Option<String>,
+}
+
+/// Current Calendar response and any explicit positive freshness limit.
+pub struct CalendarWindow {
+    pub events: Vec<CalendarEvent>,
+    pub expires_after: Option<Duration>,
+}
+
+fn calendar_freshness(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let age = headers
+        .get(reqwest::header::AGE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or_default();
+    let mut limit = None;
+    for directive in headers
+        .get_all(reqwest::header::CACHE_CONTROL)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|line| line.split(','))
+    {
+        let (name, value) = directive.split_once('=').unwrap_or((directive, ""));
+        let name = name.trim();
+        if name.eq_ignore_ascii_case("no-cache") || name.eq_ignore_ascii_case("no-store") {
+            return Some(Duration::ZERO);
+        }
+        if name.eq_ignore_ascii_case("max-age")
+            && let Ok(seconds) = value.trim().trim_matches('"').parse::<u64>()
+        {
+            limit = Some(limit.map_or(seconds, |prior: u64| prior.min(seconds)));
+        }
+    }
+    limit.map(|seconds| Duration::from_secs(seconds.saturating_sub(age)))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -432,6 +468,38 @@ impl GoogleClient {
         self.parse_token_response(response, scope, Some(refresh_token), false)
     }
 
+    /// Revokes access using a form body so the token stays out of URLs and diagnostics.
+    pub fn revoke(&self, refresh_token: &str) -> Result<()> {
+        if refresh_token.is_empty() || refresh_token.len() > 16 * 1024 {
+            return Err(Error::InvalidInput("Google refresh token is invalid."));
+        }
+        let response = self
+            .http
+            .post(self.endpoints.revoke.clone())
+            .form(&[("token", refresh_token)])
+            .send()
+            .map_err(|_| Error::Transport("OAuth revocation"))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        if status == StatusCode::BAD_REQUEST {
+            let body = read_bounded(response, 8 * 1024)?;
+            if serde_json::from_slice::<Value>(&body)
+                .ok()
+                .is_some_and(|body| {
+                    body.get("error").and_then(Value::as_str) == Some("invalid_token")
+                })
+            {
+                return Ok(());
+            }
+        }
+        Err(Error::HttpStatus {
+            service: "OAuth revocation",
+            status: status.as_u16(),
+        })
+    }
+
     /// Returns a complete read-only primary-calendar window, expanding recurring instances.
     /// Any failed page fails the whole operation, so callers can replace their cache atomically.
     pub fn list_calendar_events(
@@ -440,7 +508,7 @@ impl GoogleClient {
         start: OffsetDateTime,
         end: OffsetDateTime,
         cancelled: &AtomicBool,
-    ) -> Result<Vec<CalendarEvent>> {
+    ) -> Result<CalendarWindow> {
         if start >= end {
             return Err(Error::InvalidInput(
                 "Calendar window must end after it starts.",
@@ -459,6 +527,7 @@ impl GoogleClient {
         let mut page_token: Option<String> = None;
         let mut events = Vec::new();
         let mut window_bytes = 0usize;
+        let mut expires_after = None;
         for _ in 0..MAX_PAGES {
             check_cancelled(cancelled)?;
             let mut request = self
@@ -472,11 +541,16 @@ impl GoogleClient {
                     ("orderBy", "startTime"),
                     ("showDeleted", "false"),
                     ("maxResults", "2500"),
+                    ("fields", "nextPageToken,items(id,summary,start,end,status,transparency,description,attendees(displayName,email,responseStatus,self),recurringEventId,originalStartTime)"),
                 ]);
             if let Some(token) = page_token.as_ref() {
                 request = request.query(&[("pageToken", token)]);
             }
             let response = request.send().map_err(|_| Error::Transport("Calendar"))?;
+            if let Some(lifetime) = calendar_freshness(response.headers()) {
+                expires_after =
+                    Some(expires_after.map_or(lifetime, |old: Duration| old.min(lifetime)));
+            }
             let value = self.json_response(response, "Calendar", MAX_PAGE_BYTES)?;
             let items = value
                 .get("items")
@@ -501,7 +575,10 @@ impl GoogleClient {
                 .and_then(Value::as_str)
                 .map(str::to_owned);
             if page_token.is_none() {
-                return Ok(events);
+                return Ok(CalendarWindow {
+                    events,
+                    expires_after,
+                });
             }
         }
         Err(Error::Protocol(
@@ -1015,17 +1092,18 @@ impl GoogleClient {
         let body = read_bounded(response, limit)?;
         if !status.is_success() {
             if service == "OAuth" {
-                let is_revoked = serde_json::from_slice::<Value>(&body)
+                let oauth_error = serde_json::from_slice::<Value>(&body)
                     .ok()
                     .and_then(|value| {
                         value
                             .get("error")
                             .and_then(Value::as_str)
                             .map(str::to_owned)
-                    })
-                    .is_some_and(|error| error == "invalid_grant");
-                if is_revoked {
-                    return Err(Error::NeedsReconnect);
+                    });
+                match oauth_error.as_deref() {
+                    Some("invalid_grant") => return Err(Error::NeedsReconnect),
+                    Some("admin_policy_enforced") => return Err(Error::AdminPolicy),
+                    _ => {}
                 }
             }
             return Err(Error::HttpStatus {
@@ -1123,6 +1201,7 @@ impl OAuthPending {
                             return Ok(code);
                         }
                         Err(error @ Error::AuthorizationDenied)
+                        | Err(error @ Error::AdminPolicy)
                         | Err(error @ Error::Cancelled)
                         | Err(error @ Error::Timeout) => {
                             let _ = write_callback_response(
@@ -1155,6 +1234,7 @@ impl OAuthPending {
 struct Endpoints {
     authorization: Url,
     token: Url,
+    revoke: Url,
     calendar_events: Url,
     drive_files: Url,
     drive_upload: Url,
@@ -1167,6 +1247,7 @@ impl Endpoints {
         Self {
             authorization: Url::parse(AUTHORIZATION_ENDPOINT).expect("fixed Google URL"),
             token: Url::parse(TOKEN_ENDPOINT).expect("fixed Google URL"),
+            revoke: Url::parse(REVOKE_ENDPOINT).expect("fixed Google URL"),
             calendar_events: Url::parse(CALENDAR_EVENTS_ENDPOINT).expect("fixed Google URL"),
             drive_files: Url::parse(DRIVE_FILES_ENDPOINT).expect("fixed Google URL"),
             drive_upload: Url::parse(DRIVE_UPLOAD_ENDPOINT).expect("fixed Google URL"),
@@ -1596,8 +1677,11 @@ fn read_callback(
     if state.as_deref() != Some(expected_state) {
         return Err(Error::Callback);
     }
-    if oauth_error.is_some() {
-        return Err(Error::AuthorizationDenied);
+    if let Some(oauth_error) = oauth_error {
+        return Err(match oauth_error.as_str() {
+            "admin_policy_enforced" => Error::AdminPolicy,
+            _ => Error::AuthorizationDenied,
+        });
     }
     code.filter(|value| !value.is_empty() && value.len() <= 4096)
         .ok_or(Error::Callback)

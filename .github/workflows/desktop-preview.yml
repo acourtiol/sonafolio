@@ -21,7 +21,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   SONAFOLIO_CHROME_STORE_ID: ${{ vars.SONAFOLIO_CHROME_STORE_ID }}
-  SONAFOLIO_VERIFY_GOOGLE_OAUTH: ${{ github.ref_type == 'tag' || inputs.rehearse_release || (github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID != '' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET != '') }}
+  SONAFOLIO_VERIFY_GOOGLE_OAUTH: ${{ github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.rehearse_release) }}
 
 concurrency:
   group: desktop-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
@@ -29,6 +29,7 @@ concurrency:
 
 jobs:
   build:
+    environment: ${{ (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.rehearse_release)) && 'google-oauth-release' || 'desktop-ci' }}
     strategy:
       fail-fast: false
       matrix:
@@ -43,6 +44,11 @@ jobs:
           python-version: '3.15'
       - if: runner.os == 'Linux'
         run: python -B -m unittest discover -s packaging/release
+      - if: github.ref_type == 'tag' && vars.SONAFOLIO_GOOGLE_OAUTH_APPROVED != 'true'
+        shell: bash
+        run: |
+          echo "::error::Approve production Calendar OAuth and qualify the signed rehearsal before publishing."
+          exit 1
       - if: github.ref_type == 'tag'
         shell: bash
         env:
@@ -95,8 +101,8 @@ jobs:
       - if: runner.os != 'Linux'
         run: cargo +stable build --locked --release -p sonafolio-desktop -p sonafolio-browser-bridge -p sonafolio-speakers -p sonafolio-mcp
         env:
-          SONAFOLIO_GOOGLE_CLIENT_ID: ${{ github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID || '' }}
-          SONAFOLIO_GOOGLE_CLIENT_SECRET: ${{ github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET || '' }}
+          SONAFOLIO_GOOGLE_CLIENT_ID: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID || '' }}
+          SONAFOLIO_GOOGLE_CLIENT_SECRET: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET || '' }}
       - if: env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && runner.os != 'Linux'
         name: Verify the packaged Google OAuth client
         run: |
@@ -156,8 +162,8 @@ jobs:
         name: Build Linux binaries for Ubuntu 24.04 and later
         run: bash packaging/linux/build-release.sh
         env:
-          SONAFOLIO_GOOGLE_CLIENT_ID: ${{ github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID || '' }}
-          SONAFOLIO_GOOGLE_CLIENT_SECRET: ${{ github.event_name != 'pull_request' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET || '' }}
+          SONAFOLIO_GOOGLE_CLIENT_ID: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID || '' }}
+          SONAFOLIO_GOOGLE_CLIENT_SECRET: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET || '' }}
       - if: env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && runner.os == 'Linux'
         name: Verify the packaged Google OAuth client
         run: target/release/sonafolio-desktop --verify-google-oauth
@@ -191,7 +197,7 @@ jobs:
 
   release:
     name: Sign and verify installers
-    if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.rehearse_release)
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.rehearse_release)
     needs: build
     runs-on: ubuntu-latest
     permissions:

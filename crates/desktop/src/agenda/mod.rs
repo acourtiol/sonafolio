@@ -1,4 +1,9 @@
 mod access;
+
+pub(crate) const DIRECT_DRIVE_AVAILABLE: bool = false;
+const SITE: &str = "https://acourtiol.github.io/sonafolio/";
+const PRIVACY: &str = "https://acourtiol.github.io/sonafolio/privacy/";
+
 mod automatic;
 mod drive;
 mod prep;
@@ -53,7 +58,6 @@ pub(super) struct Agenda {
     prep_job: Option<JobHandle>,
     calendar_message: String,
     drive_message: String,
-    google_profile_name: Option<String>,
     timer: Option<Task<()>>,
     backup_timer: Option<Task<()>>,
     last_refresh_attempt: Option<std::time::Instant>,
@@ -64,7 +68,7 @@ pub(super) struct Agenda {
 impl Agenda {
     pub(crate) fn due_event(&self, now: i64) -> Option<&Meeting> {
         self.cache.calendar?;
-        due_meeting(&self.cache.meetings, now)
+        due_meeting(self.meetings(), now)
     }
 }
 
@@ -95,7 +99,17 @@ impl Agenda {
 
     pub fn new(cx: &mut Context<Reader>) -> Self {
         let path = preference_file().map(|p| p.with_file_name("google-agenda.json"));
-        let (cache, message) = match path.as_deref().map(Cache::load).transpose() {
+        let (cache, message) = match path
+            .as_deref()
+            .map(|path| {
+                let cache = Cache::load(path)?;
+                if cache.legacy_oauth_data {
+                    return Cache::update(path, |_| Ok(()));
+                }
+                Ok::<_, io::Error>(cache)
+            })
+            .transpose()
+        {
             Ok(cache) => (cache.unwrap_or_default(), String::new()),
             Err(e) => (Cache::default(), e.to_string()),
         };
@@ -131,7 +145,6 @@ impl Agenda {
             prep_job: None,
             calendar_message: message,
             drive_message: String::new(),
-            google_profile_name: None,
             timer: None,
             backup_timer: None,
             last_refresh_attempt: None,
@@ -203,9 +216,19 @@ impl Agenda {
             Scope::Profile => self.calendar_message = text,
         }
     }
+    fn meetings(&self) -> &[Meeting] {
+        if self
+            .cache
+            .oauth_deadline
+            .is_some_and(|deadline| deadline <= std::time::Instant::now())
+        {
+            return &[];
+        }
+        &self.cache.meetings
+    }
+
     fn event(&self) -> Option<&Meeting> {
-        self.cache
-            .meetings
+        self.meetings()
             .iter()
             .find(|m| Some(&m.id) == self.selected.as_ref())
     }
@@ -358,6 +381,21 @@ impl Reader {
     }
 
     fn refresh_calendar_if_due(&mut self, cx: &mut Context<Self>) {
+        if self
+            .agenda
+            .cache
+            .oauth_deadline
+            .is_some_and(|deadline| deadline <= std::time::Instant::now())
+        {
+            self.agenda.cache.clear_agenda();
+            if let Some(job) = self.agenda.prep_job.take() {
+                job.cancel();
+            }
+            cx.notify();
+        }
+        if self.agenda.cache.oauth_calendar() && !self.agenda.cache.calendar_scope_current {
+            return;
+        }
         let now = Utc::now().timestamp_millis();
         if self.agenda.cache.calendar.is_some()
             && self.agenda.calendar_op.is_none()

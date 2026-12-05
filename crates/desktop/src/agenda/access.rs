@@ -47,6 +47,10 @@ fn authorization_message(e: &io::Error, l: crate::appearance::Language) -> Strin
             "Google access was denied. To connect, try again and grant the requested permission.",
             "Accès Google refusé. Réessayez et accordez l’autorisation demandée.",
         ),
+        Some(GoogleError::AdminPolicy) => l.pick(
+            "Your Google Workspace administrator has blocked this connection. Contact your administrator for access.",
+            "Votre administrateur Google Workspace a bloqué cette connexion. Contactez-le pour demander l’accès.",
+        ),
         Some(GoogleError::Timeout) => l.pick(
             "Google sign-in timed out. Connect again to retry.",
             "Délai de connexion Google dépassé. Connectez-vous de nouveau.",
@@ -62,7 +66,7 @@ fn authorization_message(e: &io::Error, l: crate::appearance::Language) -> Strin
 }
 
 enum InitialData {
-    Calendar(FeedWindow, i64),
+    Calendar(FeedWindow, i64, std::time::Instant),
     Drive(Vec<DriveBackup>),
 }
 
@@ -76,9 +80,9 @@ impl InitialData {
         match scope {
             Scope::Calendar => {
                 let at = Utc::now().timestamp_millis();
-                let mut window = oauth_events(google, token, cancel)?;
+                let (mut window, deadline) = oauth_events(google, token, cancel)?;
                 order(&mut window.meetings);
-                Ok(Self::Calendar(window, at))
+                Ok(Self::Calendar(window, at, deadline))
             }
             Scope::Drive => {
                 let mut backups = google.list_drive_backups(token, cancel).map_err(error)?;
@@ -154,6 +158,16 @@ fn install_grant(
     result
 }
 
+fn require_google_scope(scope: Scope) -> io::Result<()> {
+    match scope {
+        Scope::Calendar => Ok(()),
+        Scope::Drive if super::DIRECT_DRIVE_AVAILABLE => Ok(()),
+        Scope::Drive | Scope::Profile => Err(io::Error::other(
+            "Only Google Calendar is available in this Sonafolio build.",
+        )),
+    }
+}
+
 pub(super) fn access(
     path: &Path,
     scope: Scope,
@@ -161,8 +175,13 @@ pub(super) fn access(
     cancel: &AtomicBool,
 ) -> io::Result<(GoogleClient, OAuthTokens)> {
     check(cancel)?;
-    if grant.method != Method::OAuth || Cache::load(path)?.grant(scope) != Some(grant) {
+    require_google_scope(scope)?;
+    let cache = Cache::load(path)?;
+    if grant.method != Method::OAuth || cache.grant(scope) != Some(grant) {
         return Err(changed());
+    }
+    if scope == Scope::Calendar && !cache.calendar_scope_current {
+        return Err(error(GoogleError::NeedsReconnect));
     }
     let google = client(grant.client)?;
     let key = vault_key(grant.id);
@@ -199,7 +218,11 @@ fn sync_feed(url: &str, cancel: &AtomicBool) -> io::Result<FeedWindow> {
     )
 }
 
-fn events(path: &Path, grant: Connection, cancel: &AtomicBool) -> io::Result<FeedWindow> {
+fn events(
+    path: &Path,
+    grant: Connection,
+    cancel: &AtomicBool,
+) -> io::Result<(FeedWindow, Option<std::time::Instant>)> {
     if grant.method == Method::Feed {
         if Cache::load(path)?.calendar != Some(grant) {
             return Err(changed());
@@ -207,18 +230,34 @@ fn events(path: &Path, grant: Connection, cancel: &AtomicBool) -> io::Result<Fee
         return sync_feed(
             &credential_store::load(&vault_key(grant.id))?.ok_or_else(missing)?,
             cancel,
-        );
+        )
+        .map(|window| (window, None));
     }
     let (google, tokens) = access(path, Scope::Calendar, grant, cancel)?;
     oauth_events(&google, &tokens.access_token, cancel)
+        .map(|(window, deadline)| (window, Some(deadline)))
 }
 
-fn oauth_events(google: &GoogleClient, token: &str, cancel: &AtomicBool) -> io::Result<FeedWindow> {
+fn oauth_events(
+    google: &GoogleClient,
+    token: &str,
+    cancel: &AtomicBool,
+) -> io::Result<(FeedWindow, std::time::Instant)> {
     let start = time::OffsetDateTime::now_utc();
-    let events = google
+    let received_at = std::time::Instant::now();
+    let window = google
         .list_calendar_events(token, start, start + time::Duration::days(14), cancel)
         .map_err(error)?;
-    let meetings = events
+    // A zero or unspecified freshness interval supplies the current view only.
+    // Replace it on refresh and discard it if revalidation fails.
+    let presentation_limit = Duration::from_secs(900);
+    let freshness = window
+        .expires_after
+        .filter(|duration| !duration.is_zero())
+        .unwrap_or(presentation_limit)
+        .min(presentation_limit);
+    let meetings = window
+        .events
         .into_iter()
         .map(|e| Meeting {
             series_id: e
@@ -239,10 +278,13 @@ fn oauth_events(google: &GoogleClient, token: &str, cancel: &AtomicBool) -> io::
                 .collect(),
         })
         .collect();
-    Ok(FeedWindow {
-        meetings,
-        skipped: 0,
-    })
+    Ok((
+        FeedWindow {
+            meetings,
+            skipped: 0,
+        },
+        received_at + freshness,
+    ))
 }
 
 fn order(events: &mut [Meeting]) {
@@ -281,10 +323,14 @@ impl Reader {
             let result = cx
                 .background_spawn(async move {
                     let at = Utc::now().timestamp_millis();
-                    let mut meetings = events(&path, grant, &cancel)?;
+                    let (mut meetings, deadline) = events(&path, grant, &cancel)?;
                     order(&mut meetings.meetings);
                     check(&cancel)?;
-                    Cache::update(&path, |c| c.replace_events(grant, meetings, at))
+                    Cache::update(&path, |c| {
+                        c.replace_events(grant, meetings, at)?;
+                        c.oauth_deadline = deadline;
+                        Ok(())
+                    })
                 })
                 .await;
             _ = reader.update(cx, |r, c| {
@@ -377,20 +423,7 @@ impl Reader {
     }
 
     pub(super) fn connect_google(&mut self, scope: Scope, cx: &mut Context<Self>) {
-        self.connect_google_with_profile(scope, false, cx);
-    }
-
-    pub(crate) fn onboarding_connect_google(&mut self, scope: Scope, cx: &mut Context<Self>) {
-        self.connect_google_with_profile(scope, true, cx);
-    }
-
-    fn connect_google_with_profile(
-        &mut self,
-        scope: Scope,
-        include_profile: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self.agenda.operation(scope).is_some() {
+        if require_google_scope(scope).is_err() || self.agenda.operation(scope).is_some() {
             return;
         }
         let l = language(cx);
@@ -420,13 +453,24 @@ impl Reader {
             let cancel = flag.clone();
             let result = cx
                 .background_spawn(async move {
+                    #[cfg(target_os = "linux")]
+                    credential_store::check_unlocked().map_err(|_| {
+                        io::Error::other(l.pick(
+                            "Start and unlock your desktop keyring before connecting Google Calendar.",
+                            "Démarrez et déverrouillez le trousseau de votre bureau avant de connecter Google Agenda.",
+                        ))
+                    })?;
                     let google = client(config)?;
+                    if previous.is_some_and(|grant| grant.method == Method::OAuth) {
+                        // Revoke the old authorization before opening the browser. Revoking
+                        // after approval can also invalidate the newly issued token.
+                        let old = previous.expect("existing OAuth grant");
+                        if let Some(token) = credential_store::load(&vault_key(old.id))? {
+                            google.revoke(&token).map_err(error)?;
+                        }
+                    }
                     let pending = google
-                        .begin_authorization_for_onboarding(
-                            scope,
-                            Duration::from_secs(180),
-                            include_profile,
-                        )
+                        .begin_authorization(scope, Duration::from_secs(180))
                         .map_err(error)?;
                     check(&cancel)?;
                     open::that_detached(pending.authorization_url()).map_err(|_| {
@@ -436,31 +480,46 @@ impl Reader {
                         ))
                     })?;
                     let tokens = pending.wait(&cancel).map_err(error)?;
-                    let profile_name = (include_profile && tokens.scopes.contains(&Scope::Profile))
-                        .then(|| google.user_profile_name(&tokens.access_token, &cancel).ok())
-                        .flatten();
                     let secret = tokens.refresh_token.ok_or_else(missing)?;
-                    let initial =
-                        InitialData::fetch(&google, scope, &tokens.access_token, &cancel)?;
+                    let initial = match InitialData::fetch(&google, scope, &tokens.access_token, &cancel) {
+                        Ok(data) => data,
+                        Err(err) => {
+                            let _ = google.revoke(&secret);
+                            return Err(err);
+                        }
+                    };
                     let grant = Connection {
                         id: Uuid::new_v4(),
                         method: Method::OAuth,
                         client: config,
                     };
                     let mut backups = Vec::new();
-                    let cache =
+                    let result =
                         install_grant(&path, scope, previous, grant, &secret, &cancel, |c| {
                             match initial {
-                                InitialData::Calendar(window, at) => {
-                                    c.replace_events(grant, window, at)
+                                InitialData::Calendar(window, at, deadline) => {
+                                    c.calendar_scope_current = true;
+                                    c.replace_events(grant, window, at)?;
+                                    c.oauth_deadline = Some(deadline);
+                                    Ok(())
                                 }
                                 InitialData::Drive(entries) => {
                                     backups = entries;
                                     Ok(())
                                 }
                             }
-                        })?;
-                    Ok::<_, io::Error>((cache, profile_name, backups))
+                        });
+                    let cache = match result {
+                        Ok(cache) => cache,
+                        Err(err) => {
+                            // Avoid revoking a newer authorization from another app instance.
+                            if Cache::load(&path).is_ok_and(|cache| cache.grant(scope) == previous) {
+                                let _ = google.revoke(&secret);
+                            }
+                            return Err(err);
+                        }
+                    };
+                    Ok::<_, io::Error>((cache, backups))
                 })
                 .await;
             _ = reader.update(cx, |r, c| {
@@ -468,11 +527,8 @@ impl Reader {
                     return;
                 }
                 match result {
-                    Ok((cache, profile_name, backups)) => {
+                    Ok((cache, backups)) => {
                         r.agenda.reconcile(cache);
-                        if let Some(name) = profile_name {
-                            r.agenda.google_profile_name = Some(name);
-                        }
                         match scope {
                             Scope::Calendar => {
                                 r.agenda.feed_form = false;
@@ -493,10 +549,6 @@ impl Reader {
             });
         })
         .detach();
-    }
-
-    pub(crate) fn onboarding_google_name(&self) -> Option<&str> {
-        self.agenda.google_profile_name.as_deref()
     }
 
     pub(super) fn choose_google_client(&mut self, scope: Scope, cx: &mut Context<Self>) {
@@ -538,7 +590,7 @@ impl Reader {
                 let id=Uuid::new_v4();
                 let result=Cache::update(&path,|cache|{
                     check(&cancel)?;
-                    if cache.client!=prev || cache.calendar.is_some_and(|c|c.method==Method::OAuth) || cache.drive.is_some(){return Err(io::Error::other("Disconnect Google sign-ins before changing the desktop client."));}
+                    if cache.client!=prev || cache.calendar.is_some_and(|c|c.method==Method::OAuth) {return Err(io::Error::other("Disconnect Google sign-ins before changing the desktop client."));}
                     credential_store::save(&vault_key(id),&credentials)?;
                     cache.client=Some(id);Ok(())
                 });
@@ -561,28 +613,58 @@ impl Reader {
         if self.agenda.operation(scope).is_some() {
             return;
         }
-        let result = self.agenda.path().and_then(|p| {
-            Cache::update(&p, |cache| {
-                if cache.grant(scope) != Some(grant) {
-                    return Err(changed());
-                }
-                credential_store::remove(&vault_key(grant.id))?;
-                cache.set_grant(scope, None);
-                Ok(())
-            })
-        });
-        match result {
-            Ok(cache) => {
-                self.agenda.reconcile(cache);
-                if scope == Scope::Calendar {
-                    self.agenda.timer = None;
-                    self.agenda.last_refresh_attempt = None;
-                }
-                self.agenda.message(scope, String::new());
-            }
-            Err(e) => self.agenda.message(scope, e.to_string()),
+        let l = language(cx);
+        let Ok(path) = self.agenda.path() else { return };
+        let Some(flag) = self
+            .agenda
+            .begin(scope, l.pick("Disconnecting…", "Déconnexion…"))
+        else {
+            return;
+        };
+        self.agenda.timer = None;
+        if let Some(job) = self.agenda.prep_job.take() {
+            job.cancel();
         }
-        cx.notify();
+        cx.spawn(async move |reader, cx| {
+            let result = cx.background_spawn(async move {
+                let key = vault_key(grant.id);
+                let mut remote_pending = false;
+                let cache = Cache::update(&path, |cache| {
+                    if cache.grant(scope) != Some(grant) {
+                        return Err(changed());
+                    }
+                    if grant.method == Method::OAuth && let Some(token) = credential_store::load(&key)? {
+                        // The grant is checked under the same lock as refresh-token rotation.
+                        remote_pending = client(grant.client).and_then(|google| google.revoke(&token).map_err(error)).is_err();
+                    }
+                    credential_store::remove(&key)?;
+                    cache.set_grant(scope, None);
+                    Ok(())
+                })?;
+                Ok::<_, io::Error>((cache, remote_pending))
+            }).await;
+            _ = reader.update(cx, |r, c| {
+                if r.agenda.finish(scope, &flag) {
+                    match result {
+                        Ok((cache, remote_pending)) => {
+                            r.agenda.reconcile(cache);
+                            r.agenda.last_refresh_attempt = None;
+                            r.agenda.message(scope, if remote_pending {
+                                l.pick(
+                                    "Disconnected on this device. Use Google Account connections to remove Sonafolio’s access.",
+                                    "Déconnecté sur cet appareil. Supprimez l’accès de Sonafolio dans les connexions de votre compte Google.",
+                                ).into()
+                            } else { String::new() });
+                        }
+                        Err(error) => {
+                            r.agenda.message(scope, error.to_string());
+                            r.start_calendar_refreshes(c);
+                        }
+                    }
+                    c.notify();
+                }
+            });
+        }).detach();
     }
 }
 

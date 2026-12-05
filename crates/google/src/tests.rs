@@ -6,6 +6,7 @@ fn test_server() -> (TcpListener, GoogleClient, String) {
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let endpoints = Endpoints {
         authorization: Url::parse(&format!("{origin}/auth")).unwrap(),
+        revoke: Url::parse(&format!("{origin}/revoke")).unwrap(),
         token: Url::parse(&format!("{origin}/oauth/token")).unwrap(),
         calendar_events: Url::parse(&format!("{origin}/calendar/events")).unwrap(),
         drive_files: Url::parse(&format!("{origin}/drive/v3/files")).unwrap(),
@@ -431,7 +432,8 @@ fn calendar_pages_expand_instances_and_filter_cancelled_or_declined_events() {
     let end = start + time::Duration::days(14);
     let events = client
         .list_calendar_events("access-token", start, end, &cancel)
-        .unwrap();
+        .unwrap()
+        .events;
     server.join().unwrap();
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].id, "series_20261205T090000Z");
@@ -816,4 +818,47 @@ fn refresh_reports_revocation_and_rejects_a_different_scope() {
     assert_eq!(error, Error::NeedsReconnect);
     assert!(!error.to_string().contains("secret provider detail"));
     server.join().unwrap();
+}
+
+#[test]
+fn desktop_calendar_requests_only_owned_events() {
+    let (_, client, _) = test_server();
+    let pending = client
+        .begin_authorization(Scope::Calendar, Duration::from_secs(30))
+        .unwrap();
+    let url = Url::parse(pending.authorization_url()).unwrap();
+    let scope = url.query_pairs().find(|(key, _)| key == "scope").unwrap().1;
+    assert_eq!(
+        scope,
+        "https://www.googleapis.com/auth/calendar.events.owned.readonly"
+    );
+}
+
+#[test]
+fn revoke_keeps_the_token_out_of_the_request_url() {
+    let (listener, client, _) = test_server();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = read_request(&mut stream);
+        assert_eq!(request_target(&request), "/revoke");
+        assert!(request.ends_with(b"token=synthetic-refresh-token"));
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    client.revoke("synthetic-refresh-token").unwrap();
+    server.join().unwrap();
+}
+
+#[test]
+fn calendar_cache_limits_account_for_age_and_revalidation_directives() {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::CACHE_CONTROL,
+        "private, max-age=120".parse().unwrap(),
+    );
+    headers.insert(reqwest::header::AGE, "20".parse().unwrap());
+    assert_eq!(calendar_freshness(&headers), Some(Duration::from_secs(100)));
+    headers.append(reqwest::header::CACHE_CONTROL, "no-store".parse().unwrap());
+    assert_eq!(calendar_freshness(&headers), Some(Duration::ZERO));
 }

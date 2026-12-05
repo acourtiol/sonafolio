@@ -87,20 +87,12 @@ impl Reader {
         else {
             return;
         };
-        let suggestion = self.onboarding_google_name().unwrap_or("").to_owned();
-        if let Some(input) = &draft.name_input {
-            if draft.name.is_none() && input.read(cx).value().is_empty() && !suggestion.is_empty() {
-                input.update(cx, |input, c| input.set_value(&suggestion, c));
-            }
+        if draft.name_input.is_some() {
             return;
         }
-        let initial = draft
-            .name
-            .clone()
-            .or_else(|| {
-                (!self.local_identity.name.is_empty()).then(|| self.local_identity.name.clone())
-            })
-            .or_else(|| (!suggestion.is_empty()).then_some(suggestion));
+        let initial = draft.name.clone().or_else(|| {
+            (!self.local_identity.name.is_empty()).then(|| self.local_identity.name.clone())
+        });
         let input: Entity<TextEntry> = cx.new(|c| {
             TextEntry::localized_with_value(
                 c.focus_handle(),
@@ -161,8 +153,7 @@ impl Reader {
                 "onboarding-heading",
                 l.pick("Connections and name", "Connexions et nom"),
             ))
-            .child(self.google_connection_card(Scope::Calendar, true, cx))
-            .child(self.google_connection_card(Scope::Drive, true, cx));
+            .child(self.google_connection_card(Scope::Calendar, true, cx));
         let help = l.pick(
             "Used for your speaker label and assigned actions. You can leave this blank.",
             "Utilisé pour identifier votre voix et vos actions. Ce champ est facultatif.",

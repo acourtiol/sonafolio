@@ -23,8 +23,8 @@ impl Reader {
             (
                 l.pick("Google Calendar", "Google Agenda"),
                 l.pick(
-                    "View the next 14 days of events in Agenda.",
-                    "Affichez les événements des 14 prochains jours dans Agenda.",
+                    "Agenda reads the next 14 days of your primary calendar, including titles, times, descriptions, guests, and recurring events. Sonafolio can use those details to prepare a brief on this device.",
+                    "Agenda lit les événements des 14 prochains jours de votre agenda principal, avec leurs titres, horaires, descriptions, invités et récurrences. Sonafolio peut utiliser ces détails pour préparer une fiche sur cet appareil.",
                 ),
                 "calendar-connection",
                 &self.agenda.calendar_op,
@@ -90,11 +90,7 @@ impl Reader {
                         (id, 2usize),
                         label.into(),
                         move |r, c| {
-                            if onboarding {
-                                r.onboarding_connect_google(scope, c);
-                            } else {
-                                r.connect_google(scope, c);
-                            }
+                            r.connect_google(scope, c);
                         },
                         cx,
                     ));
@@ -142,20 +138,49 @@ impl Reader {
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
             .child(div().text_sm().text_color(p.muted).child(description));
         if grant.is_some() {
-            card = card.child(div().text_sm().child(if oauth {
-                l.pick("Connected on this device", "Connecté sur cet appareil")
-            } else {
-                l.pick(
-                    "Connected via calendar link",
-                    "Connecté via un lien d’agenda",
-                )
-            }));
+            card = card.child(div().text_sm().child(
+                if calendar && oauth && !self.agenda.cache.calendar_scope_current {
+                    l.pick(
+                        "Reconnect to update Calendar permissions.",
+                        "Reconnectez Google Agenda pour actualiser les autorisations.",
+                    )
+                } else if oauth {
+                    l.pick("Connected on this device", "Connecté sur cet appareil")
+                } else {
+                    l.pick(
+                        "Connected via calendar link",
+                        "Connecté via un lien d’agenda",
+                    )
+                },
+            ));
         }
         if !can_sign_in {
             card = card.child(div().text_sm().text_color(p.muted).child(l.pick(
                 "Google sign-in requires a configured Sonafolio build.",
                 "La connexion Google nécessite une version configurée de Sonafolio.",
             )));
+        }
+        if calendar {
+            card = card.child(button(
+                (id, 6usize),
+                l.pick("Privacy policy", "Politique de confidentialité")
+                    .into(),
+                |_, _| {
+                    let _ = open::that_detached(super::PRIVACY);
+                },
+                cx,
+            ));
+            if !onboarding {
+                card = card.child(button(
+                    (id, 7usize),
+                    l.pick("Google Account connections", "Connexions au compte Google")
+                        .into(),
+                    |_, _| {
+                        let _ = open::that_detached("https://myaccount.google.com/connections");
+                    },
+                    cx,
+                ));
+            }
         }
         card = card.child(actions);
         if !status.is_empty() {
@@ -260,10 +285,23 @@ impl Reader {
             .flex_col()
             .gap_3()
             .child(self.google_connection_card(Scope::Calendar, false, cx))
-            .child(self.google_connection_card(Scope::Drive, false, cx));
+            .when(super::DIRECT_DRIVE_AVAILABLE, |group| {
+                group.child(self.google_connection_card(Scope::Drive, false, cx))
+            })
+            .child(button(
+                "drive-folder-guide",
+                l.pick(
+                    "Use a Google Drive folder",
+                    "Utiliser un dossier Google Drive",
+                )
+                .into(),
+                |_, _| {
+                    let _ = open::that_detached(format!("{}#drive", super::SITE));
+                },
+                cx,
+            ));
         let can_import = self.agenda.drive_op.is_none()
             && self.agenda.calendar_op.is_none()
-            && self.agenda.cache.drive.is_none()
             && self
                 .agenda
                 .cache
@@ -443,8 +481,7 @@ impl Reader {
         let now = Utc::now().timestamp();
         let event = self
             .agenda
-            .cache
-            .meetings
+            .meetings()
             .iter()
             .filter(|m| event_instant(m, true).is_some_and(|t| t >= now))
             .min_by_key(|m| event_instant(m, false))?;
@@ -515,8 +552,7 @@ impl Reader {
         let now = Utc::now().timestamp();
         let events: Vec<_> = self
             .agenda
-            .cache
-            .meetings
+            .meetings()
             .iter()
             .filter(|e| event_instant(e, true).is_some_and(|t| t >= now))
             .collect();
@@ -856,6 +892,10 @@ impl Reader {
             ));
         }
         if !self.recording.busy_with_audio() {
+            panel = panel.child(div().text_sm().child(l.pick(
+                "Using this event in a recording saves invitation details and any prepared brief in the notebook.",
+                "Si vous utilisez cet événement dans un enregistrement, les détails de l’invitation et sa fiche seront enregistrés dans le carnet.",
+            )));
             actions = actions.child(button(
                 "agenda-new-recording",
                 l.pick("Use in new recording", "Utiliser dans un enregistrement")

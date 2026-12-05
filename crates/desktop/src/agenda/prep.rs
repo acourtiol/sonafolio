@@ -206,6 +206,8 @@ impl Reader {
         };
         let text = invitation(&event, l);
         let fingerprint = invitation_hash(&event);
+        let event_id = event.id.clone();
+        let session_only = grant.method == super::Method::OAuth;
         let (handle, ticket) = self.assistant_queue.request();
         let job_flag = handle.flag();
         self.agenda.prep_job = Some(handle);
@@ -229,27 +231,32 @@ impl Reader {
                             &engine.runtime,
                             cancel.clone(),
                         )?;
+                        let saved = SavedBrief {
+                            invitation_hash: fingerprint,
+                            library: library_key(&root),
+                            brief,
+                        };
+                        if session_only {
+                            if cancel.load(std::sync::atomic::Ordering::Acquire)
+                                || Cache::load(&path)?.calendar != Some(grant)
+                            {
+                                return Err(changed().into());
+                            }
+                            return Ok((None, Some(saved)));
+                        }
                         let cache = Cache::update(&path, |cache| {
                             if cancel.load(std::sync::atomic::Ordering::Acquire)
                                 || cache.calendar != Some(grant)
-                                || !cache
-                                    .meetings
-                                    .iter()
-                                    .any(|m| m.id == event.id && invitation_hash(m) == fingerprint)
+                                || !cache.meetings.iter().any(|m| {
+                                    m.id == event.id && invitation_hash(m) == saved.invitation_hash
+                                })
                             {
                                 return Err(changed());
                             }
-                            cache.briefs.insert(
-                                event.id,
-                                SavedBrief {
-                                    invitation_hash: fingerprint,
-                                    library: library_key(&root),
-                                    brief,
-                                },
-                            );
+                            cache.briefs.insert(event.id, saved);
                             Ok(())
                         })?;
-                        Ok(cache)
+                        Ok((Some(cache), None))
                     },
                 )
                 .await;
@@ -264,7 +271,20 @@ impl Reader {
                 }
                 r.agenda.prep_job = None;
                 match result {
-                    Ok(cache) => r.agenda.reconcile(cache),
+                    Ok((cache, brief)) => {
+                        if let Some(cache) = cache {
+                            r.agenda.reconcile(cache);
+                        }
+                        if let Some(brief) = brief
+                            && r.agenda.cache.calendar == Some(grant)
+                            && r.agenda.meetings().iter().any(|event| {
+                                event.id == event_id
+                                    && invitation_hash(event) == brief.invitation_hash
+                            })
+                        {
+                            r.agenda.cache.briefs.insert(event_id, brief);
+                        }
+                    }
                     Err(SummaryError::Cancelled) => {
                         r.agenda.calendar_message = l
                             .pick("Preparation stopped.", "Préparation interrompue.")
@@ -320,13 +340,7 @@ impl Reader {
     }
 
     fn record_calendar_event(&mut self, id: &str, quick: bool, cx: &mut Context<Self>) {
-        let Some(event) = self
-            .agenda
-            .cache
-            .meetings
-            .iter()
-            .find(|event| event.id == id)
-        else {
+        let Some(event) = self.agenda.meetings().iter().find(|event| event.id == id) else {
             return;
         };
         let l = language(cx);

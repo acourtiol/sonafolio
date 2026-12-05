@@ -11,11 +11,11 @@ The [Sonafolio brand guide](assets/brand/README.md) includes the logo, light and
 
 Recordings, transcripts, notes and remembered voices stay on this computer by default. A new library starts in the Sonafolio folder in your home directory. Existing preview libraries and a folder you previously selected are supported. Data at rest relies on the protection configured on that disk, such as FileVault or Windows Device Encryption/BitLocker. Model downloads bring files to your computer. Connecting a remote assistant or sharing a document is an explicit choice.
 
-## Try the desktop pilot
+## Install the desktop app
 
 Download the Apple Silicon DMG, Windows x64 Setup, Debian package or Fedora RPM. On Mac, drag **Sonafolio** onto **Applications**. The install guide covers first-launch prompts, work-managed devices and verification. [Install Sonafolio](docs/install.md)
 
-The pilot review lists the hardware tested, how CUDA is selected, and the remaining device and usability checks. [Pilot review](docs/reviews/pilot-release.md)
+[Sonafolio website, privacy policy, and terms](https://acourtiol.github.io/sonafolio/)
 
 1. Choose **Try a bilingual sample** to explore a meeting before downloading any models.
 2. Choose **Review recommended setup** to see the live transcription model, final transcript model, assistant tools and download sizes for this computer. Confirm the download once. Open **Advanced preferences** to choose languages, recording sources or a different speed and detail preference.
@@ -74,9 +74,9 @@ and summary languages have their own controls.
 
 **Today → Your commitments** brings together the open actions assigned to you in your collections. Choose a timestamp to revisit the conversation or **Done** to update the original action. Sonafolio uses your meeting identity and leaves ambiguous assignments out of the list.
 
-During setup you can connect Google Calendar, connect Google Drive and confirm your display name. Each connection is optional and opens Google’s consent screen in your default browser. You can also use the app locally and connect later in **Settings → Connections**. Open **Agenda** to view Google Calendar. Sonafolio reads the next 14 days from your primary calendar, refreshes while the app is open and keeps the last successful refresh available offline. Choose **Use a calendar link** to subscribe using a secret iCal address for a particular calendar. Open an event, optionally choose up to three past notebooks, then choose **Prepare on this device**. The brief uses your local assistant and carries source references. **Use in new recording** adds the invitation and brief to the private notepad. You start recording yourself.
+During setup or in **Settings → Connections**, you can connect Google Calendar. Sonafolio opens consent in your browser and reads the next 14 days from your primary calendar. Choose **Use a calendar link** to subscribe using a secret iCal address. Select **Prepare on this device** to build a brief from an event and local notebooks. **Use in new recording** adds the invitation and brief to the private notepad. [Privacy policy](https://acourtiol.github.io/sonafolio/privacy/)
 
-When you enable **Automatic backups**, Sonafolio backs up completed notebooks in the library shown beside the switch, then backs up new or edited notebooks in that library. Copies include transcripts, private notes, slides and retained audio. If you enabled automatic backups in an earlier version and Sonafolio asks you to choose a library, confirm the displayed folder to resume automatic backups. It keeps the latest two automatic versions per notebook and preserves manual backups. Connecting a different Drive grant requires a new automatic-backup opt-in. In a local meeting, choose **Share minutes → Advanced sharing → Export formats & notebook backup → Back up to Google Drive** to upload a private notebook backup of up to 2 GiB. Open **Settings → Connections → Google Drive → Open backups** on another device signed into the same Google account to restore a local copy. Uploading the same notebook version again reuses its backup. Sonafolio also supports publishing selected revisions to a folder synced by the Google Drive desktop client. [Google setup for release maintainers](packaging/README.md#google-calendar-and-drive)
+On Windows or macOS, you can publish selected notebook revisions to a folder synced by Google Drive for desktop. On Linux, save a full backup ZIP and transfer it through Drive in your browser. [Drive instructions](https://acourtiol.github.io/sonafolio/#drive)
 
 1. Use **New recording** to give the meeting a title and start a private notepad. Use headings, bold, italic, underline, bulleted or numbered lists and checklists. The same notepad carries into the recording and remains editable afterward.
 2. While recording, mark a decision, action, question or bookmark. In **Notebook moments**, assign an action or mark it complete. Open a collection’s **Actions, decisions and questions** to follow up across meetings and jump to the source.
@@ -428,7 +428,7 @@ Select **Share notebook…** for a ZIP of saved notes and marked moments. Turn
 on slide images and recognized slide text independently. You can save the
 ZIP from a local notebook or a verified shared notebook.
 
-The preview also has a manual shared-folder format. To use it, choose a dedicated folder in **Settings → Shared notebooks**. Google Drive and OneDrive integration are deferred.
+Choose a dedicated folder in **Settings → Shared notebooks**. You can use a folder that Google Drive for desktop syncs on Windows or macOS. Check who can access that folder before publishing.
 
 From a completed local notebook, use **Publish to shared folder** and confirm the
 destination. A full shared notebook can include retained audio, original source

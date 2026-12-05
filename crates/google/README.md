@@ -39,20 +39,13 @@ caller-owned temporary file; publish it only after the method returns success.
 
 ## Release setup
 
-Enable the Google Calendar and Drive APIs and configure a native Desktop OAuth
-client for your release. Onboarding can also request `openid profile` to suggest
-a display name. Sonafolio reads that name once and lets the user edit it or
-provide a name locally. [Desktop release setup](../../packaging/README.md#google-calendar-and-drive)
+Official Sonafolio builds use one Desktop OAuth client with the Calendar API
+and `https://www.googleapis.com/auth/calendar.events.owned.readonly`. The app requests
+that permission alone and keeps imported events in the active session. Users can
+revoke access from Sonafolio or in their Google Account.
 
-Linux builds use the user's Secret Service default collection, such as GNOME
-Keyring or KWallet. Connecting and using Google services requires an available,
-unlocked collection. macOS and Windows use their native credential vaults.
-
-Automatic Drive backups require a separate opt-in. Sonafolio uploads full
-archives of notebooks created or edited afterward to its private
-`appDataFolder`. Retention keeps the two newest automatic copies per local
-notebook and library. Manual backups and automatic copies from other libraries
-are preserved.
+The Drive helpers remain covered by mock HTTP tests. Official Sonafolio builds use
+the shared-folder workflow for notebooks. [Release setup](../../packaging/README.md#google-calendar-and-drive)
 
 ## Google Calendar iCal subscriptions
 

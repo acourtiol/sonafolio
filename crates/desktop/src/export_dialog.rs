@@ -148,14 +148,16 @@ impl ExportDialog {
                     Reader::save_notebook_backup,
                     cx,
                 ))
-                .child(button(
-                    "export-drive-backup",
-                    locale
-                        .pick("Back up to Google Drive…", "Sauvegarder sur Google Drive…")
-                        .into(),
-                    Reader::drive_export,
-                    cx,
-                ))
+                .when(crate::agenda::DIRECT_DRIVE_AVAILABLE, |panel| {
+                    panel.child(button(
+                        "export-drive-backup",
+                        locale
+                            .pick("Back up to Google Drive…", "Sauvegarder sur Google Drive…")
+                            .into(),
+                        Reader::drive_export,
+                        cx,
+                    ))
+                })
                 .child(button(
                     "export-back",
                     locale.pick("Back", "Retour").into(),
