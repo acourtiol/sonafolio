@@ -10,6 +10,7 @@ import SiteLayout from "../layouts/SiteLayout.astro";
         <p>Record a meeting, review the transcript, and keep decisions and notes linked to the moment they happened.</p>
         <a class="button" href="/docs/install/">Installation guide</a>
         <p class="platforms">Windows, macOS, and Linux</p>
+        <a class="text-link" href="#try-sample">Try the sample meeting</a>
       </div>
       <figure class="hero-preview">
         <a class="screenshot" href="/screenshots/notebook.webp" aria-label="Open the notebook screenshot at full size">
@@ -17,6 +18,45 @@ import SiteLayout from "../layouts/SiteLayout.astro";
         </a>
         <figcaption>Sonafolio showing a sample meeting</figcaption>
       </figure>
+    </section>
+
+    <section class="sample" id="try-sample" aria-labelledby="sample-title">
+      <div class="sample-heading">
+        <p class="eyebrow">Bilingual sample</p>
+        <h2 id="sample-title">See how a decision gets into the minutes</h2>
+        <p>Listen to a short fictional meeting and choose what to include in the minutes.</p>
+      </div>
+      <div class="sample-workspace">
+        <div class="sample-player">
+          <div class="sample-player-heading"><div><strong>Pilot schedule</strong><span>English and French · sample audio</span></div></div>
+          <audio id="sample-audio" controls controlslist="nodownload" preload="none" aria-label="Play the fictional bilingual pilot meeting">
+            <source src="/pilot-sample.flac" type="audio/flac">
+          </audio>
+          <div class="sample-track" role="progressbar" aria-label="Meeting playback position" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <span class="sample-track-fill"></span>
+            <span class="sample-playhead"></span>
+            <span class="sample-track-marker" style="--position: 0%" aria-hidden="true"></span>
+            <span class="sample-track-marker" style="--position: 46%" aria-hidden="true"></span>
+          </div>
+          <p class="sample-now" aria-live="polite">Select a transcript moment to hear the source.</p>
+          <ol class="sample-moments">
+            <li><button type="button" data-time="0" data-end="3.834"><span>00:00</span><span>For the pilot, we agreed to test the new design on Friday.</span></button></li>
+            <li><button type="button" data-time="4.434" data-end="9.034"><span>00:04</span><span>Je prépare le prototype jeudi. Alex présentera les résultats vendredi.</span></button></li>
+          </ol>
+        </div>
+        <figure class="sample-slide" id="sample-slide"><img src="/pilot-sample.jpg" width="960" height="500" loading="lazy" alt="A fictional pilot schedule slide: prepare the prototype Thursday and present test results Friday"><figcaption>Presentation captured during the conversation</figcaption></figure>
+      </div>
+      <fieldset class="minutes-picker">
+        <legend>Preview the minutes you would share</legend>
+        <label><input type="checkbox" checked data-minute="decision"> Decision</label>
+        <label><input type="checkbox" checked data-minute="action"> Action item</label>
+        <label><input type="checkbox" data-minute="slide"> Slide text</label>
+      </fieldset>
+      <ul class="sample-minutes" aria-live="polite">
+        <li data-minute-item="decision"><strong>Decision</strong><span>Test the new design on Friday.</span><a href="#sample-audio" data-time="0">Listen at 00:00</a></li>
+        <li data-minute-item="action"><strong>Action</strong><span>Prepare the prototype Thursday.</span><a href="#sample-audio" data-time="4.434">Listen at 00:04</a></li>
+        <li data-minute-item="slide" hidden><strong>Slide</strong><span>Pilot schedule · Prepare the prototype Thursday · Present test results Friday</span><a href="#sample-slide">View slide</a></li>
+      </ul>
     </section>
 
     <section class="review" id="notebook" aria-labelledby="review-title">
@@ -71,3 +111,91 @@ import SiteLayout from "../layouts/SiteLayout.astro";
     </section>
   </main>
 </SiteLayout>
+
+<script>
+  const sampleAudio = document.querySelector<HTMLAudioElement>("#sample-audio");
+  const sampleTrack = document.querySelector<HTMLElement>(".sample-track");
+  const sampleNow = document.querySelector<HTMLElement>(".sample-now");
+  const sampleMoments = [...document.querySelectorAll<HTMLButtonElement>(".sample-moments [data-time]")];
+  const sampleMomentText = sampleMoments.map((moment) => moment.querySelector("span:last-child")?.textContent ?? "");
+  const sampleSlide = document.querySelector<HTMLElement>("#sample-slide");
+  const sampleCards = [...document.querySelectorAll<HTMLElement>("[data-minute-item]")];
+
+  const sampleSection = document.querySelector<HTMLElement>("#try-sample");
+  if (sampleSection && "IntersectionObserver" in window) {
+    sampleSection.classList.add("sample-motion-ready");
+    const sampleObserver = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      sampleSection.classList.add("is-in-view");
+      sampleObserver.disconnect();
+    }, { threshold: 0.15 });
+    sampleObserver.observe(sampleSection);
+  }
+
+  function revealSource(element: HTMLElement | null) {
+    if (!element) return;
+    element.classList.remove("is-source-focus");
+    requestAnimationFrame(() => {
+      element.classList.add("is-source-focus");
+      window.setTimeout(() => element.classList.remove("is-source-focus"), 1500);
+    });
+  }
+
+  document.querySelectorAll<HTMLElement>("[data-time]").forEach((moment) => {
+    moment.addEventListener("click", (event) => {
+      const time = Number(moment.dataset.time);
+      if (!sampleAudio || !Number.isFinite(time)) return;
+      event.preventDefault();
+      const card = moment.closest<HTMLElement>("[data-minute-item]");
+      revealSource(card);
+      sampleAudio.currentTime = time;
+      void sampleAudio.play().catch(() => {
+        if (sampleNow) sampleNow.textContent = "Press play to hear this moment.";
+      });
+    });
+  });
+
+  sampleAudio?.addEventListener("timeupdate", () => {
+    const duration = sampleAudio.duration || 9.634;
+    const progress = Math.min(100, (sampleAudio.currentTime / duration) * 100);
+    sampleTrack?.style.setProperty("--progress", `${progress}%`);
+    sampleTrack?.setAttribute("aria-valuenow", String(Math.round(progress)));
+    const activeIndex = sampleMoments.findIndex((moment) => {
+      const start = Number(moment.dataset.time);
+      const end = Number(moment.dataset.end);
+      return sampleAudio.currentTime >= start && sampleAudio.currentTime < end;
+    });
+    sampleMoments.forEach((moment, index) => {
+      const active = index === activeIndex;
+      moment.classList.toggle("is-current", active);
+      moment.setAttribute("aria-current", active ? "true" : "false");
+    });
+    sampleCards.forEach((card, index) => {
+      const active = (card.dataset.minuteItem === "decision" && activeIndex === 0)
+        || (card.dataset.minuteItem === "action" && activeIndex === 1);
+      card.classList.toggle("is-current", active);
+    });
+    if (sampleNow) {
+      const message = activeIndex >= 0
+        ? `Now playing · ${sampleMomentText[activeIndex]}`
+        : sampleAudio.paused ? "Recording paused." : "Listening to the recording…";
+      if (sampleNow.textContent !== message) sampleNow.textContent = message;
+    }
+  });
+  sampleAudio?.addEventListener("pause", () => {
+    if (sampleAudio.ended) return;
+    sampleNow?.replaceChildren(document.createTextNode("Recording paused."));
+  });
+  sampleAudio?.addEventListener("ended", () => {
+    if (sampleNow) sampleNow.textContent = "End of sample meeting.";
+  });
+
+  document.querySelector<HTMLElement>('[data-minute-item="slide"] a')?.addEventListener("click", () => revealSource(sampleSlide));
+
+  document.querySelectorAll<HTMLInputElement>(".minutes-picker input").forEach((input) => {
+    input.addEventListener("change", () => {
+      const item = document.querySelector<HTMLElement>(`[data-minute-item="${input.dataset.minute}"]`);
+      if (item) item.hidden = !input.checked;
+    });
+  });
+</script>
