@@ -1971,3 +1971,6 @@ could-not-update-weekly-review = Could not save your weekly review settings. { $
 link-open-notebook-to-series = Link “{ $title }” to this series
 notebook-linked-to-series = Linked the notebook to this series.
 could-not-link-notebook-to-series = Could not link the notebook to this series. { $error }
+
+draft-minutes-email = Draft email
+minutes-copied-for-long-email = Minutes copied. Paste them into the email draft.

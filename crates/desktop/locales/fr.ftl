@@ -1971,3 +1971,6 @@ could-not-update-weekly-review = Impossible d’enregistrer vos réglages du bil
 link-open-notebook-to-series = Associer « { $title } » à cette série
 notebook-linked-to-series = Le carnet a été associé à cette série.
 could-not-link-notebook-to-series = Impossible d’associer le carnet à cette série. { $error }
+
+draft-minutes-email = Préparer un e-mail
+minutes-copied-for-long-email = Compte rendu copié. Collez-le dans le brouillon de l’e-mail.

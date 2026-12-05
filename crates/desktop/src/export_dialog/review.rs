@@ -175,6 +175,12 @@ impl MinutesReview {
                         |r, cx| r.copy_reviewed_minutes(false, cx),
                         cx,
                     ))
+                    .child(button(
+                        "minutes-email",
+                        l.text("draft-minutes-email").into(),
+                        Reader::draft_reviewed_minutes_email,
+                        cx,
+                    ))
                     .when(self.advanced, |s| {
                         s.child(button(
                             "minutes-ai",
@@ -285,6 +291,19 @@ fn toggle(ids: &mut Vec<String>, id: &str) {
     } else {
         ids.push(id.to_owned());
     }
+}
+
+fn mailto_value(value: &str) -> String {
+    use std::fmt::Write;
+    let mut field = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            field.push(char::from(byte));
+        } else {
+            let _ = write!(field, "%{byte:02X}");
+        }
+    }
+    field
 }
 
 impl Reader {
@@ -477,6 +496,40 @@ impl Reader {
         cx.notify();
     }
 
+    fn draft_reviewed_minutes_email(&mut self, cx: &mut Context<Self>) {
+        let Some(review) = self.export_dialog.as_ref().and_then(|d| d.minutes.as_ref()) else {
+            return;
+        };
+        if !review.preview.has_content() {
+            return;
+        }
+        let locale = language(cx);
+        let text = review.preview.text(locale.is_french());
+        let subject: String = review
+            .preview
+            .title
+            .chars()
+            .take(200)
+            .map(|character| {
+                if character.is_control() {
+                    ' '
+                } else {
+                    character
+                }
+            })
+            .collect();
+        let base = format!("mailto:?subject={}", mailto_value(&subject));
+        let url = format!("{base}&body={}", mailto_value(&text));
+        if url.len() <= 8_192 {
+            cx.open_url(&url);
+        } else {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.open_url(&base);
+            self.status = locale.text("minutes-copied-for-long-email").into();
+            cx.notify();
+        }
+    }
+
     fn publish_minutes(&mut self, withdraw: bool, cx: &mut Context<Self>) {
         let Some(path) = self.local_path.clone() else {
             return;
@@ -521,5 +574,21 @@ impl Reader {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_draft_content_as_a_single_mailto_value() {
+        assert_eq!(
+            mailto_value(
+                "Décision &bcc=
+%20"
+            ),
+            "D%C3%A9cision%20%26bcc%3D%0A%2520"
+        );
     }
 }
