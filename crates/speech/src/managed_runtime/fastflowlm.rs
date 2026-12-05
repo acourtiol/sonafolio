@@ -46,7 +46,7 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64},
 };
 
-const EXECUTABLE: &str = if cfg!(target_os = "linux") {
+const EXECUTABLE: &str = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
     "flm"
 } else {
     "flm.exe"
@@ -730,7 +730,10 @@ pub fn install(
     }
 }
 
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(test, not(all(target_os = "linux", target_arch = "x86_64")))
+))]
 fn extract_runtime(
     archive_file: File,
     destination: &Path,
@@ -845,46 +848,87 @@ fn extract_runtime_linux(
     destination: &Path,
     cancelled: &AtomicBool,
 ) -> io::Result<Vec<InstalledFile>> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::{collections::BTreeMap, os::unix::fs::PermissionsExt, path::Component};
+
     let decoder = flate2::read::GzDecoder::new(archive_file);
     let mut archive = tar::Archive::new(decoder);
-    let mut files = Vec::new();
+    let mut aliases = BTreeMap::new();
     let mut seen = HashSet::new();
     let mut expanded = 0u64;
+    let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+    let add_bytes = |total: u64, size| {
+        total
+            .checked_add(size)
+            .filter(|bytes| *bytes <= MAX_ARCHIVE_BYTES)
+            .ok_or_else(|| invalid("FastFlowLM archive exceeds its expanded-size limit."))
+    };
     for entry in archive.entries()? {
         check_cancelled(cancelled)?;
         let mut entry = entry?;
-        let path = entry.path()?.to_string_lossy().replace('\\', "/");
-        let is_dir = entry.header().entry_type().is_dir();
-        let name = safe_archive_name(&path, is_dir)?;
+        let kind = entry.header().entry_type();
+        let name = safe_archive_name(
+            entry
+                .path()?
+                .to_str()
+                .ok_or_else(|| invalid("FastFlowLM archive path is not UTF-8."))?,
+            kind.is_dir(),
+        )?;
         if !seen.insert(name.clone()) || seen.len() > MAX_ARCHIVE_MEMBERS {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
+            return Err(invalid(
                 "FastFlowLM archive has duplicate entries or too many members.",
             ));
         }
-        let kind = entry.header().entry_type();
-        if is_dir {
-            fs::create_dir_all(destination.join(&name))?;
+        let target = destination.join(&name);
+        if kind.is_dir() {
+            fs::create_dir_all(&target)?;
             continue;
         }
-        if !kind.is_file() || !extract_linux_member(&name) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "FastFlowLM archive contains an unsupported file or link.",
+        if !extract_linux_member(&name) {
+            return Err(invalid("FastFlowLM archive contains an unknown file."));
+        }
+        if kind.is_symlink() && name.starts_with("lib/") {
+            let alias = entry
+                .link_name()?
+                .ok_or_else(|| invalid("FastFlowLM library alias is empty."))?;
+            let relative = Path::new(&name);
+            let mut source = relative
+                .parent()
+                .unwrap_or_else(|| Path::new(""))
+                .to_path_buf();
+            for component in alias.components() {
+                match component {
+                    Component::Normal(segment) => source.push(segment),
+                    Component::CurDir => (),
+                    Component::ParentDir
+                        if source.as_path() != Path::new("lib") && source.pop() => {}
+                    _ => {
+                        return Err(invalid(
+                            "FastFlowLM library alias leaves its library directory.",
+                        ));
+                    }
+                }
+            }
+            if !source.starts_with("lib") {
+                return Err(invalid(
+                    "FastFlowLM library alias leaves its library directory.",
+                ));
+            }
+            safe_archive_name(
+                source
+                    .to_str()
+                    .ok_or_else(|| invalid("FastFlowLM library alias is not UTF-8."))?,
+                false,
+            )?;
+            aliases.insert(target, destination.join(source));
+            continue;
+        }
+        if !kind.is_file() {
+            return Err(invalid(
+                "FastFlowLM archive contains an unsupported file type.",
             ));
         }
         let size = entry.size();
-        expanded = expanded
-            .checked_add(size)
-            .filter(|total| *total <= MAX_ARCHIVE_BYTES)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "FastFlowLM archive exceeds its expanded-size limit.",
-                )
-            })?;
-        let target = destination.join(&name);
+        expanded = add_bytes(expanded, size)?;
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -892,66 +936,60 @@ fn extract_runtime_linux(
             .write(true)
             .create_new(true)
             .open(&target)?;
-        let mut digest = Sha256::new();
-        let copied = io::copy(
-            &mut entry,
-            &mut HashingWriter {
-                output: &mut output,
-                digest: &mut digest,
-            },
-        )?;
-        if copied != size {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "FastFlowLM archive member size mismatch.",
-            ));
+        if io::copy(&mut entry, &mut output)? != size {
+            return Err(invalid("FastFlowLM archive member size mismatch."));
         }
         output.sync_all()?;
         if name == "flm" || name == "flm-real" {
             fs::set_permissions(&target, fs::Permissions::from_mode(0o755))?;
         }
-        files.push(InstalledFile {
-            name,
-            bytes: copied,
-            sha256: hex::encode(digest.finalize()),
-        });
     }
-    let has = |needle: &str| files.iter().any(|file| file.name == needle);
-    if !has("flm")
-        || !has("flm-real")
-        || !has("lib/libwhisper_npu.so")
-        || !has("LICENSE_BINARY.txt")
-        || !has("LICENSE_RUNTIME.txt")
-        || !has("THIRD_PARTY_NOTICES.txt")
-        || !files
-            .iter()
-            .any(|file| file.name.starts_with("xclbins/Whisper-V3-Turbo-NPU2/"))
+    for (target, mut source) in &aliases {
+        check_cancelled(cancelled)?;
+        let mut visited = HashSet::new();
+        while let Some(next) = aliases.get(source) {
+            if !visited.insert(source) || visited.len() > 40 {
+                return Err(invalid(
+                    "FastFlowLM archive contains an invalid library alias chain.",
+                ));
+            }
+            source = next;
+        }
+        let metadata = fs::symlink_metadata(source)?;
+        if !metadata.is_file() {
+            return Err(invalid(
+                "FastFlowLM library alias target is not a regular file.",
+            ));
+        }
+        expanded = add_bytes(expanded, metadata.len())?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut input = File::open(source)?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(target)?;
+        if io::copy(&mut input, &mut output)? != metadata.len() {
+            return Err(invalid("FastFlowLM library alias size mismatch."));
+        }
+        output.sync_all()?;
+    }
+    let files = collect_runtime_files(destination, cancelled)?;
+    if !required_runtime_files(&files)
+        || [
+            "LICENSE_BINARY.txt",
+            "LICENSE_RUNTIME.txt",
+            "THIRD_PARTY_NOTICES.txt",
+        ]
+        .iter()
+        .any(|name| !files.iter().any(|file| file.name == *name))
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
+        return Err(invalid(
             "FastFlowLM archive is missing a required Whisper runtime or license file.",
         ));
     }
-    files.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(files)
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-struct HashingWriter<'a, W> {
-    output: &'a mut W,
-    digest: &'a mut Sha256,
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-impl<W: Write> Write for HashingWriter<'_, W> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let count = self.output.write(bytes)?;
-        self.digest.update(&bytes[..count]);
-        Ok(count)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.output.flush()
-    }
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -965,6 +1003,8 @@ fn extract_linux_member(name: &str) -> bool {
         || name == "THIRD_PARTY_NOTICES.txt"
         || name.starts_with("lib/")
         || name.starts_with("xclbins/")
+        || name.starts_with("include/AutoModel/")
+        || name.starts_with("share/flm/schemas/")
 }
 
 #[cfg(any(
@@ -989,9 +1029,11 @@ fn safe_archive_name(raw: &str, directory: bool) -> io::Result<String> {
         part.is_empty()
             || matches!(part, "." | "..")
             || part.ends_with([' ', '.'])
-            || !part
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            || !part.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(b, b'.' | b'_' | b'-')
+                    || (cfg!(all(target_os = "linux", target_arch = "x86_64")) && b == b'+')
+            })
     }) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1436,7 +1478,7 @@ fn verify_updated_runtime(executable: &Path, cancelled: &AtomicBool) -> io::Resu
 
 #[cfg(any(all(any(windows, target_os = "linux"), target_arch = "x86_64"), test))]
 fn required_runtime_files(files: &[InstalledFile]) -> bool {
-    let required = if cfg!(target_os = "linux") {
+    let required = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         [
             "flm",
             "flm-real",
@@ -1546,7 +1588,10 @@ fn hash_path(path: &Path) -> io::Result<String> {
     Ok(hex::encode(digest.finalize()))
 }
 
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(test, not(all(target_os = "linux", target_arch = "x86_64")))
+))]
 fn zip_error(error: zip::result::ZipError) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error)
 }
@@ -2373,12 +2418,15 @@ mod tests {
     fn updated_runtime_receipt_detects_missing_changed_and_unlisted_files() {
         let directory = tempfile::tempdir().unwrap();
         let executable = directory.path().join(EXECUTABLE);
-        let npu = directory.path().join(if cfg!(target_os = "linux") {
-            "lib/libwhisper_npu.so"
-        } else {
-            "whisper_npu.dll"
-        });
-        if cfg!(target_os = "linux") {
+        let npu =
+            directory
+                .path()
+                .join(if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                    "lib/libwhisper_npu.so"
+                } else {
+                    "whisper_npu.dll"
+                });
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             fs::create_dir(directory.path().join("lib")).unwrap();
             for name in ["flm-real", "model_info.json", "model_list.json"] {
                 fs::write(directory.path().join(name), b"runtime dependency").unwrap();
@@ -2532,12 +2580,28 @@ mod tests {
 
     #[test]
     fn stages_the_real_pinned_publisher_archive_when_supplied() {
-        let Some(path) = std::env::var_os("SONAFOLIO_FASTFLOWLM_ARCHIVE") else {
+        let temp = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let downloaded = std::env::var_os("SONAFOLIO_TEST_FASTFLOWLM_PUBLISHER").map(|_| {
+            download_to_temp(
+                ARCHIVE_URL,
+                ARCHIVE_BYTES,
+                ARCHIVE_SHA256,
+                temp.path(),
+                &cancel,
+                &AtomicU64::new(0),
+            )
+            .unwrap()
+        });
+        let supplied = std::env::var_os("SONAFOLIO_FASTFLOWLM_ARCHIVE").map(PathBuf::from);
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let supplied = supplied.or_else(|| downloaded.as_ref().map(|file| file.path().to_owned()));
+        let Some(path) = supplied else {
             return;
         };
-        let temp = tempfile::tempdir().unwrap();
+        let stage = tempfile::tempdir_in(temp.path()).unwrap();
         let mut archive = File::open(&path).unwrap();
-        let cancel = AtomicBool::new(false);
         crate::download::verify_contents_with_progress(
             &mut archive,
             ARCHIVE_BYTES,
@@ -2547,18 +2611,20 @@ mod tests {
         )
         .unwrap();
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        let files = extract_runtime_linux(File::open(path).unwrap(), temp.path(), &cancel).unwrap();
+        let files =
+            extract_runtime_linux(File::open(path).unwrap(), stage.path(), &cancel).unwrap();
         #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-        let files = extract_runtime(File::open(path).unwrap(), temp.path(), &cancel).unwrap();
-        let executable = temp.path().join(EXECUTABLE);
+        let files = extract_runtime(File::open(path).unwrap(), stage.path(), &cancel).unwrap();
+        let executable = stage.path().join(EXECUTABLE);
         let digest = files.iter().find(|file| file.name == EXECUTABLE).unwrap();
         assert_eq!(digest.sha256, hash_path(&executable).unwrap());
         assert!(required_runtime_files(&files));
-        assert!(temp.path().join("LICENSE_BINARY.txt").is_file());
-        assert!(temp.path().join("LICENSE_RUNTIME.txt").is_file());
-        assert!(temp.path().join("THIRD_PARTY_NOTICES.txt").is_file());
+        assert!(stage.path().join("LICENSE_BINARY.txt").is_file());
+        assert!(stage.path().join("LICENSE_RUNTIME.txt").is_file());
+        assert!(stage.path().join("THIRD_PARTY_NOTICES.txt").is_file());
         assert!(
-            temp.path()
+            stage
+                .path()
                 .join("xclbins/Whisper-V3-Turbo-NPU2/encoder_mm.xclbin")
                 .is_file()
         );
@@ -2571,12 +2637,12 @@ mod tests {
                 model_revision: MODEL_REVISION.into(),
                 files,
             };
-            serde_json::to_writer(File::create(temp.path().join(MANIFEST)).unwrap(), &receipt)
+            serde_json::to_writer(File::create(stage.path().join(MANIFEST)).unwrap(), &receipt)
                 .unwrap();
-            verify_runtime_files_linux(temp.path(), &cancel).unwrap();
+            verify_runtime_files_linux(stage.path(), &cancel).unwrap();
             assert_eq!(publisher_version(&executable).unwrap(), VERSION);
-            fs::write(temp.path().join("lib/unlisted.so"), b"unlisted").unwrap();
-            assert!(verify_runtime_files_linux(temp.path(), &cancel).is_err());
+            fs::write(stage.path().join("lib/unlisted.so"), b"unlisted").unwrap();
+            assert!(verify_runtime_files_linux(stage.path(), &cancel).is_err());
         }
     }
 

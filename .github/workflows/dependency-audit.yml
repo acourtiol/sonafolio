@@ -32,3 +32,6 @@ jobs:
           rustup toolchain install stable --profile minimal
       - run: cargo +stable test --locked -p sonafolio-app-updates linux_publisher_install_smoke -- --ignored --nocapture
       - run: cargo +stable test --locked -p sonafolio-app-updates online_qualify_linux_openvino_package -- --ignored --nocapture
+      - run: cargo +stable test --locked -p sonafolio-speech stages_the_real_pinned_publisher_archive_when_supplied -- --nocapture
+        env:
+          SONAFOLIO_TEST_FASTFLOWLM_PUBLISHER: '1'
