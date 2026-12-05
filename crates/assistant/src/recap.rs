@@ -18,8 +18,54 @@ pub struct DraftRequest<'a> {
     pub model_path: &'a Path,
     pub model_sha256: Option<&'a str>,
     pub model_context: u32,
+    pub template: RecapTemplate,
     /// Section headings from the most recent recap in the same recurring series.
     pub previous_structure: &'a [String],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RecapTemplate {
+    #[default]
+    Default,
+    OneToOne,
+    ProjectSync,
+    Interview,
+}
+
+impl RecapTemplate {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::OneToOne => "one-to-one",
+            Self::ProjectSync => "project-sync",
+            Self::Interview => "interview",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "default" => Some(Self::Default),
+            "one-to-one" => Some(Self::OneToOne),
+            "project-sync" => Some(Self::ProjectSync),
+            "interview" => Some(Self::Interview),
+            _ => None,
+        }
+    }
+
+    fn instruction(self) -> &'static str {
+        match self {
+            Self::Default => "",
+            Self::OneToOne => {
+                " Structure this as a one-to-one recap. Cover progress, challenges, feedback, and agreed follow-ups. Attribute statements only when the transcript supports the speaker."
+            }
+            Self::ProjectSync => {
+                " Structure this as a project sync. Cover status, decisions, risks or blockers, dependencies, owners, and next milestones. Separate confirmed commitments from suggestions."
+            }
+            Self::Interview => {
+                " Structure this as an interview recap. Summarize the topics, questions, evidence in the answers, and agreed next steps. Do not infer a rating or recommendation."
+            }
+        }
+    }
 }
 
 pub fn generate_and_append(
@@ -89,6 +135,7 @@ fn generate_and_append_inner(
         &language,
         context,
         output_tokens,
+        request.template,
         previous_structure,
     )?;
     if !runtime.is_remote()
@@ -126,6 +173,10 @@ fn generate_and_append_inner(
     )?;
     check(&cancel, started, runtime.job_timeout)?;
     let mut extra: std::collections::BTreeMap<String, serde_json::Value> = Default::default();
+    extra.insert(
+        "sonafolioRecapTemplate".to_owned(),
+        serde_json::Value::String(request.template.key().to_owned()),
+    );
     if automatic {
         extra.insert(
             "sonafolioAutomaticVersion".to_owned(),
@@ -203,9 +254,10 @@ fn prepare(
     language: &str,
     context: usize,
     output_tokens: usize,
+    template: RecapTemplate,
     previous_structure: &[String],
 ) -> Result<Evidence, SummaryError> {
-    let structure = if previous_structure.is_empty() {
+    let structure = if template != RecapTemplate::Default || previous_structure.is_empty() {
         String::new()
     } else {
         format!(
@@ -213,8 +265,9 @@ fn prepare(
             serde_json::to_string(previous_structure).map_err(std::io::Error::other)?
         )
     };
+    let template_instruction = template.instruction();
     let prefix = format!(
-        "{}\n{}\n{language}\nWrite the finished recap as Markdown.{structure} Finish with this exact final line: {COMPLETE}\n\nMy notes\n",
+        "{}\n{}\n{language}\nWrite the finished recap as Markdown.{template_instruction}{structure} Finish with this exact final line: {COMPLETE}\n\nMy notes\n",
         writing::RECAP,
         writing::STYLE
     );
@@ -364,8 +417,16 @@ mod tests {
             }],
             ..Default::default()
         };
-        let evidence =
-            prepare(&notebook, &annotations, "Write in French.", 4096, 1024, &[]).unwrap();
+        let evidence = prepare(
+            &notebook,
+            &annotations,
+            "Write in French.",
+            4096,
+            1024,
+            RecapTemplate::Default,
+            &[],
+        )
+        .unwrap();
         assert!(evidence.excerpted);
         assert_eq!(evidence.total, 91);
         assert!((2..evidence.total).contains(&evidence.included));
@@ -395,7 +456,16 @@ mod tests {
             ..Default::default()
         };
         let structure = vec!["Decisions".to_owned(), "Actions".to_owned()];
-        let evidence = prepare(&notebook, &annotations, "English", 4096, 1024, &structure).unwrap();
+        let evidence = prepare(
+            &notebook,
+            &annotations,
+            "English",
+            4096,
+            1024,
+            RecapTemplate::Default,
+            &structure,
+        )
+        .unwrap();
         assert!(
             evidence
                 .prompt
@@ -403,6 +473,68 @@ mod tests {
         );
         assert!(evidence.prompt.contains("[\"Decisions\",\"Actions\"]"));
         assert!(!evidence.prompt.contains("Prior meeting private details"));
+    }
+
+    #[test]
+    fn recap_templates_have_stable_keys_and_specific_guidance() {
+        for (template, key, guidance) in [
+            (RecapTemplate::Default, "default", None),
+            (
+                RecapTemplate::OneToOne,
+                "one-to-one",
+                Some("one-to-one recap"),
+            ),
+            (
+                RecapTemplate::ProjectSync,
+                "project-sync",
+                Some("project sync"),
+            ),
+            (
+                RecapTemplate::Interview,
+                "interview",
+                Some("Do not infer a rating or recommendation."),
+            ),
+        ] {
+            assert_eq!(RecapTemplate::from_key(key), Some(template));
+            assert_eq!(template.key(), key);
+            if let Some(guidance) = guidance {
+                assert!(template.instruction().contains(guidance));
+            }
+        }
+        assert_eq!(RecapTemplate::from_key("other"), None);
+    }
+
+    #[test]
+    fn selected_template_replaces_recurring_default_structure() {
+        let session = tempfile::tempdir().unwrap();
+        fs::write(
+            session.path().join("session.json"),
+            r#"{"schemaVersion":4,"id":"recap-template","activeVersion":"v1","endedAtUtc":"2026-12-01T10:00:20Z"}"#,
+        )
+        .unwrap();
+        fs::write(session.path().join("transcript.jsonl"), "").unwrap();
+        let notebook = Notebook::open(session.path()).unwrap();
+        let annotations = NotebookAnnotations {
+            notes: "Current interview.".into(),
+            ..NotebookAnnotations::default()
+        };
+        let previous = vec!["Old heading".to_owned()];
+        let evidence = prepare(
+            &notebook,
+            &annotations,
+            "English",
+            4096,
+            1024,
+            RecapTemplate::Interview,
+            &previous,
+        )
+        .unwrap();
+        assert!(
+            evidence
+                .prompt
+                .contains("Structure this as an interview recap.")
+        );
+        assert!(!evidence.prompt.contains("Old heading"));
     }
 
     #[test]
@@ -424,7 +556,16 @@ mod tests {
                 "kind":"Action", "elapsedMs": 37300, "text":"Send quote", "owner":"Nora", "completed":true
             })).unwrap()], ..Default::default()
         };
-        let evidence = prepare(&book, &annotations, "English", 4096, 1024, &[]).unwrap();
+        let evidence = prepare(
+            &book,
+            &annotations,
+            "English",
+            4096,
+            1024,
+            RecapTemplate::Default,
+            &[],
+        )
+        .unwrap();
         assert!(evidence.excerpted && evidence.included < evidence.total);
         assert!(
             evidence

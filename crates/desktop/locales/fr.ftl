@@ -1888,8 +1888,8 @@ companion-allow-profile = Autoriser le profil Chrome
 companion-deferred = En attente de la transcription…
 companion-use-prep = Utiliser ce document dans la réunion
 
-action-due-date-optional = Échéance (AAAA-MM-JJ, facultative)
-invalid-action-due-date = Saisissez une date au format AAAA-MM-JJ ou laissez le champ vide.
+action-due-date-optional = Échéance (AAAA-MM-JJ ou « demain »)
+invalid-action-due-date = Saisissez une date au format AAAA-MM-JJ, un jour de la semaine ou « demain ».
 use-entered-due-date = Appliquer l’échéance
 commitment-due-date = Échéance le { $date }
 commitments-overdue = En retard
@@ -1953,3 +1953,14 @@ saved-searches = Recherches enregistrées
 
 save-html-to-shared-folder = Enregistrer le HTML dans le dossier partagé
 reviewed-minutes-saved-to-shared-folder = Compte rendu enregistré dans { $path }.
+
+clear-action-due-date = Effacer l’échéance
+agenda-follow-up-question = Question
+review-cited-recap-points = Vérifier les points dans la transcription
+mark-this-recap-point = Marquer ce point…
+resolve-meeting-question = Marquer comme résolue
+recap-template = Format du récapitulatif
+recap-template-default = Général
+recap-template-one-to-one = 1:1
+recap-template-project-sync = Point projet
+recap-template-interview = Entretien

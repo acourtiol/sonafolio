@@ -41,14 +41,6 @@ impl CommitmentList {
             if cancelled.load(Ordering::Relaxed) {
                 break;
             }
-            let indexed = index
-                .as_ref()
-                .and_then(|i| i.current_actions(&session).ok().flatten());
-            let people = match indexed {
-                Some((_, entries)) if entries.is_empty() => continue,
-                Some((people, _)) => Some(people),
-                None => None,
-            };
             let entries = match Notebook::read_annotations(&session.path) {
                 Ok(notes) => notes.entries,
                 Err(_) => {
@@ -75,7 +67,11 @@ impl CommitmentList {
             if open.is_empty() {
                 continue;
             }
-            let people = match people {
+            let people = match index
+                .as_ref()
+                .and_then(|i| i.current_actions(&session).ok().flatten())
+                .map(|(people, _)| people)
+            {
                 Some(people) => people,
                 None => match Notebook::open_transcript(&session.path) {
                     Ok(book) => book.participants,
@@ -144,6 +140,15 @@ impl Reader {
         let library = self.local_library.as_ref()?;
         let locale = language(cx);
         let p = colors(cx);
+        if library.sessions.iter().all(|session| session.archived) {
+            return None;
+        }
+        let filter = library.view.commitment_collection.as_deref().filter(|id| {
+            library
+                .collections
+                .iter()
+                .any(|(collection, _)| collection == id)
+        });
         let mut section = div()
             .id("today-commitments")
             .w_full()
@@ -254,7 +259,7 @@ impl Reader {
         let mut matching: Vec<_> = list
             .entries
             .iter()
-            .filter(|entry| entry.in_collection(library.view.commitment_collection.as_deref()))
+            .filter(|entry| entry.in_collection(filter))
             .collect();
         matching.sort_by_key(|entry| {
             let due = entry.moment.due_date();

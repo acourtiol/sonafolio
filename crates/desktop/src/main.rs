@@ -992,6 +992,7 @@ impl Render for Reader {
             ));
         } else if let Some(extras) = &self.notebook_extras {
             body = body.child(extras.render(
+                self.notebook.as_ref(),
                 &self.local_setup,
                 &self.assistant,
                 &self.remote_inference.assistant,

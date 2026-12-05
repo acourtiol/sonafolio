@@ -754,10 +754,10 @@ impl Reader {
         if let Some(series) = event.series_id.as_deref()
             && let Some(start) = event_instant(event, false)
         {
-            let previous =
-                self.agenda.series_follow_up.iter().filter(|meeting| {
-                    meeting.started_at < start.min(chrono::Utc::now().timestamp())
-                });
+            let previous = self.agenda.series_follow_up.iter().filter(|meeting| {
+                meeting.started_at < start
+                    && meeting.ended_at <= start.min(chrono::Utc::now().timestamp())
+            });
             let items = previous
                 .filter_map(|meeting| {
                     let source = self.agenda.source_list.iter().find(|source| {
@@ -773,6 +773,11 @@ impl Reader {
                 let path = source.path.clone();
                 let at = moment.elapsed_ms;
                 let origin = format!("{} · {}", source.title, crate::timestamp(at));
+                let kind = if moment.kind == "Action" {
+                    l.text("timeline-action")
+                } else {
+                    l.text("agenda-follow-up-question")
+                };
                 let metadata = moment
                     .owner()
                     .map(str::to_owned)
@@ -787,7 +792,7 @@ impl Reader {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(moment.text.clone())
+                        .child(format!("{kind} · {}", moment.text))
                         .when(!metadata.is_empty(), |row| {
                             row.child(div().text_sm().text_color(p.muted).child(metadata))
                         })

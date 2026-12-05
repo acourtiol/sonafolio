@@ -15,6 +15,7 @@ use std::{cmp::Reverse, collections::BTreeMap};
 pub(super) struct SeriesFollowUp {
     pub(super) session_id: String,
     pub(super) started_at: i64,
+    pub(super) ended_at: i64,
     pub(super) entries: Vec<NotebookMoment>,
 }
 
@@ -39,7 +40,7 @@ fn load_series_follow_up(sources: &[NotebookListing]) -> Vec<SeriesFollowUp> {
         for entry in &notes.entries {
             *ids.entry(entry.id.as_str()).or_insert(0_u32) += 1;
         }
-        let entries = notes
+        let mut entries = notes
             .entries
             .iter()
             .filter(|entry| {
@@ -47,17 +48,20 @@ fn load_series_follow_up(sources: &[NotebookListing]) -> Vec<SeriesFollowUp> {
                     && !entry.id.trim().is_empty()
                     && ids.get(entry.id.as_str()) == Some(&1)
                     && match entry.kind.as_str() {
-                        "Question" => true,
-                        "Action" => !entry.completed(),
+                        "Question" | "Action" => !entry.completed(),
                         _ => false,
                     }
             })
             .cloned()
             .collect::<Vec<_>>();
+        entries.sort_by_key(|entry| (entry.kind != "Action", entry.elapsed_ms));
         if !entries.is_empty() {
             follow_up.push(SeriesFollowUp {
                 session_id: source.id.clone(),
                 started_at,
+                ended_at: started_at.saturating_add(
+                    i64::try_from(source.duration_ms.div_ceil(1000)).unwrap_or(i64::MAX),
+                ),
                 entries,
             });
         }
@@ -231,9 +235,9 @@ impl Reader {
         let root = self.local_recordings_path();
         if self.agenda.source_root != root {
             self.agenda.source_list.clear();
-            self.agenda.series_follow_up.clear();
             self.agenda.selected_sources.clear();
         }
+        self.agenda.series_follow_up.clear();
         self.agenda.source_root = root.clone();
         let Some(root) = root else {
             return;

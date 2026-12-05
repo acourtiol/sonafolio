@@ -21,7 +21,7 @@ use gpui::{
 };
 use sonafolio_assistant::{
     calibration,
-    recap::{DraftRequest, generate_automatic_and_append},
+    recap::{DraftRequest, RecapTemplate, generate_automatic_and_append},
 };
 use sonafolio_notebook::{
     MomentKind, Notebook,
@@ -3772,6 +3772,7 @@ impl Reader {
                                 model_path: &engine.model,
                                 model_sha256: engine.sha256,
                                 model_context: calibration::CONTEXT,
+                                template: RecapTemplate::Default,
                                 previous_structure: &[],
                             },
                             &engine.runtime,

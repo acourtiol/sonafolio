@@ -1888,8 +1888,8 @@ companion-allow-profile = Allow Chrome profile
 companion-deferred = Waiting for transcription to catch up…
 companion-use-prep = Use this brief in the meeting
 
-action-due-date-optional = Due date (YYYY-MM-DD, optional)
-invalid-action-due-date = Enter a date in YYYY-MM-DD format or leave it blank.
+action-due-date-optional = Due date (YYYY-MM-DD or “tomorrow”)
+invalid-action-due-date = Enter a date in YYYY-MM-DD format, a weekday, or “tomorrow”.
 use-entered-due-date = Apply due date
 commitment-due-date = Due { $date }
 commitments-overdue = Overdue
@@ -1953,3 +1953,14 @@ saved-searches = Saved searches
 
 save-html-to-shared-folder = Save HTML to shared folder
 reviewed-minutes-saved-to-shared-folder = Saved reviewed minutes to { $path }.
+
+clear-action-due-date = Clear due date
+agenda-follow-up-question = Question
+review-cited-recap-points = Review points from the transcript
+mark-this-recap-point = Mark this point…
+resolve-meeting-question = Mark resolved
+recap-template = Recap format
+recap-template-default = General
+recap-template-one-to-one = 1:1
+recap-template-project-sync = Project sync
+recap-template-interview = Interview

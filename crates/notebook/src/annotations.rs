@@ -119,16 +119,39 @@ impl NotebookMoment {
             .filter(|date: &chrono::NaiveDate| value.len() == 10 && date.to_string() == value)
     }
 
-    fn set_due_date(&mut self, date: Option<chrono::NaiveDate>) -> io::Result<()> {
+    pub fn due_wording(&self) -> Option<&str> {
+        self.extra.get("dueWording")?.as_str().filter(|value| {
+            value.len() <= 120 && !value.is_empty() && !value.chars().any(char::is_control)
+        })
+    }
+
+    fn set_due_date(
+        &mut self,
+        date: Option<chrono::NaiveDate>,
+        original: Option<&str>,
+    ) -> io::Result<()> {
         if let Some(date) = date {
             let value = date.to_string();
             if value.len() != 10 {
                 return Err(invalid("Enter a date between 0000 and 9999."));
             }
+            if let Some(words) = original
+                && (words.len() > 120 || words.chars().any(char::is_control))
+            {
+                return Err(invalid(
+                    "The deadline wording is too long or contains an unsupported character.",
+                ));
+            }
             self.extra.insert("dueDate".into(), Value::String(value));
+            if let Some(words) = original.filter(|words| !words.is_empty()) {
+                self.extra
+                    .insert("dueWording".into(), Value::String(words.to_owned()));
+                return Ok(());
+            }
         } else {
             self.extra.remove("dueDate");
         }
+        self.extra.remove("dueWording");
         Ok(())
     }
 
@@ -273,7 +296,7 @@ impl Notebook {
         text: &str,
         owner: Option<&str>,
     ) -> io::Result<()> {
-        Self::add_dated_action(session, elapsed_ms, text, owner, None)
+        Self::add_dated_action(session, elapsed_ms, text, owner, None, None)
     }
 
     pub fn add_dated_action(
@@ -282,10 +305,11 @@ impl Notebook {
         text: &str,
         owner: Option<&str>,
         due: Option<chrono::NaiveDate>,
+        original: Option<&str>,
     ) -> io::Result<()> {
         let mut moment = NotebookMoment::new(elapsed_ms, MomentKind::Action, text)?;
         moment.set_action(owner, false)?;
-        moment.set_due_date(due)?;
+        moment.set_due_date(due, original)?;
         update_annotations(session, |annotations| {
             annotations.entries.push(moment);
             Ok(())
@@ -298,7 +322,7 @@ impl Notebook {
         owner: Option<&str>,
         completed: bool,
     ) -> io::Result<()> {
-        Self::edit_action(session, expected, |action| {
+        Self::edit_moment(session, expected, "Action", |action| {
             action.set_action(owner, completed)
         })
     }
@@ -307,33 +331,53 @@ impl Notebook {
         session: &Path,
         expected: &NotebookMoment,
         due: Option<chrono::NaiveDate>,
+        original: Option<&str>,
     ) -> io::Result<()> {
-        Self::edit_action(session, expected, |action| {
-            if action.due_date() != expected.due_date() {
+        Self::edit_moment(session, expected, "Action", |action| {
+            if action.extra.get("dueDate") != expected.extra.get("dueDate")
+                || action.extra.get("dueWording") != expected.extra.get("dueWording")
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
                     "The due date changed. Reopen the action before saving.",
                 ));
             }
-            action.set_due_date(due)
+            action.set_due_date(due, original)
         })
     }
 
-    fn edit_action(
+    pub fn set_question_resolved(
         session: &Path,
         expected: &NotebookMoment,
+        resolved: bool,
+    ) -> io::Result<()> {
+        Self::edit_moment(session, expected, "Question", |entry| {
+            entry
+                .extra
+                .insert("completed".into(), Value::from(resolved));
+            Ok(())
+        })
+    }
+
+    fn edit_moment(
+        session: &Path,
+        expected: &NotebookMoment,
+        kind: &str,
         edit: impl FnOnce(&mut NotebookMoment) -> io::Result<()>,
     ) -> io::Result<()> {
+        if expected.kind != kind {
+            return Err(invalid("This marked moment has a different type."));
+        }
         update_annotations(session, |annotations| {
             let mut matching = annotations
                 .entries
                 .iter_mut()
-                .filter(|item| item.id == expected.id && item.kind == "Action");
+                .filter(|item| item.id == expected.id && item.kind == kind);
             let item = matching
                 .next()
-                .ok_or_else(|| invalid("This action is no longer available."))?;
+                .ok_or_else(|| invalid("This marked moment is no longer available."))?;
             if expected.id.trim().is_empty() || matching.next().is_some() {
-                return Err(invalid("This action has an ambiguous identity."));
+                return Err(invalid("This marked moment has an ambiguous identity."));
             }
             if item.owner() != expected.owner()
                 || item.completed() != expected.completed()
@@ -342,7 +386,7 @@ impl Notebook {
             {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    "The action changed. Reopen it before saving.",
+                    "This marked moment changed. Reopen it before saving.",
                 ));
             }
             edit(item)
@@ -637,9 +681,10 @@ mod tests {
         assert!(original.due_date().is_none());
 
         let date = "2028-02-29".parse().unwrap();
-        Notebook::update_action_deadline(dir.path(), &original, Some(date)).unwrap();
+        Notebook::update_action_deadline(dir.path(), &original, Some(date), Some("tomorrow"))
+            .unwrap();
         assert_eq!(
-            Notebook::update_action_deadline(dir.path(), &original, None)
+            Notebook::update_action_deadline(dir.path(), &original, None, None)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::WouldBlock
@@ -651,9 +696,10 @@ mod tests {
             .remove(0);
         assert_eq!(completed.id, original.id);
         assert_eq!(completed.due_date(), Some(date));
+        assert_eq!(completed.due_wording(), Some("tomorrow"));
         assert!(completed.completed());
 
-        Notebook::update_action_deadline(dir.path(), &completed, None).unwrap();
+        Notebook::update_action_deadline(dir.path(), &completed, None, None).unwrap();
         let cleared = Notebook::read_annotations(dir.path())
             .unwrap()
             .entries
