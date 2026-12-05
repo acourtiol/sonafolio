@@ -1558,7 +1558,15 @@ impl Reader {
                 reader.local_setup.transfer = None;
                 let whisper_runtime = matches!(resource, Resource::WhisperRuntime(_));
                 let succeeded = result.is_ok();
-                if !succeeded && reader.local_setup.onboarding_active {
+                let keep_cpu = cfg!(target_os = "linux")
+                    && reader.local_setup.compute == Compute::Automatic
+                    && matches!(resource, Resource::Package(package)
+                        if package.tool == Tool::Assistant && package.backend != Compute::Cpu)
+                    && result
+                        .as_ref()
+                        .is_err_and(|error| error.kind() != io::ErrorKind::Interrupted);
+                let continue_setup = succeeded || keep_cpu;
+                if !continue_setup && reader.local_setup.onboarding_active {
                     reader.local_setup.onboarding_failed = true;
                 }
                 reader.status = match result {
@@ -1593,7 +1601,7 @@ impl Reader {
                     reader.scan_models(cx);
                 }
                 reader.refresh_model_library(cx);
-                if reader.local_setup.onboarding_active && succeeded {
+                if reader.local_setup.onboarding_active && continue_setup {
                     reader.install_next_onboarding_resource(cx);
                 } else {
                     reader.local_setup.onboarding_active = false;

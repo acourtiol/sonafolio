@@ -466,10 +466,16 @@ impl SpeechEngines {
         {
             candidates.push(Compute::Vulkan);
         }
-        if self.graphics.nvidia.is_some() {
+        if self.graphics.nvidia.is_some()
+            && (!cfg!(target_os = "linux")
+                || matches!(self.preference, Compute::Automatic | Compute::Cuda))
+        {
             candidates.push(Compute::Cuda);
         }
-        if cfg!(target_os = "linux") && self.rocm_runtime_id().is_some() {
+        if cfg!(target_os = "linux")
+            && self.preference == Compute::Rocm
+            && self.rocm_runtime_id().is_some()
+        {
             candidates.push(Compute::Rocm);
         }
         if sonafolio_speech::supports_mlx() {

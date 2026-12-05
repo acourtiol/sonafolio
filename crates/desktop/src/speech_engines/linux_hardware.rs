@@ -1,6 +1,6 @@
 use super::{GIB, Graphics};
 use ash::{Entry, vk};
-use std::{ffi::CStr, fs, path::Path};
+use std::{ffi::CStr, fs, path::Path, sync::OnceLock};
 
 pub(super) fn detect() -> Graphics {
     let mut graphics = Graphics::default();
@@ -26,7 +26,8 @@ pub(super) fn detect() -> Graphics {
                     continue;
                 }
                 let memory = unsafe { instance.get_physical_device_memory_properties(device) };
-                let bytes = memory.memory_heaps[..memory.memory_heap_count as usize]
+                let heap_count = (memory.memory_heap_count as usize).min(memory.memory_heaps.len());
+                let bytes = memory.memory_heaps[..heap_count]
                     .iter()
                     .filter(|heap| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
                     .map(|heap| heap.size)
@@ -60,7 +61,12 @@ pub(super) fn detect() -> Graphics {
         graphics.nvidia = Some(memory);
         graphics.adapters.push(format!("cuda:{version}:{memory}"));
     }
-    if fs::File::open("/dev/kfd").is_ok() {
+    if fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/kfd")
+        .is_ok()
+    {
         graphics.amd_architectures =
             kfd_architectures(Path::new("/sys/class/kfd/kfd/topology/nodes"));
     }
@@ -73,9 +79,12 @@ fn cuda_memory() -> Option<(i32, u64)> {
     type IntOut = unsafe extern "C" fn(*mut i32) -> i32;
     type Device = unsafe extern "C" fn(*mut i32, i32) -> i32;
     type Memory = unsafe extern "C" fn(*mut usize, i32) -> i32;
-    // Load only the vendor driver library. No CUDA SDK is needed to start the app.
+    // Keep the initialized driver loaded across hardware refreshes.
+    static DRIVER: OnceLock<Option<libloading::Library>> = OnceLock::new();
     unsafe {
-        let driver = libloading::Library::new("libcuda.so.1").ok()?;
+        let driver = DRIVER
+            .get_or_init(|| libloading::Library::new("libcuda.so.1").ok())
+            .as_ref()?;
         let init = driver.get::<Init>(b"cuInit\0").ok()?;
         let version = driver.get::<IntOut>(b"cuDriverGetVersion\0").ok()?;
         let count = driver.get::<IntOut>(b"cuDeviceGetCount\0").ok()?;
@@ -107,7 +116,11 @@ pub(super) fn npu_present(vendor: &str) -> bool {
     };
     entries.flatten().any(|entry| {
         let name = entry.file_name();
-        fs::File::open(Path::new("/dev/accel").join(name)).is_ok()
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(Path::new("/dev/accel").join(name))
+            .is_ok()
             && fs::read_to_string(entry.path().join("device/vendor"))
                 .is_ok_and(|value| value.trim() == vendor)
     })

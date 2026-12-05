@@ -338,7 +338,13 @@ fn has_backend(output: &str, backend: &str) -> bool {
     output
         .lines()
         .filter_map(|line| line.trim().split_once(':'))
-        .any(|(id, _)| {
+        .any(|(id, details)| {
+            if cfg!(target_os = "linux") && backend == "vulkan" {
+                let details = details.to_ascii_lowercase();
+                if details.contains("llvmpipe") || details.contains("lavapipe") {
+                    return false;
+                }
+            }
             let id = id.to_ascii_lowercase();
             prefixes.iter().any(|prefix| {
                 id.strip_prefix(prefix).is_some_and(|suffix| {
