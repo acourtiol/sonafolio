@@ -1,45 +1,49 @@
 use super::*;
 use crate::workspace::{self, DISPLAY, action, glyph, icon};
-use chrono::{Datelike, NaiveDate, Weekday};
+use chrono::{Datelike, NaiveDate};
 use gpui::{FontWeight, rgb};
 
 pub(super) fn day_label(day: Option<NaiveDate>, today: NaiveDate, l: Language) -> String {
     match day {
-        Some(d) if d == today => l.pick("Today", "Aujourd’hui").into(),
-        Some(d) if Some(d) == today.pred_opt() => l.pick("Yesterday", "Hier").into(),
+        Some(d) if d == today => l.text("today").into(),
+        Some(d) if Some(d) == today.pred_opt() => l.text("yesterday").into(),
         Some(d) => display_date(d, l),
-        None => l.pick("Earlier meetings", "Réunions précédentes").into(),
+        None => l.text("earlier-meetings").into(),
     }
 }
 
 fn display_date(day: NaiveDate, l: Language) -> String {
-    if l == Language::English {
-        return day.format("%A, %B %-d").to_string();
-    }
-    let weekday = match day.weekday() {
-        Weekday::Mon => "Lundi",
-        Weekday::Tue => "Mardi",
-        Weekday::Wed => "Mercredi",
-        Weekday::Thu => "Jeudi",
-        Weekday::Fri => "Vendredi",
-        Weekday::Sat => "Samedi",
-        Weekday::Sun => "Dimanche",
-    };
-    let months = [
-        "janvier",
-        "février",
-        "mars",
-        "avril",
-        "mai",
-        "juin",
-        "juillet",
-        "août",
-        "septembre",
-        "octobre",
-        "novembre",
-        "décembre",
-    ];
-    format!("{weekday} {} {}", day.day(), months[day.month0() as usize])
+    let weekday = [
+        "date-monday",
+        "date-tuesday",
+        "date-wednesday",
+        "date-thursday",
+        "date-friday",
+        "date-saturday",
+        "date-sunday",
+    ][day.weekday().num_days_from_monday() as usize];
+    let month = [
+        "date-january",
+        "date-february",
+        "date-march",
+        "date-april",
+        "date-may",
+        "date-june",
+        "date-july",
+        "date-august",
+        "date-september",
+        "date-october",
+        "date-november",
+        "date-december",
+    ][day.month0() as usize];
+    l.message(
+        "library-day-heading",
+        &[
+            ("weekday", l.text(weekday).into()),
+            ("month", l.text(month).into()),
+            ("day", day.day().to_string()),
+        ],
+    )
 }
 
 impl Reader {
@@ -57,16 +61,11 @@ impl Reader {
             .flatten();
         let event_id = due.map(|event| event.id.clone());
         let record = if live {
-            l.pick("Return to recording", "Revenir à l’enregistrement")
-                .to_owned()
+            l.text("return-to-recording").to_owned()
         } else if due.is_some() {
-            l.pick(
-                "Record meeting".to_owned(),
-                "Enregistrer la réunion".to_owned(),
-            )
+            l.text("record-meeting").to_owned()
         } else {
-            l.pick("Record a meeting", "Enregistrer une réunion")
-                .to_owned()
+            l.text("record-a-meeting").to_owned()
         };
         let mut controls = div().flex().flex_wrap().items_center().gap_3();
         if !busy || live {
@@ -108,8 +107,7 @@ impl Reader {
                 controls = controls.child(
                     action(
                         "today-record-adhoc",
-                        l.pick("Record another meeting", "Enregistrer une autre réunion")
-                            .into(),
+                        l.text("record-another-meeting").into(),
                         |r, c| r.quick_record(c),
                         cx,
                     )
@@ -120,7 +118,7 @@ impl Reader {
                     .text_color(cream)
                     .hover(|s| s.bg(rgb(0x35435b)))
                     .focus_visible(|s| s.border_1().border_color(cream))
-                    .child(l.pick("Record another meeting", "Enregistrer une autre réunion")),
+                    .child(l.text("record-another-meeting")),
                 );
             }
         }
@@ -139,52 +137,50 @@ impl Reader {
                 .leading_icon(glyph(icon!("mic"), 15., p.accent)),
             );
         }
-        let hero = div()
-            .w_full()
-            .flex_shrink_0()
-            .rounded_lg()
-            .bg(ink)
-            .text_color(cream)
-            .flex()
-            .items_center()
-            .gap_3()
-            .p(px(if narrow { 16. } else { 24. }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap_3()
-                    .child(
-                        div()
-                            .font_family(DISPLAY)
-                            .text_size(px(if narrow { 28. } else { 36. }))
-                            .line_height(px(if narrow { 33. } else { 41. }))
-                            .child(if live {
-                                l.pick("Meeting in progress", "Réunion en cours").to_owned()
-                            } else {
-                                due.map(|event| event.title.clone())
-                                    .filter(|title| !title.trim().is_empty())
-                                    .unwrap_or_else(|| {
-                                        l.pick("New meeting", "Nouvelle réunion").to_owned()
-                                    })
-                            }),
-                    )
-                    .child(controls)
-                    .when(due.is_some(), |hero| {
-                        hero.child(div().text_sm().text_color(cream).child(l.pick(
-                            "Recording this meeting saves invitation details and any prepared brief in the notebook.",
-                            "L’enregistrement de cette réunion ajoute les détails de l’invitation et sa fiche au carnet.",
-                        )))
-                    })
-                    .when(!busy, |s| {
-                        s.when_some(self.today_playback_notice(cx), |s, status| {
-                            s.child(div().text_sm().text_color(cream).child(status))
+        let hero =
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .rounded_lg()
+                .bg(ink)
+                .text_color(cream)
+                .flex()
+                .items_center()
+                .gap_3()
+                .p(px(if narrow { 16. } else { 24. }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_3()
+                        .child(
+                            div()
+                                .font_family(DISPLAY)
+                                .text_size(px(if narrow { 28. } else { 36. }))
+                                .line_height(px(if narrow { 33. } else { 41. }))
+                                .child(if live {
+                                    l.text("meeting-in-progress").to_owned()
+                                } else {
+                                    due.map(|event| event.title.clone())
+                                        .filter(|title| !title.trim().is_empty())
+                                        .unwrap_or_else(|| l.text("new-meeting").to_owned())
+                                }),
+                        )
+                        .child(controls)
+                        .when(due.is_some(), |hero| {
+                            hero.child(div().text_sm().text_color(cream).child(
+                                l.text("recording-this-meeting-saves-invitation-details-and"),
+                            ))
                         })
-                    }),
-            );
+                        .when(!busy, |s| {
+                            s.when_some(self.today_playback_notice(cx), |s, status| {
+                                s.child(div().text_sm().text_color(cream).child(status))
+                            })
+                        }),
+                );
         let mut page = div()
             .id("today-scroll")
             .flex_1()
@@ -202,10 +198,7 @@ impl Reader {
                             .gap_2()
                             .items_end()
                             .justify_between()
-                            .child(workspace::heading(
-                                "today-title",
-                                l.pick("Today", "Aujourd’hui"),
-                            ))
+                            .child(workspace::heading("today-title", l.text("today")))
                             .child(
                                 div()
                                     .pb_1()
@@ -229,11 +222,11 @@ impl Reader {
                                 div()
                                     .font_family(DISPLAY)
                                     .text_size(px(27.))
-                                    .child(l.pick("Recent meetings", "Réunions récentes")),
+                                    .child(l.text("recent-meetings")),
                             )
                             .child(button(
                                 "today-meetings",
-                                l.pick("All meetings", "Toutes les réunions").into(),
+                                l.text("all-meetings").into(),
                                 Self::open_meetings,
                                 cx,
                             )),
@@ -322,10 +315,11 @@ impl Reader {
                     .border_1()
                     .border_color(p.border)
                     .bg(p.surface)
-                    .child(div().text_color(p.muted).child(l.pick(
-                        "Your saved meetings will appear here.",
-                        "Vos réunions enregistrées apparaîtront ici.",
-                    )))
+                    .child(
+                        div()
+                            .text_color(p.muted)
+                            .child(l.text("your-saved-meetings-will-appear-here")),
+                    )
                     .child(self.sample_notebook_button(cx)),
             );
         }
@@ -340,8 +334,8 @@ mod tests {
     #[test]
     fn relative_days_follow_the_local_calendar_across_years() {
         let today = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
-        assert_eq!(day_label(today.pred_opt(), today, Language::French), "Hier");
-        assert_eq!(day_label(Some(today), today, Language::English), "Today");
-        assert_eq!(display_date(today, Language::French), "Jeudi 1 janvier");
+        assert_eq!(day_label(today.pred_opt(), today, Language::FRENCH), "Hier");
+        assert_eq!(day_label(Some(today), today, Language::ENGLISH), "Today");
+        assert_eq!(display_date(today, Language::FRENCH), "Jeudi 1 janvier");
     }
 }

@@ -14,10 +14,7 @@ impl Reader {
         {
             return None;
         }
-        let label = language(cx).pick(
-            "Review local runtime updates",
-            "Consulter les mises à jour des moteurs",
-        );
+        let label = language(cx).text("review-local-runtime-updates");
         Some(
             button(
                 "review-runtime-updates",
@@ -38,23 +35,33 @@ impl Reader {
     pub(crate) fn render_runtime_updates(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         RuntimePlatform::current()?;
         let locale = language(cx);
-        let t = |en, fr| locale.pick(en, fr);
+
         let updates = &self.runtime_updates;
-        let heading = t("Local runtime updates", "Mises à jour des moteurs locaux");
-        let mut section=div().id("runtime-updates").flex().flex_col().gap_2()
-            .child(div().id("runtime-updates-heading").role(Role::Heading).aria_level(3).child(heading))
-            .child(div().text_sm().child(t("Download compatible engines directly from their publishers. Your recordings and notes stay on this device.","Téléchargez les moteurs compatibles auprès de leurs éditeurs. Vos enregistrements et vos notes restent sur cet appareil.")));
+        let heading = locale.text("local-runtime-updates");
+        let mut section =
+            div()
+                .id("runtime-updates")
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .id("runtime-updates-heading")
+                        .role(Role::Heading)
+                        .aria_level(3)
+                        .child(heading),
+                )
+                .child(div().text_sm().child(
+                    locale.text("download-compatible-engines-directly-from-their-publishers"),
+                ));
         let policies = crate::controls::select(
             "runtime-update-policy",
-            t("Update policy", "Politique de mise à jour"),
+            locale.text("update-policy"),
             Some(updates.settings.mode),
             [
-                (
-                    Mode::Automatic,
-                    t("Install while idle", "Installer au repos"),
-                ),
-                (Mode::Notify, t("Notify me", "Me prévenir")),
-                (Mode::Manual, t("Check manually", "Vérifier manuellement")),
+                (Mode::Automatic, locale.text("install-while-idle")),
+                (Mode::Notify, locale.text("notify-me")),
+                (Mode::Manual, locale.text("check-manually")),
             ]
             .into_iter()
             .map(|(mode, label)| (mode, label.into(), true))
@@ -73,7 +80,7 @@ impl Reader {
             cx,
         );
         section = section.child(crate::controls::field(
-            t("Update policy", "Politique de mise à jour"),
+            locale.text("update-policy"),
             policies,
         ));
         let mut actions = div().flex().flex_wrap().gap_2();
@@ -84,17 +91,14 @@ impl Reader {
                     .role(Role::Status)
                     .text_sm()
                     .child(if job.installing {
-                        t(
-                            "Downloading and testing on this device…",
-                            "Téléchargement et test sur cet appareil…",
-                        )
+                        locale.text("downloading-and-testing-on-this-device")
                     } else {
-                        t("Checking publishers…", "Vérification auprès des éditeurs…")
+                        locale.text("checking-publishers")
                     }),
             );
             actions = actions.child(button(
                 "cancel-runtime-update",
-                t("Cancel", "Annuler").into(),
+                locale.text("cancel").into(),
                 |reader, cx| {
                     if let Some(job) = &reader.runtime_updates.job {
                         job.cancel.store(true, Ordering::Release);
@@ -108,7 +112,7 @@ impl Reader {
         } else {
             actions = actions.child(button(
                 "check-runtimes",
-                t("Check now", "Vérifier maintenant").into(),
+                locale.text("check-now").into(),
                 |reader, cx| {
                     reader.runtime_updates.scan_requested = true;
                     reader.runtime_updates.retry_after = 0;
@@ -120,11 +124,7 @@ impl Reader {
             if !updates.settings.recommended {
                 actions = actions.child(button(
                     "recommended-runtime-packs",
-                    t(
-                        "Install recommended components",
-                        "Installer les composants recommandés",
-                    )
-                    .into(),
+                    locale.text("install-recommended-components").into(),
                     Reader::request_recommended_runtime_packs,
                     cx,
                 ));
@@ -132,11 +132,7 @@ impl Reader {
             if !updates.offers.is_empty() {
                 actions = actions.child(button(
                     "install-runtime-updates",
-                    t(
-                        "Install available updates",
-                        "Installer les mises à jour disponibles",
-                    )
-                    .into(),
+                    locale.text("install-available-updates").into(),
                     |reader, cx| {
                         reader.runtime_updates.approve_available_offers();
                         reader.runtime_updates.retry_after = 0;
@@ -147,10 +143,7 @@ impl Reader {
                 ));
             } else if updates.settings.last_checked != 0 && updates.errors.is_empty() {
                 let ago = super::now().saturating_sub(updates.settings.last_checked) / 3600;
-                let checked = locale.pick(
-                    format!("Last checked {ago} h ago."),
-                    format!("Dernière vérification il y a {ago} h."),
-                );
+                let checked = locale.message("last-checked-h-ago", &[("ago", (ago).to_string())]);
                 section = section.child(
                     div()
                         .id("runtime-last-checked")
@@ -175,13 +168,9 @@ impl Reader {
                 button(
                     "runtime-installed-history",
                     if open {
-                        t("Hide installed versions", "Masquer les versions installées").into()
+                        locale.text("hide-installed-versions").into()
                     } else {
-                        t(
-                            "Installed versions and rollback",
-                            "Versions installées et restauration",
-                        )
-                        .into()
+                        locale.text("installed-versions-and-rollback").into()
                     },
                     |reader, cx| {
                         reader.runtime_updates.installed_history_open =
@@ -207,7 +196,7 @@ impl Reader {
                     let id = item.id.clone();
                     let revision = *revision;
                     let label =
-                        locale.pick(format!("Restore {version}"), format!("Restaurer {version}"));
+                        locale.message("view-restore", &[("version", (version).to_string())]);
                     row = row.child(button(
                         ("restore-runtime", index),
                         label,

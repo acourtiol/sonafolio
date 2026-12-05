@@ -381,31 +381,23 @@ impl Reader {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let message = match state.status {
-            Status::Pending | Status::Working if state.paused => locale
-                .pick("Indexing paused", "Indexation en pause")
-                .to_owned(),
-            Status::Pending | Status::Working => locale
-                .pick(
-                    "Updating the search index…",
-                    "Mise à jour de l’index de recherche…",
-                )
-                .into(),
-            Status::Ready(count, total) => locale.pick(
-                format!("Search index · {count} of {total} meetings"),
-                format!("Index de recherche · {count} réunions sur {total}"),
+            Status::Pending | Status::Working if state.paused => {
+                locale.text("indexing-paused").to_owned()
+            }
+            Status::Pending | Status::Working => locale.text("updating-the-search-index").into(),
+            Status::Ready(count, total) => locale.message(
+                "search-index-of-meetings",
+                &[
+                    ("count", (count).to_string()),
+                    ("total", (total).to_string()),
+                ],
             ),
             Status::Cleared => locale
-                .pick(
-                    "Search index cleared. Search reads the notebooks directly.",
-                    "Index effacé. La recherche lit directement les carnets.",
-                )
+                .text("search-index-cleared-search-reads-the-notebooks")
                 .into(),
-            Status::ClearFailed => locale.pick("Could not clear the search index. Close any clients using it and try again.", "Impossible d’effacer l’index. Fermez les clients qui l’utilisent et réessayez.").into(),
+            Status::ClearFailed => locale.text("could-not-clear-the-search-index-close").into(),
             Status::Unavailable => locale
-                .pick(
-                    "Search is reading the notebooks directly.",
-                    "La recherche lit directement les carnets.",
-                )
+                .text("search-is-reading-the-notebooks-directly")
                 .into(),
         };
         drop(state);
@@ -413,12 +405,12 @@ impl Reader {
         for (id, label, action) in [
             (
                 "catalog-rebuild",
-                locale.pick("Rebuild search index", "Reconstruire l’index de recherche"),
+                locale.text("rebuild-search-index"),
                 Operation::Rebuild,
             ),
             (
                 "catalog-clear",
-                locale.pick("Clear search index", "Effacer l’index de recherche"),
+                locale.text("clear-search-index"),
                 Operation::Clear,
             ),
         ] {

@@ -31,14 +31,9 @@ impl VocabularyEditor {
             scope,
             baseline: vocabulary.clone(),
             vocabulary,
-            term: cx.new(|cx| {
-                TextEntry::localized(cx.focus_handle(), "Name or expression", "Nom ou expression")
-            }),
-            heard: cx.new(|cx| {
-                TextEntry::localized(cx.focus_handle(), "As transcribed", "Tel que transcrit")
-            }),
-            replace: cx
-                .new(|cx| TextEntry::localized(cx.focus_handle(), "Replace with", "Remplacer par")),
+            term: cx.new(|cx| TextEntry::localized(cx.focus_handle(), "name-or-expression")),
+            heard: cx.new(|cx| TextEntry::localized(cx.focus_handle(), "as-transcribed")),
+            replace: cx.new(|cx| TextEntry::localized(cx.focus_handle(), "replace-with")),
         }
     }
 
@@ -53,8 +48,8 @@ impl VocabularyEditor {
                 VocabularyScope::Collection => (
                     "save-collection-vocabulary",
                     "cancel-collection-vocabulary",
-                    t.pick("Save vocabulary", "Enregistrer le vocabulaire"),
-                    t.pick("Cancel", "Annuler"),
+                    t.text("save-vocabulary"),
+                    t.text("cancel"),
                     Reader::save_collection_vocabulary as fn(&mut Reader, &mut Context<Reader>),
                     Reader::cancel_collection_vocabulary as fn(&mut Reader, &mut Context<Reader>),
                     Reader::add_preferred_vocabulary_term as fn(&mut Reader, &mut Context<Reader>),
@@ -62,8 +57,8 @@ impl VocabularyEditor {
                 VocabularyScope::Global => (
                     "save-global-vocabulary",
                     "cancel-global-vocabulary",
-                    t.pick("Save changes", "Enregistrer les modifications"),
-                    t.pick("Cancel", "Annuler"),
+                    t.text("save-changes"),
+                    t.text("cancel"),
                     Reader::save_global_vocabulary as fn(&mut Reader, &mut Context<Reader>),
                     Reader::cancel_global_vocabulary as fn(&mut Reader, &mut Context<Reader>),
                     Reader::add_preferred_vocabulary_term as fn(&mut Reader, &mut Context<Reader>),
@@ -99,14 +94,10 @@ impl VocabularyEditor {
                     .child(button(cancel_id, cancel_label.into(), cancel, cx)),
             )
             .child(match self.scope {
-                VocabularyScope::Collection => t.pick(
-                    "Names and expressions help transcription recognize the words used in this collection.",
-                    "Les noms et expressions aident la transcription à reconnaître les mots utilisés dans cette collection.",
-                ),
-                VocabularyScope::Global => t.pick(
-                    "These terms and spelling corrections apply to all recordings on this computer.",
-                    "Ces termes et corrections orthographiques s’appliquent à tous les enregistrements sur cet ordinateur.",
-                ),
+                VocabularyScope::Collection => {
+                    t.text("names-and-expressions-help-transcription-recognize-the")
+                }
+                VocabularyScope::Global => t.text("these-terms-and-spelling-corrections-apply-to"),
             });
         panel = panel.child(self.term.clone()).child(
             div()
@@ -118,7 +109,7 @@ impl VocabularyEditor {
                         VocabularyScope::Collection => "add-collection-term",
                         VocabularyScope::Global => "add-global-term",
                     },
-                    t.pick("Add term", "Ajouter un terme").into(),
+                    t.text("add-term").into(),
                     move |reader, cx| reader.add_vocabulary_term(false, cx),
                     cx,
                 ))
@@ -127,8 +118,7 @@ impl VocabularyEditor {
                         VocabularyScope::Collection => "add-collection-preferred-term",
                         VocabularyScope::Global => "add-global-preferred-term",
                     },
-                    t.pick("Prefer this spelling", "Privilégier cette orthographe")
-                        .into(),
+                    t.text("prefer-this-spelling").into(),
                     add_preferred,
                     cx,
                 )),
@@ -137,7 +127,7 @@ impl VocabularyEditor {
         for (preferred, title, items, button_id) in [
             (
                 true,
-                t.pick("Preferred spellings", "Orthographes privilégiées"),
+                t.text("preferred-spellings"),
                 &self.vocabulary.preferred_terms,
                 match self.scope {
                     VocabularyScope::Collection => "remove-preferred-term",
@@ -146,7 +136,7 @@ impl VocabularyEditor {
             ),
             (
                 false,
-                t.pick("Terms", "Termes"),
+                t.text("terms"),
                 &self.vocabulary.terms,
                 match self.scope {
                     VocabularyScope::Collection => "remove-term",
@@ -167,7 +157,7 @@ impl VocabularyEditor {
                         .child(item.clone())
                         .child(button(
                             (button_id, index),
-                            t.pick("Remove", "Retirer").into(),
+                            t.text("remove").into(),
                             move |reader, cx| reader.remove_vocabulary_term(preferred, index, cx),
                             cx,
                         )),
@@ -184,13 +174,13 @@ impl VocabularyEditor {
                     })
                     .role(Role::Heading)
                     .aria_level(3)
-                    .child(t.pick("Spelling corrections", "Corrections orthographiques")),
+                    .child(t.text("spelling-corrections")),
             )
             .child(self.heard.clone())
             .child(self.replace.clone())
             .child(button(
                 corrections_id,
-                t.pick("Add correction", "Ajouter une correction").into(),
+                t.text("add-correction").into(),
                 Reader::add_vocabulary_correction,
                 cx,
             ));
@@ -204,7 +194,7 @@ impl VocabularyEditor {
                     .child(format!("{heard} → {replace}"))
                     .child(button(
                         (remove_correction_id, index),
-                        t.pick("Remove", "Retirer").into(),
+                        t.text("remove").into(),
                         move |reader, cx| reader.remove_vocabulary_correction(&key, cx),
                         cx,
                     )),
@@ -336,9 +326,9 @@ impl Reader {
                 self.global_vocabulary_message.clear();
             }
             Err(error) => {
-                self.global_vocabulary_message = language(cx).pick(
-                    format!("Could not load this computer’s vocabulary. {error}"),
-                    format!("Impossible de charger le vocabulaire de cet ordinateur. {error}"),
+                self.global_vocabulary_message = language(cx).message(
+                    "could-not-load-this-computer-s-vocabulary",
+                    &[("error", (error).to_string())],
                 );
             }
         }
@@ -355,9 +345,7 @@ impl Reader {
         let baseline = editor.baseline.clone();
         let edited = editor.vocabulary.clone();
         self.loading = true;
-        self.global_vocabulary_message = language(cx)
-            .pick("Saving vocabulary…", "Enregistrement du vocabulaire…")
-            .into();
+        self.global_vocabulary_message = language(cx).text("saving-vocabulary").into();
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let result = cx
@@ -375,11 +363,9 @@ impl Reader {
                         reader.refresh_vocabulary_projection(cx);
                     }
                     Err(error) => {
-                        reader.global_vocabulary_message = language(cx).pick(
-                            format!("Could not save this computer’s vocabulary. {error}"),
-                            format!(
-                                "Impossible d’enregistrer le vocabulaire de cet ordinateur. {error}"
-                            ),
+                        reader.global_vocabulary_message = language(cx).message(
+                            "could-not-save-this-computer-s-vocabulary",
+                            &[("error", (error).to_string())],
                         );
                     }
                 }

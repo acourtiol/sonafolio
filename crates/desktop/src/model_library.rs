@@ -44,11 +44,11 @@ impl Task {
 
     fn label(self, locale: Language) -> &'static str {
         match self {
-            Self::Speech => locale.pick("Transcription", "Transcription"),
-            Self::Assistant => locale.pick("Assistant", "Assistant"),
-            Self::Search => locale.pick("Search", "Recherche"),
-            Self::Speakers => locale.pick("Speakers", "Voix"),
-            Self::Slides => locale.pick("Slide text", "Texte des diapositives"),
+            Self::Speech => locale.text("transcription"),
+            Self::Assistant => locale.text("assistant"),
+            Self::Search => locale.text("model-library-search"),
+            Self::Speakers => locale.text("speakers"),
+            Self::Slides => locale.text("slide-text"),
         }
     }
 
@@ -77,10 +77,10 @@ impl Order {
 
     fn label(self, locale: Language) -> &'static str {
         match self {
-            Self::Recommended => locale.pick("Recommended", "Recommandés"),
-            Self::Detail => locale.pick("Most detail", "Les plus détaillés"),
-            Self::Speed => locale.pick("Fastest", "Les plus rapides"),
-            Self::Size => locale.pick("Smallest download", "Le plus petit téléchargement"),
+            Self::Recommended => locale.text("recommended"),
+            Self::Detail => locale.text("most-detail"),
+            Self::Speed => locale.text("fastest"),
+            Self::Size => locale.text("smallest-download"),
         }
     }
 }
@@ -166,22 +166,10 @@ impl Inventory {
 
 pub(super) fn slide_model_label(model: SlideTextModel, locale: Language) -> &'static str {
     match model {
-        SlideTextModel::FrenchFast => locale.pick(
-            "French · Faster recognition",
-            "Français · Reconnaissance plus rapide",
-        ),
-        SlideTextModel::EnglishFast => locale.pick(
-            "English · Faster recognition",
-            "Anglais · Reconnaissance plus rapide",
-        ),
-        SlideTextModel::FrenchDetailed => locale.pick(
-            "French · More detailed recognition",
-            "Français · Reconnaissance plus détaillée",
-        ),
-        SlideTextModel::EnglishDetailed => locale.pick(
-            "English · More detailed recognition",
-            "Anglais · Reconnaissance plus détaillée",
-        ),
+        SlideTextModel::FrenchFast => locale.text("french-faster-recognition"),
+        SlideTextModel::EnglishFast => locale.text("english-faster-recognition"),
+        SlideTextModel::FrenchDetailed => locale.text("french-more-detailed-recognition"),
+        SlideTextModel::EnglishDetailed => locale.text("english-more-detailed-recognition"),
     }
 }
 
@@ -199,10 +187,7 @@ fn row_description(model: CatalogModel, locale: Language) -> &'static str {
         CatalogModel::Speech(family) => family_description(family, locale),
         CatalogModel::Assistant(model) => model_description(model, locale),
         CatalogModel::Search(model) => search_model_description(model, locale),
-        CatalogModel::SlideText(_) => locale.pick(
-            "Language data for Tesseract 5.",
-            "Données linguistiques pour Tesseract 5.",
-        ),
+        CatalogModel::SlideText(_) => locale.text("language-data-for-tesseract-5"),
     }
 }
 
@@ -294,25 +279,14 @@ impl Reader {
                 reader.loading = false;
                 let locale = language(cx);
                 reader.status = match result {
-                    Ok(None) => locale
-                        .pick(
-                            "Model downloads removed.",
-                            "Téléchargements du modèle supprimés.",
-                        )
-                        .into(),
-                    Ok(Some(directory)) => locale.pick(
-                        format!(
-                            "Removed from the library. Some files remain in {}.",
-                            directory.display()
-                        ),
-                        format!(
-                            "Retiré de la bibliothèque. Des fichiers restent dans {}.",
-                            directory.display()
-                        ),
+                    Ok(None) => locale.text("model-downloads-removed").into(),
+                    Ok(Some(directory)) => locale.message(
+                        "removed-from-the-library-some-files-remain",
+                        &[("value1", (directory.display()).to_string())],
                     ),
-                    Err(error) => locale.pick(
-                        format!("Could not remove the downloads. {error}"),
-                        format!("Impossible de supprimer les téléchargements. {error}"),
+                    Err(error) => locale.message(
+                        "could-not-remove-the-downloads",
+                        &[("error", (error).to_string())],
                     ),
                 };
                 reader.scan_models(cx);
@@ -403,7 +377,7 @@ impl Reader {
 
     pub(super) fn render_model_library(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let locale = language(cx);
-        let t = |english, french| locale.pick(english, french);
+
         let state = &self.model_library;
         let mut panel = div().flex_1().min_h_0().flex().flex_col().gap_3().child(
             div()
@@ -411,17 +385,10 @@ impl Reader {
                 .flex_wrap()
                 .items_center()
                 .gap_3()
-                .child(
-                    heading(
-                        "model-library-title",
-                        t("Model library", "Bibliothèque de modèles"),
-                        2,
-                    )
-                    .text_2xl(),
-                )
+                .child(heading("model-library-title", locale.text("model-library"), 2).text_2xl())
                 .child(button(
                     "leave-model-library",
-                    t("Back to Settings", "Retour aux paramètres").into(),
+                    locale.text("back-to-settings").into(),
                     Reader::leave_model_library,
                     cx,
                 )),
@@ -433,10 +400,7 @@ impl Reader {
             return panel.child(self.local_setup.render_transfer(cx));
         }
         if self.loading {
-            return panel.child(status(
-                "model-library-working",
-                t("Working…", "Traitement en cours…"),
-            ));
+            return panel.child(status("model-library-working", locale.text("working")));
         }
         let palette = colors(cx);
         let mut tabs = gpui_base::Tabs::new("model-library-categories")
@@ -487,7 +451,7 @@ impl Reader {
             .gap_3()
             .child(crate::controls::switch(
                 "installed-models-only",
-                t("Installed only", "Modèles installés uniquement"),
+                locale.text("installed-only"),
                 state.installed_only,
                 |reader, checked, cx| {
                     reader.model_library.installed_only = checked;
@@ -498,7 +462,7 @@ impl Reader {
             ))
             .child(button(
                 "refresh-model-library",
-                t("Refresh models", "Actualiser les modèles").into(),
+                locale.text("refresh-models").into(),
                 |reader, cx| {
                     reader.refresh_model_library(cx);
                     reader.scan_models(cx);
@@ -508,10 +472,10 @@ impl Reader {
             ));
         if state.task != Task::Speakers {
             actions = actions.child(crate::controls::field(
-                t("Sort by", "Trier par"),
+                locale.text("sort-by"),
                 crate::controls::select(
                     "sort-models",
-                    t("Sort by", "Trier par"),
+                    locale.text("sort-by"),
                     Some(state.order),
                     Order::ALL
                         .into_iter()
@@ -530,10 +494,7 @@ impl Reader {
         let Some(inventory) = &state.inventory else {
             return panel.child(status(
                 "model-library-checking",
-                t(
-                    "Checking installed models…",
-                    "Vérification des modèles installés…",
-                ),
+                locale.text("checking-installed-models"),
             ));
         };
         if let Some(index) = state.removal
@@ -541,15 +502,13 @@ impl Reader {
         {
             let name = model_label(inventory.rows[index].model, locale);
             let size = size_label(files.bytes(), locale);
-            let text = locale.pick(
-                format!("Remove {size} of downloaded files for {name} from this computer?"),
-                format!(
-                    "Supprimer {size} de fichiers téléchargés pour {name} sur cet ordinateur ?"
-                ),
+            let text = locale.message(
+                "remove-of-downloaded-files-for-from-this",
+                &[("size", (size).to_string()), ("name", (name).to_string())],
             );
             let mut action = div().flex().flex_wrap().gap_2().child(button(
                 "cancel-model-removal",
-                t("Cancel", "Annuler").into(),
+                locale.text("cancel").into(),
                 |reader, cx| {
                     reader.model_library.removal = None;
                     cx.notify();
@@ -559,11 +518,7 @@ impl Reader {
             if self.can_change_downloads() {
                 action = action.child(button(
                     "confirm-model-removal",
-                    t(
-                        "Remove downloaded files",
-                        "Supprimer les fichiers téléchargés",
-                    )
-                    .into(),
+                    locale.text("remove-downloaded-files").into(),
                     Reader::remove_model_downloads,
                     cx,
                 ));
@@ -582,31 +537,28 @@ impl Reader {
             .gap_2();
         if state.task == Task::Speakers {
             let summary = if inventory.speakers {
-                t(
-                    "Speaker detection and recognition models are installed.",
-                    "Les modèles de détection et de reconnaissance des voix sont installés.",
-                )
+                locale.text("speaker-detection-and-recognition-models-are-installed")
             } else {
-                t(
-                    "The speaker runtime is unavailable.",
-                    "Le moteur de reconnaissance des voix est indisponible.",
-                )
+                locale.text("the-speaker-runtime-is-unavailable")
             };
-            return panel.child(scroll
-                .child(heading("speaker-engine-name", "Sherpa-ONNX", 3))
-                .child(div().text_sm().child(t(
-                    "Separates speakers in retained audio and supports voice recognition when you approve a voice sample.",
-                    "Distingue les intervenants dans l’audio conservé et reconnaît les voix à partir des échantillons que vous approuvez.",
-                )))
-                .child(status("speaker-runtime-library-status", summary))
-                .when(!inventory.speakers && !state.installed_only, |scroll| {
-                    scroll.child(button(
-                        "download-speaker-runtime",
-                        t("Install speaker detection", "Installer la détection des intervenants").into(),
-                        Reader::request_speaker_runtime,
-                        cx,
-                    ))
-                }));
+            return panel.child(
+                scroll
+                    .child(heading("speaker-engine-name", "Sherpa-ONNX", 3))
+                    .child(
+                        div().text_sm().child(
+                            locale.text("separates-speakers-in-retained-audio-and-supports"),
+                        ),
+                    )
+                    .child(status("speaker-runtime-library-status", summary))
+                    .when(!inventory.speakers && !state.installed_only, |scroll| {
+                        scroll.child(button(
+                            "download-speaker-runtime",
+                            locale.text("install-speaker-detection").into(),
+                            Reader::request_speaker_runtime,
+                            cx,
+                        ))
+                    }),
+            );
         }
         let mut scroll = scroll;
         let mut rows = inventory
@@ -622,10 +574,7 @@ impl Reader {
         if rows.is_empty() {
             scroll = scroll.child(status(
                 "model-library-empty",
-                t(
-                    "No installed models in this category.",
-                    "Aucun modèle installé dans cette catégorie.",
-                ),
+                locale.text("no-installed-models-in-this-category"),
             ));
         }
         let mut table = div()
@@ -654,7 +603,7 @@ impl Reader {
                                     .role(Role::ColumnHeader)
                                     .w(px(170.))
                                     .flex_shrink_0()
-                                    .child(t("Model", "Modèle")),
+                                    .child(locale.text("model")),
                             )
                             .child(
                                 div()
@@ -662,7 +611,7 @@ impl Reader {
                                     .role(Role::ColumnHeader)
                                     .flex_1()
                                     .min_w_0()
-                                    .child(t("Strengths & trade-offs", "Atouts et compromis")),
+                                    .child(locale.text("strengths-trade-offs")),
                             )
                             .child(
                                 div()
@@ -670,7 +619,7 @@ impl Reader {
                                     .role(Role::ColumnHeader)
                                     .w(px(96.))
                                     .flex_shrink_0()
-                                    .child(t("Size", "Taille")),
+                                    .child(locale.text("size")),
                             )
                             .child(
                                 div()
@@ -678,7 +627,7 @@ impl Reader {
                                     .role(Role::ColumnHeader)
                                     .w(px(152.))
                                     .flex_shrink_0()
-                                    .child(t("Availability", "Disponibilité")),
+                                    .child(locale.text("availability")),
                             ),
                     )
             });
@@ -706,21 +655,18 @@ impl Reader {
         let name = model_label(model, locale);
         let mut labels = Vec::new();
         if row.managed_here {
-            labels.push(locale.pick("Downloaded", "Téléchargé"));
+            labels.push(locale.text("downloaded"));
         } else if row.managed.is_some() {
-            labels.push(locale.pick("Incomplete download", "Téléchargement incomplet"));
+            labels.push(locale.text("incomplete-download"));
         }
         if row.bundled {
-            labels.push(locale.pick("Included with Sonafolio", "Fourni avec Sonafolio"));
+            labels.push(locale.text("included-with-sonafolio"));
         }
         if labels.is_empty() {
             labels.push(if row.installed {
-                locale.pick(
-                    "Available from a configured folder",
-                    "Disponible dans un dossier configuré",
-                )
+                locale.text("available-from-a-configured-folder")
             } else {
-                locale.pick("Not installed", "Non installé")
+                locale.text("not-installed")
             });
         }
         let palette = colors(cx);
@@ -737,7 +683,7 @@ impl Reader {
             .child(labels.join(" · "));
         if self.can_change_downloads() {
             if !row.installed && self.model_offer_bytes(model).is_some() {
-                let download = locale.pick("Download", "Télécharger");
+                let download = locale.text("download");
                 availability = availability.child(
                     button(
                         ("download-catalog-model", index),
@@ -756,7 +702,7 @@ impl Reader {
                     div()
                         .text_xs()
                         .text_color(palette.muted)
-                        .child(locale.pick("Download unavailable", "Téléchargement indisponible")),
+                        .child(locale.text("download-unavailable")),
                 );
             }
             if row.managed_here
@@ -765,7 +711,7 @@ impl Reader {
                 && let CatalogModel::Speech(family) = model
                 && family != Family::Parakeet
             {
-                let update = locale.pick("Check for update", "Vérifier les mises à jour");
+                let update = locale.text("check-for-update");
                 availability = availability.child(
                     button(
                         ("check-publisher-model", index),
@@ -781,11 +727,11 @@ impl Reader {
                 );
             }
             if row.managed.is_some() {
-                let remove = locale.pick("Remove downloads", "Supprimer les téléchargements");
+                let remove = locale.text("remove-downloads");
                 availability = availability.child(
                     button(
                         ("review-model-removal", index),
-                        locale.pick("Remove…", "Supprimer…").into(),
+                        locale.text("model-library-remove").into(),
                         move |reader, cx| {
                             if reader.can_change_downloads() {
                                 reader.status.clear();
@@ -808,19 +754,15 @@ impl Reader {
         let detail = match model {
             CatalogModel::Assistant(model) => {
                 let memory = size_label(assistant_memory(model.bytes()), locale);
-                Some(locale.pick(
-                    format!("Estimated memory · {memory}"),
-                    format!("Mémoire estimée · {memory}"),
-                ))
+                Some(locale.message("estimated-memory", &[("memory", (memory).to_string())]))
             }
             CatalogModel::Speech(family) => {
                 let (language_mismatch, _, _) =
                     self.recording.model_guide.library_rank(family, None);
                 language_mismatch.then(|| {
-                    locale.pick(
-                        "Requires a different transcription language".into(),
-                        "Nécessite une autre langue de transcription".into(),
-                    )
+                    locale
+                        .text("requires-a-different-transcription-language")
+                        .into()
                 })
             }
             _ => None,

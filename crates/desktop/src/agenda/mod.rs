@@ -11,8 +11,12 @@ mod store;
 mod view;
 
 use super::{
-    Reader, appearance::language, assistant_queue::JobHandle, library_tools::LibraryTools,
-    preferences::preference_file, text_entry::TextEntry,
+    Reader,
+    appearance::{Language, language},
+    assistant_queue::JobHandle,
+    library_tools::LibraryTools,
+    preferences::preference_file,
+    text_entry::TextEntry,
 };
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use gpui::{AppContext, Context, Entity, Task};
@@ -113,26 +117,15 @@ impl Agenda {
             Ok(cache) => (cache.unwrap_or_default(), String::new()),
             Err(e) => (Cache::default(), e.to_string()),
         };
-        let source_filter = cx.new(|cx| {
-            TextEntry::localized(
-                cx.focus_handle(),
-                "Find a past meeting",
-                "Rechercher une réunion passée",
-            )
-        });
+        let source_filter =
+            cx.new(|cx| TextEntry::localized(cx.focus_handle(), "find-a-past-meeting"));
         cx.observe(&source_filter, |_, _, cx| cx.notify()).detach();
         Self {
             path,
             cache,
             selected: None,
             page: 0,
-            input: cx.new(|cx| {
-                TextEntry::password(
-                    cx.focus_handle(),
-                    "Secret iCal address",
-                    "Adresse iCal secrète",
-                )
-            }),
+            input: cx.new(|cx| TextEntry::password(cx.focus_handle(), "secret-ical-address")),
             feed_form: false,
             advanced_google: false,
             source_filter,
@@ -294,7 +287,7 @@ fn event_instant(meeting: &Meeting, end: bool) -> Option<i64> {
     }
 }
 
-fn event_time(meeting: &Meeting, french: bool) -> String {
+fn event_time(meeting: &Meeting, locale: Language) -> String {
     if meeting.all_day {
         let inclusive = NaiveDate::parse_from_str(&meeting.end, "%Y-%m-%d")
             .ok()
@@ -304,37 +297,36 @@ fn event_time(meeting: &Meeting, french: bool) -> String {
             Some(last) if last > meeting.start => format!("{} – {last}", meeting.start),
             _ => meeting.start.clone(),
         };
-        return format!(
-            "{range} · {}",
-            if french {
-                "Toute la journée"
-            } else {
-                "All day"
-            }
-        );
+        return locale.message("agenda-all-day", &[("range", range)]);
     }
     let Some(at) = event_instant(meeting, false).and_then(|n| DateTime::from_timestamp(n, 0))
     else {
         return meeting.start.clone();
     };
     let at = at.with_timezone(&Local);
-    let format = if french {
-        "%d/%m/%Y · %H:%M"
-    } else {
-        "%Y-%m-%d · %H:%M"
+    let date_time = |time: DateTime<Local>| {
+        locale.message(
+            "agenda-timed-date",
+            &[
+                ("year", time.format("%Y").to_string()),
+                ("month", time.format("%m").to_string()),
+                ("day", time.format("%d").to_string()),
+                ("time", time.format("%H:%M").to_string()),
+            ],
+        )
     };
-    let mut time = at.format(format).to_string();
+    let mut time = date_time(at);
     if let Some(end) = event_instant(meeting, true)
         .and_then(|n| DateTime::from_timestamp(n, 0))
         .map(|d| d.with_timezone(&Local))
         && end > at
     {
-        let end_format = if end.date_naive() == at.date_naive() {
-            "%H:%M"
+        let end = if end.date_naive() == at.date_naive() {
+            end.format("%H:%M").to_string()
         } else {
-            format
+            date_time(end)
         };
-        time.push_str(&format!(" – {}", end.format(end_format)));
+        time.push_str(&format!(" – {end}"));
     }
     time
 }

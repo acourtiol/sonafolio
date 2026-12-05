@@ -488,37 +488,24 @@ impl ModelGuide {
             .map(|path| (path.to_owned(), family))
             .ok_or_else(|| {
                 locale
-                    .pick(
-                        "Choose an available model before transcribing.",
-                        "Choisissez un modèle disponible avant la transcription.",
-                    )
+                    .text("choose-an-available-model-before-transcribing")
                     .to_owned()
             })
     }
 
     fn model_status(&self, locale: Language) -> &'static str {
         match &self.scan {
-            None => locale.pick(
-                "Checking installed models…",
-                "Vérification des modèles installés…",
-            ),
+            None => locale.text("checking-installed-models"),
             Some(scan)
                 if self.choice == ModelChoice::Family(Family::Parakeet)
                     && scan.parakeet_runtime.is_none() =>
             {
-                locale.pick(
-                    "Parakeet requires the bundled CPU engine and Automatic or CPU compute.",
-                    "Parakeet nécessite le moteur fourni et le mode de calcul Automatique ou CPU.",
-                )
+                locale.text("parakeet-requires-the-bundled-cpu-engine-and")
             }
-            Some(scan) if scan.models.is_empty() => locale.pick(
-                "Find the folder containing your models.",
-                "Choisissez le dossier contenant vos modèles.",
-            ),
-            Some(_) => locale.pick(
-                "No installed model fits this language and the available memory.",
-                "Aucun modèle installé ne convient à cette langue et à la mémoire disponible.",
-            ),
+            Some(scan) if scan.models.is_empty() => {
+                locale.text("find-the-folder-containing-your-models")
+            }
+            Some(_) => locale.text("no-installed-model-fits-this-language-and"),
         }
     }
 
@@ -535,19 +522,17 @@ impl ModelGuide {
         let download = self.download.as_ref().expect("download screen is active");
         let received = download.received.load(Ordering::Relaxed);
         let message = if download.cancelled.load(Ordering::Relaxed) {
-            locale
-                .pick("Cancelling download…", "Annulation du téléchargement…")
-                .to_owned()
+            locale.text("cancelling-download").to_owned()
         } else if received >= download.bytes {
             format!(
                 "{} {}…",
-                locale.pick("Verifying", "Vérification de"),
+                locale.text("verifying-2"),
                 family_label(download.family, locale)
             )
         } else {
             format!(
                 "{} {} · {} / {}",
-                locale.pick("Downloading", "Téléchargement de"),
+                locale.text("downloading-2"),
                 family_label(download.family, locale),
                 size_label(received, locale),
                 size_label(download.bytes, locale)
@@ -565,9 +550,7 @@ impl ModelGuide {
             )
             .child(button(
                 "speech-stop-download",
-                locale
-                    .pick("Cancel download", "Annuler le téléchargement")
-                    .into(),
+                locale.text("cancel-download").into(),
                 Reader::cancel_model_download,
                 cx,
             ))
@@ -582,7 +565,7 @@ impl ModelGuide {
         let locale = language(cx);
         let mut model_options = vec![(
             ModelChoice::Automatic,
-            locale.pick("Automatic", "Automatique").into(),
+            locale.text("automatic").into(),
             true,
         )];
         model_options.extend(
@@ -604,22 +587,20 @@ impl ModelGuide {
         if self.choice == ModelChoice::Custom {
             model_options.push((
                 ModelChoice::Custom,
-                locale
-                    .pick("Custom local model", "Modèle local personnalisé")
-                    .into(),
+                locale.text("custom-local-model").into(),
                 true,
             ));
         }
         if allow_audio_only || self.choice == ModelChoice::AudioOnly {
             model_options.push((
                 ModelChoice::AudioOnly,
-                locale.pick("Audio only", "Audio uniquement").into(),
+                locale.text("audio-only").into(),
                 allow_audio_only,
             ));
         }
         crate::controls::select(
             "speech-model",
-            locale.pick("Transcription model", "Modèle de transcription"),
+            locale.text("transcription-model"),
             Some(self.choice),
             model_options,
             None,
@@ -643,7 +624,7 @@ impl ModelGuide {
                         |model| {
                             format!(
                                 "{} · {}",
-                                locale.pick("Recommended", "Recommandé"),
+                                locale.text("recommended-2"),
                                 family_label(model.family, locale)
                             )
                         },
@@ -653,12 +634,9 @@ impl ModelGuide {
                     format!(
                         "{} · {}",
                         if self.measured(None, live).is_some() {
-                            locale.pick(
-                                "Selected using a local test",
-                                "Sélection d’après un test local",
-                            )
+                            locale.text("selected-using-a-local-test")
                         } else {
-                            locale.pick("Selected automatically", "Sélection automatique")
+                            locale.text("selected-automatically")
                         },
                         family_label(model.family, locale)
                     )
@@ -671,15 +649,13 @@ impl ModelGuide {
                 "{} · {}",
                 family_label(family, locale),
                 if self.scan.is_none() {
-                    locale.pick("Checking availability", "Vérification de la disponibilité")
+                    locale.text("checking-availability")
                 } else {
-                    locale.pick("Unavailable", "Indisponible")
+                    locale.text("unavailable")
                 }
             ),
-            ModelChoice::Custom => locale
-                .pick("Custom local model", "Modèle local personnalisé")
-                .to_owned(),
-            ModelChoice::AudioOnly => locale.pick("Audio only", "Audio uniquement").to_owned(),
+            ModelChoice::Custom => locale.text("custom-local-model").to_owned(),
+            ModelChoice::AudioOnly => locale.text("audio-only").to_owned(),
         };
         let mut view = div()
             .flex()
@@ -703,9 +679,9 @@ impl ModelGuide {
                         button(
                             "speech-manual",
                             if self.manual {
-                                locale.pick("Hide model details", "Masquer les détails des modèles")
+                                locale.text("hide-model-details")
                             } else {
-                                locale.pick("Browse models", "Parcourir les modèles")
+                                locale.text("browse-models")
                             }
                             .into(),
                             |reader, cx| {
@@ -721,7 +697,7 @@ impl ModelGuide {
         if self.choice == ModelChoice::AudioOnly && !self.manual {
             return view;
         }
-        let languages = locale.pick("Language", "Langue");
+        let languages = locale.text("transcription-language");
         view = view.child(crate::controls::field(
             languages,
             crate::controls::select(
@@ -736,7 +712,7 @@ impl ModelGuide {
             .searchable(),
         ));
         if matches!(self.choice, ModelChoice::Automatic | ModelChoice::Family(_)) {
-            let priority = locale.pick("Preference", "Préférence");
+            let priority = locale.text("preference");
             view = view.child(crate::controls::field(
                 priority,
                 crate::controls::select(
@@ -773,7 +749,7 @@ impl ModelGuide {
                 "speech-recommended-download",
                 format!(
                     "{} {} · {}",
-                    locale.pick("Download", "Télécharger"),
+                    locale.text("download"),
                     family_label(model.family, locale),
                     size_label(bytes, locale)
                 ),
@@ -790,19 +766,19 @@ impl ModelGuide {
             }
             let available = self.selected(Some(family), live).is_some();
             let status = if self.scan.is_none() {
-                locale.pick("Checking availability", "Vérification de la disponibilité")
+                locale.text("checking-availability")
             } else if family == Family::Parakeet && self.parakeet_runtime().is_none() {
-                locale.pick("CPU engine unavailable", "Moteur CPU indisponible")
+                locale.text("cpu-engine-unavailable")
             } else if available {
-                locale.pick("Ready", "Prêt")
+                locale.text("ready")
             } else if self
                 .scan
                 .as_ref()
                 .is_some_and(|scan| scan.models.iter().any(|model| model.family == family))
             {
-                locale.pick("Memory needed", "Mémoire insuffisante")
+                locale.text("memory-needed")
             } else {
-                locale.pick("Model files needed", "Fichiers du modèle requis")
+                locale.text("model-files-needed")
             };
             let heading = format!("{} · {status}", family_label(family, locale));
             let description = family_description(family, locale);
@@ -824,7 +800,7 @@ impl ModelGuide {
                     ("speech-download-family", index),
                     format!(
                         "{} · {}",
-                        locale.pick("Download", "Télécharger"),
+                        locale.text("download"),
                         size_label(bytes, locale)
                     ),
                     move |reader, cx| reader.start_model_download(Some(family), cx),
@@ -930,20 +906,20 @@ fn missing_stage_downloads(
 
 pub(super) fn family_label(family: Family, locale: Language) -> &'static str {
     match family {
-        Family::TinyEnglish => locale.pick("Whisper Tiny English", "Whisper Tiny anglais"),
-        Family::BaseEnglish => locale.pick("Whisper Base English", "Whisper Base anglais"),
-        Family::SmallEnglish => locale.pick("Whisper Small English", "Whisper Small anglais"),
-        Family::MediumEnglish => locale.pick("Whisper Medium English", "Whisper Medium anglais"),
-        Family::DistilEnglish => locale.pick("Distil-Whisper English", "Distil-Whisper anglais"),
+        Family::TinyEnglish => locale.text("whisper-tiny-english"),
+        Family::BaseEnglish => locale.text("whisper-base-english"),
+        Family::SmallEnglish => locale.text("whisper-small-english"),
+        Family::MediumEnglish => locale.text("whisper-medium-english"),
+        Family::DistilEnglish => locale.text("distil-whisper-english"),
         _ => family.label(),
     }
 }
 
 fn speech_language_label(choice: LanguagePreference, locale: Language) -> &'static str {
     match choice {
-        LanguagePreference::Detect => locale.pick("Detect language", "Détecter la langue"),
-        LanguagePreference::ENGLISH => locale.pick("English", "Anglais"),
-        LanguagePreference::FRENCH => locale.pick("French", "Français"),
+        LanguagePreference::Detect => locale.text("detect-language"),
+        LanguagePreference::ENGLISH => locale.text("model-guide-english"),
+        LanguagePreference::FRENCH => locale.text("french"),
         LanguagePreference::Fixed(language) => language.name,
     }
 }
@@ -967,62 +943,39 @@ pub(super) fn speech_language_options(
 
 pub(super) fn priority_label(choice: Priority, locale: Language) -> &'static str {
     match choice {
-        Priority::Balanced => locale.pick("Balanced", "Équilibré"),
-        Priority::Speed => locale.pick("Faster", "Plus rapide"),
-        Priority::Detail => locale.pick("More detail", "Plus détaillé"),
+        Priority::Balanced => locale.text("balanced"),
+        Priority::Speed => locale.text("faster"),
+        Priority::Detail => locale.text("more-detail"),
     }
 }
 
 pub(super) fn family_description(family: Family, locale: Language) -> &'static str {
     match family {
-        Family::TinyEnglish => locale.pick(
-            family.description(),
-            "Le modèle Whisper le plus léger et le plus rapide. Pour les enregistrements en anglais.",
-        ),
-        Family::Base | Family::BaseEnglish => locale.pick(
-            "Lightweight transcription for less powerful computers.",
-            "Transcription légère pour les ordinateurs moins puissants.",
-        ),
-        Family::Small | Family::SmallEnglish => locale.pick(
-            "Quick transcription on a CPU.",
-            "Transcription rapide avec le processeur.",
-        ),
-        Family::Turbo => locale.pick(
-            "Everyday transcription with accelerated hardware.",
-            "Transcription courante avec accélération matérielle.",
-        ),
-        Family::Large => locale.pick(
-            "More detailed transcription for difficult recordings.",
-            "Transcription plus détaillée pour les enregistrements difficiles.",
-        ),
-        Family::TheWhisper => locale.pick(
-            family.description(),
-            "Une autre option pour les enregistrements multilingues. Essayez-la si Whisper Turbo peine à transcrire votre audio.",
-        ),
-        Family::MediumEnglish => locale.pick(
-            "A more detailed English model.",
-            "Un modèle anglais plus détaillé.",
-        ),
-        Family::DistilEnglish => locale.pick(
-            "Fast, detailed English transcription with acceleration.",
-            "Transcription anglaise rapide et détaillée avec accélération.",
-        ),
-        Family::Parakeet => locale.pick(
-            family.description(),
-            "Transcription rapide avec le processeur dans 25 langues européennes, dont le français et l’anglais. Détecte automatiquement les langues.",
-        ),
+        Family::TinyEnglish => locale.text("the-smallest-and-fastest-whisper-model-works"),
+        Family::Base | Family::BaseEnglish => {
+            locale.text("lightweight-transcription-for-less-powerful-computers")
+        }
+        Family::Small | Family::SmallEnglish => locale.text("quick-transcription-on-a-cpu"),
+        Family::Turbo => locale.text("everyday-transcription-with-accelerated-hardware"),
+        Family::Large => locale.text("more-detailed-transcription-for-difficult-recordings"),
+        Family::TheWhisper => locale.text("an-alternative-for-multilingual-recordings-try-it"),
+        Family::MediumEnglish => locale.text("a-more-detailed-english-model"),
+        Family::DistilEnglish => {
+            locale.text("fast-detailed-english-transcription-with-acceleration")
+        }
+        Family::Parakeet => locale.text("fast-cpu-transcription-for-25-european-languages"),
     }
 }
 
 pub(super) fn size_label(bytes: u64, locale: Language) -> String {
     if bytes >= 1_000_000_000 {
-        format!("{:.1} {}", bytes as f64 / 1e9, locale.pick("GB", "Go"))
+        format!("{:.1} {}", bytes as f64 / 1e9, locale.text("gb"))
     } else if bytes >= 1_000_000 {
-        format!("{:.0} {}", bytes as f64 / 1e6, locale.pick("MB", "Mo"))
+        format!("{:.0} {}", bytes as f64 / 1e6, locale.text("mb"))
     } else if bytes >= 1_000 {
-        format!("{:.0} {}", bytes as f64 / 1e3, locale.pick("KB", "Ko"))
+        format!("{:.0} {}", bytes as f64 / 1e3, locale.text("kb"))
     } else {
-        format!("{bytes} {}", locale.pick("B", "o"))
+        format!("{bytes} {}", locale.text("b"))
     }
 }
 
@@ -1154,22 +1107,15 @@ impl Reader {
                     Ok(true) => {
                         reader.scan_models(cx);
                         reader.refresh_model_library(cx);
-                        locale
-                            .pick(
-                                "Publisher model revision ready.",
-                                "Révision du modèle prête.",
-                            )
-                            .into()
+                        locale.text("publisher-model-revision-ready").into()
                     }
-                    Ok(false) => locale
-                        .pick("This model is current.", "Ce modèle est à jour.")
-                        .into(),
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => locale
-                        .pick("Model check cancelled.", "Vérification du modèle annulée.")
-                        .into(),
-                    Err(error) => locale.pick(
-                        format!("Could not update the model. {error}"),
-                        format!("Impossible de mettre à jour le modèle. {error}"),
+                    Ok(false) => locale.text("this-model-is-current").into(),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                        locale.text("model-check-cancelled").into()
+                    }
+                    Err(error) => locale.message(
+                        "could-not-update-the-model",
+                        &[("error", (error).to_string())],
                     ),
                 };
                 cx.notify();
@@ -1230,12 +1176,7 @@ impl Reader {
                         if let Some(choice) = select {
                             reader.set_model_choice(choice, cx);
                         } else {
-                            reader.status = language(cx)
-                                .pick(
-                                    "Transcription model ready.",
-                                    "Le modèle de transcription est prêt.",
-                                )
-                                .into();
+                            reader.status = language(cx).text("transcription-model-ready").into();
                         }
                         reader.scan_models(cx);
                         reader.rescan_after_speech_model_download();
@@ -1248,12 +1189,7 @@ impl Reader {
                             reader.recording.model_guide.onboarding_downloads.clear();
                             reader.scan_models(cx);
                         }
-                        reader.status = language(cx)
-                            .pick(
-                                "Model download cancelled.",
-                                "Téléchargement du modèle annulé.",
-                            )
-                            .into();
+                        reader.status = language(cx).text("model-download-cancelled").into();
                     }
                     Err(error) => {
                         if onboarding {
@@ -1267,10 +1203,7 @@ impl Reader {
                                 .unwrap_or_else(|| {
                                     format!(
                                         "{} {error}",
-                                        language(cx).pick(
-                                            "Could not install this model.",
-                                            "Impossible d’installer ce modèle."
-                                        )
+                                        language(cx).text("could-not-install-this-model")
                                     )
                                 });
                     }
@@ -1323,9 +1256,9 @@ impl Reader {
             && !family.supports(selection)
         {
             guide.choice = ModelChoice::Automatic;
-            self.status = language(cx).pick(
-                format!("Automatic model selection is on. {} cannot use this language setting.", family.label()),
-                format!("La sélection automatique est activée. {} ne prend pas en charge ce réglage de langue.", family.label()),
+            self.status = language(cx).message(
+                "automatic-model-selection-is-on-cannot-use",
+                &[("value1", (family.label()).to_string())],
             );
         }
         self.save_preferences();

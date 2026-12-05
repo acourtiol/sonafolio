@@ -174,10 +174,7 @@ impl Reader {
     pub(crate) fn approve_legacy_drive_backup_library(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.onboarding_drive_backup_library() else {
             self.agenda.drive_message = language(cx)
-                .pick(
-                    "Choose a notebook library before including existing notebooks.",
-                    "Choisissez une bibliothèque avant d’inclure les carnets existants.",
-                )
+                .text("choose-a-notebook-library-before-including-existing")
                 .into();
             cx.notify();
             return;
@@ -261,10 +258,10 @@ impl Reader {
         let Ok(path) = self.agenda.path() else {
             return;
         };
-        let Some(cancel) = self.agenda.begin_automatic_backup(language(cx).pick(
-            "Checking and backing up notebooks…",
-            "Vérification et sauvegarde des carnets…",
-        )) else {
+        let Some(cancel) = self
+            .agenda
+            .begin_automatic_backup(language(cx).text("checking-and-backing-up-notebooks"))
+        else {
             return;
         };
         let label = language(cx);
@@ -386,9 +383,9 @@ impl Reader {
                     if uploaded > 0 {
                         add_notice(
                             &mut notices,
-                            label.pick(
-                                format!("Automatically backed up {uploaded} notebook(s)."),
-                                format!("Sauvegarde automatique de {uploaded} carnet(s) terminée."),
+                            label.message(
+                                "automatically-backed-up-notebook-s",
+                                &[("uploaded", (uploaded).to_string())],
                             ),
                         );
                     }

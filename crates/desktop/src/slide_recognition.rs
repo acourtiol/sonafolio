@@ -177,9 +177,11 @@ impl Reader {
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let stop = Arc::clone(&cancelled);
-            let result = cx.background_spawn(async move {
-                recognize_batch(batch, &runtime, settings, &roots, &stop)
-            }).await;
+            let result = cx
+                .background_spawn(async move {
+                    recognize_batch(batch, &runtime, settings, &roots, &stop)
+                })
+                .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.slide_recognition.active = None;
                 if reader.local_path.as_ref() == Some(&path) {
@@ -194,21 +196,22 @@ impl Reader {
                         }
                     }
                     let message = if cancelled.load(Ordering::Relaxed) {
-                        Some(locale.pick("Text recognition stopped.", "Reconnaissance du texte arrêtée.").to_owned())
+                        Some(locale.text("text-recognition-stopped").to_owned())
                     } else if let Some(error) = &result.last_error {
-                        Some(locale.pick(
-                            format!("Slide text recognition needs attention. {error}"),
-                            format!("La reconnaissance du texte des diapositives a rencontré un problème. {error}"),
+                        Some(locale.message(
+                            "slide-text-recognition-needs-attention",
+                            &[("error", (error).to_string())],
                         ))
                     } else if result.blank > 0 && result.saved.is_empty() {
-                        Some(locale.pick("No readable text was found.", "Aucun texte lisible n’a été trouvé.").to_owned())
+                        Some(locale.text("no-readable-text-was-found").to_owned())
                     } else if result.limited_language_support {
-                        Some(locale.pick(
-                            "Slide text was recognized with one of the selected languages. Check slide text settings to use both.",
-                            "Le texte a été reconnu avec une seule des langues sélectionnées. Vérifiez les paramètres pour utiliser les deux.",
-                        ).to_owned())
+                        Some(
+                            locale
+                                .text("slide-text-was-recognized-with-one-of")
+                                .to_owned(),
+                        )
                     } else if manual && result.read_text {
-                        Some(locale.pick("Slide text is ready.", "Le texte de la diapositive est prêt.").to_owned())
+                        Some(locale.text("slide-text-is-ready").to_owned())
                     } else {
                         None
                     };
@@ -219,7 +222,8 @@ impl Reader {
                 reader.advance_slide_recognition(cx);
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     pub(super) fn slide_text_action(&self, slide: &Slide, cx: &mut Context<Self>) -> AnyElement {
@@ -232,12 +236,7 @@ impl Reader {
         {
             return button(
                 "cancel-slide-text",
-                locale
-                    .pick(
-                        "Stop text recognition",
-                        "Arrêter la reconnaissance du texte",
-                    )
-                    .into(),
+                locale.text("stop-text-recognition").into(),
                 |reader, cx| {
                     if let Some(active) = &reader.slide_recognition.active {
                         active.cancelled.store(true, Ordering::Relaxed);
@@ -257,15 +256,9 @@ impl Reader {
             .as_deref()
             .is_some_and(|text| !text.is_empty());
         let label = if already_has_text {
-            locale.pick(
-                "Retry text recognition",
-                "Relancer la reconnaissance du texte",
-            )
+            locale.text("retry-text-recognition")
         } else {
-            locale.pick(
-                "Recognize slide text",
-                "Reconnaître le texte de la diapositive",
-            )
+            locale.text("recognize-slide-text")
         };
         let slide = slide.clone();
         button(
@@ -306,24 +299,14 @@ impl Reader {
             .as_ref()
             .is_some_and(|active| &active.path == path)
         {
-            language(cx)
-                .pick(
-                    "Recognizing slide text…",
-                    "Reconnaissance du texte de la diapositive…",
-                )
-                .to_owned()
+            language(cx).text("recognizing-slide-text").to_owned()
         } else if self
             .slide_recognition
             .pending
             .iter()
             .any(|batch| &batch.path == path)
         {
-            language(cx)
-                .pick(
-                    "Text recognition queued…",
-                    "Reconnaissance du texte en attente…",
-                )
-                .to_owned()
+            language(cx).text("text-recognition-queued").to_owned()
         } else {
             self.slide_recognition
                 .notice
@@ -345,10 +328,7 @@ impl Reader {
     pub(super) fn render_slide_text_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = language(cx);
         let settings = &self.slide_recognition.settings;
-        let heading = locale.pick(
-            "Slide text recognition",
-            "Reconnaissance du texte des diapositives",
-        );
+        let heading = locale.text("slide-text-recognition");
         let system = if cfg!(target_os = "macos") {
             "Apple Vision"
         } else {
@@ -356,7 +336,7 @@ impl Reader {
         };
         let mut engines = div().flex().flex_wrap().gap_2();
         for (index, (choice, label)) in [
-            (Engine::Automatic, locale.pick("Automatic", "Automatique")),
+            (Engine::Automatic, locale.text("automatic")),
             (Engine::System, system),
             (Engine::Tesseract, "Tesseract 5"),
         ]
@@ -378,16 +358,10 @@ impl Reader {
         for (index, (choice, label)) in [
             (
                 Languages::FrenchAndEnglish,
-                locale.pick("French and English", "Français et anglais"),
+                locale.text("french-and-english"),
             ),
-            (
-                Languages::French,
-                locale.pick("French slides", "Diapositives en français"),
-            ),
-            (
-                Languages::English,
-                locale.pick("English slides", "Diapositives en anglais"),
-            ),
+            (Languages::French, locale.text("french-slides")),
+            (Languages::English, locale.text("english-slides")),
         ]
         .into_iter()
         .enumerate()
@@ -419,10 +393,7 @@ impl Reader {
             .child(engines)
             .child(languages);
         if self.slide_recognition.checking.is_some() {
-            let message = locale.pick(
-                "Checking slide text recognition…",
-                "Vérification de la reconnaissance du texte des diapositives…",
-            );
+            let message = locale.text("checking-slide-text-recognition");
             panel = panel.child(
                 div()
                     .id("slide-text-diagnostics-progress")
@@ -431,19 +402,12 @@ impl Reader {
                     .child(message),
             );
         } else {
-            panel = panel.child(
-                div().flex().child(button(
-                    "check-slide-text",
-                    locale
-                        .pick(
-                            "Check slide text recognition",
-                            "Vérifier la reconnaissance du texte des diapositives",
-                        )
-                        .into(),
-                    Reader::check_slide_text,
-                    cx,
-                )),
-            );
+            panel = panel.child(div().flex().child(button(
+                "check-slide-text",
+                locale.text("check-slide-text-recognition").into(),
+                Reader::check_slide_text,
+                cx,
+            )));
         }
         if let Some(diagnostics) = &self.slide_recognition.diagnostics {
             panel = panel.child(
@@ -458,9 +422,9 @@ impl Reader {
             settings.engine == Engine::Tesseract || self.slide_recognition.show_tesseract;
         if settings.engine != Engine::Tesseract && settings.engine != Engine::System {
             let label = if tesseract {
-                locale.pick("Hide Tesseract options", "Masquer les options Tesseract")
+                locale.text("hide-tesseract-options")
             } else {
-                locale.pick("Tesseract options", "Options Tesseract")
+                locale.text("tesseract-options")
             };
             panel = panel.child(div().flex().child(button(
                 "show-tesseract-options",
@@ -477,10 +441,7 @@ impl Reader {
             panel = panel.child(self.render_tesseract_options(cx));
         }
         if self.slide_recognition.model_download.is_some() {
-            let label = locale.pick(
-                "Downloading slide language data…",
-                "Téléchargement des données linguistiques des diapositives…",
-            );
+            let label = locale.text("downloading-slide-language-data");
             panel = panel
                 .child(
                     div()
@@ -489,24 +450,17 @@ impl Reader {
                         .aria_label(label)
                         .child(label),
                 )
-                .child(
-                    div().flex().child(button(
-                        "cancel-ocr-model-download",
-                        locale
-                            .pick(
-                                "Cancel slide model download",
-                                "Annuler le téléchargement des modèles de diapositives",
-                            )
-                            .into(),
-                        |reader, cx| {
-                            if let Some(cancelled) = &reader.slide_recognition.model_download {
-                                cancelled.store(true, Ordering::Relaxed);
-                            }
-                            cx.notify();
-                        },
-                        cx,
-                    )),
-                );
+                .child(div().flex().child(button(
+                    "cancel-ocr-model-download",
+                    locale.text("cancel-slide-model-download").into(),
+                    |reader, cx| {
+                        if let Some(cancelled) = &reader.slide_recognition.model_download {
+                            cancelled.store(true, Ordering::Relaxed);
+                        }
+                        cx.notify();
+                    },
+                    cx,
+                )));
         }
         if let Some(notice) = &self.slide_recognition.download_notice {
             panel = panel.child(
@@ -527,44 +481,25 @@ impl Reader {
         if let Some(path) = &settings.executable {
             panel = panel
                 .child(div().text_sm().child(path.display().to_string()))
-                .child(
-                    div().flex().child(button(
-                        "reset-tesseract",
-                        locale
-                            .pick("Use installed Tesseract", "Utiliser Tesseract installé")
-                            .into(),
-                        |reader, cx| {
-                            reader.slide_recognition.settings.executable = None;
-                            reader.slide_settings_changed(cx);
-                        },
-                        cx,
-                    )),
-                );
+                .child(div().flex().child(button(
+                    "reset-tesseract",
+                    locale.text("use-installed-tesseract").into(),
+                    |reader, cx| {
+                        reader.slide_recognition.settings.executable = None;
+                        reader.slide_settings_changed(cx);
+                    },
+                    cx,
+                )));
         }
         let mut choices = div().flex().flex_wrap().gap_2();
         for (index, (choice, label)) in [
-            (
-                ModelData::Automatic,
-                locale.pick(
-                    "Automatic language data",
-                    "Données linguistiques automatiques",
-                ),
-            ),
+            (ModelData::Automatic, locale.text("automatic-language-data")),
             (
                 ModelData::EngineDefault,
-                locale.pick(
-                    "Installed language data",
-                    "Données linguistiques installées",
-                ),
+                locale.text("installed-language-data"),
             ),
-            (
-                ModelData::Fast,
-                locale.pick("Faster recognition", "Reconnaissance plus rapide"),
-            ),
-            (
-                ModelData::Best,
-                locale.pick("More detailed recognition", "Reconnaissance plus détaillée"),
-            ),
+            (ModelData::Fast, locale.text("faster-recognition")),
+            (ModelData::Best, locale.text("more-detailed-recognition")),
         ]
         .into_iter()
         .enumerate()
@@ -584,19 +519,12 @@ impl Reader {
         if self.slide_recognition.model_download.is_none()
             && matches!(settings.model_data, ModelData::Fast | ModelData::Best)
         {
-            panel = panel.child(
-                div().flex().child(button(
-                    "download-slide-languages",
-                    locale
-                        .pick(
-                            "Download slide language data",
-                            "Télécharger les données linguistiques des diapositives",
-                        )
-                        .into(),
-                    Reader::download_slide_languages,
-                    cx,
-                )),
-            );
+            panel = panel.child(div().flex().child(button(
+                "download-slide-languages",
+                locale.text("download-slide-language-data").into(),
+                Reader::download_slide_languages,
+                cx,
+            )));
         }
         panel
     }
@@ -613,10 +541,7 @@ impl Reader {
         let Some(directory) = default_models() else {
             self.slide_recognition.download_notice = Some(
                 language(cx)
-                    .pick(
-                        "Sonafolio could not find a folder for the slide models.",
-                        "Sonafolio n’a pas trouvé de dossier pour les modèles de diapositives.",
-                    )
+                    .text("sonafolio-could-not-find-a-folder-for")
                     .to_owned(),
             );
             cx.notify();
@@ -628,27 +553,37 @@ impl Reader {
         self.slide_recognition.download_notice = None;
         cx.notify();
         cx.spawn(async move |reader, cx| {
-            let result = cx.background_spawn(async move {
-                let bytes = AtomicU64::new(0);
-                languages.iter().try_for_each(|language| {
-                    sonafolio_speech::download_catalog_component(
-                        &format!("ocr-{family}-{language}"), &directory, &cancel, &bytes,
-                    ).map(|_| ())
+            let result = cx
+                .background_spawn(async move {
+                    let bytes = AtomicU64::new(0);
+                    languages.iter().try_for_each(|language| {
+                        sonafolio_speech::download_catalog_component(
+                            &format!("ocr-{family}-{language}"),
+                            &directory,
+                            &cancel,
+                            &bytes,
+                        )
+                        .map(|_| ())
+                    })
                 })
-            }).await;
+                .await;
             _ = reader.update(cx, |reader, cx| {
                 let locale = language(cx);
                 reader.slide_recognition.model_download = None;
                 reader.slide_recognition.download_notice = Some(match result {
-                    Ok(()) => locale.pick("Slide language data is installed.", "Les données linguistiques des diapositives sont installées.").to_owned(),
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => locale.pick(
-                        "Slide model download cancelled.", "Téléchargement des modèles de diapositives annulé.",
-                    ).to_owned(),
-                    Err(error) => locale.pick(format!("Could not download the slide language data. {error}"), format!("Impossible de télécharger les données linguistiques des diapositives. {error}")),
+                    Ok(()) => locale.text("slide-language-data-is-installed").to_owned(),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                        locale.text("slide-model-download-cancelled").to_owned()
+                    }
+                    Err(error) => locale.message(
+                        "could-not-download-the-slide-language-data",
+                        &[("error", (error).to_string())],
+                    ),
                 });
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn slide_settings_changed(&mut self, cx: &mut Context<Self>) {
@@ -688,11 +623,9 @@ impl Reader {
                 let locale = language(cx);
                 state.diagnostics = Some(match result {
                     Ok(availability) => recognition_status(availability, locale),
-                    Err(error) => locale.pick(
-                        format!("Slide text recognition is unavailable. {error}"),
-                        format!(
-                            "La reconnaissance du texte des diapositives est indisponible. {error}"
-                        ),
+                    Err(error) => locale.message(
+                        "slide-text-recognition-is-unavailable",
+                        &[("error", (error).to_string())],
                     ),
                 });
                 cx.notify();
@@ -722,11 +655,11 @@ fn recognition_status(availability: Availability, locale: super::appearance::Lan
         Backend::Tesseract => "Tesseract 5",
     };
     if availability.covers_languages {
-        return locale.pick(format!("{engine} is ready."), format!("{engine} est prêt."));
+        return locale.message("is-ready", &[("engine", (engine).to_string())]);
     }
-    locale.pick(
-        format!("{engine} is ready for one of the selected languages. Install the other language or use Tesseract 5 for both."),
-        format!("{engine} est prêt pour l’une des langues sélectionnées. Installez l’autre langue ou utilisez Tesseract 5 pour les deux."),
+    locale.message(
+        "is-ready-for-one-of-the-selected",
+        &[("engine", (engine).to_string())],
     )
 }
 

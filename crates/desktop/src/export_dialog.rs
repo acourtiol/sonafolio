@@ -40,11 +40,11 @@ impl ExportDialog {
     pub fn render(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
         let title = if self.minutes.is_some() || self.loading_minutes {
-            locale.pick("Review meeting minutes", "Relire le compte rendu")
+            locale.text("review-meeting-minutes")
         } else if self.notebook_share.is_some() {
-            locale.pick("Share notebook", "Partager le carnet")
+            locale.text("share-notebook")
         } else {
-            locale.pick("Export transcript", "Exporter la transcription")
+            locale.text("export-transcript")
         };
         let mut panel = div()
             .id("export-panel")
@@ -55,18 +55,19 @@ impl ExportDialog {
             .gap_3()
             .child(crate::workspace::heading("export-title", title));
         if self.loading_minutes {
-            return panel.child(locale.pick("Preparing your preview…", "Préparation de l’aperçu…"));
+            return panel.child(locale.text("preparing-your-preview"));
         }
         if self.running() {
             return panel
                 .child(
-                    div().id("export-progress").role(Role::Status).child(
-                        locale.pick("Preparing the export…", "Préparation de l’exportation…"),
-                    ),
+                    div()
+                        .id("export-progress")
+                        .role(Role::Status)
+                        .child(locale.text("preparing-the-export")),
                 )
                 .child(button(
                     "export-cancel-job",
-                    locale.pick("Cancel export", "Annuler l’exportation").into(),
+                    locale.text("cancel-export").into(),
                     Reader::cancel_export,
                     cx,
                 ));
@@ -80,12 +81,7 @@ impl ExportDialog {
         }
         panel = panel.child(button(
             "review-minutes",
-            locale
-                .pick(
-                    "Review minutes for sharing…",
-                    "Relire le compte rendu à partager…",
-                )
-                .into(),
+            locale.text("review-minutes-for-sharing").into(),
             Reader::review_minutes,
             cx,
         ));
@@ -103,15 +99,15 @@ impl ExportDialog {
                 ExportKind::Word => "Word",
                 ExportKind::Pdf => "PDF",
                 ExportKind::Markdown => "Markdown",
-                ExportKind::Text => locale.pick("Plain text", "Texte brut"),
-                ExportKind::SessionArchive => locale.pick("Session archive", "Archive de session"),
+                ExportKind::Text => locale.text("plain-text"),
+                ExportKind::SessionArchive => locale.text("session-archive"),
             };
             (kind, format!("{name} · .{}", kind.extension()).into(), true)
         })
         .collect();
         panel = panel.child(crate::controls::select(
             "export-format",
-            locale.pick("Export format", "Format d’export"),
+            locale.text("export-format"),
             Some(self.options.kind),
             formats,
             None,
@@ -119,14 +115,19 @@ impl ExportDialog {
             cx,
         ));
         if self.options.kind == ExportKind::SessionArchive {
-            panel = panel.child(div().text_sm().child(locale.pick("Includes retained audio, original media, all transcript versions, and integrity seals.", "Inclut l’audio conservé, le média d’origine, toutes les versions de la transcription et les sceaux d’intégrité.")));
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .child(locale.text("includes-retained-audio-original-media-all-transcript")),
+            );
         } else {
             panel = panel.child(self.document_options(cx));
         }
-        panel = panel.child(div().text_sm().child(locale.pick(
-            "A full notebook backup includes private notes, every transcript version, original and retained audio, and meeting details. The archive is unencrypted; store it somewhere you control.",
-            "Une sauvegarde complète inclut les notes privées, toutes les versions de transcription, les médias d’origine et conservés, ainsi que les détails de réunion. L’archive n’est pas chiffrée ; conservez-la dans un emplacement que vous contrôlez.",
-        )));
+        panel = panel.child(
+            div()
+                .text_sm()
+                .child(locale.text("a-full-notebook-backup-includes-private-notes")),
+        );
         panel.child(
             div()
                 .flex()
@@ -134,33 +135,27 @@ impl ExportDialog {
                 .gap_2()
                 .child(button(
                     "export-save",
-                    locale
-                        .pick("Choose where to save", "Choisir où enregistrer")
-                        .into(),
+                    locale.text("choose-where-to-save").into(),
                     Reader::save_export,
                     cx,
                 ))
                 .child(button(
                     "export-full-backup",
-                    locale
-                        .pick("Full notebook backup…", "Sauvegarde complète du carnet…")
-                        .into(),
+                    locale.text("full-notebook-backup").into(),
                     Reader::save_notebook_backup,
                     cx,
                 ))
                 .when(crate::agenda::DIRECT_DRIVE_AVAILABLE, |panel| {
                     panel.child(button(
                         "export-drive-backup",
-                        locale
-                            .pick("Back up to Google Drive…", "Sauvegarder sur Google Drive…")
-                            .into(),
+                        locale.text("back-up-to-google-drive").into(),
                         Reader::drive_export,
                         cx,
                     ))
                 })
                 .child(button(
                     "export-back",
-                    locale.pick("Back", "Retour").into(),
+                    locale.text("back").into(),
                     Reader::close_export,
                     cx,
                 )),
@@ -174,17 +169,11 @@ impl ExportDialog {
             .flex_wrap()
             .gap_2()
             .items_center()
-            .child(locale.pick("Timestamps", "Horodatages"));
+            .child(locale.text("timestamps"));
         for (index, (style, label)) in [
-            (
-                TimestampStyle::Elapsed,
-                locale.pick("Elapsed", "Temps écoulé"),
-            ),
-            (
-                TimestampStyle::Clock,
-                locale.pick("Time of day", "Heure de la journée"),
-            ),
-            (TimestampStyle::Hidden, locale.pick("Hidden", "Masqués")),
+            (TimestampStyle::Elapsed, locale.text("elapsed")),
+            (TimestampStyle::Clock, locale.text("time-of-day")),
+            (TimestampStyle::Hidden, locale.text("hidden")),
         ]
         .into_iter()
         .enumerate()
@@ -214,14 +203,14 @@ impl ExportDialog {
                 .flex_wrap()
                 .gap_2()
                 .items_center()
-                .child(locale.pick("Repeat stamps", "Répéter les horodatages"));
+                .child(locale.text("repeat-stamps"));
             for interval in [0u64, 10_000, 15_000, 30_000, 60_000] {
                 cadence = cadence.child(option_button(
                     ("export-cadence", interval),
                     if interval == 0 {
-                        locale.pick("At each turn", "À chaque tour").into()
+                        locale.text("at-each-turn").into()
                     } else {
-                        format!("{} {}", interval / 1000, locale.pick("sec", "s"))
+                        format!("{} {}", interval / 1000, locale.text("sec"))
                     },
                     self.options.cadence_ms == interval,
                     move |reader, cx| {
@@ -239,10 +228,10 @@ impl ExportDialog {
                 .flex_wrap()
                 .gap_2()
                 .items_center()
-                .child(locale.pick("Paper", "Papier"));
+                .child(locale.text("paper"));
             for (index, (size, label)) in [
                 (PaperSize::A4, "A4"),
-                (PaperSize::Letter, locale.pick("Letter", "Lettre")),
+                (PaperSize::Letter, locale.text("letter")),
             ]
             .into_iter()
             .enumerate()
@@ -266,15 +255,9 @@ impl ExportDialog {
                 .child(button(
                     "export-markers",
                     if self.options.include_markers {
-                        locale.pick(
-                            "Recording events included",
-                            "Événements d’enregistrement inclus",
-                        )
+                        locale.text("recording-events-included")
                     } else {
-                        locale.pick(
-                            "Recording events hidden",
-                            "Événements d’enregistrement masqués",
-                        )
+                        locale.text("recording-events-hidden")
                     }
                     .into(),
                     |reader, cx| {
@@ -287,12 +270,9 @@ impl ExportDialog {
                 .child(button(
                     "export-summary",
                     if self.options.include_summary {
-                        locale.pick("Assistant summary included", "Résumé de l’assistant inclus")
+                        locale.text("assistant-summary-included")
                     } else {
-                        locale.pick(
-                            "Include assistant summary",
-                            "Inclure le résumé de l’assistant",
-                        )
+                        locale.text("include-assistant-summary")
                     }
                     .into(),
                     |reader, cx| {
@@ -305,9 +285,9 @@ impl ExportDialog {
                 .child(button(
                     "export-range",
                     if self.excerpt.is_some() {
-                        locale.pick("Use entire transcript", "Utiliser toute la transcription")
+                        locale.text("use-entire-transcript")
                     } else {
-                        locale.pick("Export a time range", "Exporter une plage horaire")
+                        locale.text("export-a-time-range")
                     }
                     .into(),
                     Reader::toggle_export_excerpt,
@@ -321,14 +301,16 @@ impl ExportDialog {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(locale.pick("From", "De"))
+                        .child(locale.text("from"))
                         .child(from.clone())
-                        .child(locale.pick("To", "À"))
+                        .child(locale.text("to"))
                         .child(to.clone()),
                 )
-                .child(div().text_sm().child(
-                    locale.pick("Use elapsed time. The export includes every complete turn the range overlaps.", "Utilisez le temps écoulé. L’exportation inclut chaque tour complet chevauchant la plage."),
-                ));
+                .child(
+                    div()
+                        .text_sm()
+                        .child(locale.text("use-elapsed-time-the-export-includes-every")),
+                );
         }
         options
     }
@@ -337,10 +319,7 @@ impl ExportDialog {
 impl NotebookShare {
     fn render(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
-        let includes = locale.pick(
-            "The ZIP contains saved notes and marked moments.",
-            "Le ZIP contient les notes enregistrées et les moments marqués.",
-        );
+        let includes = locale.text("the-zip-contains-saved-notes-and-marked");
         div()
             .flex()
             .flex_col()
@@ -357,15 +336,9 @@ impl NotebookShare {
                     div().flex().child(button(
                         "notebook-share-images",
                         if self.options.include_slide_images {
-                            locale.pick(
-                                "✓ Include slide images",
-                                "✓ Inclure les images des diapositives",
-                            )
+                            locale.text("include-slide-images")
                         } else {
-                            locale.pick(
-                                "Include slide images",
-                                "Inclure les images des diapositives",
-                            )
+                            locale.text("export-dialog-include-slide-images")
                         }
                         .into(),
                         |reader, cx| {
@@ -382,15 +355,9 @@ impl NotebookShare {
                     div().flex().child(button(
                         "notebook-share-slide-text",
                         if self.options.include_slide_text {
-                            locale.pick(
-                                "✓ Include recognized slide text",
-                                "✓ Inclure le texte reconnu des diapositives",
-                            )
+                            locale.text("include-recognized-slide-text")
                         } else {
-                            locale.pick(
-                                "Include recognized slide text",
-                                "Inclure le texte reconnu des diapositives",
-                            )
+                            locale.text("export-dialog-include-recognized-slide-text")
                         }
                         .into(),
                         |reader, cx| {
@@ -409,15 +376,13 @@ impl NotebookShare {
                     .gap_2()
                     .child(button(
                         "save-notebook-zip",
-                        locale
-                            .pick("Save notebook ZIP", "Enregistrer le ZIP du carnet")
-                            .into(),
+                        locale.text("save-notebook-zip").into(),
                         Reader::save_export,
                         cx,
                     ))
                     .child(button(
                         "close-notebook-share",
-                        locale.pick("Back", "Retour").into(),
+                        locale.text("back").into(),
                         Reader::close_export,
                         cx,
                     )),
@@ -441,7 +406,7 @@ impl Reader {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let locale = language(cx);
-        let title = locale.pick("Export filename", "Nom des fichiers exportés");
+        let title = locale.text("export-filename");
         let section = div().flex().flex_col().gap_2().child(
             div()
                 .id("export-filename-settings")
@@ -451,31 +416,45 @@ impl Reader {
                 .child(title),
         );
         if let Some(editor) = &self.export_filename_editor {
-            section.child(div().text_sm().child(locale.pick(
-                "Use {title}, {date}, {time}, {matter} (collection), {version}, or {id} for transcript filenames.",
-                "Utilisez {title}, {date}, {time}, {matter} (collection), {version} ou {id} pour nommer vos transcriptions.",
-            )))
-            .child(editor.clone())
-            .child(div().flex().flex_wrap().gap_2()
-                .child(button("save-export-filename", locale.pick("Save filename template", "Enregistrer le modèle de nom").into(), Reader::save_export_filename, cx))
-                .child(button("cancel-export-filename", locale.pick("Cancel", "Annuler").into(), |reader, cx| {
-                    reader.export_filename_editor = None;
-                    cx.notify();
-                }, cx)))
+            section
+                .child(
+                    div()
+                        .text_sm()
+                        .child(locale.text("use-title-date-time-matter-collection-version")),
+                )
+                .child(editor.clone())
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(button(
+                            "save-export-filename",
+                            locale.text("save-filename-template").into(),
+                            Reader::save_export_filename,
+                            cx,
+                        ))
+                        .child(button(
+                            "cancel-export-filename",
+                            locale.text("cancel").into(),
+                            |reader, cx| {
+                                reader.export_filename_editor = None;
+                                cx.notify();
+                            },
+                            cx,
+                        )),
+                )
         } else {
             section
                 .child(div().text_sm().child(self.export_filename_template.clone()))
                 .child(button(
                     "edit-export-filename",
-                    locale
-                        .pick("Edit filename template…", "Modifier le modèle de nom…")
-                        .into(),
+                    locale.text("edit-filename-template").into(),
                     |reader, cx| {
                         reader.export_filename_editor = Some(cx.new(|cx| {
                             TextEntry::localized_with_value(
                                 cx.focus_handle(),
-                                "Filename template",
-                                "Modèle de nom",
+                                "filename-template",
                                 &reader.export_filename_template,
                             )
                         }));
@@ -499,12 +478,7 @@ impl Reader {
             return;
         };
         let locale = language(cx);
-        let filename = export_filename(
-            &book.title,
-            locale.pick("full backup", "sauvegarde complète"),
-            "",
-            "zip",
-        );
+        let filename = export_filename(&book.title, locale.text("full-backup"), "", "zip");
         let directory = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
@@ -522,10 +496,9 @@ impl Reader {
                     .await
                 }
                 Ok(Ok(None)) => Ok(None),
-                _ => Err(io::Error::other(locale.pick(
-                    "The system save dialog could not be opened.",
-                    "Impossible d’ouvrir la boîte de dialogue d’enregistrement.",
-                ))),
+                _ => Err(io::Error::other(
+                    locale.text("the-system-save-dialog-could-not-be"),
+                )),
             };
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
@@ -534,10 +507,7 @@ impl Reader {
                         reader.export_dialog = None;
                         reader.status = format!(
                             "{} {}",
-                            language(cx).pick(
-                                "Full notebook backup saved to",
-                                "Sauvegarde complète enregistrée dans"
-                            ),
+                            language(cx).text("full-notebook-backup-saved-to"),
                             path.display()
                         );
                     }
@@ -545,10 +515,7 @@ impl Reader {
                     Err(error) => {
                         reader.status = format!(
                             "{} {error}",
-                            language(cx).pick(
-                                "Could not create notebook backup:",
-                                "Impossible de créer la sauvegarde du carnet :"
-                            )
+                            language(cx).text("could-not-create-notebook-backup")
                         )
                     }
                 }
@@ -565,10 +532,7 @@ impl Reader {
         let template = editor.read(cx).value().trim();
         if template.is_empty() || template.chars().count() > 200 {
             self.status = language(cx)
-                .pick(
-                    "Enter a filename template with 1 to 200 characters.",
-                    "Saisissez un modèle de nom de 1 à 200 caractères.",
-                )
+                .text("enter-a-filename-template-with-1-to")
                 .into();
             cx.notify();
             return;
@@ -581,9 +545,9 @@ impl Reader {
             }
             Err(error) => {
                 self.export_filename_template = previous;
-                self.status = language(cx).pick(
-                    format!("Could not save your app settings. {error}"),
-                    format!("Impossible d’enregistrer les paramètres de l’application. {error}"),
+                self.status = language(cx).message(
+                    "could-not-save-your-app-settings",
+                    &[("error", (error).to_string())],
                 );
             }
         }
@@ -688,14 +652,14 @@ impl Reader {
                 cx.new(|cx| {
                     TextEntry::with_value(
                         cx.focus_handle(),
-                        language(cx).pick("Start time", "Heure de début"),
+                        language(cx).text("start-time"),
                         "00:00:00",
                     )
                 }),
                 cx.new(|cx| {
                     TextEntry::with_value(
                         cx.focus_handle(),
-                        language(cx).pick("End time", "Heure de fin"),
+                        language(cx).text("end-time"),
                         timestamp_input(duration),
                     )
                 }),
@@ -728,9 +692,7 @@ impl Reader {
             .and_then(|dialog| dialog.cancelled.as_ref())
         {
             cancelled.store(true, Ordering::Relaxed);
-            self.status = language(cx)
-                .pick("Cancelling export…", "Annulation de l’exportation…")
-                .into();
+            self.status = language(cx).text("cancelling-export").into();
             cx.notify();
         }
     }
@@ -763,7 +725,7 @@ impl Reader {
                         Some(ExcerptRange { from_ms, to_ms })
                     }
                     _ => {
-                        self.status = locale.pick("Enter a start and a later end time, such as 00:01:30.", "Saisissez une heure de début et une heure de fin ultérieure, par exemple 00:01:30.").into();
+                        self.status = locale.text("enter-a-start-and-a-later-end").into();
                         cx.notify();
                         return;
                     }
@@ -774,12 +736,12 @@ impl Reader {
         let filename = if minutes.is_some() {
             export_filename(
                 &book.title,
-                locale.pick("minutes", "compte rendu"),
+                locale.text("minutes"),
                 "",
                 options.kind.extension(),
             )
         } else if share.is_some() {
-            export_filename(&book.title, locale.pick("notebook", "carnet"), "", "zip")
+            export_filename(&book.title, locale.text("notebook"), "", "zip")
         } else {
             let first_collection = book
                 .matter_ids
@@ -828,7 +790,7 @@ impl Reader {
                                 &path,
                                 options.kind,
                                 options.paper,
-                                locale.pick(false, true),
+                                locale.is_french(),
                                 &cancelled,
                             )?;
                         } else if let Some(share) = share {
@@ -843,10 +805,9 @@ impl Reader {
                     .await
                 }
                 Ok(Ok(None)) => Ok(None),
-                _ => Err(io::Error::other(locale.pick(
-                    "The system save dialog could not be opened.",
-                    "Impossible d’ouvrir la boîte de dialogue d’enregistrement.",
-                ))),
+                _ => Err(io::Error::other(
+                    locale.text("the-system-save-dialog-could-not-be"),
+                )),
             };
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
@@ -859,10 +820,9 @@ impl Reader {
                         reader.status = format!(
                             "{} {}",
                             if share.is_some() {
-                                locale
-                                    .pick("Notebook ZIP saved to", "ZIP du carnet enregistré dans")
+                                locale.text("notebook-zip-saved-to")
                             } else {
-                                locale.pick("Exported to", "Exporté vers")
+                                locale.text("exported-to")
                             },
                             path.display()
                         );
@@ -873,16 +833,11 @@ impl Reader {
                     }
                     Ok(None) => reader.status.clear(),
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                        reader.status = locale
-                            .pick("Export cancelled.", "Exportation annulée.")
-                            .into();
+                        reader.status = locale.text("export-cancelled").into();
                     }
                     Err(error) => {
                         reader.note_io_error(crate::diagnostics::Operation::Export, &error);
-                        reader.status = format!(
-                            "{} {error}",
-                            locale.pick("Could not export.", "Impossible d’exporter.")
-                        );
+                        reader.status = format!("{} {error}", locale.text("could-not-export"));
                     }
                 }
                 cx.notify();
@@ -933,11 +888,7 @@ fn suggested_filename(
         ("id", notebook.id.as_str()),
     ];
     let stem = safe_stem(&expand_template(template, &tokens));
-    let suffix = if excerpt {
-        locale.pick("-excerpt", "-extrait")
-    } else {
-        ""
-    };
+    let suffix = if excerpt { locale.text("excerpt") } else { "" };
     format!("{stem}{suffix}.{}", kind.extension())
 }
 

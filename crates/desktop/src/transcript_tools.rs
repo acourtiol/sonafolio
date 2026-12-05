@@ -77,9 +77,9 @@ impl Reader {
             actions = actions.child(button(
                 "transcript-play",
                 if playing {
-                    locale.pick("Pause audio", "Suspendre l’écoute")
+                    locale.text("pause-audio")
                 } else {
-                    locale.pick("Play audio", "Écouter")
+                    locale.text("play-audio")
                 }
                 .into(),
                 Reader::toggle_playback,
@@ -89,7 +89,7 @@ impl Reader {
         if self.transcript_tools.find.is_none() {
             actions = actions.child(button(
                 "find-in-transcript",
-                locale.pick("Find", "Rechercher").into(),
+                locale.text("find").into(),
                 Reader::open_transcript_find,
                 cx,
             ));
@@ -98,15 +98,13 @@ impl Reader {
             actions = actions
                 .child(button(
                     "copy-transcript-selection",
-                    locale.pick("Copy text", "Copier le texte").into(),
+                    locale.text("copy-text").into(),
                     |reader, cx| reader.copy_transcript(false, cx),
                     cx,
                 ))
                 .child(button(
                     "cite-transcript-selection",
-                    locale
-                        .pick("Copy with citation", "Copier avec la référence")
-                        .into(),
+                    locale.text("copy-with-citation").into(),
                     |reader, cx| reader.copy_transcript(true, cx),
                     cx,
                 ));
@@ -114,9 +112,9 @@ impl Reader {
         actions = actions.child(button(
             "transcript-options",
             if self.transcript_options {
-                locale.pick("Fewer tools", "Moins d’outils")
+                locale.text("fewer-tools")
             } else {
-                locale.pick("More tools…", "Autres outils…")
+                locale.text("more-tools")
             }
             .into(),
             |r, c| {
@@ -136,30 +134,33 @@ impl Reader {
                 .child(div().min_w_0().flex_1().child(find.input.clone()))
                 .child(button(
                     "previous-transcript-match",
-                    locale.pick("Previous match", "Résultat précédent").into(),
+                    locale.text("previous-match").into(),
                     |reader, cx| reader.find_transcript(true, cx),
                     cx,
                 ))
                 .child(button(
                     "next-transcript-match",
-                    locale.pick("Next match", "Résultat suivant").into(),
+                    locale.text("next-match").into(),
                     |reader, cx| reader.find_transcript(false, cx),
                     cx,
                 ))
                 .child(button(
                     "close-transcript-find",
-                    locale.pick("Close find", "Fermer la recherche").into(),
+                    locale.text("close-find").into(),
                     |reader, cx| reader.close_transcript_find(cx),
                     cx,
                 ));
             if !find.query.is_empty() {
                 let count = find.matches.len();
                 let label = match find.current {
-                    Some(index) => locale.pick(
-                        format!("Match {} of {count}", index + 1),
-                        format!("Résultat {} sur {count}", index + 1),
+                    Some(index) => locale.message(
+                        "match-of",
+                        &[
+                            ("value1", (index + 1).to_string()),
+                            ("count", (count).to_string()),
+                        ],
                     ),
-                    None => locale.pick("No matches", "Aucun résultat").into(),
+                    None => locale.text("no-matches").into(),
                 };
                 field = field.child(
                     div()
@@ -183,11 +184,7 @@ impl Reader {
             find.needs_focus = true;
         } else {
             let input = cx.new(|cx| {
-                TextEntry::with_value(
-                    cx.focus_handle(),
-                    language(cx).pick("Find text", "Rechercher du texte"),
-                    "",
-                )
+                TextEntry::with_value(cx.focus_handle(), language(cx).text("find-text"), "")
             });
             let observe = cx.observe(&input, |reader, _, cx| {
                 if reader.refresh_find(cx) {
@@ -307,12 +304,9 @@ impl Reader {
         };
         cx.write_to_clipboard(ClipboardItem::new_string(chunks.join(&separator)));
         self.status = if with_citations {
-            locale.pick("Copied with citation.", "Texte copié avec la référence.")
+            locale.text("copied-with-citation")
         } else {
-            locale.pick(
-                "Transcript text copied.",
-                "Texte de la transcription copié.",
-            )
+            locale.text("transcript-text-copied")
         }
         .into();
         cx.notify();
@@ -354,14 +348,11 @@ fn citation(book: &Notebook, row: &TranscriptRow, locale: Language) -> String {
                 .and_then(FixedOffset::east_opt)
                 .map_or(start, |offset| start.with_timezone(&offset));
             let date = local.format("%Y-%m-%d");
-            locale.pick(format!(" of {date}"), format!(" du {date}"))
+            locale.message("transcript-tools-value", &[("date", (date).to_string())])
         })
         .unwrap_or_default();
     let version = &book.active_version;
-    let version = locale.pick(
-        format!("transcript {version}"),
-        format!("transcription {version}"),
-    );
+    let version = locale.message("transcript", &[("version", (version).to_string())]);
     let author = if speaker.is_empty() {
         String::new()
     } else {

@@ -26,4 +26,4 @@ On Windows and macOS, you can copy completed notebooks through a folder synced b
 
 ## For developers
 
-The [development guide](docs/development.md) covers local builds. Packaging and release qualification are in [packaging/README.md](packaging/README.md). [Report an issue](https://github.com/acourtiol/sonafolio/issues) if you find a problem.
+The [development guide](docs/development.md) covers local builds. To add or improve a desktop translation, see [Translate Sonafolio](docs/translating.md). Packaging and release qualification are in [packaging/README.md](packaging/README.md). [Report an issue](https://github.com/acourtiol/sonafolio/issues) if you find a problem.

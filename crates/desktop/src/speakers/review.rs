@@ -72,10 +72,8 @@ impl NameSuggestion {
 
     fn source(&self, locale: Language) -> &'static str {
         match self {
-            Self::VoiceProfile(..) | Self::Remembered(_) => {
-                locale.pick("Saved voice", "Voix mémorisée")
-            }
-            Self::MeetingCue(_) => locale.pick("Meeting tile", "Vignette de réunion"),
+            Self::VoiceProfile(..) | Self::Remembered(_) => locale.text("saved-voice"),
+            Self::MeetingCue(_) => locale.text("meeting-tile"),
         }
     }
 }
@@ -122,49 +120,35 @@ struct PurgeOutcome {
 impl PurgeOutcome {
     fn status(&self, locale: Language) -> String {
         let profiles = match &self.profile_error {
-            Some(error) => locale.pick(
-                format!("Saved voice samples could not be fully cleared: {error}"),
-                format!("Impossible d’effacer complètement les échantillons vocaux : {error}"),
+            Some(error) => locale.message(
+                "saved-voice-samples-could-not-be-fully",
+                &[("error", (error).to_string())],
             ),
-            None => locale.pick(
-                "Saved voice samples were cleared from this computer.".to_owned(),
-                "Les échantillons vocaux de cet ordinateur ont été effacés.".to_owned(),
-            ),
+            None => locale
+                .text("saved-voice-samples-were-cleared-from-this")
+                .to_owned(),
         };
         let library = if !self.library_scanned {
-            locale.pick(
-                "No local library was open, so notebook files were left unchanged.".to_owned(),
-                "Aucune bibliothèque locale n’était ouverte ; les fichiers des réunions n’ont pas été modifiés.".to_owned(),
-            )
+            locale
+                .text("no-local-library-was-open-so-notebook")
+                .to_owned()
         } else if self.failures.is_empty() && self.sessions_touched == 0 {
-            locale.pick(
-                "No derived voice data was found in the local library; no notebook files needed changes.".to_owned(),
-                "Aucune donnée vocale dérivée n’a été trouvée dans la bibliothèque locale ; aucun fichier de réunion n’avait besoin d’être modifié.".to_owned(),
-            )
+            locale.text("no-derived-voice-data-was-found-in").to_owned()
         } else if self.failures.is_empty() {
-            locale.pick(
-                format!(
-                    "Derived voice data was cleared from {} local recording(s). Speaker assignments, names, transcripts, and audio were kept.",
-                    self.sessions_touched
-                ),
-                format!(
-                    "Les données vocales dérivées ont été effacées dans {} enregistrement(s) local(aux). Les attributions, noms, transcriptions et fichiers audio ont été conservés.",
-                    self.sessions_touched
-                ),
+            locale.message(
+                "derived-voice-data-was-cleared-from-local",
+                &[("value1", (self.sessions_touched).to_string())],
             )
         } else {
             let (id, error) = &self.failures[0];
-            locale.pick(
-                format!(
-                    "Derived voice data was updated in {} local recording(s), but {} session(s) could not be fully cleaned (for example {id}: {error}). Speaker assignments, names, transcripts, and audio were kept.",
-                    self.sessions_touched,
-                    self.failures.len()
-                ),
-                format!(
-                    "Les données vocales dérivées ont été mises à jour dans {} enregistrement(s) local(aux), mais {} session(s) n’ont pas pu être complètement nettoyées (par exemple {id} : {error}). Les attributions, noms, transcriptions et fichiers audio ont été conservés.",
-                    self.sessions_touched,
-                    self.failures.len()
-                ),
+            locale.message(
+                "derived-voice-data-was-updated-in-local",
+                &[
+                    ("value1", (self.sessions_touched).to_string()),
+                    ("value2", (self.failures.len()).to_string()),
+                    ("id", (id).to_string()),
+                    ("error", (error).to_string()),
+                ],
             )
         };
         format!("{profiles} {library}")
@@ -275,9 +259,12 @@ impl Reader {
             let name = suggestion.name().to_owned();
             let selected = row.clone();
             let source = suggestion.source(locale);
-            let label = locale.pick(
-                format!("Use {name} · {source}"),
-                format!("Utiliser {name} · {source}"),
+            let label = locale.message(
+                "use",
+                &[
+                    ("name", (name).to_string()),
+                    ("source", (source).to_string()),
+                ],
             );
             actions = actions.child(crate::workspace::primary(
                 ("speaker-review-suggestion", index),
@@ -290,9 +277,9 @@ impl Reader {
         }
         let selected = row.clone();
         let edit_label = if anonymous && proposal.is_none() {
-            locale.pick("Name speaker", "Nommer l’intervenant")
+            locale.text("name-speaker")
         } else {
-            locale.pick("Edit name", "Modifier le nom")
+            locale.text("edit-name")
         };
         actions = actions.child(button(
             ("speaker-review-name", index),
@@ -303,15 +290,9 @@ impl Reader {
         if let Some(tile) = tile.filter(|_| anonymous) {
             let shared = tile.kind != TileKind::Individual;
             if shared {
-                let explanation = locale.pick(
-                    format!(
-                        "Shared device · {}. Listen to identify this voice.",
-                        tile.name
-                    ),
-                    format!(
-                        "Appareil partagé · {}. Écoutez pour identifier cette voix.",
-                        tile.name
-                    ),
+                let explanation = locale.message(
+                    "shared-device-listen-to-identify-this-voice",
+                    &[("value1", (tile.name).to_string())],
                 );
                 actions = actions.child(
                     div()
@@ -323,9 +304,9 @@ impl Reader {
             if matches!(tile.kind, TileKind::Individual | TileKind::MarkedShared) {
                 let name = tile.name.to_owned();
                 let label = if shared {
-                    locale.pick("Undo shared device", "Annuler l’appareil partagé")
+                    locale.text("undo-shared-device")
                 } else {
-                    locale.pick("Shared room or account", "Salle ou compte partagé")
+                    locale.text("shared-room-or-account")
                 };
                 actions = actions.child(crate::secondary_button(
                     ("speaker-review-shared", index),
@@ -364,22 +345,16 @@ impl Reader {
                             reader.notebook = Some(book);
                             reader.speakers.review.editor = None;
                             reader.status = if shared {
-                                locale.pick(
-                                    "Marked as shared for this meeting.",
-                                    "Appareil marqué comme partagé pour cette réunion.",
-                                )
+                                locale.text("marked-as-shared-for-this-meeting")
                             } else {
-                                locale.pick(
-                                    "Shared-device preference removed.",
-                                    "Marquage d’appareil partagé retiré.",
-                                )
+                                locale.text("shared-device-preference-removed")
                             }
                             .into();
                         }
                         Err(error) => {
-                            reader.status = locale.pick(
-                                format!("Could not update the meeting tile. {error}"),
-                                format!("Impossible de mettre à jour la vignette. {error}"),
+                            reader.status = locale.message(
+                                "could-not-update-the-meeting-tile",
+                                &[("error", (error).to_string())],
                             )
                         }
                     }
@@ -409,13 +384,10 @@ impl Reader {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(locale.pick(
-                        "Reviewing the selected voice…",
-                        "Analyse de la voix sélectionnée…",
-                    ))
+                    .child(locale.text("reviewing-the-selected-voice"))
                     .child(button(
                         "cancel-voice-enrollment",
-                        locale.pick("Cancel", "Annuler").into(),
+                        locale.text("cancel").into(),
                         |reader, cx| {
                             if let Some(cancelled) = &reader.speakers.review.enrollment {
                                 cancelled.store(true, Ordering::Release);
@@ -432,10 +404,11 @@ impl Reader {
             .rounded_md()
             .child(editor.input.clone())
             .when(editor.person.is_some(), |panel| {
-                panel.child(div().text_sm().child(locale.pick(
-                    "Review the suggested name before applying it.",
-                    "Vérifiez le nom proposé avant de l’appliquer.",
-                )))
+                panel.child(
+                    div()
+                        .text_sm()
+                        .child(locale.text("review-the-suggested-name-before-applying-it")),
+                )
             })
             .child(
                 div()
@@ -446,9 +419,9 @@ impl Reader {
                         row.child(button(
                             "voice-remember-toggle",
                             if editor.remember {
-                                locale.pick("✓ Remember this voice", "✓ Mémoriser cette voix")
+                                locale.text("remember-this-voice")
                             } else {
-                                locale.pick("Remember this voice", "Mémoriser cette voix")
+                                locale.text("review-remember-this-voice")
                             }
                             .into(),
                             |reader, cx| {
@@ -463,9 +436,9 @@ impl Reader {
                     .child(button(
                         "save-speaker-name",
                         if editor.remember {
-                            locale.pick("Save name and voice", "Enregistrer le nom et la voix")
+                            locale.text("save-name-and-voice")
                         } else {
-                            locale.pick("Save speaker name", "Enregistrer le nom")
+                            locale.text("save-speaker-name")
                         }
                         .into(),
                         Reader::save_detected_voice,
@@ -473,7 +446,7 @@ impl Reader {
                     ))
                     .child(button(
                         "cancel-speaker-name",
-                        locale.pick("Cancel", "Annuler").into(),
+                        locale.text("cancel").into(),
                         |reader, cx| {
                             reader.speakers.review.editor = None;
                             cx.notify();
@@ -503,7 +476,7 @@ impl Reader {
         let input = cx.new(|cx| {
             TextEntry::with_value(
                 cx.focus_handle(),
-                language(cx).pick("Speaker name", "Nom de l’intervenant"),
+                language(cx).text("speaker-name"),
                 initial,
             )
         });
@@ -548,12 +521,7 @@ impl Reader {
             || name.encode_utf16().count() > 200
             || name.chars().any(char::is_control)
         {
-            self.status = locale
-                .pick(
-                    "Enter a speaker name of 1 to 200 characters.",
-                    "Saisissez un nom de 1 à 200 caractères.",
-                )
-                .into();
+            self.status = locale.text("enter-a-speaker-name-of-1-to").into();
             cx.notify();
             return;
         }
@@ -592,12 +560,9 @@ impl Reader {
                             }
                         }
                         reader.status = if saved.voice_saved {
-                            locale.pick(
-                                "Speaker name and voice saved on this computer.",
-                                "Nom et voix enregistrés sur cet ordinateur.",
-                            )
+                            locale.text("speaker-name-and-voice-saved-on-this")
                         } else {
-                            locale.pick("Speaker name saved.", "Nom de l’intervenant enregistré.")
+                            locale.text("speaker-name-saved")
                         }
                         .into();
                         if let Some(warning) = saved.change.warning {
@@ -606,17 +571,12 @@ impl Reader {
                         }
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                        reader.status = locale
-                            .pick(
-                                "Speaker review cancelled.",
-                                "Révision de l’intervenant annulée.",
-                            )
-                            .into();
+                        reader.status = locale.text("speaker-review-cancelled").into();
                     }
                     Err(error) => {
-                        reader.status = locale.pick(
-                            format!("Could not save this speaker. {error}"),
-                            format!("Impossible d’enregistrer cet intervenant. {error}"),
+                        reader.status = locale.message(
+                            "could-not-save-this-speaker",
+                            &[("error", (error).to_string())],
                         );
                     }
                 }
@@ -635,10 +595,7 @@ impl Reader {
         let locale = language(cx);
         let mut row = div().flex().flex_wrap().gap_2().items_center();
         if self.speakers.review.matching.is_some() {
-            let progress = locale.pick(
-                "Checking saved voices…",
-                "Vérification des voix mémorisées…",
-            );
+            let progress = locale.text("review-checking-saved-voices");
             row = row
                 .child(
                     div()
@@ -649,9 +606,7 @@ impl Reader {
                 )
                 .child(button(
                     "cancel-voice-search",
-                    locale
-                        .pick("Cancel voice search", "Annuler la recherche vocale")
-                        .into(),
+                    locale.text("cancel-voice-search").into(),
                     |reader, cx| {
                         reader.speakers.review.cancel_suggestions();
                         cx.notify();
@@ -664,12 +619,7 @@ impl Reader {
         {
             row = row.child(button(
                 "search-all-voices",
-                locale
-                    .pick(
-                        "Search all saved voices",
-                        "Rechercher dans toutes les voix mémorisées",
-                    )
-                    .into(),
+                locale.text("search-all-saved-voices").into(),
                 |reader, cx| {
                     reader.speakers.review.cancel_suggestions();
                     reader.search_saved_voices(VoiceScope::All, cx);
@@ -728,21 +678,15 @@ impl Reader {
                     match result {
                         Ok(result) => {
                             if result.is_empty() && scope == VoiceScope::All {
-                                reader.status = locale
-                                    .pick(
-                                        "No possible matches in saved voices.",
-                                        "Aucune correspondance possible parmi les voix mémorisées.",
-                                    )
-                                    .into();
+                                reader.status =
+                                    locale.text("no-possible-matches-in-saved-voices").into();
                             }
                             reader.speakers.review.suggestions = result;
                         }
                         Err(error) if scope == VoiceScope::All => {
-                            reader.status = locale.pick(
-                                format!("Could not search saved voices. {error}"),
-                                format!(
-                                    "Impossible de rechercher dans les voix mémorisées. {error}"
-                                ),
+                            reader.status = locale.message(
+                                "could-not-search-saved-voices",
+                                &[("error", (error).to_string())],
                             );
                         }
                         Err(_) => {}
@@ -761,7 +705,7 @@ impl Reader {
                 .id("voice-settings-heading")
                 .role(Role::Heading)
                 .aria_level(3)
-                .child(locale.pick("Saved voices", "Voix mémorisées")),
+                .child(locale.text("saved-voices")),
         );
         if let Some(review) = &self.speakers.review.backfill {
             return panel.child(review.render(self.speakers.review.enrollment.is_some(), cx));
@@ -769,60 +713,39 @@ impl Reader {
         if !self.loading && self.speakers.review.deletion.is_none() {
             panel = panel.child(button(
                 "scan-local-voice-samples",
-                locale
-                    .pick(
-                        "Scan recordings for known voices…",
-                        "Rechercher les voix connues dans les enregistrements…",
-                    )
-                    .into(),
+                locale.text("scan-recordings-for-known-voices").into(),
                 Reader::start_voice_backfill,
                 cx,
             ));
         }
         let Some(registry) = &self.speakers.review.profiles else {
-            return panel.child(
-                div().flex().child(button(
-                    "manage-voice-profiles",
-                    locale
-                        .pick("Manage saved voices", "Gérer les voix mémorisées")
-                        .into(),
-                    Reader::open_voice_settings,
-                    cx,
-                )),
-            );
+            return panel.child(div().flex().child(button(
+                "manage-voice-profiles",
+                locale.text("manage-saved-voices").into(),
+                Reader::open_voice_settings,
+                cx,
+            )));
         };
         panel = panel
-            .child(div().text_sm().child(locale.pick(
-                "Saved voices are stored on this computer.",
-                "Les voix mémorisées sont stockées sur cet ordinateur.",
-            )))
+            .child(
+                div()
+                    .text_sm()
+                    .child(locale.text("saved-voices-are-stored-on-this-computer")),
+            )
             .child(self.render_qualified_settings(cx));
         if let Some(deletion) = &self.speakers.review.deletion {
             let confirmation_label = match deletion {
-                VoiceDeletion::Sample { .. } => {
-                    locale.pick("Delete this sample", "Supprimer cet échantillon")
-                }
-                VoiceDeletion::Person { .. } => {
-                    locale.pick("Delete this saved voice", "Supprimer cette voix mémorisée")
-                }
-                VoiceDeletion::All => locale.pick(
-                    "Forget all voice data",
-                    "Effacer toutes les données vocales",
-                ),
+                VoiceDeletion::Sample { .. } => locale.text("delete-this-sample"),
+                VoiceDeletion::Person { .. } => locale.text("delete-this-saved-voice"),
+                VoiceDeletion::All => locale.text("forget-all-voice-data"),
             };
             let mut confirmation = div().flex().flex_col().gap_2();
             if matches!(deletion, VoiceDeletion::All) {
                 confirmation = confirmation.child(div().text_sm().child(
                     if self.local_voice_cleanup_root().is_some() {
-                        locale.pick(
-                            "This clears saved voice samples on this computer and derived voice matches in every version of the open local library. Speaker labels, names, transcripts, and audio are kept. Shared libraries are left unchanged.",
-                            "Cette action efface les échantillons vocaux de cet ordinateur et les correspondances dérivées dans toutes les versions de la bibliothèque locale ouverte. Les étiquettes, noms, transcriptions et fichiers audio sont conservés. Les bibliothèques partagées ne sont pas modifiées.",
-                        )
+                        locale.text("this-clears-saved-voice-samples-on-this")
                     } else {
-                        locale.pick(
-                            "This clears saved voice samples on this computer. No local library is open, so notebook files are left unchanged.",
-                            "Cette action efface les échantillons vocaux de cet ordinateur. Aucune bibliothèque locale n’est ouverte, les fichiers des réunions ne seront donc pas modifiés.",
-                        )
+                        locale.text("review-this-clears-saved-voice-samples-on-this")
                     },
                 ));
             }
@@ -840,7 +763,7 @@ impl Reader {
                         ))
                         .child(button(
                             "cancel-forget-voices",
-                            locale.pick("Cancel", "Annuler").into(),
+                            locale.text("cancel").into(),
                             |reader, cx| {
                                 reader.speakers.review.deletion = None;
                                 cx.notify();
@@ -868,21 +791,17 @@ impl Reader {
                 .p_3()
                 .rounded_md()
                 .child(div().child(name.clone()))
-                .child(
-                    div().flex().child(button(
-                        ("forget-person-voices", index),
-                        locale
-                            .pick("Forget this voice", "Oublier cette voix")
-                            .into(),
-                        move |reader, cx| {
-                            reader.request_voice_deletion(
-                                VoiceDeletion::Person { person: id.clone() },
-                                cx,
-                            )
-                        },
-                        cx,
-                    )),
-                );
+                .child(div().flex().child(button(
+                    ("forget-person-voices", index),
+                    locale.text("forget-this-voice").into(),
+                    move |reader, cx| {
+                        reader.request_voice_deletion(
+                            VoiceDeletion::Person { person: id.clone() },
+                            cx,
+                        )
+                    },
+                    cx,
+                )));
             for (sample, enrollment) in person.voiceprint.iter().enumerate() {
                 let selection = VoiceDeletion::Sample {
                     person: person.id.clone(),
@@ -898,15 +817,10 @@ impl Reader {
                         .flex()
                         .gap_2()
                         .items_center()
-                        .child(locale.pick(
-                            format!("Voice sample · {date}"),
-                            format!("Échantillon vocal · {date}"),
-                        ))
+                        .child(locale.message("voice-sample", &[("date", (date).to_string())]))
                         .child(button(
                             ("forget-voice-sample", index * 100 + sample),
-                            locale
-                                .pick("Delete sample", "Supprimer l’échantillon")
-                                .into(),
+                            locale.text("delete-sample").into(),
                             move |reader, cx| reader.request_voice_deletion(selection.clone(), cx),
                             cx,
                         )),
@@ -919,25 +833,16 @@ impl Reader {
                 .flex()
                 .flex_wrap()
                 .gap_2()
-                .when(!any, |row| {
-                    row.child(locale.pick("No saved voices.", "Aucune voix mémorisée."))
-                })
+                .when(!any, |row| row.child(locale.text("no-saved-voices")))
                 .child(button(
                     "forget-all-voices",
-                    locale
-                        .pick(
-                            "Forget all voice data",
-                            "Effacer toutes les données vocales",
-                        )
-                        .into(),
+                    locale.text("forget-all-voice-data").into(),
                     |reader, cx| reader.request_voice_deletion(VoiceDeletion::All, cx),
                     cx,
                 ))
                 .child(button(
                     "close-voice-profiles",
-                    locale
-                        .pick("Close voice list", "Fermer la liste des voix")
-                        .into(),
+                    locale.text("close-voice-list").into(),
                     |reader, cx| {
                         reader.speakers.review.profiles = None;
                         cx.notify();
@@ -963,9 +868,9 @@ impl Reader {
                         reader.check_voice_evaluation(cx);
                     }
                     Err(error) => {
-                        reader.status = language(cx).pick(
-                            format!("Could not open saved voices. {error}"),
-                            format!("Impossible d’ouvrir les voix mémorisées. {error}"),
+                        reader.status = language(cx).message(
+                            "could-not-open-saved-voices",
+                            &[("error", (error).to_string())],
                         )
                     }
                 }
@@ -1060,9 +965,7 @@ impl Reader {
                         reader.speakers.review.profiles = Some(registry);
                         reader.speakers.qualification.reset_review();
                         reader.check_voice_evaluation(cx);
-                        reader.status = locale
-                            .pick("Voice data deleted.", "Données vocales supprimées.")
-                            .into();
+                        reader.status = locale.text("voice-data-deleted").into();
                     }
                     Ok(VoiceDeletionResult::All(outcome)) => {
                         let status = outcome.status(locale);
@@ -1072,9 +975,9 @@ impl Reader {
                         reader.status = status;
                     }
                     Err(error) => {
-                        reader.status = locale.pick(
-                            format!("Could not delete the voice data. {error}"),
-                            format!("Impossible de supprimer les données vocales. {error}"),
+                        reader.status = locale.message(
+                            "could-not-delete-the-voice-data",
+                            &[("error", (error).to_string())],
                         )
                     }
                 }

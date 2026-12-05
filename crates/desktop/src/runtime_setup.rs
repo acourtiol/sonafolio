@@ -117,18 +117,15 @@ impl Resource {
 
     pub(super) fn label(self, locale: Language) -> &'static str {
         match self {
-            Self::Package(package) if package.tool == Tool::Media => {
-                locale.pick("media decoder", "décodeur multimédia")
+            Self::Package(package) if package.tool == Tool::Media => locale.text("media-decoder"),
+            Self::Package(_) => locale.text("assistant-engine"),
+            Self::WhisperRuntime(asset) if asset.backend == Compute::FastFlowLmNpu => {
+                locale.text("fastflowlm-1-0-14-amd-xdna2-npu")
             }
-            Self::Package(_) => locale.pick("assistant engine", "moteur de l’assistant"),
-            Self::WhisperRuntime(asset) if asset.backend == Compute::FastFlowLmNpu => locale.pick(
-                "FastFlowLM 1.0.14 · AMD XDNA2 NPU + Whisper model",
-                "FastFlowLM 1.0.14 · NPU AMD XDNA2 + modèle Whisper",
-            ),
             Self::WhisperRuntime(asset) if asset.backend == Compute::Cuda => {
-                locale.pick("NVIDIA CUDA transcription", "Transcription NVIDIA CUDA")
+                locale.text("nvidia-cuda-transcription")
             }
-            Self::WhisperRuntime(_) => locale.pick("Whisper engine", "Moteur Whisper"),
+            Self::WhisperRuntime(_) => locale.text("whisper-engine"),
             Self::Model(model) => model.label(),
             Self::EmbeddingModel(model) => model.label(),
             Self::SlideText(model) => crate::model_library::slide_model_label(model, locale),
@@ -455,27 +452,41 @@ impl LocalSetup {
 
     pub fn render_semantic_search(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
-        let title = locale.pick("Related passages", "Passages associés");
-        let mut section = div().id("semantic-search-settings").flex().flex_col().gap_2().child(
-            div().id("semantic-search-heading").role(Role::Heading).aria_level(3).aria_label(title).child(title)
-        ).child(div().text_sm().child(locale.pick(
-            "Find ideas and paraphrases in your transcripts. The model and search index stay on this computer.",
-            "Retrouvez des idées et des reformulations dans vos transcriptions. Le modèle et l’index de recherche restent sur cet ordinateur.",
-        ))).child(crate::controls::switch(
-            "toggle-semantic-search",
-            title,
-            self.semantic.enabled,
-            |reader, _, cx| reader.toggle_semantic_search(cx),
-            cx,
-        ));
+        let title = locale.text("related-passages");
+        let mut section = div()
+            .id("semantic-search-settings")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .id("semantic-search-heading")
+                    .role(Role::Heading)
+                    .aria_level(3)
+                    .aria_label(title)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .child(locale.text("find-ideas-and-paraphrases-in-your-transcripts")),
+            )
+            .child(crate::controls::switch(
+                "toggle-semantic-search",
+                title,
+                self.semantic.enabled,
+                |reader, _, cx| reader.toggle_semantic_search(cx),
+                cx,
+            ));
         if !self.semantic.enabled || self.installing() {
             return section;
         }
         if self.scanning {
-            return section.child(div().text_sm().child(locale.pick(
-                "Checking local search models…",
-                "Vérification des modèles de recherche locaux…",
-            )));
+            return section.child(
+                div()
+                    .text_sm()
+                    .child(locale.text("checking-local-search-models")),
+            );
         }
         if self.embedding_engine().is_none()
             && let Some(package) = runtime_tools::available(Tool::Assistant)
@@ -483,12 +494,7 @@ impl LocalSetup {
         {
             section = section.child(button(
                 "install-local-search-engine",
-                locale
-                    .pick(
-                        "Install local search engine",
-                        "Installer le moteur de recherche local",
-                    )
-                    .into(),
+                locale.text("install-local-search-engine").into(),
                 move |reader, cx| reader.install_local(Resource::Package(package), cx),
                 cx,
             ));
@@ -497,11 +503,11 @@ impl LocalSetup {
             .embedding_model()
             .filter(|_| self.semantic.model.is_none())
         {
-            Some((model, _)) => locale.pick(
-                format!("Automatic · {}", model.label()),
-                format!("Automatique · {}", model.label()),
+            Some((model, _)) => locale.message(
+                "runtime-setup-automatic",
+                &[("value1", (model.label()).to_string())],
             ),
-            None => locale.pick("Automatic", "Automatique").to_owned(),
+            None => locale.text("automatic").to_owned(),
         };
         let options = std::iter::once((None, automatic.into(), true))
             .chain(EmbeddingModel::ALL.into_iter().map(|model| {
@@ -511,7 +517,7 @@ impl LocalSetup {
                     .iter()
                     .any(|(installed, _)| *installed == model)
                 {
-                    locale.pick("Installed", "Installé").to_owned()
+                    locale.text("runtime-setup-installed").to_owned()
                 } else {
                     size_label(model.bytes(), locale)
                 };
@@ -522,7 +528,7 @@ impl LocalSetup {
                 )
             }))
             .collect();
-        let label = locale.pick("Search model", "Modèle de recherche");
+        let label = locale.text("search-model");
         section = section.child(crate::controls::field(
             label,
             crate::controls::select(
@@ -819,16 +825,13 @@ impl LocalSetup {
                 .id("assistant-setup-heading")
                 .role(Role::Heading)
                 .aria_level(3)
-                .child(locale.pick("Local assistant", "Assistant local")),
+                .child(locale.text("local-assistant")),
         );
         if self.installing() {
             return panel.child(self.render_transfer(cx));
         }
         if self.scanning && !self.ready() {
-            return panel.child(locale.pick(
-                "Checking installed tools and models…",
-                "Vérification des outils et modèles installés…",
-            ));
+            return panel.child(locale.text("checking-installed-tools-and-models"));
         }
         let engine = self.engine();
         let model = self.model();
@@ -836,9 +839,9 @@ impl LocalSetup {
             let backend = model.map_or(default.0, |model| {
                 self.assistant_route(default, model, task).primary.0
             });
-            let text = locale.pick(
-                format!("Engine · {}", backend_label(backend, locale)),
-                format!("Moteur · {}", backend_label(backend, locale)),
+            let text = locale.message(
+                "engine",
+                &[("value1", (backend_label(backend, locale)).to_string())],
             );
             panel = panel.child(
                 div()
@@ -856,15 +859,12 @@ impl LocalSetup {
             };
             panel = panel.child(button(
                 "assistant-install-engine",
-                locale.pick(
-                    format!(
-                        "Install assistant engine · {} · {size}",
-                        backend_label(backend, locale)
-                    ),
-                    format!(
-                        "Installer le moteur de l’assistant · {} · {size}",
-                        backend_label(backend, locale)
-                    ),
+                locale.message(
+                    "install-assistant-engine",
+                    &[
+                        ("value1", (backend_label(backend, locale)).to_string()),
+                        ("size", (size).to_string()),
+                    ],
                 ),
                 move |reader, cx| reader.install_local(Resource::Package(package), cx),
                 cx,
@@ -875,20 +875,21 @@ impl LocalSetup {
                 || filename(path).to_owned(),
                 |model| model.label().to_owned(),
             );
-            panel = panel.child(locale.pick(format!("Model · {name}"), format!("Modèle · {name}")));
+            panel =
+                panel.child(locale.message("runtime-setup-model", &[("name", (name).to_string())]));
         } else if !busy && (engine.is_some() || advanced) {
             let choice = self.model_order()[0];
             let size = size_label(choice.bytes(), locale);
             let name = choice.label();
             let label = if self.model.is_none() {
-                locale.pick(
-                    format!("Download recommended model · {name} · {size}"),
-                    format!("Télécharger le modèle recommandé · {name} · {size}"),
+                locale.message(
+                    "download-recommended-model",
+                    &[("name", (name).to_string()), ("size", (size).to_string())],
                 )
             } else {
-                locale.pick(
-                    format!("Download {name} · {size}"),
-                    format!("Télécharger {name} · {size}"),
+                locale.message(
+                    "runtime-setup-download",
+                    &[("name", (name).to_string()), ("size", (size).to_string())],
                 )
             };
             panel = panel.child(button(
@@ -904,9 +905,7 @@ impl LocalSetup {
             } else {
                 panel = panel.child(button(
                     "assistant-open-settings",
-                    locale
-                        .pick("Assistant settings", "Paramètres de l’assistant")
-                        .into(),
+                    locale.text("assistant-settings").into(),
                     Reader::show_settings,
                     cx,
                 ));
@@ -917,11 +916,7 @@ impl LocalSetup {
 
     fn render_choices(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
-        let mut engine_options = vec![(
-            Compute::Automatic,
-            locale.pick("Automatic", "Automatique").into(),
-            true,
-        )];
+        let mut engine_options = vec![(Compute::Automatic, locale.text("automatic").into(), true)];
         for backend in runtime_tools::available(Tool::Assistant)
             .map(|package| package.backend)
             .chain(cfg!(all(target_os = "macos", target_arch = "aarch64")).then_some(Compute::Cpu))
@@ -933,7 +928,7 @@ impl LocalSetup {
                 engine_options.push((backend, backend_label(backend, locale).into(), true));
             }
         }
-        let engine_label = locale.pick("Assistant engine", "Moteur de l’assistant");
+        let engine_label = locale.text("runtime-setup-assistant-engine");
         let engines = crate::controls::field(
             engine_label,
             crate::controls::select(
@@ -947,7 +942,7 @@ impl LocalSetup {
             ),
         );
 
-        let mut model_options = vec![(None, locale.pick("Automatic", "Automatique").into(), true)];
+        let mut model_options = vec![(None, locale.text("automatic").into(), true)];
         model_options.extend(AssistantModel::ALL.into_iter().map(|model| {
             let installed = self
                 .inventory
@@ -955,7 +950,7 @@ impl LocalSetup {
                 .iter()
                 .any(|(choice, _)| *choice == model);
             let detail = if installed {
-                locale.pick("Installed", "Installé").to_owned()
+                locale.text("runtime-setup-installed").to_owned()
             } else {
                 size_label(model.bytes(), locale)
             };
@@ -965,7 +960,7 @@ impl LocalSetup {
                 true,
             )
         }));
-        let model_label = locale.pick("Assistant model", "Modèle de l’assistant");
+        let model_label = locale.text("assistant-model");
         let models = crate::controls::field(
             model_label,
             crate::controls::select(
@@ -978,10 +973,7 @@ impl LocalSetup {
                 cx,
             ),
         );
-        let priority_label_text = locale.pick(
-            "Automatic model preference",
-            "Préférence du modèle automatique",
-        );
+        let priority_label_text = locale.text("automatic-model-preference");
         let priority = crate::controls::field(
             priority_label_text,
             crate::controls::select(
@@ -1019,18 +1011,13 @@ impl LocalSetup {
         let locale = language(cx);
         let mut panel = div().flex().flex_col().gap_2();
         if self.decoder().is_some() {
-            panel = panel.child(locale.pick("Media decoder ready", "Décodeur multimédia prêt"));
+            panel = panel.child(locale.text("media-decoder-ready"));
         } else if self.scanning {
-            panel = panel.child(locale.pick(
-                "Checking for the media decoder…",
-                "Recherche du décodeur multimédia…",
-            ));
+            panel = panel.child(locale.text("checking-for-the-media-decoder"));
         } else if sonafolio_speech::supports_mlx() {
             panel = panel.child(button(
                 "media-install-publisher",
-                locale
-                    .pick("Install media decoder", "Installer le décodeur multimédia")
-                    .into(),
+                locale.text("install-media-decoder").into(),
                 Reader::request_media_runtime,
                 cx,
             ));
@@ -1038,9 +1025,9 @@ impl LocalSetup {
             let size = size_label(package.bytes, locale);
             panel = panel.child(button(
                 "media-install-engine",
-                locale.pick(
-                    format!("Install media decoder · {size}"),
-                    format!("Installer le décodeur multimédia · {size}"),
+                locale.message(
+                    "runtime-setup-install-media-decoder",
+                    &[("size", (size).to_string())],
                 ),
                 move |reader, cx| reader.install_local(Resource::Package(package), cx),
                 cx,
@@ -1049,12 +1036,7 @@ impl LocalSetup {
         if self.custom_media.is_some() {
             panel = panel.child(button(
                 "media-auto-engine",
-                locale
-                    .pick(
-                        "Use the app’s media decoder",
-                        "Utiliser le décodeur multimédia de l’application",
-                    )
-                    .into(),
+                locale.text("use-the-app-s-media-decoder").into(),
                 |reader, cx| {
                     reader.local_setup.custom_media = None;
                     reader.save_preferences();
@@ -1073,21 +1055,19 @@ impl LocalSetup {
         let total = job.resource.bytes();
         let label = job.resource.label(locale);
         let message = if job.cancelled.load(Ordering::Relaxed) {
-            locale.pick(
-                "Cancelling download…".into(),
-                "Annulation du téléchargement…".into(),
-            )
+            locale.text("cancelling-download").into()
         } else if received >= total {
-            locale.pick(
-                format!("Verifying {label}…"),
-                format!("Vérification · {label}…"),
-            )
+            locale.message("verifying", &[("label", (label).to_string())])
         } else {
             let size = size_label(total, locale);
             let received = size_label(received, locale);
-            locale.pick(
-                format!("Downloading {label} · {received} / {size}"),
-                format!("Téléchargement · {label} · {received} / {size}"),
+            locale.message(
+                "downloading",
+                &[
+                    ("label", (label).to_string()),
+                    ("received", (received).to_string()),
+                    ("size", (size).to_string()),
+                ],
             )
         };
         div()
@@ -1104,9 +1084,7 @@ impl LocalSetup {
             )
             .child(button(
                 "runtime-setup-cancel",
-                locale
-                    .pick("Cancel download", "Annuler le téléchargement")
-                    .into(),
+                locale.text("cancel-download").into(),
                 Reader::cancel_local_setup,
                 cx,
             ))
@@ -1139,9 +1117,9 @@ fn embedding_download(
     let name = model.label();
     button(
         ("download-semantic-model", index),
-        locale.pick(
-            format!("Download {name} · {size}"),
-            format!("Télécharger {name} · {size}"),
+        locale.message(
+            "runtime-setup-download",
+            &[("name", (name).to_string()), ("size", (size).to_string())],
         ),
         move |reader, cx| reader.install_local(Resource::EmbeddingModel(model), cx),
         cx,
@@ -1199,47 +1177,28 @@ fn assistant_runtime(backend: Compute, executable: &Path) -> SummaryRuntime {
 
 pub(super) fn model_description(model: AssistantModel, locale: Language) -> &'static str {
     match model {
-        AssistantModel::Qwen4B => locale.pick(
-            "Fast answers with less memory.",
-            "Réponses rapides avec moins de mémoire.",
-        ),
-        AssistantModel::GemmaE4B => locale.pick(
-            "Everyday summaries for French and mixed-language meetings.",
-            "Résumés de réunions en français ou multilingues.",
-        ),
-        AssistantModel::Qwen35 => locale.pick(
-            "Detailed multilingual answers on a capable computer.",
-            "Réponses multilingues détaillées sur un ordinateur puissant.",
-        ),
-        AssistantModel::Gemma12B => locale.pick(
-            "Detailed summaries and answers. Best with a high-memory GPU.",
-            "Résumés et réponses détaillés. Préférez un GPU avec beaucoup de mémoire.",
-        ),
+        AssistantModel::Qwen4B => locale.text("fast-answers-with-less-memory"),
+        AssistantModel::GemmaE4B => locale.text("everyday-summaries-for-french-and-mixed-language"),
+        AssistantModel::Qwen35 => {
+            locale.text("detailed-multilingual-answers-on-a-capable-computer")
+        }
+        AssistantModel::Gemma12B => locale.text("detailed-summaries-and-answers-best-with-a"),
     }
 }
 
 pub(super) fn search_model_description(model: EmbeddingModel, locale: Language) -> &'static str {
     match model {
-        EmbeddingModel::Gemma => locale.pick(
-            "Compact multilingual search",
-            "Recherche multilingue légère",
-        ),
-        EmbeddingModel::Qwen3 => locale.pick(
-            "Multilingual search with a larger index",
-            "Recherche multilingue avec un index plus volumineux",
-        ),
-        EmbeddingModel::BgeM3 => locale.pick(
-            "Multilingual search with the largest index",
-            "Recherche multilingue avec l’index le plus volumineux",
-        ),
+        EmbeddingModel::Gemma => locale.text("compact-multilingual-search"),
+        EmbeddingModel::Qwen3 => locale.text("multilingual-search-with-a-larger-index"),
+        EmbeddingModel::BgeM3 => locale.text("multilingual-search-with-the-largest-index"),
     }
 }
 
 fn backend_label(backend: Compute, locale: Language) -> &'static str {
     match backend {
-        Compute::Automatic => locale.pick("Custom", "Personnalisé"),
-        Compute::Cpu => locale.pick("Processor (CPU)", "Processeur (CPU)"),
-        Compute::Vulkan => locale.pick("Vulkan (most GPUs)", "Vulkan (la plupart des GPU)"),
+        Compute::Automatic => locale.text("custom"),
+        Compute::Cpu => locale.text("processor-cpu"),
+        Compute::Vulkan => locale.text("vulkan-most-gpus"),
         Compute::Rocm => "ROCm (AMD)",
         Compute::Cuda => "CUDA (NVIDIA)",
         Compute::Metal => "Metal (Apple Silicon)",
@@ -1331,7 +1290,7 @@ impl Reader {
             .items_center()
             .child(button(
                 "sample-record",
-                l.pick("Record my meeting", "Enregistrer ma réunion").into(),
+                l.text("record-my-meeting").into(),
                 Reader::quick_record,
                 cx,
             ));
@@ -1345,8 +1304,7 @@ impl Reader {
         {
             footer = footer.child(button(
                 "sample-setup",
-                l.pick("Set up local features", "Configurer les fonctions locales")
-                    .into(),
+                l.text("set-up-local-features").into(),
                 Reader::review_device_setup,
                 cx,
             ));
@@ -1362,39 +1320,72 @@ impl Reader {
             return None;
         }
         let locale = language(cx);
-        let mut ready =
-            vec![locale.pick("notes and sample playback", "notes et écoute de l’exemple")];
+        let mut ready = vec![locale.text("notes-and-sample-playback")];
         if self
             .recording
             .speech_configuration(locale)
             .is_ok_and(|s| s.is_some())
         {
-            ready.push(locale.pick("transcription", "transcription"));
+            ready.push(locale.text("runtime-setup-transcription"));
         }
         if self.assistant.enabled && self.local_setup.ready() {
-            ready.push(locale.pick("local summaries", "résumés locaux"));
+            ready.push(locale.text("local-summaries"));
         }
         if self.local_setup.semantic_configuration().is_some() {
-            ready.push(locale.pick("semantic search", "recherche sémantique"));
+            ready.push(locale.text("semantic-search"));
         }
-        let readiness = format!(
-            "{} · {}",
-            locale.pick("Ready now", "Disponible"),
-            ready.join(", ")
-        );
-        Some(div().flex().flex_col().gap_2().p_3().rounded_md()
-            .bg(crate::appearance::colors(cx).surface)
-            .child(locale.pick("Setting up local features", "Configuration des fonctions locales"))
-            .child(div().text_sm().text_color(crate::appearance::colors(cx).muted).child(readiness))
-            .when(self.local_setup.installing(), |panel| panel.child(self.local_setup.render_transfer(cx)))
-            .when(self.recording.model_guide.downloading(), |panel| panel.child(self.recording.model_guide.render_download(cx)))
-            .when(self.local_setup.onboarding_active && !self.local_setup.installing(), |panel| panel
-                .child(locale.pick("Waiting for the device to finish its current task…", "Attente de la fin de la tâche en cours…"))
-                .child(button("cancel-waiting-setup", locale.pick("Cancel setup", "Annuler la configuration").into(), Reader::cancel_local_setup, cx)))
-            .when(self.local_setup.onboarding_pending && !self.local_setup.onboarding_active && !self.recording.model_guide.downloading(), |panel| panel
-                .child(locale.pick("Review the remaining downloads to resume setup.", "Vérifiez les téléchargements restants pour reprendre la configuration."))
-                .child(button("resume-local-setup", locale.pick("Resume setup", "Reprendre la configuration").into(), Reader::review_device_setup, cx)))
-            .into_any_element())
+        let readiness = format!("{} · {}", locale.text("ready-now"), ready.join(", "));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded_md()
+                .bg(crate::appearance::colors(cx).surface)
+                .child(locale.text("setting-up-local-features"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(crate::appearance::colors(cx).muted)
+                        .child(readiness),
+                )
+                .when(self.local_setup.installing(), |panel| {
+                    panel.child(self.local_setup.render_transfer(cx))
+                })
+                .when(self.recording.model_guide.downloading(), |panel| {
+                    panel.child(self.recording.model_guide.render_download(cx))
+                })
+                .when(
+                    self.local_setup.onboarding_active && !self.local_setup.installing(),
+                    |panel| {
+                        panel
+                            .child(locale.text("waiting-for-the-device-to-finish-its"))
+                            .child(button(
+                                "cancel-waiting-setup",
+                                locale.text("cancel-setup").into(),
+                                Reader::cancel_local_setup,
+                                cx,
+                            ))
+                    },
+                )
+                .when(
+                    self.local_setup.onboarding_pending
+                        && !self.local_setup.onboarding_active
+                        && !self.recording.model_guide.downloading(),
+                    |panel| {
+                        panel
+                            .child(locale.text("review-the-remaining-downloads-to-resume-setup"))
+                            .child(button(
+                                "resume-local-setup",
+                                locale.text("resume-setup").into(),
+                                Reader::review_device_setup,
+                                cx,
+                            ))
+                    },
+                )
+                .into_any_element(),
+        )
     }
 
     pub(super) fn download_library_model(&mut self, model: CatalogModel, cx: &mut Context<Self>) {
@@ -1554,26 +1545,24 @@ impl Reader {
                 }
                 reader.status = match result {
                     Ok(_) => match resource {
-                        Resource::Package(package) if package.tool == Tool::Media => locale
-                            .pick("Media decoder ready.", "Décodeur multimédia prêt.")
-                            .into(),
-                        Resource::Package(_) => locale
-                            .pick("Assistant engine ready.", "Moteur de l’assistant prêt.")
-                            .into(),
+                        Resource::Package(package) if package.tool == Tool::Media => {
+                            locale.text("runtime-setup-media-decoder-ready").into()
+                        }
+                        Resource::Package(_) => locale.text("assistant-engine-ready").into(),
                         resource => {
                             let model = resource.label(locale);
-                            locale.pick(format!("{model} ready."), format!("{model} est prêt."))
+                            locale.message("runtime-setup-ready", &[("model", (model).to_string())])
                         }
                     },
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => locale
-                        .pick("Download cancelled.", "Téléchargement annulé.")
-                        .into(),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                        locale.text("download-cancelled").into()
+                    }
                     Err(error) => connection_guidance(&error, locale)
                         .map(str::to_owned)
                         .unwrap_or_else(|| {
-                            locale.pick(
-                                format!("Could not complete the download. {error}"),
-                                format!("Impossible de terminer le téléchargement. {error}"),
+                            locale.message(
+                                "could-not-complete-the-download",
+                                &[("error", (error).to_string())],
                             )
                         }),
                 };
@@ -1641,10 +1630,7 @@ impl Reader {
                 .appearance
                 .language
                 .resolve()
-                .pick(
-                    "Local setup is ready.",
-                    "La configuration locale est prête.",
-                )
+                .text("local-setup-is-ready")
                 .into();
             self.save_preferences();
         }
@@ -1662,14 +1648,14 @@ impl Reader {
 
 pub(super) fn connection_guidance(error: &io::Error, locale: Language) -> Option<&'static str> {
     match error.kind() {
-        io::ErrorKind::HostUnreachable | io::ErrorKind::ConnectionRefused | io::ErrorKind::NetworkUnreachable => Some(locale.pick(
-            "Couldn’t reach the download server. Check your internet connection and try again.",
-            "Serveur de téléchargement inaccessible. Vérifiez votre connexion internet et réessayez.",
-        )),
-        io::ErrorKind::TimedOut => Some(locale.pick(
-            "The download timed out. Check your connection and try again.",
-            "Le téléchargement a expiré. Vérifiez votre connexion et réessayez.",
-        )),
+        io::ErrorKind::HostUnreachable
+        | io::ErrorKind::ConnectionRefused
+        | io::ErrorKind::NetworkUnreachable => {
+            Some(locale.text("couldn-t-reach-the-download-server-check"))
+        }
+        io::ErrorKind::TimedOut => {
+            Some(locale.text("the-download-timed-out-check-your-connection"))
+        }
         _ => None,
     }
 }

@@ -97,54 +97,54 @@ pub(super) fn observe_style<T: 'static>(cx: &mut Context<T>) -> Subscription {
     cx.observe_global::<UiStyle>(|_, cx| cx.notify())
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum UiLanguage {
     #[default]
     System,
-    English,
-    French,
+    Explicit(Language),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Language {
-    English,
-    French,
-}
+pub(crate) use crate::localization::Language;
 
 impl UiLanguage {
     pub fn resolve(self) -> Language {
+        if let Some(preview) = Language::preview() {
+            return preview;
+        }
         match self {
             Self::System => preferred_language(sys_locale::get_locales()),
-            Self::English => Language::English,
-            Self::French => Language::French,
+            Self::Explicit(language) => language,
         }
     }
 }
 
-impl Language {
-    pub fn pick<T>(self, english: T, french: T) -> T {
-        match self {
-            Self::English => english,
-            Self::French => french,
-        }
+impl Serialize for UiLanguage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            Self::System => "system",
+            Self::Explicit(language) => match language.tag() {
+                "en" => "english",
+                "fr" => "french",
+                tag => tag,
+            },
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for UiLanguage {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        let language = match value.as_str() {
+            "english" => Some(Language::ENGLISH),
+            "french" => Some(Language::FRENCH),
+            other => Language::matching(other),
+        };
+        Ok(language.map_or(Self::System, Self::Explicit))
     }
 }
 
 fn preferred_language(locales: impl IntoIterator<Item = String>) -> Language {
-    for locale in locales {
-        let primary = locale
-            .split(['-', '_', '.', '@'])
-            .next()
-            .unwrap_or_default();
-        if primary.eq_ignore_ascii_case("fr") {
-            return Language::French;
-        }
-        if primary.eq_ignore_ascii_case("en") {
-            return Language::English;
-        }
-    }
-    Language::English
+    Language::preferred(locales)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -230,22 +230,28 @@ mod tests {
                 .map(|value| (*value).to_owned())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(preferred_language(locales(&["fr-FR"])), Language::French);
+        assert_eq!(preferred_language(locales(&["fr-FR"])), Language::FRENCH);
         assert_eq!(
             preferred_language(locales(&["fr_CA.UTF-8"])),
-            Language::French
+            Language::FRENCH
         );
         assert_eq!(
             preferred_language(locales(&["de-DE", "en-US", "fr-FR"])),
-            Language::English
+            Language::ENGLISH
         );
         assert_eq!(
             preferred_language(locales(&["de-DE", "fr-CA"])),
-            Language::French
+            Language::FRENCH
         );
-        assert_eq!(preferred_language(locales(&["de-DE"])), Language::English);
-        assert_eq!(UiLanguage::English.resolve(), Language::English);
-        assert_eq!(UiLanguage::French.resolve(), Language::French);
+        assert_eq!(preferred_language(locales(&["de-DE"])), Language::ENGLISH);
+        assert_eq!(
+            UiLanguage::Explicit(Language::ENGLISH).resolve(),
+            Language::ENGLISH
+        );
+        assert_eq!(
+            UiLanguage::Explicit(Language::FRENCH).resolve(),
+            Language::FRENCH
+        );
     }
 
     #[test]

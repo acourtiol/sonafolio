@@ -141,18 +141,16 @@ impl Reader {
                 .join(", ");
             if !names.is_empty() {
                 panel = panel.child(div().text_sm().text_color(colors(cx).muted).child(
-                    locale.pick(
-                        format!("Meeting participants · {names}"),
-                        format!("Participants de la réunion · {names}"),
-                    ),
+                    locale.message("meeting-participants", &[("names", (names).to_string())]),
                 ));
             }
         }
         if speakers.is_empty() && sources.is_empty() {
-            return panel.child(div().text_color(colors(cx).muted).child(locale.pick(
-                "People appear here after speaker detection on a meeting with retained audio.",
-                "Les intervenants apparaissent ici après la détection sur une réunion dont l’audio a été conservé.",
-            )));
+            return panel.child(
+                div()
+                    .text_color(colors(cx).muted)
+                    .child(locale.text("people-appear-here-after-speaker-detection-on")),
+            );
         }
         let running = self
             .speakers
@@ -167,27 +165,15 @@ impl Reader {
         let notice = if let Some(running) = running {
             let progress = running.progress.load(Ordering::Acquire);
             Some(if running.cancelled.load(Ordering::Acquire) {
-                locale
-                    .pick(
-                        "Stopping speaker detection…",
-                        "Arrêt de la détection des intervenants…",
-                    )
-                    .into()
+                locale.text("stopping-speaker-detection").into()
             } else {
-                locale.pick(
-                    format!("Detecting speakers · {progress}%"),
-                    format!("Détection des intervenants · {progress} %"),
+                locale.message(
+                    "detecting-speakers",
+                    &[("progress", (progress).to_string())],
                 )
             })
         } else if queued {
-            Some(
-                locale
-                    .pick(
-                        "Speaker detection queued",
-                        "Détection des intervenants en attente",
-                    )
-                    .into(),
-            )
+            Some(locale.text("speaker-detection-queued").into())
         } else {
             self.speakers
                 .notices
@@ -195,13 +181,11 @@ impl Reader {
                 .map(|notice| notice.label(locale))
         };
         let title = if speakers.is_empty() {
-            locale
-                .pick("People in this meeting", "Intervenants de cette réunion")
-                .to_owned()
+            locale.text("people-in-this-meeting").to_owned()
         } else {
-            locale.pick(
-                format!("Speakers · {}", speakers.len()),
-                format!("Intervenants · {}", speakers.len()),
+            locale.message(
+                "speakers-speakers-2",
+                &[("value1", (speakers.len()).to_string())],
             )
         };
         panel = panel.child(
@@ -224,19 +208,12 @@ impl Reader {
                 }),
         );
         if running.is_some() || queued {
-            panel = panel.child(
-                div().flex().child(button(
-                    "speaker-detection-cancel",
-                    locale
-                        .pick(
-                            "Cancel speaker detection",
-                            "Annuler la détection des intervenants",
-                        )
-                        .into(),
-                    Reader::cancel_speaker_detection,
-                    cx,
-                )),
-            );
+            panel = panel.child(div().flex().child(button(
+                "speaker-detection-cancel",
+                locale.text("cancel-speaker-detection").into(),
+                Reader::cancel_speaker_detection,
+                cx,
+            )));
         } else if !sources.is_empty() {
             let runtime_missing = sonafolio_speakers::LocalSpeakers::discover().is_err();
             panel = panel
@@ -249,17 +226,11 @@ impl Reader {
                             actions.child(button(
                                 "speaker-detect",
                                 if runtime_missing {
-                                    locale.pick(
-                                        "Install speaker detection",
-                                        "Installer la détection des intervenants",
-                                    )
+                                    locale.text("install-speaker-detection")
                                 } else if speakers.is_empty() {
-                                    locale.pick("Detect speakers", "Détecter les intervenants")
+                                    locale.text("detect-speakers")
                                 } else {
-                                    locale.pick(
-                                        "Detect speakers again",
-                                        "Relancer la détection des intervenants",
-                                    )
+                                    locale.text("detect-speakers-again")
                                 }
                                 .into(),
                                 if runtime_missing {
@@ -272,17 +243,14 @@ impl Reader {
                         })
                         .child(button(
                             "speaker-detection-options",
-                            locale
-                                .pick("Detection options", "Options de détection")
-                                .into(),
+                            locale.text("detection-options").into(),
                             |reader, cx| {
                                 reader.speakers.options = !reader.speakers.options;
                                 if reader.speakers.options && reader.speakers.count.is_none() {
                                     reader.speakers.count = Some(cx.new(|cx| {
                                         TextEntry::localized(
                                             cx.focus_handle(),
-                                            "Expected speaker count (optional)",
-                                            "Nombre d’intervenants attendu (facultatif)",
+                                            "expected-speaker-count-optional",
                                         )
                                     }));
                                 }
@@ -295,20 +263,16 @@ impl Reader {
                     let mut options = div().flex().flex_wrap().gap_2();
                     if sources.len() > 1 {
                         for (id, source, label) in [
-                            (
-                                "speaker-option-both",
-                                None,
-                                locale.pick("Both tracks", "Les deux pistes"),
-                            ),
+                            ("speaker-option-both", None, locale.text("both-tracks")),
                             (
                                 "speaker-option-mic",
                                 Some(SpeakerSource::Local),
-                                locale.pick("Microphone only", "Microphone uniquement"),
+                                locale.text("microphone-only"),
                             ),
                             (
                                 "speaker-option-meeting",
                                 Some(SpeakerSource::Remote),
-                                locale.pick("Meeting audio only", "Audio de la réunion uniquement"),
+                                locale.text("meeting-audio-only"),
                             ),
                         ] {
                             let label = if self.speakers.source == source {
@@ -353,10 +317,8 @@ impl Reader {
             let example = line.text.chars().take(105).collect::<String>();
             let seq = line.seq;
             let part = line.part_index;
-            let open_label = locale.pick(
-                format!("Open {label} in transcript"),
-                format!("Afficher {label} dans la transcription"),
-            );
+            let open_label =
+                locale.message("open-in-transcript", &[("label", (label).to_string())]);
             let source = crate::workspace::action(
                 ("speaker-review-cluster", index),
                 open_label,
@@ -406,9 +368,9 @@ impl Reader {
                 let active = self.playback.as_ref().and_then(Playback::speaker_sample) == Some(key);
                 let cluster = key.to_owned();
                 let sample = if active {
-                    locale.pick("Stop sample", "Arrêter l’extrait")
+                    locale.text("stop-sample")
                 } else {
-                    locale.pick("Listen", "Écouter")
+                    locale.text("listen")
                 };
                 identity = identity.child(
                     button(
@@ -505,9 +467,9 @@ impl Reader {
                 self.start_playback_clock(cx);
             }
             Err(error) => {
-                self.status = language(cx).pick(
-                    format!("Could not play the speaker sample. {error}"),
-                    format!("Impossible de lire l’extrait de voix. {error}"),
+                self.status = language(cx).message(
+                    "could-not-play-the-speaker-sample",
+                    &[("error", (error).to_string())],
                 );
             }
         }
@@ -600,10 +562,7 @@ impl Reader {
         let count = match count.map(str::parse::<u32>).transpose() {
             Ok(count) if count.is_none_or(|count| (1..=32).contains(&count)) => count,
             _ => {
-                self.status = language(cx).pick(
-                    "Enter a speaker count from 1 to 32, or leave it blank for automatic detection.",
-                    "Saisissez un nombre d’intervenants de 1 à 32 ou laissez le champ vide pour la détection automatique.",
-                ).into();
+                self.status = language(cx).text("enter-a-speaker-count-from-1-to").into();
                 cx.notify();
                 return;
             }
@@ -937,27 +896,19 @@ pub(super) fn speaker_label(row: &TranscriptRow, language: Language) -> String {
     if let Some((source, number)) = anonymous_speaker(row) {
         match source {
             "Local" => {
-                return language.pick(
-                    format!("Microphone speaker {number}"),
-                    format!("Voix micro {number}"),
-                );
+                return language.message("microphone-speaker", &[("number", (number).to_string())]);
             }
             "Remote" => {
-                return language.pick(
-                    format!("Meeting speaker {number}"),
-                    format!("Voix réunion {number}"),
-                );
+                return language.message("meeting-speaker", &[("number", (number).to_string())]);
             }
             _ => {}
         }
     }
     match (row.source.as_str(), row.label.as_str()) {
-        ("Local", "Me") => language.pick("Me", "Moi").into(),
-        ("Remote", "Them") => language.pick("Them", "Autres").into(),
-        ("System", "Recording event") => language
-            .pick("Recording event", "Événement d’enregistrement")
-            .into(),
-        ("System", "Unattributed") => language.pick("Unattributed", "Sans intervenant").into(),
+        ("Local", "Me") => language.text("me").into(),
+        ("Remote", "Them") => language.text("them").into(),
+        ("System", "Recording event") => language.text("recording-event").into(),
+        ("System", "Unattributed") => language.text("speakers-unattributed").into(),
         _ => row.label.clone(),
     }
 }
@@ -968,32 +919,24 @@ pub(super) fn transcript_cue(
 ) -> String {
     use sonafolio_notebook::speaker_hints::{LineCue, TileKind};
     match cue {
-        LineCue::SavedVoice(name) => language.pick(
-            format!("Possible saved voice · {name}"),
-            format!("Voix mémorisée possible · {name}"),
+        LineCue::SavedVoice(name) => {
+            language.message("possible-saved-voice", &[("name", (name).to_string())])
+        }
+        LineCue::MeetingTile(tile) if tile.kind == TileKind::Individual => language.message(
+            "speakers-meeting-tile",
+            &[("value1", (tile.name).to_string())],
         ),
-        LineCue::MeetingTile(tile) if tile.kind == TileKind::Individual => language.pick(
-            format!("Meeting tile · {}", tile.name),
-            format!("Vignette de réunion · {}", tile.name),
-        ),
-        LineCue::MeetingTile(tile) => language.pick(
-            format!("Shared device · {}", tile.name),
-            format!("Appareil partagé · {}", tile.name),
-        ),
+        LineCue::MeetingTile(tile) => {
+            language.message("shared-device", &[("value1", (tile.name).to_string())])
+        }
     }
 }
 
 pub(super) fn meeting_speaker_cue(name: &str, language: Language) -> String {
     if sonafolio_notebook::speaker_hints::room_tile(name) {
-        language.pick(
-            format!("Shared device · {name}"),
-            format!("Appareil partagé · {name}"),
-        )
+        language.message("speakers-shared-device", &[("name", (name).to_string())])
     } else {
-        language.pick(
-            format!("Possible speaker · {name}"),
-            format!("Intervenant possible · {name}"),
-        )
+        language.message("possible-speaker", &[("name", (name).to_string())])
     }
 }
 
@@ -1004,28 +947,15 @@ pub(super) fn anonymous_speaker(row: &TranscriptRow) -> Option<(&str, u64)> {
 impl DetectionNotice {
     fn label(&self, locale: Language) -> String {
         match self {
-            Self::Done(Some(warning)) => locale.pick(
-                format!("Speakers updated. {warning}"),
-                format!("Intervenants mis à jour. {warning}"),
-            ),
-            Self::Done(None) => locale
-                .pick("Speakers updated", "Intervenants mis à jour")
-                .into(),
-            Self::NoVoices => locale
-                .pick(
-                    "No new speakers were assigned.",
-                    "Aucun nouvel intervenant n’a été attribué.",
-                )
-                .into(),
-            Self::Cancelled => locale
-                .pick(
-                    "Speaker detection cancelled",
-                    "Détection des intervenants annulée",
-                )
-                .into(),
-            Self::Failed(error) => locale.pick(
-                format!("Speaker detection failed. {error}"),
-                format!("La détection des intervenants a échoué. {error}"),
+            Self::Done(Some(warning)) => {
+                locale.message("speakers-updated", &[("warning", (warning).to_string())])
+            }
+            Self::Done(None) => locale.text("speakers-speakers-updated").into(),
+            Self::NoVoices => locale.text("no-new-speakers-were-assigned").into(),
+            Self::Cancelled => locale.text("speaker-detection-cancelled").into(),
+            Self::Failed(error) => locale.message(
+                "speaker-detection-failed",
+                &[("error", (error).to_string())],
             ),
         }
     }

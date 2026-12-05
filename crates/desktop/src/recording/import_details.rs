@@ -21,31 +21,17 @@ pub(super) enum InvalidDate {
 impl InvalidDate {
     pub fn message(&self, locale: Language) -> &'static str {
         match self {
-            Self::Format => locale.pick(
-                "Enter the recorded date as YYYY-MM-DD HH:MM or as an ISO timestamp with an offset.",
-                "Saisissez la date au format AAAA-MM-JJ HH:MM ou au format ISO avec un décalage horaire.",
-            ),
-            Self::Ambiguous => locale.pick(
-                "This local time occurs twice. Enter an ISO timestamp with the intended offset, such as 2026-10-25T02:30:00+02:00.",
-                "Cette heure locale existe deux fois. Saisissez une date ISO avec le décalage voulu, par exemple 2026-10-25T02:30:00+02:00.",
-            ),
-            Self::MissingHour => locale.pick(
-                "This local time is skipped during the clock change. Choose a valid time or enter an ISO timestamp with an offset.",
-                "Cette heure locale est sautée lors du changement d’heure. Choisissez une heure valide ou saisissez une date ISO avec un décalage.",
-            ),
+            Self::Format => locale.text("enter-the-recorded-date-as-yyyy-mm"),
+            Self::Ambiguous => locale.text("this-local-time-occurs-twice-enter-an"),
+            Self::MissingHour => locale.text("this-local-time-is-skipped-during-the"),
         }
     }
 }
 
 impl ImportDetails {
     pub fn new(cx: &mut Context<Reader>) -> Self {
-        let date = cx.new(|cx| {
-            TextEntry::localized(
-                cx.focus_handle(),
-                "Recorded at (YYYY-MM-DD HH:MM)",
-                "Date de l’enregistrement (AAAA-MM-JJ HH:MM)",
-            )
-        });
+        let date =
+            cx.new(|cx| TextEntry::localized(cx.focus_handle(), "recorded-at-yyyy-mm-dd-hh-mm"));
         Self {
             date,
             suggestion: None,

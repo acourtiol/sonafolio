@@ -92,7 +92,7 @@ impl SpeakerEditor {
 
     pub fn render(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
-        let title = locale.pick("Speakers", "Intervenants");
+        let title = locale.text("speakers-speakers");
         let mut panel = div().flex().flex_col().gap_3().child(
             div()
                 .id("notebook-speakers-heading")
@@ -109,7 +109,7 @@ impl SpeakerEditor {
                     .gap_2()
                     .child(button(
                         "apply-speaker-name",
-                        locale.pick("Apply name", "Appliquer le nom").into(),
+                        locale.text("apply-name").into(),
                         |reader, cx| {
                             reader.edit_speakers(cx, |speakers, cx| speakers.apply_name(cx));
                         },
@@ -117,9 +117,7 @@ impl SpeakerEditor {
                     ))
                     .child(button(
                         "cancel-speaker-name",
-                        locale
-                            .pick("Cancel name edit", "Annuler la modification du nom")
-                            .into(),
+                        locale.text("cancel-name-edit").into(),
                         |reader, cx| {
                             reader.edit_speakers(cx, |speakers, _| speakers.name = None);
                         },
@@ -144,8 +142,8 @@ impl SpeakerEditor {
     ) -> impl IntoElement {
         let locale = language(cx);
         let title = match source {
-            SpeakerSource::Local => locale.pick("Microphone speakers", "Intervenants côté micro"),
-            SpeakerSource::Remote => locale.pick("Remote speakers", "Intervenants à distance"),
+            SpeakerSource::Local => locale.text("microphone-speakers"),
+            SpeakerSource::Remote => locale.text("remote-speakers"),
         };
         let mut people = div()
             .id(("notebook-speakers-side", index))
@@ -176,7 +174,7 @@ impl SpeakerEditor {
                 row = row
                     .child(button(
                         "rename-notebook-speaker",
-                        locale.pick("Rename", "Renommer").into(),
+                        locale.text("rename").into(),
                         move |reader, cx| {
                             reader.edit_speakers(cx, |speakers, cx| {
                                 speakers.start_name(
@@ -190,7 +188,7 @@ impl SpeakerEditor {
                     ))
                     .child(button(
                         "remove-notebook-speaker",
-                        locale.pick("Remove", "Retirer").into(),
+                        locale.text("remove").into(),
                         move |reader, cx| {
                             reader
                                 .edit_speakers(cx, |speakers, _| speakers.draft.remove(&remove_id));
@@ -210,9 +208,7 @@ impl SpeakerEditor {
             .gap_2()
             .child(button(
                 ("add-name-side", index),
-                locale
-                    .pick("Add named speaker", "Ajouter un intervenant nommé")
-                    .into(),
+                locale.text("add-named-speaker").into(),
                 move |reader, cx| {
                     reader.edit_speakers(cx, |speakers, cx| {
                         speakers.start_name(NameTarget::Add(source), "", cx)
@@ -222,9 +218,7 @@ impl SpeakerEditor {
             ))
             .child(button(
                 ("add-unnamed-side", index),
-                locale
-                    .pick("Add unnamed speaker", "Ajouter un intervenant sans nom")
-                    .into(),
+                locale.text("add-unnamed-speaker").into(),
                 move |reader, cx| {
                     reader.edit_speakers(cx, |speakers, _| {
                         speakers.draft.add(source, None, "", None);
@@ -241,15 +235,9 @@ impl SpeakerEditor {
             actions = actions.child(button(
                 ("show-collection-speakers", index),
                 if self.show_roster == Some(source) {
-                    locale.pick(
-                        "Hide collection roster",
-                        "Masquer la liste de la collection",
-                    )
+                    locale.text("hide-collection-roster")
                 } else {
-                    locale.pick(
-                        "Add from collection roster",
-                        "Ajouter depuis la liste de la collection",
-                    )
+                    locale.text("add-from-collection-roster")
                 }
                 .into(),
                 move |reader, cx| {
@@ -290,14 +278,8 @@ impl SpeakerEditor {
     }
 
     fn start_name(&mut self, target: NameTarget, current: &str, cx: &mut Context<Reader>) {
-        let input = cx.new(|cx| {
-            TextEntry::localized_with_value(
-                cx.focus_handle(),
-                "Speaker name",
-                "Nom de l’intervenant",
-                current,
-            )
-        });
+        let input = cx
+            .new(|cx| TextEntry::localized_with_value(cx.focus_handle(), "speaker-name", current));
         self.name = Some(NameEdit { target, input });
         self.show_roster = None;
         self.focus_pending = true;
@@ -315,10 +297,7 @@ impl SpeakerEditor {
 
 fn participant_label(person: &Participant, unnamed: usize, locale: Language) -> String {
     let mut label = if person.name.is_empty() {
-        locale.pick(
-            format!("Speaker {unnamed}"),
-            format!("Intervenant {unnamed}"),
-        )
+        locale.message("speakers-speaker", &[("unnamed", (unnamed).to_string())])
     } else {
         person.name.clone()
     };
@@ -327,7 +306,7 @@ fn participant_label(person: &Participant, unnamed: usize, locale: Language) -> 
         label.push_str(role);
     }
     if person.is_self {
-        label.push_str(locale.pick(" · You", " · Vous"));
+        label.push_str(locale.text("speakers-value"));
     }
     label
 }

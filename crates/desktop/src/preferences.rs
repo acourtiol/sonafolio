@@ -132,9 +132,9 @@ pub(super) fn preference_file() -> Option<PathBuf> {
 impl Reader {
     pub(super) fn save_preferences(&mut self) {
         if let Err(error) = self.try_save_preferences() {
-            self.status = self.appearance.language.resolve().pick(
-                format!("Could not save your app settings. {error}"),
-                format!("Impossible d’enregistrer les paramètres de l’application. {error}"),
+            self.status = self.appearance.language.resolve().message(
+                "could-not-save-your-app-settings",
+                &[("error", (error).to_string())],
             );
         }
     }

@@ -126,9 +126,9 @@ pub(super) fn recording_folder_warning(
     locale: crate::appearance::Language,
 ) -> Option<String> {
     let provider = synchronized_folder_provider(path)?;
-    Some(locale.pick(
-        format!("This folder can sync recordings through {provider}. Choose a local folder to keep active recordings on this computer."),
-        format!("Ce dossier peut synchroniser les enregistrements via {provider}. Choisissez un dossier local pour garder les enregistrements en cours sur cet ordinateur."),
+    Some(locale.message(
+        "this-folder-can-sync-recordings-through-choose",
+        &[("provider", (provider).to_string())],
     ))
 }
 
@@ -263,7 +263,7 @@ pub(super) fn render_audio_preference(
         .flex()
         .flex_col()
         .gap_2()
-        .child(locale.pick("Default meeting audio", "Audio de réunion par défaut"))
+        .child(locale.text("default-meeting-audio"))
         .child(render_audio_choices(id, Some(current), select, cx))
         .when_some(current.disclosure(locale), |panel, disclosure| {
             panel.child(audio_source_status(
@@ -282,7 +282,7 @@ pub(super) fn render_audio_choices(
     let locale = language(cx);
     crate::controls::select(
         id,
-        locale.pick("Recording source", "Source audio"),
+        locale.text("recording-source"),
         current,
         AudioPreference::ALL
             .into_iter()
@@ -292,9 +292,9 @@ pub(super) fn render_audio_choices(
                     choice.label(locale).into()
                 } else {
                     locale
-                        .pick(
-                            format!("{} · unavailable on this device", choice.label(locale)),
-                            format!("{} · indisponible sur cet appareil", choice.label(locale)),
+                        .message(
+                            "unavailable-on-this-device",
+                            &[("value1", (choice.label(locale)).to_string())],
                         )
                         .into()
                 };
@@ -475,22 +475,15 @@ impl RecordingPanel {
     fn render_retention_summary(&self, is_import: bool, cx: &Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
         let choice = match self.audio_retention {
-            AudioRetention::Flac => locale.pick(
-                "FLAC · lossless compressed audio",
-                "FLAC · audio compressé sans perte",
-            ),
-            AudioRetention::Wav => locale.pick(
-                "WAV · lossless, larger files",
-                "WAV · sans perte, fichiers plus volumineux",
-            ),
-            AudioRetention::TranscriptOnly => locale.pick(
-                "Transcript only · no saved playback audio",
-                "Transcription uniquement · sans piste audio de lecture enregistrée",
-            ),
+            AudioRetention::Flac => locale.text("flac-lossless-compressed-audio"),
+            AudioRetention::Wav => locale.text("wav-lossless-larger-files"),
+            AudioRetention::TranscriptOnly => {
+                locale.text("transcript-only-no-saved-playback-audio")
+            }
         };
-        let label = locale.pick(
-            format!("New recordings and imports · {choice}"),
-            format!("Nouveaux enregistrements et imports · {choice}"),
+        let label = locale.message(
+            "new-recordings-and-imports",
+            &[("choice", (choice).to_string())],
         );
         div()
             .id("capture-audio-retention-summary")
@@ -501,10 +494,11 @@ impl RecordingPanel {
             .when(
                 is_import && self.audio_retention == AudioRetention::TranscriptOnly,
                 |element| {
-                    element.child(div().text_sm().child(locale.pick(
-                        "The imported source file is kept unchanged for reference.",
-                        "Le fichier source importé reste inchangé pour référence.",
-                    )))
+                    element.child(
+                        div()
+                            .text_sm()
+                            .child(locale.text("the-imported-source-file-is-kept-unchanged")),
+                    )
                 },
             )
     }
@@ -572,7 +566,7 @@ impl RecordingPanel {
     pub fn render_microphone(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
         let inventory = self.microphone_inventory.as_ref();
-        let default = locale.pick("System default", "Par défaut du système");
+        let default = locale.text("system-default");
         let system_default = inventory
             .and_then(|devices| devices.default.as_ref())
             .map_or_else(
@@ -593,7 +587,7 @@ impl RecordingPanel {
             .flex()
             .flex_col()
             .gap_2()
-            .child(locale.pick("Microphone", "Microphone"))
+            .child(locale.text("playback-microphone"))
             .child(crate::controls::select(
                 "choose-microphone",
                 "Microphone",
@@ -609,14 +603,12 @@ impl RecordingPanel {
                 div()
                     .id("microphone-search")
                     .role(Role::Status)
-                    .child(locale.pick("Looking for microphones…", "Recherche de microphones…")),
+                    .child(locale.text("looking-for-microphones")),
             );
         } else {
             choices = choices.child(button(
                 "microphone-refresh",
-                locale
-                    .pick("Refresh microphones", "Actualiser les microphones")
-                    .into(),
+                locale.text("refresh-microphones").into(),
                 Reader::refresh_microphones,
                 cx,
             ));
@@ -625,9 +617,9 @@ impl RecordingPanel {
                     div()
                         .id("microphone-inventory-error")
                         .role(Role::Status)
-                        .child(locale.pick(
-                            format!("Could not list microphones. {error}"),
-                            format!("Impossible de lister les microphones. {error}"),
+                        .child(locale.message(
+                            "could-not-list-microphones",
+                            &[("error", (error).to_string())],
                         )),
                 );
             } else if inventory.is_some_and(|devices| devices.microphones.is_empty()) {
@@ -635,17 +627,19 @@ impl RecordingPanel {
                     div()
                         .id("microphone-inventory-empty")
                         .role(Role::Status)
-                        .child(locale.pick("No microphone found.", "Aucun microphone trouvé.")),
+                        .child(locale.text("no-microphone-found")),
                 );
             } else if let Some(id) = &self.microphone
                 && inventory.is_some_and(|devices| {
                     !devices.microphones.iter().any(|device| &device.id == id)
                 })
             {
-                choices = choices.child(div().id("microphone-inventory-missing").role(Role::Status).child(locale.pick(
-                    "Saved microphone unavailable. Recording will use the system default.",
-                    "Le microphone enregistré est indisponible. L’enregistrement utilisera le microphone par défaut.",
-                )));
+                choices = choices.child(
+                    div()
+                        .id("microphone-inventory-missing")
+                        .role(Role::Status)
+                        .child(locale.text("saved-microphone-unavailable-recording-will-use-the")),
+                );
             }
         }
         panel = panel.child(choices);
@@ -656,7 +650,7 @@ impl RecordingPanel {
         let locale = language(cx);
         crate::controls::switch(
             "toggle-live-captions",
-            locale.pick("Live captions", "Sous-titres en direct"),
+            locale.text("live-captions"),
             self.live_captions,
             |reader, _, cx| reader.toggle_live_captions(cx),
             cx,
@@ -667,13 +661,9 @@ impl RecordingPanel {
         let t = language(cx);
         let count = self.matter_ids.len();
         let label = if count == 0 {
-            t.pick("Choose collections", "Choisir des collections")
-                .to_owned()
+            t.text("choose-collections").to_owned()
         } else {
-            t.pick(
-                format!("Collections selected · {count}"),
-                format!("Collections sélectionnées · {count}"),
-            )
+            t.message("collections-selected", &[("count", (count).to_string())])
         };
         let mut panel = div().flex().flex_col().gap_2().child(button(
             "capture-collections",
@@ -735,10 +725,7 @@ impl RecordingPanel {
         if family == Some(Family::Parakeet) {
             let (helper, directory) = self.model_guide.parakeet_runtime().ok_or_else(|| {
                 locale
-                    .pick(
-                        "The Parakeet CPU engine is unavailable.",
-                        "Le moteur CPU de Parakeet est indisponible.",
-                    )
+                    .text("the-parakeet-cpu-engine-is-unavailable")
                     .to_owned()
             })?;
             return Ok(Some(parakeet_configuration(helper, directory, model)));
@@ -754,25 +741,20 @@ impl RecordingPanel {
         })
         .ok_or_else(|| {
             locale
-                .pick(
-                    "Choose a transcription engine before proceeding.",
-                    "Choisissez un moteur de transcription pour continuer.",
-                )
+                .text("choose-a-transcription-engine-before-proceeding")
                 .to_owned()
         })?;
         if engine.backend == Compute::CoreMl && !has_coreml_encoder(&model) {
-            return Err(locale.pick(
-                "Download the matching Core ML encoder for these Whisper weights, or choose another transcription engine.",
-                "Téléchargez l’encodeur Core ML correspondant à ces poids Whisper, ou choisissez un autre moteur de transcription.",
-            ).into());
+            return Err(locale
+                .text("download-the-matching-core-ml-encoder-for")
+                .into());
         }
         if matches!(engine.backend, Compute::OpenVinoNpu | Compute::OpenVinoGpu)
             && !sonafolio_speech::openvino::model_is_installed(&model)
         {
-            return Err(locale.pick(
-                "Download the matching OpenVINO Base or Small model from Transcription models.",
-                "Téléchargez le modèle OpenVINO Base ou Small correspondant dans les modèles de transcription.",
-            ).into());
+            return Err(locale
+                .text("download-the-matching-openvino-base-or-small")
+                .into());
         }
         let model = if engine.backend == Compute::FastFlowLmNpu {
             self.engines.fastflowlm_model_directory().unwrap_or(model)
@@ -883,7 +865,7 @@ impl RecordingPanel {
                 panel.child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(locale.pick("Recording source", "Source audio")),
+                        .child(locale.text("recording-source")),
                 )
             })
             .child(render_audio_choices(
@@ -913,9 +895,7 @@ impl RecordingPanel {
                         .gap_2()
                         .child(button(
                             "capture-retry-playback",
-                            locale
-                                .pick("Retry playback", "Réessayer le son système")
-                                .into(),
+                            locale.text("retry-playback").into(),
                             |r, c| {
                                 if let Some(audio_only) = r.recording.retry_playback_audio_only {
                                     r.start_recording_with_audio_only(audio_only, c);
@@ -927,12 +907,7 @@ impl RecordingPanel {
                         ))
                         .child(button(
                             "capture-mic-once",
-                            locale
-                                .pick(
-                                    "Use microphone only for this meeting",
-                                    "Utiliser le micro seul pour cette réunion",
-                                )
-                                .into(),
+                            locale.text("use-microphone-only-for-this-meeting").into(),
                             |r, c| r.choose_meeting_audio(AudioPreference::Microphone, c),
                             cx,
                         )),
@@ -944,16 +919,13 @@ impl RecordingPanel {
             if let Some(choice) = self.meeting_audio.process() {
                 apps = apps.child(audio_source_status(
                     "capture-selected-app",
-                    locale.pick(
-                        format!("Selected · {}", choice.name),
-                        format!("Sélection · {}", choice.name),
-                    ),
+                    locale.message("selected", &[("value1", (choice.name).to_string())]),
                 ));
             }
             if self.app_scan.is_none() {
                 apps = apps.child(button(
                     "capture-refresh-apps",
-                    locale.pick("Refresh list", "Actualiser la liste").into(),
+                    locale.text("refresh-list").into(),
                     move |r, c| r.scan_audio_processes(preference, c),
                     cx,
                 ));
@@ -961,31 +933,25 @@ impl RecordingPanel {
             if self.app_scan.is_some() {
                 apps = apps.child(audio_source_status(
                     "capture-app-scan",
-                    locale
-                        .pick(
-                            "Checking playback apps…",
-                            "Vérification des applications qui lisent du son…",
-                        )
-                        .into(),
+                    locale.text("checking-playback-apps").into(),
                 ));
             }
             if let Some(choices) = &self.process_choices {
                 if choices.playback_unavailable {
                     apps = apps.child(audio_source_status(
                         "capture-app-scan-unavailable",
-                        locale.pick(
-                            "Playback apps could not be checked. Running Zoom and Webex apps may still be listed.",
-                            "Impossible de vérifier quelles applications lisent du son. Zoom et Webex peuvent apparaître s’ils sont ouverts.",
-                        ).into(),
+                        locale
+                            .text("playback-apps-could-not-be-checked-running")
+                            .into(),
                     ));
                 } else if choices.isolated.is_empty() && choices.shared.is_empty() {
-                    apps = apps.child(div().text_sm().child(if choices.teams_search && cfg!(windows) { locale.pick(
-                        "No visible Teams window found. Open Teams and search again.",
-                        "Aucune fenêtre Teams visible. Ouvrez Teams et relancez la recherche.",
-                    ) } else { locale.pick(
-                        "Start playing audio in the app you want to capture, then search again.",
-                        "Lancez la lecture du son dans l’application à enregistrer, puis relancez la recherche.",
-                    ) }));
+                    apps = apps.child(div().text_sm().child(
+                        if choices.teams_search && cfg!(windows) {
+                            locale.text("no-visible-teams-window-found-open-teams")
+                        } else {
+                            locale.text("start-playing-audio-in-the-app-you")
+                        },
+                    ));
                 }
                 if !choices.isolated.is_empty() {
                     let options = choices
@@ -999,7 +965,7 @@ impl RecordingPanel {
                                 choice
                                     .window_title()
                                     .map_or_else(String::new, |title| format!(" · {title}")),
-                                locale.pick("process", "processus"),
+                                locale.text("process"),
                                 process.pid,
                             );
                             (process.pid, label.into(), true)
@@ -1007,7 +973,7 @@ impl RecordingPanel {
                         .collect();
                     apps = apps.child(crate::controls::select(
                         "capture-app",
-                        locale.pick("Playback app", "Application de lecture"),
+                        locale.text("playback-app"),
                         self.meeting_audio.process().map(|process| process.pid),
                         options,
                         None,
@@ -1024,9 +990,9 @@ impl RecordingPanel {
                         .join(", ");
                     apps = apps.child(audio_source_status(
                         "capture-shared-apps",
-                        locale.pick(
-                            format!("Shared playback · {names}. Choose System audio to capture it, or pair a Chrome meeting tab."),
-                            format!("Audio partagé · {names}. Choisissez l’audio système ou associez un onglet de réunion Chrome."),
+                        locale.message(
+                            "shared-playback-choose-system-audio-to-capture",
+                            &[("names", (names).to_string())],
                         ),
                     ));
                 }
@@ -1059,19 +1025,11 @@ impl RecordingPanel {
         if self.audio_change.is_some() {
             return panel.child(audio_source_status(
                 "capture-switching-audio",
-                locale
-                    .pick(
-                        "Changing meeting audio…",
-                        "Changement de l’audio de réunion…",
-                    )
-                    .into(),
+                locale.text("changing-meeting-audio").into(),
             ));
         }
         if self.confirm_system_audio.is_some() {
-            let warning = locale.pick(
-                "System audio can include other apps and notifications. Use it for this recording?",
-                "L’audio système peut inclure d’autres applications et des notifications. L’utiliser pour cet enregistrement ?",
-            );
+            let warning = locale.text("system-audio-can-include-other-apps-and");
             return panel
                 .child(
                     div()
@@ -1087,15 +1045,13 @@ impl RecordingPanel {
                         .gap_2()
                         .child(button(
                             "capture-confirm-system-audio",
-                            locale
-                                .pick("Use system audio", "Utiliser l’audio système")
-                                .into(),
+                            locale.text("use-system-audio").into(),
                             Reader::confirm_switch_to_system_audio,
                             cx,
                         ))
                         .child(button(
                             "capture-cancel-system-audio",
-                            locale.pick("Cancel", "Annuler").into(),
+                            locale.text("cancel").into(),
                             Reader::cancel_switch_to_system_audio,
                             cx,
                         )),
@@ -1110,15 +1066,9 @@ impl RecordingPanel {
         let remote = &reader.remote_inference.transcription;
         let locale = language(cx);
         let heading = match &self.setup {
-            AudioSetup::Record => locale.pick("Record a meeting", "Enregistrer une réunion"),
-            AudioSetup::Import => locale.pick(
-                "Import an audio or video recording",
-                "Importer un enregistrement audio ou vidéo",
-            ),
-            AudioSetup::Retranscribe(_) => locale.pick(
-                "Re-transcribe retained audio",
-                "Retranscrire l’enregistrement audio",
-            ),
+            AudioSetup::Record => locale.text("record-a-meeting"),
+            AudioSetup::Import => locale.text("import-an-audio-or-video-recording"),
+            AudioSetup::Retranscribe(_) => locale.text("re-transcribe-retained-audio"),
         };
         let title = crate::workspace::heading("capture-title", heading);
         let mut panel = div()
@@ -1142,25 +1092,19 @@ impl RecordingPanel {
         if let Some(recording) = &self.active {
             let progress = recording.progress();
             let transcript_only = recording.audio_retention() == AudioRetention::TranscriptOnly;
-            let phase =
-                if self.stopping && matches!(progress.phase, Phase::Recording | Phase::Paused) {
-                    locale.pick("Stopping capture…", "Arrêt de l’enregistrement…")
-                } else {
-                    match progress.phase {
-                        Phase::Recording => locale.pick("Recording", "Enregistrement"),
-                        Phase::Paused => locale.pick("Paused", "En pause"),
-                        Phase::Finalizing if transcript_only => locale.pick(
-                            "Saving the transcript…",
-                            "Enregistrement de la transcription…",
-                        ),
-                        Phase::Finalizing => {
-                            locale.pick("Saving audio…", "Enregistrement du fichier audio…")
-                        }
-                        Phase::Transcribing => {
-                            locale.pick("Transcribing locally…", "Transcription locale en cours…")
-                        }
-                    }
-                };
+            let phase = if self.stopping
+                && matches!(progress.phase, Phase::Recording | Phase::Paused)
+            {
+                locale.text("stopping-capture")
+            } else {
+                match progress.phase {
+                    Phase::Recording => locale.text("recording-recording"),
+                    Phase::Paused => locale.text("paused"),
+                    Phase::Finalizing if transcript_only => locale.text("saving-the-transcript"),
+                    Phase::Finalizing => locale.text("saving-audio"),
+                    Phase::Transcribing => locale.text("transcribing-locally"),
+                }
+            };
             let elapsed = progress.elapsed.as_millis().min(u128::from(u64::MAX)) as u64;
             let palette = colors(cx);
             let name = self
@@ -1168,7 +1112,7 @@ impl RecordingPanel {
                 .as_ref()
                 .map(|t| t.read(cx).value().trim())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| locale.pick("Meeting notebook", "Carnet de réunion"));
+                .unwrap_or_else(|| locale.text("meeting-notebook"));
             let top = div()
                 .flex()
                 .flex_wrap()
@@ -1186,9 +1130,9 @@ impl RecordingPanel {
                 .child(button(
                     "capture-open-notebooks",
                     if reader.notebook.is_some() {
-                        locale.pick("Back to notebook", "Retour au carnet")
+                        locale.text("back-to-notebook")
                     } else {
-                        locale.pick("Browse notebooks", "Parcourir les carnets")
+                        locale.text("browse-notebooks")
                     }
                     .into(),
                     Reader::browse_during_recording,
@@ -1233,15 +1177,15 @@ impl RecordingPanel {
             let mut buttons = div().flex().flex_wrap().items_center().gap_3();
             if !self.stopping && matches!(progress.phase, Phase::Recording | Phase::Paused) {
                 let toggle = if progress.phase == Phase::Paused {
-                    locale.pick("Resume", "Reprendre")
+                    locale.text("resume")
                 } else {
-                    locale.pick("Pause", "Pause")
+                    locale.text("pause")
                 };
                 if progress.microphone_mute_pending {
                     let pending = if progress.microphone_muted {
-                        locale.pick("Opening microphone…", "Ouverture du microphone…")
+                        locale.text("opening-microphone")
                     } else {
-                        locale.pick("Muting microphone…", "Coupure du microphone…")
+                        locale.text("muting-microphone")
                     };
                     buttons = buttons.child(
                         div()
@@ -1267,16 +1211,14 @@ impl RecordingPanel {
                     ))
                     .child(crate::workspace::primary(
                         "capture-stop",
-                        locale
-                            .pick("Stop and save", "Arrêter et enregistrer")
-                            .into(),
+                        locale.text("stop-and-save").into(),
                         Reader::stop_recording,
                         cx,
                     ));
                 if crate::recording_indicator::supports_compact_console() {
                     buttons = buttons.child(button(
                         "capture-compact-console",
-                        locale.pick("Collapse console", "Réduire la console").into(),
+                        locale.text("collapse-console").into(),
                         Reader::collapse_recording_console,
                         cx,
                     ));
@@ -1284,9 +1226,7 @@ impl RecordingPanel {
             } else if progress.phase == Phase::Transcribing {
                 buttons = buttons.child(button(
                     "capture-cancel-text",
-                    locale
-                        .pick("Skip remaining transcription", "Arrêter la transcription")
-                        .into(),
+                    locale.text("skip-remaining-transcription").into(),
                     Reader::cancel_recording_transcription,
                     cx,
                 ));
@@ -1305,7 +1245,7 @@ impl RecordingPanel {
                 let mut meters = div().flex().flex_wrap().gap_4().child(audio_meter(
                     "mic-level",
                     if progress.microphone_muted {
-                        locale.pick("Microphone muted", "Microphone coupé")
+                        locale.text("microphone-muted")
                     } else {
                         "Microphone"
                     },
@@ -1319,7 +1259,7 @@ impl RecordingPanel {
                 if let Some(level) = progress.levels.meeting {
                     meters = meters.child(audio_meter(
                         "meeting-level",
-                        locale.pick("Meeting audio", "Audio de la réunion"),
+                        locale.text("meeting-audio"),
                         if progress.phase == Phase::Paused {
                             0
                         } else {
@@ -1338,20 +1278,14 @@ impl RecordingPanel {
                 );
                 console = console.child(audio_source_status(
                     "capture-active-source",
-                    locale.pick(
-                        format!("Active audio · {source}"),
-                        format!("Audio actif · {source}"),
-                    ),
+                    locale.message("active-audio", &[("source", (source).to_string())]),
                 ));
                 if let Some(pending) = &progress.remote_on_resume {
                     let source =
                         meeting_audio::source_name(pending, self.automatic_route.as_ref(), locale);
                     panel = panel.child(audio_source_status(
                         "capture-source-on-resume",
-                        locale.pick(
-                            format!("On resume · {source}"),
-                            format!("À la reprise · {source}"),
-                        ),
+                        locale.message("on-resume", &[("source", (source).to_string())]),
                     ));
                 }
                 if !self.stopping {
@@ -1365,12 +1299,7 @@ impl RecordingPanel {
                 panel = panel.child(
                     button(
                         "capture-legacy-pairing",
-                        locale
-                            .pick(
-                                "Pair an older extension…",
-                                "Associer une ancienne extension…",
-                            )
-                            .into(),
+                        locale.text("pair-an-older-extension").into(),
                         |reader, cx| {
                             reader.recording.show_legacy_pairing =
                                 !reader.recording.show_legacy_pairing;
@@ -1381,10 +1310,7 @@ impl RecordingPanel {
                     .aria_expanded(self.show_legacy_pairing),
                 );
                 if self.show_legacy_pairing {
-                    let pairing_label = format!(
-                        "{} · {code}",
-                        locale.pick("Chrome pairing code", "Code d’association Chrome")
-                    );
+                    let pairing_label = format!("{} · {code}", locale.text("chrome-pairing-code"));
                     panel = panel.child(
                         div()
                             .flex()
@@ -1399,7 +1325,7 @@ impl RecordingPanel {
                             )
                             .child(button(
                                 "capture-copy-code",
-                                locale.pick("Copy code", "Copier le code").into(),
+                                locale.text("copy-code").into(),
                                 Reader::copy_pairing_code,
                                 cx,
                             )),
@@ -1424,12 +1350,7 @@ impl RecordingPanel {
                         |row| {
                             row.child(button(
                                 "capture-mark-note",
-                                locale
-                                    .pick(
-                                        "Mark text as decision",
-                                        "Marquer le texte comme décision",
-                                    )
-                                    .into(),
+                                locale.text("mark-text-as-decision").into(),
                                 Reader::mark_note_decision,
                                 cx,
                             ))
@@ -1438,9 +1359,9 @@ impl RecordingPanel {
                     .child(button(
                         "capture-more-markers",
                         if self.more_markers {
-                            locale.pick("Hide other markers", "Masquer les autres repères")
+                            locale.text("hide-other-markers")
                         } else {
-                            locale.pick("Add a moment…", "Ajouter un repère…")
+                            locale.text("add-a-moment")
                         }
                         .into(),
                         |reader, cx| {
@@ -1496,10 +1417,7 @@ impl RecordingPanel {
                 panel = panel.child(div().id("capture-notice").role(Role::Status).child(notice));
             }
             if progress.low_disk_space {
-                let warning = locale.pick(
-                    "Low disk space. The rest of this recording may be incomplete. Free space now.",
-                    "Espace disque faible. La suite de l’enregistrement pourrait être incomplète. Libérez de l’espace maintenant.",
-                );
+                let warning = locale.text("low-disk-space-the-rest-of-this");
                 panel = panel.child(
                     div()
                         .id("capture-low-disk-space")
@@ -1513,39 +1431,40 @@ impl RecordingPanel {
             let microphone = if health.microphone_stalled {
                 Some((
                     Role::Alert,
-                    locale.pick(
-                        "Microphone audio stopped arriving. Check the selected input.",
-                        "Le microphone ne transmet plus d’audio. Vérifiez l’entrée sélectionnée.",
-                    ),
+                    locale.text("microphone-audio-stopped-arriving-check-the-selected"),
                 ))
             } else if progress.microphone_muted || progress.microphone_device_muted {
                 None
             } else if health.microphone_silent {
-                Some((Role::Status, locale.pick(
-                    "The microphone has been quiet for 15 seconds. Check the selected input.",
-                    "Le microphone est silencieux depuis 15 secondes. Vérifiez l’entrée sélectionnée.",
-                )))
+                Some((
+                    Role::Status,
+                    locale.text("the-microphone-has-been-quiet-for-15"),
+                ))
             } else {
-                health.microphone_near_zero.then(|| (Role::Status, locale.pick(
-                    "Microphone level is near zero. Check the selected input and its mute control.",
-                    "Le niveau du microphone est presque nul. Vérifiez l’entrée sélectionnée et son réglage de coupure.",
-                )))
+                health.microphone_near_zero.then(|| {
+                    (
+                        Role::Status,
+                        locale.text("microphone-level-is-near-zero-check-the"),
+                    )
+                })
             };
             let meeting = if health.meeting_stalled {
-                Some((Role::Alert, locale.pick(
-                    "Meeting audio stopped arriving. Check the selected source.",
-                    "La source de la réunion ne transmet plus d’audio. Vérifiez la source sélectionnée.",
-                )))
+                Some((
+                    Role::Alert,
+                    locale.text("meeting-audio-stopped-arriving-check-the-selected"),
+                ))
             } else if health.meeting_silent {
-                Some((Role::Status, locale.pick(
-                    "Meeting audio has been quiet for 15 seconds. Check that the meeting audio is playing.",
-                    "L’audio de la réunion est silencieux depuis 15 secondes. Vérifiez que le son de la réunion est diffusé.",
-                )))
+                Some((
+                    Role::Status,
+                    locale.text("meeting-audio-has-been-quiet-for-15"),
+                ))
             } else {
-                health.meeting_near_zero.then(|| (Role::Status, locale.pick(
-                    "Meeting audio level is near zero. Check that the selected source is playing audio.",
-                    "Le niveau audio de la réunion est presque nul. Vérifiez que la source sélectionnée diffuse du son.",
-                )))
+                health.meeting_near_zero.then(|| {
+                    (
+                        Role::Status,
+                        locale.text("meeting-audio-level-is-near-zero-check"),
+                    )
+                })
             };
             for (id, warning) in [
                 ("capture-microphone-health", microphone),
@@ -1574,10 +1493,7 @@ impl RecordingPanel {
                 );
             }
             if recording.transcript_only_is_incomplete() {
-                let notice = locale.pick(
-                    "Transcription missed some speech. Sonafolio will save the text it captured.",
-                    "Des paroles n’ont pas pu être transcrites. Sonafolio enregistrera le texte disponible.",
-                );
+                let notice = locale.text("transcription-missed-some-speech-sonafolio-will-save");
                 panel = panel.child(
                     div()
                         .id("capture-transcript-incomplete")
@@ -1589,10 +1505,7 @@ impl RecordingPanel {
             if progress.microphone_muted
                 && matches!(progress.phase, Phase::Recording | Phase::Paused)
             {
-                let muted = locale.pick(
-                    "Your microphone is muted in Sonafolio.",
-                    "Votre microphone est coupé dans Sonafolio.",
-                );
+                let muted = locale.text("your-microphone-is-muted-in-sonafolio");
                 panel = panel.child(
                     div()
                         .id("capture-mic-muted")
@@ -1603,10 +1516,7 @@ impl RecordingPanel {
             }
             if matches!(progress.phase, Phase::Recording | Phase::Paused) && !self.stopping {
                 if progress.microphone_device_muted && !progress.microphone_muted {
-                    let notice = locale.pick(
-                        "Your microphone device is muted.",
-                        "Votre microphone est coupé au niveau du périphérique.",
-                    );
+                    let notice = locale.text("your-microphone-device-is-muted");
                     panel = panel.child(
                         div()
                             .id("capture-mic-device-muted")
@@ -1625,9 +1535,9 @@ impl RecordingPanel {
                 && let Some(actual) = progress.microphone.as_deref()
             {
                 panel = panel.child(div().id("capture-mic-fallback").role(Role::Status).child(
-                    locale.pick(
-                        format!("Selected microphone unavailable. Using {actual}."),
-                        format!("Microphone sélectionné indisponible. {actual} est utilisé."),
+                    locale.message(
+                        "selected-microphone-unavailable-using",
+                        &[("actual", (actual).to_string())],
                     ),
                 ));
             }
@@ -1661,42 +1571,27 @@ impl RecordingPanel {
                 .child(panel);
         }
         if self.stopping {
-            return panel.child(div().id("capture-finishing").role(Role::Status).child(
-                locale.pick(
-                    "Opening the saved recording…",
-                    "Ouverture de l’enregistrement…",
-                ),
-            ));
+            return panel.child(
+                div()
+                    .id("capture-finishing")
+                    .role(Role::Status)
+                    .child(locale.text("opening-the-saved-recording")),
+            );
         }
         if self.starting {
             let (message, cancel) = match &self.setup {
-                AudioSetup::Record => (
-                    locale.pick(
-                        "Opening audio devices…",
-                        "Ouverture des périphériques audio…",
-                    ),
-                    None,
-                ),
+                AudioSetup::Record => (locale.text("opening-audio-devices"), None),
                 AudioSetup::Import => (
-                    locale.pick(
-                        "Importing audio and preparing the notebook…",
-                        "Importation et préparation du carnet…",
-                    ),
-                    Some(locale.pick("Cancel import", "Annuler l’importation")),
+                    locale.text("importing-audio-and-preparing-the-notebook"),
+                    Some(locale.text("cancel-import")),
                 ),
                 AudioSetup::Retranscribe(_) if self.remote_transcription.is_some() => (
-                    locale.pick(
-                        "Sending speech for transcription…",
-                        "Envoi de la parole pour transcription…",
-                    ),
-                    Some(locale.pick("Cancel transcription", "Annuler la transcription")),
+                    locale.text("sending-speech-for-transcription"),
+                    Some(locale.text("cancel-transcription")),
                 ),
                 AudioSetup::Retranscribe(_) => (
-                    locale.pick(
-                        "Transcribing retained audio…",
-                        "Transcription de l’enregistrement…",
-                    ),
-                    Some(locale.pick("Cancel transcription", "Annuler la transcription")),
+                    locale.text("transcribing-retained-audio"),
+                    Some(locale.text("cancel-transcription")),
                 ),
             };
             return panel
@@ -1719,12 +1614,9 @@ impl RecordingPanel {
         let is_import = matches!(&self.setup, AudioSetup::Import);
         if is_recording {
             let options = if self.setup_options {
-                locale.pick(
-                    "Hide recording options",
-                    "Masquer les options d’enregistrement",
-                )
+                locale.text("hide-recording-options")
             } else {
-                locale.pick("Recording options", "Options d’enregistrement")
+                locale.text("recording-options")
             };
             panel = panel
                 .children(self.title_input.clone())
@@ -1752,11 +1644,7 @@ impl RecordingPanel {
             }
         }
         let library = self.library.as_ref().map_or_else(
-            || {
-                locale
-                    .pick("Choose a save folder", "Choisir un dossier de destination")
-                    .to_owned()
-            },
+            || locale.text("choose-a-save-folder").to_owned(),
             |path| path.display().to_string(),
         );
         panel = panel.when(is_recording || is_import, |panel| {
@@ -1769,10 +1657,7 @@ impl RecordingPanel {
                         .rounded_md()
                         .p_3()
                         .bg(colors(cx).surface)
-                        .child(
-                            locale
-                                .pick("Save recordings to", "Enregistrer les enregistrements dans"),
-                        )
+                        .child(locale.text("save-recordings-to"))
                         .child(div().text_sm().child(library))
                         .when_some(
                             self.library
@@ -1790,9 +1675,7 @@ impl RecordingPanel {
                         )
                         .child(button(
                             "capture-library",
-                            locale
-                                .pick("Choose local folder", "Choisir un dossier local")
-                                .into(),
+                            locale.text("choose-local-folder").into(),
                             |reader, cx| reader.pick_capture_path(Pick::Library, cx),
                             cx,
                         )),
@@ -1810,10 +1693,7 @@ impl RecordingPanel {
                     .gap_2()
                     .child(button(
                         "import-wav-file",
-                        filename(
-                            &self.import_file,
-                            locale.pick("Choose media file", "Choisir un fichier multimédia"),
-                        ),
+                        filename(&self.import_file, locale.text("choose-media-file")),
                         |reader, cx| reader.pick_capture_path(Pick::Audio, cx),
                         cx,
                     ))
@@ -1830,15 +1710,9 @@ impl RecordingPanel {
                     .child(button(
                         "import-split",
                         if self.split_channels {
-                            locale.pick(
-                                "Use separate stereo tracks",
-                                "Utiliser des pistes stéréo séparées",
-                            )
+                            locale.text("use-separate-stereo-tracks")
                         } else {
-                            locale.pick(
-                                "Mix channels into one track",
-                                "Mixer les canaux sur une piste",
-                            )
+                            locale.text("mix-channels-into-one-track")
                         }
                         .into(),
                         Reader::toggle_split_channels,
@@ -1856,10 +1730,7 @@ impl RecordingPanel {
                 .child(self.render_microphone(cx))
                 .child(reader.render_microphone_test(cx));
         } else {
-            panel = panel.child(locale.pick(
-                "The new transcript will appear alongside your previous versions.",
-                "La nouvelle transcription apparaîtra avec les versions précédentes.",
-            ));
+            panel = panel.child(locale.text("the-new-transcript-will-appear-alongside-your"));
             if remote.enabled {
                 panel = panel.child(self.render_transcription_target(remote, cx));
                 if self.remote_transcription.is_some() {
@@ -1872,9 +1743,9 @@ impl RecordingPanel {
                 div().flex().flex_wrap().gap_3().child(button(
                     "capture-companion",
                     if self.browser_companion {
-                        locale.pick("Chrome companion on", "Compagnon Chrome activé")
+                        locale.text("chrome-companion-on")
                     } else {
-                        locale.pick("Chrome companion off", "Compagnon Chrome désactivé")
+                        locale.text("chrome-companion-off")
                     }
                     .into(),
                     Reader::toggle_browser_companion,
@@ -1898,7 +1769,7 @@ impl RecordingPanel {
                 .rounded_md()
                 .p_3()
                 .bg(colors(cx).surface)
-                .child(locale.pick("Transcribe locally", "Transcription locale"))
+                .child(locale.text("transcribe-locally"))
                 .child(self.model_guide.render(is_recording || is_import, live, cx))
                 .when(self.model_guide.choice != ModelChoice::AudioOnly, |panel| {
                     panel
@@ -1906,19 +1777,27 @@ impl RecordingPanel {
                             panel.child(self.live_caption_option(cx))
                         })
                         .when(parakeet, |panel| {
-                            let note = locale.pick(
-                                "Parakeet uses the CPU and detects the language automatically.",
-                                "Parakeet utilise le processeur et détecte la langue automatiquement.",
-                            );
+                            let note = locale.text("parakeet-uses-the-cpu-and-detects-the");
                             panel.child(
-                                div().id("capture-parakeet-mode").role(Role::Note)
-                                    .aria_label(note).text_sm().child(note),
+                                div()
+                                    .id("capture-parakeet-mode")
+                                    .role(Role::Note)
+                                    .aria_label(note)
+                                    .text_sm()
+                                    .child(note),
                             )
                         })
                         .when_some(measured_engine, |panel, engine| {
-                            let note = locale.pick(format!("Tested engine · {engine}"), format!("Moteur testé · {engine}"));
-                            panel.child(div().id("capture-tested-engine").role(Role::Note)
-                                .aria_label(note.clone()).text_sm().child(note))
+                            let note = locale
+                                .message("tested-engine", &[("engine", (engine).to_string())]);
+                            panel.child(
+                                div()
+                                    .id("capture-tested-engine")
+                                    .role(Role::Note)
+                                    .aria_label(note.clone())
+                                    .text_sm()
+                                    .child(note),
+                            )
                         })
                         .when(show_engine_setup, |panel| {
                             panel.child(self.engines.render_setup(self.custom_whisper(), cx))
@@ -1932,20 +1811,11 @@ impl RecordingPanel {
                                     row.child(button(
                                         "capture-speech-runtime",
                                         if self.mlx {
-                                            locale.pick(
-                                                "Engine · MLX Whisper",
-                                                "Moteur · MLX Whisper",
-                                            )
+                                            locale.text("engine-mlx-whisper")
                                         } else if parakeet {
-                                            locale.pick(
-                                                "Switch to MLX Whisper",
-                                                "Passer à MLX Whisper",
-                                            )
+                                            locale.text("switch-to-mlx-whisper")
                                         } else {
-                                            locale.pick(
-                                                "Engine · Whisper.cpp",
-                                                "Moteur · Whisper.cpp",
-                                            )
+                                            locale.text("engine-whisper-cpp")
                                         }
                                         .into(),
                                         Reader::toggle_speech_runtime,
@@ -1955,9 +1825,7 @@ impl RecordingPanel {
                                 .when(!self.mlx, |row| {
                                     row.child(button(
                                         "capture-engine-settings",
-                                        locale
-                                            .pick("Engine settings", "Paramètres du moteur")
-                                            .into(),
+                                        locale.text("engine-settings").into(),
                                         Reader::show_settings,
                                         cx,
                                     ))
@@ -1977,10 +1845,7 @@ impl RecordingPanel {
         }
         let title = self.notepad.as_ref()?.suggested_title()?;
         let shown = notepad::abbreviated_title(&title);
-        let label = language(cx).pick(
-            format!("Use ‘{shown}’ as title"),
-            format!("Utiliser « {shown} » comme titre"),
-        );
+        let label = language(cx).message("use-as-title", &[("shown", (shown).to_string())]);
         Some(
             button(
                 "use-note-title",
@@ -2022,24 +1887,16 @@ impl RecordingPanel {
                     && self.automatic_route == Some(AutomaticRoute::Unavailable);
                 if pending_process || missing_playback {
                     let message = if pending_process {
-                        locale.pick(
-                            "Choose an available app to start recording.",
-                            "Choisissez une application disponible pour enregistrer.",
-                        )
+                        locale.text("choose-an-available-app-to-start-recording")
                     } else {
-                        locale.pick(
-                            "Connect a playback device or select another source.",
-                            "Connectez une sortie audio ou choisissez une autre source.",
-                        )
+                        locale.text("connect-a-playback-device-or-select-another")
                     };
                     actions.child(audio_source_status(
                         "capture-start-unavailable",
                         message.into(),
                     ))
                 } else if speech_missing {
-                    let configure = locale
-                        .pick("Set up transcription", "Configurer la transcription")
-                        .to_owned();
+                    let configure = locale.text("set-up-transcription").to_owned();
                     if self.audio_retention == AudioRetention::TranscriptOnly {
                         actions.child(crate::workspace::primary(
                             "capture-setup-speech",
@@ -2051,9 +1908,7 @@ impl RecordingPanel {
                         actions
                             .child(crate::workspace::primary(
                                 "capture-audio-only-once",
-                                locale
-                                    .pick("Record audio now", "Enregistrer l’audio maintenant")
-                                    .into(),
+                                locale.text("record-audio-now").into(),
                                 Reader::start_audio_only_once,
                                 cx,
                             ))
@@ -2066,22 +1921,12 @@ impl RecordingPanel {
                     }
                 } else {
                     let label = match &self.setup {
-                        AudioSetup::Record => {
-                            locale.pick("Start recording", "Démarrer l’enregistrement")
-                        }
-                        AudioSetup::Import => {
-                            locale.pick("Import recording", "Importer l’enregistrement")
-                        }
+                        AudioSetup::Record => locale.text("start-recording"),
+                        AudioSetup::Import => locale.text("import-recording"),
                         AudioSetup::Retranscribe(_) if self.remote_transcription.is_some() => {
-                            locale.pick(
-                                "Send audio and create version",
-                                "Envoyer l’audio et créer la version",
-                            )
+                            locale.text("send-audio-and-create-version")
                         }
-                        AudioSetup::Retranscribe(_) => locale.pick(
-                            "Create transcript version",
-                            "Créer une version de transcription",
-                        ),
+                        AudioSetup::Retranscribe(_) => locale.text("create-transcript-version"),
                     };
                     actions.child(crate::workspace::primary(
                         "capture-start",
@@ -2093,7 +1938,7 @@ impl RecordingPanel {
             })
             .child(button(
                 "capture-cancel",
-                locale.pick("Back", "Retour").into(),
+                locale.text("back").into(),
                 Reader::hide_recording_setup,
                 cx,
             ))
@@ -2111,7 +1956,7 @@ impl RecordingPanel {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().child(locale.pick("Transcribe on", "Transcrire sur")))
+            .child(div().child(locale.text("transcribe-on")))
             .child(
                 div()
                     .flex()
@@ -2119,14 +1964,14 @@ impl RecordingPanel {
                     .gap_2()
                     .child(option(
                         ("transcription-target", 0),
-                        locale.pick("This computer", "Sur cet ordinateur"),
+                        locale.text("this-computer"),
                         remote.is_none(),
                         |reader, cx| reader.choose_retranscription_target(false, cx),
                         cx,
                     ))
                     .child(option(
                         ("transcription-target", 1),
-                        locale.pick("Remote server", "Serveur distant"),
+                        locale.text("remote-server"),
                         remote.is_some(),
                         |reader, cx| reader.choose_retranscription_target(true, cx),
                         cx,
@@ -2137,9 +1982,9 @@ impl RecordingPanel {
         };
         match route.endpoint() {
             Ok(endpoint) => {
-                let destination = locale.pick(
-                    format!("Speech from this recording will be sent to {}. The destination is recorded with the new transcript.", endpoint.origin()),
-                    format!("La parole de cet enregistrement sera envoyée à {}. La destination sera conservée avec la nouvelle transcription.", endpoint.origin()),
+                let destination = locale.message(
+                    "speech-from-this-recording-will-be-sent",
+                    &[("value1", (endpoint.origin()).to_string())],
                 );
                 section = section
                     .child(
@@ -2153,26 +1998,25 @@ impl RecordingPanel {
                         section.child(remote_inference::plain_http_notice(locale))
                     })
                     .when(!endpoint.model().is_empty(), |section| {
-                        section.child(div().text_sm().child(locale.pick(
-                            format!("Default model · {}", endpoint.model()),
-                            format!("Modèle par défaut · {}", endpoint.model()),
+                        section.child(div().text_sm().child(locale.message(
+                            "default-model",
+                            &[("value1", (endpoint.model()).to_string())],
                         )))
                     })
                     .when(endpoint.model().is_empty(), |section| {
-                        section.child(div().text_sm().child(locale.pick(
-                            "Enter the server’s model for this run.",
-                            "Saisissez le modèle du serveur pour cette transcription.",
-                        )))
+                        section.child(
+                            div()
+                                .text_sm()
+                                .child(locale.text("enter-the-server-s-model-for-this")),
+                        )
                     });
             }
             Err(_) => {
-                section = section.child(locale.pick(
-                    "Update the remote transcription connection in Settings.",
-                    "Corrigez la connexion de transcription à distance dans les paramètres.",
-                ));
+                section = section
+                    .child(locale.text("update-the-remote-transcription-connection-in-settings"));
             }
         }
-        let label = locale.pick("Transcription language", "Langue de transcription");
+        let label = locale.text("transcription-language");
         section
             .child(remote.model.clone())
             .child(crate::controls::field(
@@ -2264,23 +2108,25 @@ fn render_captions(
                 .role(Role::Heading)
                 .aria_level(2)
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(locale.pick("Live captions", "Sous-titres en direct")),
+                .child(locale.text("live-captions")),
         );
     let status = match snapshot.status {
-        CaptionStatus::Paused if phase == Phase::Paused => Some(locale.pick("Captions paused.", "Sous-titres en pause.")),
+        CaptionStatus::Paused if phase == Phase::Paused => Some(locale.text("captions-paused")),
         CaptionStatus::Paused => None,
-        CaptionStatus::Stopped => Some(locale.pick("Saving the transcript…", "Enregistrement de la transcription…")),
+        CaptionStatus::Stopped => Some(locale.text("saving-the-transcript")),
         CaptionStatus::Degraded if transcript_only => None,
-        CaptionStatus::Degraded if snapshot.dropped_windows > 0 => Some(locale.pick(
-            "Captions are behind. Sonafolio will transcribe the saved audio after recording.",
-            "Les sous-titres ont du retard. Sonafolio transcrira l’audio enregistré à la fin.",
-        )),
-        CaptionStatus::Degraded => Some(locale.pick(
-            "Captions missed some audio. Sonafolio will transcribe the saved audio after recording.",
-            "Les sous-titres ont manqué une partie de l’audio. Sonafolio transcrira l’audio enregistré à la fin.",
-        )),
-        CaptionStatus::Listening if snapshot.pending_windows > 0 => Some(locale.pick("Transcribing live audio…", "Transcription de l’audio en direct…")),
-        CaptionStatus::Listening if snapshot.captions.is_empty() => Some(locale.pick("Waiting for speech…", "En attente de paroles…")),
+        CaptionStatus::Degraded if snapshot.dropped_windows > 0 => {
+            Some(locale.text("captions-are-behind-sonafolio-will-transcribe-the"))
+        }
+        CaptionStatus::Degraded => {
+            Some(locale.text("captions-missed-some-audio-sonafolio-will-transcribe"))
+        }
+        CaptionStatus::Listening if snapshot.pending_windows > 0 => {
+            Some(locale.text("transcribing-live-audio"))
+        }
+        CaptionStatus::Listening if snapshot.captions.is_empty() => {
+            Some(locale.text("waiting-for-speech"))
+        }
         CaptionStatus::Listening => None,
     };
     if let Some(status) = status {
@@ -2298,7 +2144,7 @@ fn render_captions(
     for caption in snapshot.captions.into_iter().rev().take(8).rev() {
         let source = match caption.source {
             CaptionSource::Microphone => "Microphone",
-            CaptionSource::Meeting => locale.pick("Meeting audio", "Audio de la réunion"),
+            CaptionSource::Meeting => locale.text("meeting-audio"),
         };
         panel = panel.child(
             div()
@@ -2330,12 +2176,9 @@ impl Reader {
         let request = self.recording.active.as_ref()?.chrome_pairing_request()?;
         let locale = language(cx);
         let mode = match request.mode.as_str() {
-            "slides" => locale.pick("Presentation", "Présentation"),
-            "audio-only" => locale.pick("Tab audio", "Audio de l’onglet"),
-            _ => locale.pick(
-                "Presentation and tab audio",
-                "Présentation et audio de l’onglet",
-            ),
+            "slides" => locale.text("presentation"),
+            "audio-only" => locale.text("tab-audio"),
+            _ => locale.text("presentation-and-tab-audio"),
         };
         let allow = request.id.clone();
         let deny = request.id;
@@ -2354,10 +2197,9 @@ impl Reader {
                 .border_1()
                 .border_color(p.accent)
                 .bg(p.surface)
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(locale.pick(
-                    format!("Connect this Chrome tab? · {mode}"),
-                    format!("Connecter cet onglet Chrome ? · {mode}"),
-                )))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(
+                    locale.message("connect-this-chrome-tab", &[("mode", (mode).to_string())]),
+                ))
                 .child(
                     div()
                         .id("requested-meeting-url")
@@ -2378,7 +2220,7 @@ impl Reader {
                         .gap_2()
                         .child(crate::workspace::primary(
                             "chrome-approve",
-                            locale.pick("Allow this tab", "Autoriser cet onglet").into(),
+                            locale.text("allow-this-tab").into(),
                             move |reader, cx| {
                                 if let Some(recording) = &reader.recording.active {
                                     recording.decide_chrome_pairing(&allow, true);
@@ -2389,7 +2231,7 @@ impl Reader {
                         ))
                         .child(button(
                             "chrome-deny",
-                            locale.pick("Decline", "Refuser").into(),
+                            locale.text("decline").into(),
                             move |reader, cx| {
                                 if let Some(recording) = &reader.recording.active {
                                     recording.decide_chrome_pairing(&deny, false);
@@ -2409,10 +2251,10 @@ impl Reader {
         let locale = language(cx);
         let paused = progress.phase == Phase::Paused;
         let phase = match progress.phase {
-            Phase::Paused => locale.pick("Paused", "En pause"),
-            Phase::Recording => locale.pick("Recording", "Enregistrement"),
-            Phase::Finalizing => locale.pick("Saving", "Enregistrement en cours"),
-            Phase::Transcribing => locale.pick("Transcribing", "Transcription en cours"),
+            Phase::Paused => locale.text("paused"),
+            Phase::Recording => locale.text("recording-recording"),
+            Phase::Finalizing => locale.text("saving"),
+            Phase::Transcribing => locale.text("transcribing"),
         };
         let elapsed = progress.elapsed.as_millis().min(u128::from(u64::MAX)) as u64;
         let mut bar = div()
@@ -2434,9 +2276,7 @@ impl Reader {
             )
             .child(button(
                 "live-bar-controls",
-                locale
-                    .pick("Open recording", "Ouvrir l’enregistrement")
-                    .into(),
+                locale.text("open-recording").into(),
                 Reader::show_recording_controls,
                 cx,
             ));
@@ -2453,9 +2293,9 @@ impl Reader {
                 .child(button(
                     "live-bar-pause",
                     if paused {
-                        locale.pick("Resume", "Reprendre")
+                        locale.text("resume")
                     } else {
-                        locale.pick("Pause", "Pause")
+                        locale.text("pause")
                     }
                     .into(),
                     Reader::pause_or_resume,
@@ -2463,9 +2303,7 @@ impl Reader {
                 ))
                 .child(button(
                     "live-bar-stop",
-                    locale
-                        .pick("Stop and save", "Arrêter et enregistrer")
-                        .into(),
+                    locale.text("stop-and-save").into(),
                     Reader::stop_recording,
                     cx,
                 ));
@@ -2691,11 +2529,7 @@ impl Reader {
                     .map_or(LanguagePreference::Detect, LanguagePreference::Fixed);
                 Some(RemoteTranscriptionChoice {
                     model: cx.new(|cx| {
-                        TextEntry::localized(
-                            cx.focus_handle(),
-                            "Override server model (optional)",
-                            "Autre modèle du serveur (facultatif)",
-                        )
+                        TextEntry::localized(cx.focus_handle(), "override-server-model-optional")
                     }),
                     language,
                 })
@@ -2716,10 +2550,7 @@ impl Reader {
         }
         if self.editing_notebook() {
             self.status = language(cx)
-                .pick(
-                    "Save or cancel the notebook edit before opening audio setup.",
-                    "Enregistrez ou annulez la modification du carnet avant de configurer l’audio.",
-                )
+                .text("save-or-cancel-the-notebook-edit-before")
                 .into();
             cx.notify();
             return;
@@ -2768,13 +2599,8 @@ impl Reader {
             self.recording.setup,
             AudioSetup::Record | AudioSetup::Import
         ) {
-            let input = cx.new(|cx| {
-                TextEntry::localized(
-                    cx.focus_handle(),
-                    "Recording title (optional)",
-                    "Titre de l’enregistrement (facultatif)",
-                )
-            });
+            let input =
+                cx.new(|cx| TextEntry::localized(cx.focus_handle(), "recording-title-optional"));
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
             Some(input)
         } else {
@@ -2869,14 +2695,8 @@ impl Reader {
     fn pick_capture_path(&mut self, pick: Pick, cx: &mut Context<Self>) {
         let directories = matches!(pick, Pick::Library);
         let prompt = match pick {
-            Pick::Library => language(cx).pick(
-                "Choose a local folder for recordings",
-                "Choisissez un dossier local pour les enregistrements",
-            ),
-            Pick::Audio => language(cx).pick(
-                "Choose an audio or video file",
-                "Choisissez un fichier audio ou vidéo",
-            ),
+            Pick::Library => language(cx).text("choose-a-local-folder-for-recordings"),
+            Pick::Audio => language(cx).text("choose-an-audio-or-video-file"),
         };
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: !directories,
@@ -2914,10 +2734,7 @@ impl Reader {
                     Ok(Ok(None)) => {}
                     _ => {
                         reader.status = language(cx)
-                            .pick(
-                                "The system file picker could not be opened.",
-                                "Impossible d’ouvrir le sélecteur de fichiers système.",
-                            )
+                            .text("the-system-file-picker-could-not-be")
                             .into()
                     }
                 }
@@ -3087,9 +2904,9 @@ impl Reader {
 
     fn show_audio_switch_error(&mut self, error: std::io::Error, cx: &mut Context<Self>) {
         self.note_io_error(crate::diagnostics::Operation::ChangeMeetingAudio, &error);
-        self.status = language(cx).pick(
-            format!("Could not change meeting audio. {error}"),
-            format!("Impossible de changer l’audio de réunion. {error}"),
+        self.status = language(cx).message(
+            "could-not-change-meeting-audio",
+            &[("error", (error).to_string())],
         );
         cx.notify();
     }
@@ -3138,9 +2955,7 @@ impl Reader {
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(code.to_owned()));
-        self.status = language(cx)
-            .pick("Pairing code copied.", "Code d’association copié.")
-            .into();
+        self.status = language(cx).text("pairing-code-copied").into();
         cx.notify();
     }
 
@@ -3160,10 +2975,7 @@ impl Reader {
                     Err(error) => {
                         reader.status = format!(
                             "{} {error}",
-                            language(cx).pick(
-                                "Could not find apps playing audio.",
-                                "Impossible de trouver les applications qui lisent du son.",
-                            ),
+                            language(cx).text("could-not-find-apps-playing-audio"),
                         );
                     }
                 }
@@ -3179,12 +2991,21 @@ impl Reader {
         }
         self.recording.process_choices = None;
         self.recording.app_scan = Some(cx.spawn(async move |reader, cx| {
-            let result = cx.background_spawn(async { meeting_audio::find_teams_choices() }).await;
+            let result = cx
+                .background_spawn(async { meeting_audio::find_teams_choices() })
+                .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.recording.app_scan = None;
                 match result {
                     Ok(choices) => reader.recording.process_choices = Some(choices),
-                    Err(_) => reader.status = if cfg!(windows) { language(cx).pick("Could not find Teams windows. Try again.", "Impossible de rechercher les fenêtres Teams. Réessayez.") } else { language(cx).pick("Could not check Teams playback. Check audio permissions and try again.", "Impossible de vérifier l’audio Teams. Vérifiez les autorisations audio et réessayez.") }.into(),
+                    Err(_) => {
+                        reader.status = if cfg!(windows) {
+                            language(cx).text("could-not-find-teams-windows-try-again")
+                        } else {
+                            language(cx).text("could-not-check-teams-playback-check-audio")
+                        }
+                        .into()
+                    }
                 }
                 cx.notify();
             });
@@ -3276,7 +3097,7 @@ impl Reader {
     fn cancel_audio_job(&mut self, cx: &mut Context<Self>) {
         if let Some(cancelled) = &self.recording.job_cancel {
             cancelled.store(true, Ordering::Relaxed);
-            self.status = language(cx).pick("Cancelling…", "Annulation…").into();
+            self.status = language(cx).text("cancelling").into();
             cx.notify();
         }
     }
@@ -3301,10 +3122,9 @@ impl Reader {
         }
         if self.microphone_test_running() {
             self.stop_microphone_test(cx);
-            self.status = language(cx).pick(
-                "The microphone test is closing. Start recording again when it finishes.",
-                "Le test du microphone se termine. Relancez l’enregistrement une fois le test terminé.",
-            ).into();
+            self.status = language(cx)
+                .text("the-microphone-test-is-closing-start-recording")
+                .into();
             cx.notify();
             return;
         }
@@ -3334,15 +3154,10 @@ impl Reader {
             Ok(speech) => speech,
             Err(error) => {
                 self.status = if self.recording.audio_retention == AudioRetention::TranscriptOnly {
-                    language(cx)
-                        .pick(
-                            format!(
-                                "Transcript only requires a configured transcription model. {error}"
-                            ),
-                            format!(
-                                "Le mode transcription uniquement nécessite un modèle de transcription configuré. {error}"
-                            ),
-                        )
+                    language(cx).message(
+                        "transcript-only-requires-a-configured-transcription-model",
+                        &[("error", (error).to_string())],
+                    )
                 } else {
                     error
                 };
@@ -3352,10 +3167,7 @@ impl Reader {
         };
         if self.recording.audio_retention == AudioRetention::TranscriptOnly && speech.is_none() {
             self.status = language(cx)
-                .pick(
-                    "Transcript only requires a transcription model. Choose a model instead of Audio only.",
-                    "Le mode transcription uniquement nécessite un modèle. Choisissez un modèle au lieu de Audio uniquement.",
-                )
+                .text("transcript-only-requires-a-transcription-model-choose")
                 .into();
             cx.notify();
             return;
@@ -3364,41 +3176,30 @@ impl Reader {
             if let Some(speech) = speech {
                 self.start_retranscription(path.clone(), TranscriptionTarget::Local(speech), cx);
             } else {
-                self.status =
-                    language(cx).pick("Choose a transcription engine and model to create a transcript version.", "Choisissez un moteur et un modèle pour créer une version de transcription.")
-                        .into();
+                self.status = language(cx)
+                    .text("choose-a-transcription-engine-and-model-to")
+                    .into();
                 cx.notify();
             }
             return;
         }
         let Some(library) = self.recording.library.clone() else {
             self.status = language(cx)
-                .pick(
-                    "Choose a local folder before recording.",
-                    "Choisissez un dossier local avant d’enregistrer.",
-                )
+                .text("choose-a-local-folder-before-recording")
                 .into();
             cx.notify();
             return;
         };
         if matches!(&self.recording.setup, AudioSetup::Import) {
             let Some(path) = self.recording.import_file.clone() else {
-                self.status = language(cx)
-                    .pick(
-                        "Choose an audio or video file to import.",
-                        "Choisissez un fichier audio ou vidéo à importer.",
-                    )
-                    .into();
+                self.status = language(cx).text("choose-an-audio-or-video-file-to").into();
                 cx.notify();
                 return;
             };
             let decoder = self.local_setup.decoder();
             if !wav_filename(&path) && decoder.is_none() {
                 self.status = language(cx)
-                    .pick(
-                        "Set up the media decoder before importing this file.",
-                        "Configurez le décodeur multimédia avant d’importer ce fichier.",
-                    )
+                    .text("set-up-the-media-decoder-before-importing")
                     .into();
                 cx.notify();
                 return;
@@ -3446,8 +3247,10 @@ impl Reader {
                     std::fs::create_dir_all(&options.library)?;
                     let resolved = meeting_audio.resolve()?;
                     if quick_start && !quick_scope_allowed(resolved.target, accepted_system_audio) {
-                        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
-                            locale.pick("The source now includes computer playback. Review the recording source before starting.", "La source inclut maintenant le son de l’ordinateur. Vérifiez la source avant de démarrer.")));
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            locale.text("the-source-now-includes-computer-playback-review"),
+                        ));
                     }
                     let call_target = resolved.isolated_process();
                     options.remote = resolved.remote();
@@ -3460,7 +3263,8 @@ impl Reader {
                 match result {
                     Ok((active, call_target, automatic)) => {
                         reader.recording.last_recording_audio = selected_preference;
-                        reader.recording.accepted_system_audio = active.progress().remote.target == RemoteTarget::System;
+                        reader.recording.accepted_system_audio =
+                            active.progress().remote.target == RemoteTarget::System;
                         reader.save_preferences();
                         if let Some(power) = &reader.system_power {
                             power.track(Some(&active));
@@ -3482,8 +3286,10 @@ impl Reader {
                         reader.recording.moment_text = Some(cx.new(|cx| {
                             MultilineTextInput::new(
                                 cx.focus_handle(),
-                                language(cx).pick("Decision, action, question, or bookmark", "Décision, action, question ou signet"),
-                            ).with_height(gpui::px(42.)).with_limit(4096)
+                                language(cx).text("decision-action-question-or-bookmark"),
+                            )
+                            .with_height(gpui::px(42.))
+                            .with_limit(4096)
                         }));
                         reader.recording.stopping = false;
                         reader.sync_recording_indicator(cx);
@@ -3496,26 +3302,20 @@ impl Reader {
                             == Some(AudioPreference::Automatic)
                         {
                             reader.choose_meeting_audio(AudioPreference::Automatic, cx);
-                            reader.recording.retry_playback_audio_only = error.get_ref()
-                                .is_some_and(|cause| cause.is::<sonafolio_recorder::PlaybackOpenError>())
+                            reader.recording.retry_playback_audio_only = error
+                                .get_ref()
+                                .is_some_and(|cause| {
+                                    cause.is::<sonafolio_recorder::PlaybackOpenError>()
+                                })
                                 .then_some(audio_only);
                         }
                         reader.note_io_error(crate::diagnostics::Operation::StartRecording, &error);
                         reader.status = if error.kind() == std::io::ErrorKind::StorageFull {
                             language(cx)
-                                .pick(
-                                    "Not enough free disk space. Free at least 2 GB on the drive that holds your Sonafolio folder, then try again.",
-                                    "Espace disque insuffisant. Libérez au moins 2 Go sur le disque contenant votre dossier Sonafolio, puis réessayez.",
-                                )
+                                .text("not-enough-free-disk-space-free-at")
                                 .to_owned()
                         } else {
-                            format!(
-                                "{} {error}",
-                                language(cx).pick(
-                                    "Could not start recording.",
-                                    "Impossible de démarrer l’enregistrement."
-                                )
-                            )
+                            format!("{} {error}", language(cx).text("could-not-start-recording"))
                         };
                         reader.continue_speaker_detection(cx);
                     }
@@ -3625,11 +3425,8 @@ impl Reader {
                             reader.recording.saved_recording = None;
                             reader.show(Ok(OpenedFolder::Notebook(path, Box::new(notebook))), cx);
                         }
-                        reader.status = notice.unwrap_or_else(|| {
-                            language(cx)
-                                .pick("Recording saved.", "Enregistrement sauvegardé.")
-                                .into()
-                        });
+                        reader.status =
+                            notice.unwrap_or_else(|| language(cx).text("recording-saved").into());
                     }
                     Err(error) => {
                         reader.diagnostics.recording_ended(None);
@@ -3695,30 +3492,18 @@ impl Reader {
                         reader.recording.remote_transcription = None;
                         reader.show_notebook(notebook);
                         reader.status = warning.map_or_else(
-                            || {
-                                language(cx)
-                                    .pick(
-                                        "New transcript version saved.",
-                                        "Nouvelle version de transcription enregistrée.",
-                                    )
-                                    .into()
-                            },
+                            || language(cx).text("new-transcript-version-saved").into(),
                             |warning| {
                                 format!(
                                     "{} {warning}",
-                                    language(cx).pick(
-                                        "New transcript version saved.",
-                                        "Nouvelle version de transcription enregistrée."
-                                    )
+                                    language(cx).text("new-transcript-version-saved")
                                 )
                             },
                         );
                         reader.queue_automatic_speakers(cx);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
-                        reader.status = language(cx)
-                            .pick("Transcription cancelled.", "Transcription annulée.")
-                            .into();
+                        reader.status = language(cx).text("transcription-cancelled").into();
                     }
                     Err(error) => {
                         reader.note_io_error(crate::diagnostics::Operation::Retranscribe, &error);
@@ -3731,10 +3516,7 @@ impl Reader {
                             );
                         reader.status = format!(
                             "{} {detail}",
-                            locale.pick(
-                                "Could not create a transcript version.",
-                                "Impossible de créer une version de transcription."
-                            )
+                            locale.text("could-not-create-a-transcript-version")
                         );
                     }
                 }
@@ -3858,9 +3640,9 @@ impl Reader {
                     reader.show_notebook(notebook);
                 }
                 if let Some(error) = error {
-                    reader.status = locale.pick(
-                        format!("Automatic transcript refinement failed. {error}"),
-                        format!("La transcription finale a échoué. {error}"),
+                    reader.status = locale.message(
+                        "automatic-transcript-refinement-failed",
+                        &[("error", (error).to_string())],
                     );
                 }
                 cx.notify();
@@ -3930,21 +3712,15 @@ impl Reader {
                     Ok((folder, notice)) => {
                         reader.recording.visible = false;
                         reader.show(Ok(folder), cx);
-                        reader.status = notice.unwrap_or_else(|| {
-                            language(cx)
-                                .pick("Recording imported.", "Enregistrement importé.")
-                                .into()
-                        });
+                        reader.status = notice
+                            .unwrap_or_else(|| language(cx).text("recording-imported").into());
                         reader.queue_automatic_speakers(cx);
                     }
                     Err(error) => {
                         reader.note_io_error(crate::diagnostics::Operation::Import, &error);
                         reader.status = format!(
                             "{} {error}",
-                            language(cx).pick(
-                                "Could not import recording.",
-                                "Impossible d’importer l’enregistrement."
-                            )
+                            language(cx).text("could-not-import-recording")
                         )
                     }
                 }
@@ -4038,9 +3814,9 @@ impl Reader {
 
     fn show_microphone_change_error(&mut self, error: std::io::Error, cx: &mut Context<Self>) {
         self.recording_indicator.microphone_change_failed = true;
-        self.status = language(cx).pick(
-            format!("Could not change the microphone. {error}"),
-            format!("Impossible de changer l’état du microphone. {error}"),
+        self.status = language(cx).message(
+            "could-not-change-the-microphone",
+            &[("error", (error).to_string())],
         );
         cx.notify();
     }
@@ -4062,11 +3838,9 @@ impl Reader {
             Ok(false) => {}
             Err(error) => {
                 self.recording_indicator.set_compact(false);
-                self.status = language(cx).pick(
-                    format!("Could not open the floating recording controls. {error}"),
-                    format!(
-                        "Impossible d’ouvrir les commandes d’enregistrement flottantes. {error}"
-                    ),
+                self.status = language(cx).message(
+                    "could-not-open-the-floating-recording-controls",
+                    &[("error", (error).to_string())],
                 );
             }
         }
@@ -4221,19 +3995,16 @@ impl Reader {
         let marked = recording.mark_moment(kind, text);
         let saved = marked.is_ok();
         self.status = match marked {
-            Ok(at) => locale.pick(
-                format!("Moment marked at {}.", timestamp(at)),
-                format!("Moment ajouté à {}.", timestamp(at)),
+            Ok(at) => locale.message(
+                "moment-marked-at",
+                &[("value1", (timestamp(at)).to_string())],
             ),
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => locale
-                .pick(
-                    "Enter text for a decision or action, up to 4,096 characters.",
-                    "Saisissez le texte de la décision ou de l’action, jusqu’à 4 096 caractères.",
-                )
-                .into(),
-            Err(error) => locale.pick(
-                format!("Could not mark this moment. {error}"),
-                format!("Impossible d’ajouter ce moment. {error}"),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+                locale.text("enter-text-for-a-decision-or-action").into()
+            }
+            Err(error) => locale.message(
+                "could-not-mark-this-moment",
+                &[("error", (error).to_string())],
             ),
         };
         cx.notify();
@@ -4243,12 +4014,7 @@ impl Reader {
     fn cancel_recording_transcription(&mut self, cx: &mut Context<Self>) {
         if let Some(recording) = &self.recording.active {
             recording.cancel_transcription();
-            self.status = language(cx)
-                .pick(
-                    "Finishing with the saved audio…",
-                    "Finalisation avec l’audio enregistré…",
-                )
-                .into();
+            self.status = language(cx).text("finishing-with-the-saved-audio").into();
             cx.notify();
         }
     }
@@ -4256,50 +4022,35 @@ impl Reader {
     pub(super) fn can_close_recording(&mut self, cx: &mut Context<Self>) -> bool {
         if self.recording.engines.installing() || self.local_setup.installing() {
             self.status = language(cx)
-                .pick(
-                    "Finish or cancel engine installation before closing.",
-                    "Terminez ou annulez l’installation du moteur avant de fermer.",
-                )
+                .text("finish-or-cancel-engine-installation-before-closing")
                 .into();
             cx.notify();
             return false;
         }
         if self.chat_working() {
             self.status = language(cx)
-                .pick(
-                    "Finish or cancel the answer before closing.",
-                    "Terminez ou annulez la réponse avant de fermer.",
-                )
+                .text("finish-or-cancel-the-answer-before-closing")
                 .into();
             cx.notify();
             return false;
         }
         if self.notebook_drafting() || (self.loading && self.notebook_extras.is_some()) {
             self.status = language(cx)
-                .pick(
-                    "Finish or cancel the notebook task before closing.",
-                    "Terminez ou annulez la tâche du carnet avant de fermer.",
-                )
+                .text("finish-or-cancel-the-notebook-task-before")
                 .into();
             cx.notify();
             return false;
         }
         if self.export_running() {
             self.status = language(cx)
-                .pick(
-                    "Finish or cancel the export before closing.",
-                    "Terminez ou annulez l’export avant de fermer.",
-                )
+                .text("finish-or-cancel-the-export-before-closing")
                 .into();
             cx.notify();
             return false;
         }
         if self.recording.model_guide.downloading() {
             self.status = language(cx)
-                .pick(
-                    "Finish or cancel the model download before closing.",
-                    "Terminez ou annulez le téléchargement du modèle avant de fermer.",
-                )
+                .text("finish-or-cancel-the-model-download-before")
                 .into();
             cx.notify();
             return false;
@@ -4309,30 +4060,21 @@ impl Reader {
                 self.stop_recording(cx);
             }
             self.status = language(cx)
-                .pick(
-                    "Finish or cancel the current audio task before closing.",
-                    "Terminez ou annulez la tâche audio en cours avant de fermer.",
-                )
+                .text("finish-or-cancel-the-current-audio-task")
                 .into();
             cx.notify();
             return false;
         }
         if self.editing_notebook() {
             self.status = language(cx)
-                .pick(
-                    "Save or cancel the notebook edit before closing.",
-                    "Enregistrez ou annulez la modification du carnet avant de fermer.",
-                )
+                .text("recording-save-or-cancel-the-notebook-edit-before")
                 .into();
             cx.notify();
             return false;
         }
         if self.assistant.generating() {
             self.status = language(cx)
-                .pick(
-                    "Finish or cancel the summary before closing.",
-                    "Terminez ou annulez le résumé avant de fermer.",
-                )
+                .text("finish-or-cancel-the-summary-before-closing")
                 .into();
             cx.notify();
             return false;

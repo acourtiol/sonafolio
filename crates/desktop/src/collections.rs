@@ -57,23 +57,13 @@ impl CollectionTool {
     pub fn render(&self, reader: &Reader, cx: &mut Context<Reader>) -> impl IntoElement {
         let title = match &self.edit {
             Some(CollectionEdit::Details(_)) if self.selected.is_none() => {
-                language(cx).pick("New collection", "Nouvelle collection")
+                language(cx).text("new-collection")
             }
-            Some(CollectionEdit::Details(_)) => {
-                language(cx).pick("Edit collection", "Modifier la collection")
-            }
-            Some(CollectionEdit::Recordings(_)) => {
-                language(cx).pick("Choose recordings", "Choisir les enregistrements")
-            }
-            Some(CollectionEdit::People(_)) => {
-                language(cx).pick("Collection people", "Personnes de la collection")
-            }
-            Some(CollectionEdit::Vocabulary(_)) => {
-                language(cx).pick("Collection vocabulary", "Vocabulaire de la collection")
-            }
-            Some(CollectionEdit::FollowUp(_)) => {
-                language(cx).pick("Project follow-up", "Suivi du projet")
-            }
+            Some(CollectionEdit::Details(_)) => language(cx).text("edit-collection"),
+            Some(CollectionEdit::Recordings(_)) => language(cx).text("choose-recordings"),
+            Some(CollectionEdit::People(_)) => language(cx).text("collection-people"),
+            Some(CollectionEdit::Vocabulary(_)) => language(cx).text("collection-vocabulary"),
+            Some(CollectionEdit::FollowUp(_)) => language(cx).text("project-follow-up"),
             None => "Collections",
         };
         let mut panel = div().flex().flex_col().min_h_0().flex_1().gap_3().child(
@@ -103,11 +93,11 @@ impl CollectionTool {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(language(cx).pick("Name", "Nom"))
+                    .child(language(cx).text("name"))
                     .child(editor.name.clone())
-                    .child(language(cx).pick("Reference (optional)", "Référence (facultative)"))
+                    .child(language(cx).text("reference-optional"))
                     .child(editor.reference.clone())
-                    .child(language(cx).pick("Description (optional)", "Description (facultative)"))
+                    .child(language(cx).text("description-optional"))
                     .child(editor.description.clone())
                     .child(
                         div()
@@ -115,13 +105,13 @@ impl CollectionTool {
                             .gap_2()
                             .child(button(
                                 "collection-save",
-                                language(cx).pick("Save", "Enregistrer").into(),
+                                language(cx).text("save").into(),
                                 Reader::save_collection_details,
                                 cx,
                             ))
                             .child(button(
                                 "collection-cancel",
-                                language(cx).pick("Cancel", "Annuler").into(),
+                                language(cx).text("cancel").into(),
                                 Reader::close_collection_editor,
                                 cx,
                             )),
@@ -153,34 +143,27 @@ impl CollectionTool {
             .gap_2()
             .child(button(
                 "collection-close",
-                language(cx).pick("Close", "Fermer").into(),
+                language(cx).text("close").into(),
                 Reader::close_library_tools,
                 cx,
             ))
             .child(button(
                 "collection-new",
-                language(cx)
-                    .pick("New collection", "Nouvelle collection")
-                    .into(),
+                language(cx).text("new-collection").into(),
                 Reader::edit_collection_details,
                 cx,
             ))
             .child(button(
                 "rebuild-collection-index",
-                language(cx)
-                    .pick(
-                        "Rebuild collection index",
-                        "Reconstruire l’index des collections",
-                    )
-                    .into(),
+                language(cx).text("rebuild-collection-index").into(),
                 Reader::rebuild_collection_index,
                 cx,
             ));
         if self.entries.iter().any(|entry| entry.archived) {
             let label = if self.show_archived {
-                language(cx).pick("Hide archived", "Masquer les archives")
+                language(cx).text("hide-archived")
             } else {
-                language(cx).pick("Show archived", "Afficher les archives")
+                language(cx).text("show-archived")
             };
             controls = controls.child(button(
                 "collection-show-archived",
@@ -210,13 +193,13 @@ impl CollectionTool {
             }
             let count = collection.session_count;
             let unit = if count == 1 {
-                language(cx).pick("recording", "enregistrement")
+                language(cx).text("recording")
             } else {
-                language(cx).pick("recordings", "enregistrements")
+                language(cx).text("recordings")
             };
             label.push_str(&format!(" · {count} {unit}"));
             if collection.archived {
-                label.push_str(language(cx).pick(" · Archived", " · Archivée"));
+                label.push_str(language(cx).text("value"));
             }
             list = list.child(button(
                 ("collection", index),
@@ -225,8 +208,12 @@ impl CollectionTool {
                 cx,
             ));
         }
-        div().flex().flex_col().gap_3().min_h_0()
-            .child(language(cx).pick("Group recordings by project, client, or case. Ask questions across the whole collection.", "Regroupez les enregistrements par projet, client ou dossier. Posez des questions sur l’ensemble de la collection."))
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .min_h_0()
+            .child(language(cx).text("group-recordings-by-project-client-or-case"))
             .child(controls)
             .child(list)
     }
@@ -243,22 +230,20 @@ impl CollectionTool {
             .gap_2()
             .child(button(
                 "collections-all",
-                language(cx)
-                    .pick("All collections", "Toutes les collections")
-                    .into(),
+                language(cx).text("all-collections").into(),
                 Reader::back_to_collections,
                 cx,
             ))
             .child(button(
                 "collection-edit",
-                language(cx).pick("Edit", "Modifier").into(),
+                language(cx).text("edit").into(),
                 Reader::edit_collection_details,
                 cx,
             ));
         let archive_label = if selected.matter.archived {
-            language(cx).pick("Restore", "Restaurer")
+            language(cx).text("restore")
         } else {
-            language(cx).pick("Archive", "Archiver")
+            language(cx).text("archive")
         };
         actions = actions.child(button(
             "collection-archive",
@@ -277,12 +262,7 @@ impl CollectionTool {
         let filename = format!("{}.zip", super::export_dialog::safe_stem(archive_name));
         actions = actions.child(button(
             "export-collection-archive",
-            language(cx)
-                .pick(
-                    "Export collection archive…",
-                    "Exporter l’archive de la collection…",
-                )
-                .into(),
+            language(cx).text("export-collection-archive").into(),
             move |reader, cx| {
                 reader.begin_collection_export(
                     archive_root.clone(),
@@ -299,12 +279,7 @@ impl CollectionTool {
             let title = selected.matter.name.clone();
             actions = actions.child(button(
                 "trash-unused-collection",
-                language(cx)
-                    .pick(
-                        "Move collection to Trash…",
-                        "Mettre la collection à la corbeille…",
-                    )
-                    .into(),
+                language(cx).text("move-collection-to-trash").into(),
                 move |reader, cx| {
                     reader.confirm_trash_collection(root.clone(), id.clone(), title.clone(), cx)
                 },
@@ -315,25 +290,19 @@ impl CollectionTool {
             actions = actions
                 .child(button(
                     "collection-choose-recordings",
-                    language(cx)
-                        .pick("Choose recordings", "Choisir les enregistrements")
-                        .into(),
+                    language(cx).text("choose-recordings").into(),
                     Reader::choose_collection_recordings,
                     cx,
                 ))
                 .child(button(
                     "collection-people",
-                    language(cx)
-                        .pick("Manage people", "Gérer les personnes")
-                        .into(),
+                    language(cx).text("manage-people").into(),
                     Reader::edit_collection_people,
                     cx,
                 ))
                 .child(button(
                     "collection-vocabulary",
-                    language(cx)
-                        .pick("Edit vocabulary", "Modifier le vocabulaire")
-                        .into(),
+                    language(cx).text("edit-vocabulary").into(),
                     Reader::edit_collection_vocabulary,
                     cx,
                 ));
@@ -341,12 +310,7 @@ impl CollectionTool {
         if !selected.sessions.is_empty() {
             actions = actions.child(button(
                 "collection-follow-up",
-                language(cx)
-                    .pick(
-                        "Actions, decisions and questions",
-                        "Actions, décisions et questions",
-                    )
-                    .into(),
+                language(cx).text("actions-decisions-and-questions").into(),
                 Reader::open_project_follow_up,
                 cx,
             ));
@@ -355,12 +319,7 @@ impl CollectionTool {
             let title = selected.matter.name.clone();
             actions = actions.child(button(
                 "collection-ask",
-                language(cx)
-                    .pick(
-                        "Ask across recordings",
-                        "Poser une question sur ces enregistrements",
-                    )
-                    .into(),
+                language(cx).text("ask-across-recordings").into(),
                 move |reader, cx| {
                     reader.show_matter_chat(library.clone(), id.clone(), title.clone(), cx);
                 },
@@ -383,10 +342,10 @@ impl CollectionTool {
         }
         content = content.child(actions);
         if selected.sessions.is_empty() {
-            content = content.child(div().text_sm().child(language(cx).pick(
-                "Choose recordings to bring related meetings together.",
-                "Choisissez des enregistrements pour regrouper les réunions liées.",
-            )));
+            content =
+                content.child(div().text_sm().child(
+                    language(cx).text("choose-recordings-to-bring-related-meetings-together"),
+                ));
         }
         for (index, listing) in selected.sessions.iter().enumerate() {
             let shortcut =
@@ -407,11 +366,7 @@ impl CollectionTool {
             );
         }
         if !selected.matter.roster.is_empty() {
-            content = content.child(
-                div()
-                    .text_base()
-                    .child(language(cx).pick("People", "Personnes")),
-            );
+            content = content.child(div().text_base().child(language(cx).text("people")));
             for member in &selected.matter.roster {
                 let label = match member.role.as_deref().filter(|role| !role.is_empty()) {
                     Some(role) => format!("{} · {role}", member.name),
@@ -436,7 +391,7 @@ impl CollectionTool {
             .child(div().text_xl().child(selected.matter.name.clone()))
             .child(button(
                 "collection-done-choosing",
-                language(cx).pick("Done", "Terminer").into(),
+                language(cx).text("done").into(),
                 Reader::close_collection_editor,
                 cx,
             ));
@@ -453,9 +408,9 @@ impl CollectionTool {
                 .iter()
                 .any(|session| session.path == listing.path);
             let action = if linked {
-                language(cx).pick("Remove", "Retirer")
+                language(cx).text("remove")
             } else {
-                language(cx).pick("Add", "Ajouter")
+                language(cx).text("add")
             };
             let label = format!("{action} · {}", session_label(listing, language(cx)));
             list = list.child(button(
@@ -468,10 +423,7 @@ impl CollectionTool {
             ));
         }
         if choices.is_empty() {
-            list = list.child(language(cx).pick(
-                "Record or import a meeting first.",
-                "Enregistrez ou importez d’abord une réunion.",
-            ));
+            list = list.child(language(cx).text("record-or-import-a-meeting-first"));
         }
         div()
             .flex()
@@ -518,10 +470,7 @@ impl Reader {
         }
         let Some(root) = self.local_recordings_path() else {
             self.status = language(cx)
-                .pick(
-                    "Open a local recordings folder to view collections.",
-                    "Ouvrez un dossier d’enregistrements local pour consulter ses collections.",
-                )
+                .text("open-a-local-recordings-folder-to-view")
                 .into();
             cx.notify();
             return;
@@ -563,7 +512,7 @@ impl Reader {
         }
         self.collection_export = Default::default();
         self.run_collection(
-            language(cx).pick("Loading collections…", "Chargement des collections…"),
+            language(cx).text("loading-collections"),
             |root| matters::list(&root),
             |tool, index| {
                 tool.selected = None;
@@ -577,10 +526,7 @@ impl Reader {
 
     fn rebuild_collection_index(&mut self, cx: &mut Context<Self>) {
         self.run_collection(
-            language(cx).pick(
-                "Rebuilding collection index…",
-                "Reconstruction de l’index des collections…",
-            ),
+            language(cx).text("rebuilding-collection-index"),
             |root| matters::rebuild_index(&root),
             |tool, index| {
                 tool.entries = index.matters;
@@ -602,7 +548,7 @@ impl Reader {
         let id = entry.id.clone();
         self.collection_export = Default::default();
         self.run_collection(
-            language(cx).pick("Opening collection…", "Ouverture de la collection…"),
+            language(cx).text("opening-collection"),
             move |root| matters::open_with_sessions(&root, &id)?.ok_or_else(collection_missing),
             CollectionTool::set_selected,
             cx,
@@ -649,14 +595,14 @@ impl Reader {
                 name: cx.new(|cx| {
                     TextEntry::with_value(
                         cx.focus_handle(),
-                        language(cx).pick("Project, client, or case", "Projet, client ou dossier"),
+                        language(cx).text("project-client-or-case"),
                         name,
                     )
                 }),
                 reference: cx.new(|cx| {
                     TextEntry::with_value(
                         cx.focus_handle(),
-                        language(cx).pick("Reference", "Référence"),
+                        language(cx).text("reference"),
                         reference,
                     )
                 }),
@@ -690,7 +636,7 @@ impl Reader {
             .as_ref()
             .map(|selected| selected.matter.clone());
         self.run_collection(
-            language(cx).pick("Saving collection…", "Enregistrement de la collection…"),
+            language(cx).text("saving-collection"),
             move |root| match expected {
                 Some(expected) => matters::update_details(&root, &expected, &details),
                 None => matters::create(&root, &details),
@@ -718,7 +664,7 @@ impl Reader {
         let id = matter.id.clone();
         let archive = !matter.archived;
         self.run_collection(
-            language(cx).pick("Updating collection…", "Mise à jour de la collection…"),
+            language(cx).text("updating-collection"),
             move |root| matters::set_archived(&root, &id, archive),
             |tool, matter| {
                 let sessions = tool
@@ -743,10 +689,7 @@ impl Reader {
 
     fn choose_collection_recordings(&mut self, cx: &mut Context<Self>) {
         self.run_collection(
-            language(cx).pick(
-                "Finding completed recordings…",
-                "Recherche des enregistrements terminés…",
-            ),
+            language(cx).text("finding-completed-recordings"),
             |root| Notebook::discover(&root),
             |tool, choices| {
                 tool.edit = Some(CollectionEdit::Recordings(choices));
@@ -770,7 +713,7 @@ impl Reader {
         };
         let id = selected.matter.id.clone();
         self.run_collection(
-            language(cx).pick("Saving recordings…", "Mise à jour des enregistrements…"),
+            language(cx).text("saving-recordings"),
             move |root| {
                 let warning = matters::set_session_membership(&root, &recording.path, &id, linked)?;
                 Ok((recording, warning))

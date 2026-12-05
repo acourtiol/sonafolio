@@ -248,7 +248,7 @@ pub(crate) fn evaluate_voices(dataset: &Path, destination: &Path) -> i32 {
                 report.precision_lower_bound() * 100.0,
             );
             if let Some(reason) = report.rejection() {
-                println!("{}", rejection_label(reason, Language::English));
+                println!("{}", rejection_label(reason, Language::ENGLISH));
                 2
             } else {
                 println!("Qualified for the evaluated model and saved voices.");
@@ -289,66 +289,40 @@ fn check_evaluation() -> io::Result<Evaluation> {
 
 fn rejection_label(reason: Rejection, locale: Language) -> &'static str {
     match reason {
-        Rejection::InvalidOrIncomplete | Rejection::InconsistentCounts => locale.pick(
-            "The evaluation report is incomplete or invalid.",
-            "Le rapport d’évaluation est incomplet ou non valide.",
-        ),
-        Rejection::InsufficientHoldout => locale.pick(
-            "The evaluation needs more independent labelled samples.",
-            "L’évaluation nécessite davantage d’échantillons annotés indépendants.",
-        ),
-        Rejection::MetricsBelowPolicy => locale.pick(
-            "The measured accuracy did not meet the requirements for name proposals.",
-            "La qualité mesurée est insuffisante pour proposer des noms.",
-        ),
+        Rejection::InvalidOrIncomplete | Rejection::InconsistentCounts => {
+            locale.text("the-evaluation-report-is-incomplete-or-invalid")
+        }
+        Rejection::InsufficientHoldout => {
+            locale.text("the-evaluation-needs-more-independent-labelled-samples")
+        }
+        Rejection::MetricsBelowPolicy => locale.text("the-measured-accuracy-did-not-meet-the"),
     }
 }
 
 fn detail(status: Option<&Evaluation>, locale: Language) -> String {
     let (heading, report) = match status {
-        None => (
-            locale.pick(
-                "Checking speaker name evaluation…",
-                "Vérification de l’évaluation vocale…",
-            ),
-            None,
-        ),
+        None => (locale.text("checking-speaker-name-evaluation"), None),
         Some(Evaluation::Missing) => (
-            locale.pick(
-                "Evaluate a labelled dataset to enable reviewed name proposals.",
-                "Évaluez un jeu de données annoté pour proposer des noms à vérifier.",
-            ),
+            locale.text("evaluate-a-labelled-dataset-to-enable-reviewed"),
             None,
         ),
         Some(Evaluation::Ready(report)) => (
-            locale.pick(
-                "Evaluation passed for the current model and saved voices.",
-                "Évaluation réussie pour le modèle et les voix mémorisées actuels.",
-            ),
+            locale.text("evaluation-passed-for-the-current-model-and"),
             Some(report.as_ref()),
         ),
         Some(Evaluation::Rejected(report, reason)) => {
             (rejection_label(*reason, locale), Some(report))
         }
         Some(Evaluation::Changed(report)) => (
-            locale.pick(
-                "Evaluate again for the current speaker model and saved voices.",
-                "Relancez l’évaluation pour le modèle et les voix actuellement utilisés.",
-            ),
+            locale.text("evaluate-again-for-the-current-speaker-model"),
             Some(report),
         ),
         Some(Evaluation::Unavailable(report)) => (
-            locale.pick(
-                "The local speaker engine is required to use this evaluation.",
-                "Le moteur local de détection est requis pour utiliser cette évaluation.",
-            ),
+            locale.text("the-local-speaker-engine-is-required-to"),
             Some(report),
         ),
         Some(Evaluation::Error) => (
-            locale.pick(
-                "The speaker name evaluation could not be opened.",
-                "Impossible d’ouvrir l’évaluation vocale.",
-            ),
+            locale.text("the-speaker-name-evaluation-could-not-be"),
             None,
         ),
     };
@@ -357,14 +331,15 @@ fn detail(status: Option<&Evaluation>, locale: Language) -> String {
     };
     let precision = format!("{:.1}", report.precision() * 100.0);
     let recall = format!("{:.1}", report.recall() * 100.0);
-    match locale {
-        Language::English => format!("{heading} Precision {precision}%, recall {recall}%."),
-        Language::French => format!(
-            "{heading} Précision {} %, rappel {} %.",
-            precision.replace('.', ","),
-            recall.replace('.', ",")
-        ),
-    }
+    let decimal_separator = locale.text("decimal-separator");
+    locale.message(
+        "speaker-evaluation-scores",
+        &[
+            ("heading", heading.to_owned()),
+            ("precision", precision.replace('.', decimal_separator)),
+            ("recall", recall.replace('.', decimal_separator)),
+        ],
+    )
 }
 
 impl Reader {
@@ -395,26 +370,57 @@ impl Reader {
         let panel = &self.speakers.qualification;
         let locale = language(cx);
         let message = detail(panel.evaluation.as_ref(), locale);
-        div().id("speaker-name-evaluation").flex().flex_col().gap_2()
-            .child(div().id("speaker-evaluation-heading").role(Role::Heading).aria_level(4)
-                .aria_label(locale.pick("Speaker name evaluation", "Évaluation des noms d’intervenants"))
-                .child(locale.pick("Speaker name evaluation", "Évaluation des noms d’intervenants")))
-            .child(div().id("speaker-evaluation-status").role(Role::Status).aria_label(message.clone()).child(message))
-            .child(div().text_sm().child(locale.pick(
-                "Use a labelled JSON file with recordings separate from your saved voice samples.",
-                "Utilisez un fichier JSON annoté dont les enregistrements sont distincts des échantillons mémorisés.",
-            )))
-            .child(div().flex().flex_wrap().gap_2()
-                .child(button("evaluate-labelled-voices",
-                    locale.pick("Evaluate labelled voices…", "Évaluer des voix annotées…").into(),
-                    Self::choose_voice_evaluation,
-                    cx))
-                .when(panel.evaluation.as_ref().is_some_and(|value| !matches!(value, Evaluation::Missing)), |actions| {
-                    actions.child(button("clear-voice-evaluation",
-                        locale.pick("Clear evaluation", "Effacer l’évaluation").into(),
-                        Self::clear_voice_evaluation,
-                        cx))
-                }))
+        div()
+            .id("speaker-name-evaluation")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .id("speaker-evaluation-heading")
+                    .role(Role::Heading)
+                    .aria_level(4)
+                    .aria_label(locale.text("speaker-name-evaluation"))
+                    .child(locale.text("speaker-name-evaluation")),
+            )
+            .child(
+                div()
+                    .id("speaker-evaluation-status")
+                    .role(Role::Status)
+                    .aria_label(message.clone())
+                    .child(message),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .child(locale.text("use-a-labelled-json-file-with-recordings")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(button(
+                        "evaluate-labelled-voices",
+                        locale.text("evaluate-labelled-voices").into(),
+                        Self::choose_voice_evaluation,
+                        cx,
+                    ))
+                    .when(
+                        panel
+                            .evaluation
+                            .as_ref()
+                            .is_some_and(|value| !matches!(value, Evaluation::Missing)),
+                        |actions| {
+                            actions.child(button(
+                                "clear-voice-evaluation",
+                                locale.text("clear-evaluation").into(),
+                                Self::clear_voice_evaluation,
+                                cx,
+                            ))
+                        },
+                    ),
+            )
     }
 
     fn choose_voice_evaluation(&mut self, cx: &mut Context<Self>) {
@@ -426,14 +432,7 @@ impl Reader {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(
-                locale
-                    .pick(
-                        "Choose a labelled voice dataset",
-                        "Choisir un jeu de voix annoté",
-                    )
-                    .into(),
-            ),
+            prompt: Some(locale.text("choose-a-labelled-voice-dataset").into()),
         });
         self.loading = true;
         self.status.clear();
@@ -465,9 +464,9 @@ impl Reader {
                     }
                     Ok(false) => {}
                     Err(error) => {
-                        reader.status = locale.pick(
-                            format!("Could not evaluate these voices. {error}"),
-                            "Impossible d’évaluer ces voix. Vérifiez le fichier annoté.".into(),
+                        reader.status = locale.message(
+                            "could-not-evaluate-these-voices",
+                            &[("error", error.to_string())],
                         );
                     }
                 }
@@ -499,12 +498,7 @@ impl Reader {
                     reader.speakers.qualification.reset_review();
                     reader.check_voice_evaluation(cx);
                 } else {
-                    reader.status = language(cx)
-                        .pick(
-                            "Could not clear the evaluation.",
-                            "Impossible d’effacer l’évaluation.",
-                        )
-                        .into();
+                    reader.status = language(cx).text("could-not-clear-the-evaluation").into();
                 }
                 cx.notify();
             });
@@ -521,15 +515,9 @@ impl Reader {
                 row.child(button(
                     "propose-qualified-voice-names",
                     if panel.requested {
-                        locale.pick(
-                            "✓ Propose evaluated names for this run",
-                            "✓ Proposer des noms évalués pour cette analyse",
-                        )
+                        locale.text("propose-evaluated-names-for-this-run")
                     } else {
-                        locale.pick(
-                            "Propose evaluated names for this run",
-                            "Proposer des noms évalués pour cette analyse",
-                        )
+                        locale.text("qualification-propose-evaluated-names-for-this-run")
                     }
                     .into(),
                     |reader, cx| {
@@ -553,9 +541,13 @@ impl Reader {
             Outcome::Review(review) => review,
             other => {
                 let message = match other {
-                    Outcome::NoMatches => locale.pick("No new names met the evaluation for this recording.", "Aucun nouveau nom ne répond aux critères pour cet enregistrement."),
-                    Outcome::Changed => locale.pick("The evaluation or saved voices changed. Review them before trying again.", "L’évaluation ou les voix mémorisées ont changé. Vérifiez-les avant de réessayer."),
-                    Outcome::Unavailable => locale.pick("The speaker engine could not propose evaluated names for this recording.", "Le moteur n’a pas pu proposer de noms évalués pour cet enregistrement."),
+                    Outcome::NoMatches => locale.text("no-new-names-met-the-evaluation-for"),
+                    Outcome::Changed => {
+                        locale.text("the-evaluation-or-saved-voices-changed-review")
+                    }
+                    Outcome::Unavailable => {
+                        locale.text("the-speaker-engine-could-not-propose-evaluated")
+                    }
                     Outcome::Review(_) => unreachable!(),
                 };
                 return panel.child(
@@ -567,10 +559,7 @@ impl Reader {
                 );
             }
         };
-        let heading = locale.pick(
-            "Review proposed speaker names",
-            "Vérifier les noms proposés",
-        );
+        let heading = locale.text("review-proposed-speaker-names");
         panel = panel.bg(colors(cx).surface).p_3().rounded_md().child(
             div()
                 .id("qualified-name-review")
@@ -612,9 +601,7 @@ impl Reader {
                 let (seq, part) = (row.seq, row.part_index);
                 item = item.child(button(
                     ("sample-qualified-voice", index),
-                    locale
-                        .pick("Show transcript line", "Afficher la ligne")
-                        .into(),
+                    locale.text("show-transcript-line").into(),
                     move |reader, cx| {
                         if let Some(row) = reader.notebook.as_ref().and_then(|book| {
                             book.transcript
@@ -639,9 +626,7 @@ impl Reader {
                     |actions| {
                         actions.child(button(
                             "save-qualified-voice-names",
-                            locale
-                                .pick("Save selected names", "Enregistrer les noms sélectionnés")
-                                .into(),
+                            locale.text("save-selected-names").into(),
                             Self::confirm_qualified_names,
                             cx,
                         ))
@@ -649,9 +634,7 @@ impl Reader {
                 )
                 .child(button(
                     "dismiss-qualified-names",
-                    locale
-                        .pick("Dismiss proposals", "Ignorer les propositions")
-                        .into(),
+                    locale.text("dismiss-proposals").into(),
                     |reader, cx| {
                         reader.speakers.qualification.outcome = None;
                         reader.find_saved_voices(cx);
@@ -678,7 +661,9 @@ impl Reader {
         cx.notify();
         let visible = notebook.clone();
         cx.spawn(async move |reader, cx| {
-            let result = cx.background_spawn(async move { save_names(&notebook, *review) }).await;
+            let result = cx
+                .background_spawn(async move { save_names(&notebook, *review) })
+                .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
                 let locale = language(cx);
@@ -688,26 +673,26 @@ impl Reader {
                             reader.notebook = Some(change.notebook);
                             reader.find_saved_voices(cx);
                         }
-                        reader.status = locale.pick("Speaker names saved.", "Noms des intervenants enregistrés.").into();
+                        reader.status = locale.text("speaker-names-saved").into();
                         if let Some(warning) = change.warning {
                             reader.status.push(' ');
                             reader.status.push_str(&warning);
                         }
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        reader.status = locale.pick(
-                            "The notebook, evaluation, or saved voices changed. Run a fresh speaker review.",
-                            "Le carnet, l’évaluation ou les voix mémorisées ont changé. Relancez l’analyse des intervenants.",
-                        ).into();
+                        reader.status = locale
+                            .text("the-notebook-evaluation-or-saved-voices-changed")
+                            .into();
                         reader.check_voice_evaluation(cx);
                     }
                     Err(_) => {
-                        reader.status = locale.pick("Could not save the selected names.", "Impossible d’enregistrer les noms sélectionnés.").into();
+                        reader.status = locale.text("could-not-save-the-selected-names").into();
                     }
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 }
 

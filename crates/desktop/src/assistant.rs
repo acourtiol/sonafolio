@@ -42,9 +42,9 @@ pub(super) enum SummaryOrigin {
 impl SummaryOrigin {
     fn back_label(self, locale: UiLanguage) -> &'static str {
         match self {
-            Self::Transcript => locale.pick("Back to transcript", "Retour à la transcription"),
-            Self::Recordings => locale.pick("Back to recordings", "Retour aux enregistrements"),
-            Self::Collection => locale.pick("Back to collection", "Retour à la collection"),
+            Self::Transcript => locale.text("back-to-transcript"),
+            Self::Recordings => locale.text("back-to-recordings"),
+            Self::Collection => locale.text("back-to-collection"),
         }
     }
 }
@@ -161,25 +161,17 @@ impl AssistantPanel {
         cx: &mut Context<Reader>,
     ) -> impl IntoElement {
         let locale = language(cx);
-        let choices = std::iter::once((
-            None,
-            locale
-                .pick(
-                    "Follow transcript language",
-                    "Utiliser la langue de la transcription",
+        let choices =
+            std::iter::once((None, locale.text("follow-transcript-language").into(), true))
+                .chain(
+                    crate::controls::meeting_languages()
+                        .into_iter()
+                        .map(|(language, label)| (Some(language), label, true)),
                 )
-                .into(),
-            true,
-        ))
-        .chain(
-            crate::controls::meeting_languages()
-                .into_iter()
-                .map(|(language, label)| (Some(language), label, true)),
-        )
-        .collect();
+                .collect();
         crate::controls::select(
             id,
-            locale.pick("Output language", "Langue de rédaction"),
+            locale.text("output-language"),
             Some(self.language),
             choices,
             None,
@@ -213,7 +205,7 @@ impl AssistantPanel {
                     .role(Role::Heading)
                     .aria_level(2)
                     .text_2xl()
-                    .child(language(cx).pick("Meeting summary", "Résumé de la réunion")),
+                    .child(language(cx).text("meeting-summary")),
             );
         let Some(source) = &self.source else {
             return panel;
@@ -232,10 +224,7 @@ impl AssistantPanel {
         if self.reviewing() {
             let locale = language(cx);
             return panel
-                .child(locale.pick(
-                    "Save the changes in your text editor, then save the reviewed revision here.",
-                    "Enregistrez les modifications dans votre éditeur de texte, puis enregistrez la version relue ici.",
-                ))
+                .child(locale.text("save-the-changes-in-your-text-editor"))
                 .child(
                     div()
                         .flex()
@@ -243,21 +232,19 @@ impl AssistantPanel {
                         .gap_2()
                         .child(button(
                             "summary-review-save",
-                            locale
-                                .pick("Save reviewed revision", "Enregistrer la version relue")
-                                .into(),
+                            locale.text("save-reviewed-revision").into(),
                             Reader::save_summary_review,
                             cx,
                         ))
                         .child(button(
                             "summary-review-editor",
-                            locale.pick("Open text editor", "Ouvrir l’éditeur de texte").into(),
+                            locale.text("open-text-editor").into(),
                             Reader::open_summary_editor,
                             cx,
                         ))
                         .child(button(
                             "summary-review-cancel",
-                            locale.pick("Cancel review", "Annuler la relecture").into(),
+                            locale.text("cancel-review").into(),
                             Reader::cancel_summary_review,
                             cx,
                         )),
@@ -272,7 +259,7 @@ impl AssistantPanel {
                 .unwrap_or_else(|error| error.into_inner());
             preview = Some(progress.preview.clone());
             let phase = if job.handle.is_cancelled() {
-                language(cx).pick("Cancelling summary…", "Annulation du résumé…")
+                language(cx).text("cancelling-summary")
             } else {
                 &progress.phase
             };
@@ -285,9 +272,7 @@ impl AssistantPanel {
             );
             actions = actions.child(button(
                 "summary-cancel",
-                language(cx)
-                    .pick("Cancel summary", "Annuler le résumé")
-                    .into(),
+                language(cx).text("cancel-summary").into(),
                 Reader::cancel_summary,
                 cx,
             ));
@@ -301,9 +286,7 @@ impl AssistantPanel {
             if source.origin != SummaryOrigin::Transcript {
                 actions = actions.child(button(
                     "summary-open-transcript",
-                    language(cx)
-                        .pick("Open transcript", "Ouvrir la transcription")
-                        .into(),
+                    language(cx).text("open-transcript").into(),
                     Reader::open_summary_transcript,
                     cx,
                 ));
@@ -316,9 +299,7 @@ impl AssistantPanel {
                         |actions| {
                             actions.child(button(
                                 "summary-generate",
-                                language(cx)
-                                    .pick("Generate summary", "Générer le résumé")
-                                    .into(),
+                                language(cx).text("generate-summary").into(),
                                 Reader::generate_summary,
                                 cx,
                             ))
@@ -333,7 +314,7 @@ impl AssistantPanel {
             } else if remote.enabled {
                 panel = panel.child(remote_inference::assistant_notice(
                     remote,
-                    ("transcript text", "le texte de la transcription"),
+                    "transcript-text-2",
                     cx,
                 ));
             } else if !self.generating() {
@@ -343,7 +324,7 @@ impl AssistantPanel {
         }
         if let Some(preview) = preview {
             if !preview.is_empty() {
-                let label = language(cx).pick("Summary draft", "Brouillon du résumé");
+                let label = language(cx).text("summary-draft");
                 panel = panel.child(
                     div()
                         .id("summary-stream")
@@ -359,11 +340,7 @@ impl AssistantPanel {
             return panel;
         }
         if self.summaries.is_empty() {
-            return panel.child(
-                div().child(
-                    language(cx).pick("No saved summaries yet.", "Aucun résumé enregistré."),
-                ),
-            );
+            return panel.child(div().child(language(cx).text("no-saved-summaries-yet")));
         }
         let mut versions = div().flex().flex_wrap().gap_2();
         for (index, summary) in self.summaries.iter().enumerate().rev() {
@@ -385,16 +362,14 @@ impl AssistantPanel {
         }
         versions = versions.child(button(
             "summary-copy",
-            language(cx).pick("Copy summary", "Copier le résumé").into(),
+            language(cx).text("copy-summary").into(),
             Reader::copy_summary,
             cx,
         ));
         if writable && self.summaries.get(self.selected).is_some() {
             versions = versions.child(button(
                 "summary-review",
-                language(cx)
-                    .pick("Review summary", "Relire le résumé")
-                    .into(),
+                language(cx).text("review-summary").into(),
                 Reader::review_summary,
                 cx,
             ));
@@ -402,10 +377,8 @@ impl AssistantPanel {
         panel = panel.child(versions);
         if let Some(version) = self.summaries.get(self.selected) {
             if let Some(source) = &version.revised_from {
-                let label = language(cx).pick(
-                    format!("Reviewed revision of {source}"),
-                    format!("Version relue de {source}"),
-                );
+                let label = language(cx)
+                    .message("reviewed-revision-of", &[("source", (source).to_string())]);
                 panel = panel.child(
                     div()
                         .id("summary-review-source")
@@ -415,26 +388,20 @@ impl AssistantPanel {
                 );
             }
             let locale = language(cx);
-            let notice =
-                if version.stale {
-                    Some(locale.pick(
-                    "The source transcript was edited after this summary was saved.",
-                    "La transcription a été modifiée après l’enregistrement de ce résumé.",
-                ).to_owned())
-                } else if version.source_transcript_version != source.version {
-                    Some(locale.pick(
-                        format!(
-                            "This summary uses transcript {}.",
-                            version.source_transcript_version
-                        ),
-                        format!(
-                            "Ce résumé utilise la transcription {}.",
-                            version.source_transcript_version
-                        ),
-                    ))
-                } else {
-                    None
-                };
+            let notice = if version.stale {
+                Some(
+                    locale
+                        .text("the-source-transcript-was-edited-after-this")
+                        .to_owned(),
+                )
+            } else if version.source_transcript_version != source.version {
+                Some(locale.message(
+                    "this-summary-uses-transcript",
+                    &[("value1", (version.source_transcript_version).to_string())],
+                ))
+            } else {
+                None
+            };
             if let Some(notice) = notice {
                 panel = panel.child(
                     div()
@@ -473,58 +440,88 @@ pub(super) fn render_markdown(markdown: &str) -> impl IntoElement {
 
 pub(super) fn summary_phase(phase: SummaryPhase, locale: UiLanguage) -> &'static str {
     match phase {
-        SummaryPhase::ReadingTranscript => {
-            locale.pick("Reading the transcript…", "Lecture de la transcription…")
-        }
-        SummaryPhase::CombiningNotes => locale.pick("Combining notes…", "Regroupement des notes…"),
-        SummaryPhase::Generating => locale.pick("Generating summary…", "Génération du résumé…"),
+        SummaryPhase::ReadingTranscript => locale.text("reading-the-transcript"),
+        SummaryPhase::CombiningNotes => locale.text("combining-notes"),
+        SummaryPhase::Generating => locale.text("generating-summary"),
         SummaryPhase::SwitchingEngine => switching_engine(locale),
-        SummaryPhase::Retrying => locale.pick(
-            "Trying a shorter summary…",
-            "Nouvelle tentative avec un résumé plus court…",
-        ),
+        SummaryPhase::Retrying => locale.text("trying-a-shorter-summary"),
     }
 }
 
 pub(super) fn switching_engine(locale: UiLanguage) -> &'static str {
-    locale.pick(
-        "Starting another local engine…",
-        "Démarrage d’un autre moteur local…",
-    )
+    locale.text("starting-another-local-engine")
 }
 
 pub(super) fn interrupted_for_recording(locale: UiLanguage) -> &'static str {
-    locale.pick(
-        "The assistant stopped so recording could start.",
-        "L’assistant s’est arrêté pour laisser démarrer l’enregistrement.",
-    )
+    locale.text("the-assistant-stopped-so-recording-could-start")
 }
 
 pub(super) fn assistant_error(error: &SummaryError, locale: UiLanguage) -> String {
-    if locale == UiLanguage::English {
-        return error.to_string();
-    }
     match error {
-        SummaryError::Cancelled => "Génération annulée.".into(),
-        SummaryError::Deadline => "Le délai de génération a été dépassé.".into(),
-        SummaryError::Invalid(message) | SummaryError::Startup(message) | SummaryError::Generation(message) => match message.as_str() {
-            "Enter a question that fits the assistant's context." => "Saisissez une question plus courte.".into(),
-            "The local model took too long to respond." => "Le modèle local a mis trop de temps à répondre.".into(),
-            "The local model server could not accept a connection." => "Le serveur du modèle local n’a pas pu accepter la connexion.".into(),
-            "Choose a local assistant engine and model first." => "Choisissez d’abord un moteur et un modèle d’assistant local.".into(),
-            "The selected assistant model does not match the catalog download." => "Le modèle sélectionné ne correspond pas au téléchargement du catalogue.".into(),
-            "The selected model file changed after it was verified. Recheck the model before generating a summary." => "Le fichier du modèle a été modifié après vérification. Vérifiez le modèle avant de générer un résumé.".into(),
-            "This conversation has been moved or removed." => "Cette conversation a été déplacée ou supprimée.".into(),
-            "Restore this conversation before asking a question." => "Restaurez cette conversation avant de poser une question.".into(),
-            "There is no transcript text available for this question." => "Aucun texte de transcription n’est disponible pour cette question.".into(),
-            "The local model could not finish the answer. The conversation was kept as it was." => "Le modèle local n’a pas pu terminer sa réponse. La conversation a été conservée.".into(),
-            "The remote model could not finish the answer. The conversation was kept as it was." => "Le modèle à distance n’a pas pu terminer sa réponse. La conversation a été conservée.".into(),
-            "The model could not finish this summary. No revision was saved. Try another summary model." => "Le modèle n’a pas terminé ce résumé. Aucune version n’a été enregistrée. Essayez un autre modèle.".into(),
-            "Enter a nonempty summary of at most 512 KiB." => "Saisissez un résumé non vide de 512 Kio au maximum.".into(),
-            "The original summary changed. Open it again to review." => "Le résumé d’origine a changé. Rouvrez-le pour le relire.".into(),
-            "The model could not finish this draft. No revision was saved." => "Le modèle n’a pas terminé ce brouillon. Aucune version n’a été enregistrée.".into(),
-            "Add notes or record speech before drafting a recap." => "Ajoutez des notes ou enregistrez la réunion avant de rédiger un compte rendu.".into(),
-            "This transcript is too long to summarize within the model's context limit." => "La transcription est trop longue pour le contexte de ce modèle.".into(),
+        SummaryError::Cancelled => locale.text("assistant-error-cancelled").into(),
+        SummaryError::Deadline => locale.text("assistant-error-deadline").into(),
+        SummaryError::Invalid(message)
+        | SummaryError::Startup(message)
+        | SummaryError::Generation(message) => match message.as_str() {
+            "Enter a question that fits the assistant's context." => locale
+                .text("assistant-error-enter-a-question-that-fits-the-assistant")
+                .into(),
+            "The local model took too long to respond." => locale
+                .text("assistant-error-the-local-model-took-too-long-to")
+                .into(),
+            "The local model server could not accept a connection." => locale
+                .text("assistant-error-the-local-model-server-could-not-accept")
+                .into(),
+            "Choose a local assistant engine and model first." => locale
+                .text("assistant-error-choose-a-local-assistant-engine-and-model")
+                .into(),
+            "The selected assistant model does not match the catalog download." => locale
+                .text("assistant-error-the-selected-assistant-model-does-not-match")
+                .into(),
+            "The selected model file changed after it was verified. Recheck the model before generating a summary." => {
+                locale
+                    .text("assistant-error-the-selected-model-file-changed-after-it")
+                    .into()
+            }
+            "This conversation has been moved or removed." => locale
+                .text("assistant-error-this-conversation-has-been-moved-or-removed")
+                .into(),
+            "Restore this conversation before asking a question." => locale
+                .text("assistant-error-restore-this-conversation-before-asking-a-question")
+                .into(),
+            "There is no transcript text available for this question." => locale
+                .text("assistant-error-there-is-no-transcript-text-available-for")
+                .into(),
+            "The local model could not finish the answer. The conversation was kept as it was." => {
+                locale
+                    .text("assistant-error-the-local-model-could-not-finish-the")
+                    .into()
+            }
+            "The remote model could not finish the answer. The conversation was kept as it was." => {
+                locale
+                    .text("assistant-error-the-remote-model-could-not-finish-the")
+                    .into()
+            }
+            "The model could not finish this summary. No revision was saved. Try another summary model." => {
+                locale
+                    .text("assistant-error-the-model-could-not-finish-this-summary")
+                    .into()
+            }
+            "Enter a nonempty summary of at most 512 KiB." => locale
+                .text("assistant-error-enter-a-nonempty-summary-of-at-most")
+                .into(),
+            "The original summary changed. Open it again to review." => locale
+                .text("assistant-error-the-original-summary-changed-open-it-again")
+                .into(),
+            "The model could not finish this draft. No revision was saved." => locale
+                .text("assistant-error-the-model-could-not-finish-this-draft")
+                .into(),
+            "Add notes or record speech before drafting a recap." => locale
+                .text("assistant-error-add-notes-or-record-speech-before-drafting")
+                .into(),
+            "This transcript is too long to summarize within the model's context limit." => locale
+                .text("assistant-error-this-transcript-is-too-long-to-summarize")
+                .into(),
             _ => message.clone(),
         },
         SummaryError::Io(error) => error.to_string(),
@@ -533,7 +530,7 @@ pub(super) fn assistant_error(error: &SummaryError, locale: UiLanguage) -> Strin
 }
 
 pub(super) fn disabled_message(locale: UiLanguage) -> &'static str {
-    locale.pick("The assistant is off.", "L’assistant est désactivé.")
+    locale.text("the-assistant-is-off")
 }
 
 pub(super) fn disabled_notice(cx: &mut Context<Reader>) -> impl IntoElement {
@@ -553,7 +550,7 @@ pub(super) fn disabled_notice(cx: &mut Context<Reader>) -> impl IntoElement {
         )
         .child(button(
             "assistant-settings-when-disabled",
-            locale.pick("Open settings", "Ouvrir les paramètres").into(),
+            locale.text("open-settings").into(),
             Reader::show_settings,
             cx,
         ))
@@ -566,9 +563,9 @@ impl Reader {
         self.status.clear();
         if let Err(error) = self.try_save_preferences() {
             self.assistant.enabled = enabled;
-            self.status = language(cx).pick(
-                format!("Could not save your app settings. {error}"),
-                format!("Impossible d’enregistrer les paramètres de l’application. {error}"),
+            self.status = language(cx).message(
+                "could-not-save-your-app-settings",
+                &[("error", (error).to_string())],
             );
         } else if enabled {
             self.cancel_summary(cx);
@@ -584,7 +581,7 @@ impl Reader {
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(summary.content_markdown.clone()));
-        self.status = language(cx).pick("Summary copied.", "Résumé copié.").into();
+        self.status = language(cx).text("summary-copied").into();
         cx.notify();
     }
 
@@ -658,9 +655,9 @@ impl Reader {
                         reader.start_pending_summary(cx);
                     }
                     Err(error) => {
-                        reader.status = language(cx).pick(
-                            format!("Could not open the summaries. {error}"),
-                            format!("Impossible d’ouvrir les résumés. {error}"),
+                        reader.status = language(cx).message(
+                            "could-not-open-the-summaries",
+                            &[("error", (error).to_string())],
                         );
                     }
                 }
@@ -726,9 +723,9 @@ impl Reader {
                 self.open_summary_editor(cx);
             }
             Err(error) => {
-                self.status = language(cx).pick(
-                    format!("Could not open the summary for review. {error}"),
-                    format!("Impossible d’ouvrir le résumé pour relecture. {error}"),
+                self.status = language(cx).message(
+                    "could-not-open-the-summary-for-review",
+                    &[("error", (error).to_string())],
                 );
             }
         }
@@ -789,9 +786,7 @@ impl Reader {
                         reader.assistant.selected = summaries.len().saturating_sub(1);
                         reader.assistant.summaries = summaries;
                         reader.assistant.review = None;
-                        reader.status = locale
-                            .pick("Reviewed revision saved.", "Version relue enregistrée.")
-                            .into();
+                        reader.status = locale.text("reviewed-revision-saved").into();
                     }
                     Err(error) => {
                         reader.note_summary_error(&error);
@@ -845,10 +840,7 @@ impl Reader {
         let (handle, ticket) = self.assistant_queue.request();
         let flag = handle.flag();
         let locale = language(cx);
-        let starting = locale.pick(
-            "Checking the selected model…",
-            "Vérification du modèle sélectionné…",
-        );
+        let starting = locale.text("checking-the-selected-model");
         let progress = Arc::new(Mutex::new(Generation {
             phase: starting.into(),
             preview: String::new(),
@@ -951,19 +943,12 @@ impl Reader {
                     Ok(SummaryOutcome::Saved(summary)) => {
                         reader.assistant.selected = reader.assistant.summaries.len();
                         reader.assistant.summaries.push(*summary);
-                        reader.status = language(cx)
-                            .pick("Summary saved.", "Résumé enregistré.")
-                            .into();
+                        reader.status = language(cx).text("summary-saved").into();
                     }
                     Ok(SummaryOutcome::Existing(summaries)) => {
                         reader.assistant.selected = summaries.len().saturating_sub(1);
                         reader.assistant.summaries = summaries;
-                        reader.status = locale
-                            .pick(
-                                "Summary is already saved.",
-                                "Le résumé est déjà enregistré.",
-                            )
-                            .into();
+                        reader.status = locale.text("summary-is-already-saved").into();
                     }
                     Err(SummaryError::Cancelled) if was_interrupted => {
                         reader.status = interrupted_for_recording(locale).into();

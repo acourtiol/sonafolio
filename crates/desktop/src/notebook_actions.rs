@@ -148,10 +148,11 @@ impl CorrectionEditor {
                 panel = panel
                     .child(format!("{} · {}", timestamp(row.start_ms), row.label))
                     .when_some(row.original_text.clone(), |panel, original| {
-                        panel.child(div().text_sm().child(format!(
-                            "{} · {original}",
-                            locale.pick("Original", "Original")
-                        )))
+                        panel.child(
+                            div()
+                                .text_sm()
+                                .child(format!("{} · {original}", locale.text("original"))),
+                        )
                     })
                     .child(self.input.clone());
             }
@@ -166,10 +167,7 @@ impl CorrectionEditor {
             } => {
                 if *confirming_removal {
                     return panel
-                        .child(locale.pick(
-                            "Remove this manually added line?",
-                            "Supprimer cette ligne ajoutée manuellement ?",
-                        ))
+                        .child(locale.text("remove-this-manually-added-line"))
                         .child(self.input.read(cx).value().to_owned())
                         .child(
                             div()
@@ -178,13 +176,13 @@ impl CorrectionEditor {
                                 .gap_2()
                                 .child(button(
                                     "confirm-remove-line",
-                                    locale.pick("Remove line", "Supprimer la ligne").into(),
+                                    locale.text("remove-line").into(),
                                     Reader::remove_inserted_line,
                                     cx,
                                 ))
                                 .child(button(
                                     "back-remove-line",
-                                    locale.pick("Keep line", "Garder la ligne").into(),
+                                    locale.text("keep-line").into(),
                                     Reader::toggle_inserted_line_removal,
                                     cx,
                                 )),
@@ -193,12 +191,9 @@ impl CorrectionEditor {
 
                 panel = panel
                     .child(if row.is_some() {
-                        locale.pick("Edit added line", "Modifier la ligne ajoutée")
+                        locale.text("edit-added-line")
                     } else {
-                        locale.pick(
-                            "Add transcript line",
-                            "Ajouter une ligne à la transcription",
-                        )
+                        locale.text("add-transcript-line")
                     })
                     .child(self.input.clone())
                     .child(
@@ -206,7 +201,7 @@ impl CorrectionEditor {
                             .flex()
                             .gap_2()
                             .items_center()
-                            .child(locale.pick("Start time", "Heure de début"))
+                            .child(locale.text("start-time"))
                             .child(time.clone()),
                     );
 
@@ -215,16 +210,14 @@ impl CorrectionEditor {
                     .flex_wrap()
                     .gap_2()
                     .items_center()
-                    .child(locale.pick("Speaker", "Intervenant"));
+                    .child(locale.text("notebook-actions-speaker"));
                 if participant.is_none() {
-                    speakers = speakers.child(selected_participant(
-                        locale.pick("Unattributed", "Non attribué").into(),
-                        cx,
-                    ));
+                    speakers = speakers
+                        .child(selected_participant(locale.text("unattributed").into(), cx));
                 } else {
                     speakers = speakers.child(button(
                         "insertion-unattributed",
-                        locale.pick("Unattributed", "Non attribué").into(),
+                        locale.text("unattributed").into(),
                         |reader, cx| reader.choose_insertion_participant(None, cx),
                         cx,
                     ));
@@ -261,29 +254,24 @@ impl CorrectionEditor {
                 let targets = scope.rows(row, turn, matching);
                 panel = panel.child(format!(
                     "{} · {} · {}",
-                    locale.pick("Change speaker", "Changer l’intervenant"),
+                    locale.text("change-speaker"),
                     row.label,
                     timestamp(row.start_ms)
                 ));
                 if turn.len() > 1 || matching.len() > 1 {
                     let mut choices = div().flex().flex_wrap().gap_2();
-                    let this_line = locale.pick("This line", "Cette ligne").to_owned();
-                    let this_turn = locale.pick(
-                        format!("This turn · {}", turn.len()),
-                        format!("Ce tour · {}", turn.len()),
-                    );
+                    let this_line = locale.text("this-line").to_owned();
+                    let this_turn =
+                        locale.message("this-turn", &[("value1", (turn.len()).to_string())]);
                     let all = if row.machine_cluster_key.is_some() {
-                        locale.pick(
-                            format!("All lines for this speaker · {}", matching.len()),
-                            format!("Toutes les lignes de cet intervenant · {}", matching.len()),
+                        locale.message(
+                            "all-lines-for-this-speaker",
+                            &[("value1", (matching.len()).to_string())],
                         )
                     } else {
-                        locale.pick(
-                            format!("All unassigned lines with this label · {}", matching.len()),
-                            format!(
-                                "Toutes les lignes non attribuées portant ce libellé · {}",
-                                matching.len()
-                            ),
+                        locale.message(
+                            "all-unassigned-lines-with-this-label",
+                            &[("value1", (matching.len()).to_string())],
                         )
                     };
                     for (index, (choice, label, show)) in [
@@ -370,12 +358,7 @@ impl CorrectionEditor {
                     |panel| {
                         panel.child(button(
                             "speaker-restore",
-                            locale
-                                .pick(
-                                    "Remove manual assignment",
-                                    "Supprimer l’attribution manuelle",
-                                )
-                                .into(),
+                            locale.text("remove-manual-assignment").into(),
                             |reader, cx| reader.save_speaker_choice(SpeakerChoice::Restore, cx),
                             cx,
                         ))
@@ -384,24 +367,16 @@ impl CorrectionEditor {
             }
         }
         let (save_label, removable) = match &self.target {
-            EditTarget::Text(_) => (
-                locale.pick("Save correction", "Enregistrer la correction"),
-                false,
-            ),
-            EditTarget::SplitParts(_) => (
-                locale.pick("Save split", "Enregistrer la séparation"),
-                false,
-            ),
-            EditTarget::Insertion { row: Some(_), .. } => {
-                (locale.pick("Save line", "Enregistrer la ligne"), true)
-            }
+            EditTarget::Text(_) => (locale.text("save-correction"), false),
+            EditTarget::SplitParts(_) => (locale.text("save-split"), false),
+            EditTarget::Insertion { row: Some(_), .. } => (locale.text("save-line"), true),
             EditTarget::Insertion { row: None, .. } => {
-                (locale.pick("Add line", "Ajouter la ligne"), false)
+                (locale.text("notebook-actions-add-line"), false)
             }
-            EditTarget::Speaker { .. } => (locale.pick("Assign name", "Attribuer un nom"), false),
+            EditTarget::Speaker { .. } => (locale.text("assign-name"), false),
         };
         let save_label = if staging {
-            locale.pick("Stage edit", "Mettre la modification en attente")
+            locale.text("stage-edit")
         } else {
             save_label
         };
@@ -421,11 +396,7 @@ impl CorrectionEditor {
                     |row| {
                         row.child(button(
                             "transcript-save-review-spelling",
-                            locale
-                                .pick(
-                                    "Save and review spelling",
-                                    "Enregistrer et vérifier l’orthographe",
-                                )
+                            locale.text("save-and-review-spelling")
                                 .into(),
                             Reader::save_and_review_spelling,
                             cx,
@@ -434,15 +405,14 @@ impl CorrectionEditor {
                 )
                 .child(button(
                     "transcript-text-cancel",
-                    locale.pick("Cancel", "Annuler").into(),
+                    locale.text("cancel").into(),
                     Reader::cancel_correction,
                     cx,
                 ))
                 .when(removable, |row| {
                     row.child(button(
                         "transcript-remove-line",
-                        locale
-                            .pick("Remove added line", "Supprimer la ligne ajoutée")
+                        locale.text("remove-added-line")
                             .into(),
                         Reader::toggle_inserted_line_removal,
                         cx,
@@ -461,12 +431,7 @@ fn transcript_line_actions(book: &Notebook, selected: usize, cx: &mut Context<Re
         .items_center()
         .child(button(
             "transcript-add",
-            locale
-                .pick(
-                    "Add transcript line",
-                    "Ajouter une ligne à la transcription",
-                )
-                .into(),
+            locale.text("add-transcript-line").into(),
             Reader::add_transcript_line,
             cx,
         ));
@@ -476,9 +441,9 @@ fn transcript_line_actions(book: &Notebook, selected: usize, cx: &mut Context<Re
             .child(button(
                 "transcript-edit",
                 if line.split {
-                    locale.pick("Edit split parts", "Modifier les parties scindées")
+                    locale.text("edit-split-parts")
                 } else {
-                    locale.pick("Edit selected line", "Modifier la ligne sélectionnée")
+                    locale.text("edit-selected-line")
                 }
                 .into(),
                 Reader::edit_correction,
@@ -488,9 +453,9 @@ fn transcript_line_actions(book: &Notebook, selected: usize, cx: &mut Context<Re
                 row.child(button(
                     "transcript-restore",
                     if line.split {
-                        locale.pick("Restore unsplit line", "Rétablir la ligne non scindée")
+                        locale.text("restore-unsplit-line")
                     } else {
-                        locale.pick("Restore original text", "Rétablir le texte d’origine")
+                        locale.text("restore-original-text")
                     }
                     .into(),
                     Reader::restore_original_text,
@@ -502,9 +467,7 @@ fn transcript_line_actions(book: &Notebook, selected: usize, cx: &mut Context<Re
                 |row| {
                     row.child(button(
                         "transcript-split",
-                        locale
-                            .pick("Split selected line", "Scinder la ligne sélectionnée")
-                            .into(),
+                        locale.text("split-selected-line").into(),
                         Reader::split_transcript_line,
                         cx,
                     ))
@@ -513,9 +476,7 @@ fn transcript_line_actions(book: &Notebook, selected: usize, cx: &mut Context<Re
             .when(can_assign_speaker(line), |row| {
                 row.child(button(
                     "transcript-speaker",
-                    locale
-                        .pick("Change speaker", "Changer l’intervenant")
-                        .into(),
+                    locale.text("change-speaker").into(),
                     Reader::open_speaker_editor,
                     cx,
                 ))
@@ -535,9 +496,7 @@ fn selected_participant(name: String, cx: &Context<Reader>) -> impl IntoElement 
 
 pub(super) fn version_label(version: &str, locale: Language) -> String {
     if version == "v1" {
-        return locale
-            .pick("Original transcript", "Transcription d’origine")
-            .into();
+        return locale.text("original-transcript").into();
     }
     let number = version
         .strip_prefix('v')
@@ -545,12 +504,7 @@ pub(super) fn version_label(version: &str, locale: Language) -> String {
         .and_then(|number| number.parse::<u32>().ok());
     number.map_or_else(
         || version.to_owned(),
-        |number| {
-            format!(
-                "{} {number}",
-                locale.pick("Transcript version", "Version de la transcription")
-            )
-        },
+        |number| format!("{} {number}", locale.text("transcript-version")),
     )
 }
 
@@ -586,15 +540,13 @@ impl Reader {
                 .child(div().w_full().child(editor.input.clone()))
                 .child(button(
                     "notes-save",
-                    locale.pick("Save notes", "Enregistrer les notes").into(),
+                    locale.text("save-notes").into(),
                     Reader::save_edited_notes,
                     cx,
                 ))
                 .child(button(
                     "notes-cancel",
-                    locale
-                        .pick("Cancel note edit", "Annuler la modification des notes")
-                        .into(),
+                    locale.text("cancel-note-edit").into(),
                     Reader::cancel_note_edit,
                     cx,
                 ));
@@ -602,9 +554,7 @@ impl Reader {
         if self.notebook_tab == crate::workspace::NotebookTab::Details {
             row = row.child(button(
                 "verify-integrity",
-                locale
-                    .pick("Verify integrity", "Vérifier l’intégrité")
-                    .into(),
+                locale.text("verify-integrity").into(),
                 Reader::verify_notebook_integrity,
                 cx,
             ));
@@ -612,18 +562,16 @@ impl Reader {
                 row = row
                     .child(button(
                         "edit-session-details",
-                        locale
-                            .pick("Session details", "Détails de la session")
-                            .into(),
+                        locale.text("session-details").into(),
                         Reader::open_details_editor,
                         cx,
                     ))
                     .child(button(
                         "archive-session",
                         if book.archived {
-                            locale.pick("Restore to library", "Restaurer dans la bibliothèque")
+                            locale.text("restore-to-library")
                         } else {
-                            locale.pick("Archive session", "Archiver la session")
+                            locale.text("archive-session")
                         }
                         .into(),
                         Reader::toggle_session_archive,
@@ -631,12 +579,7 @@ impl Reader {
                     ))
                     .child(button(
                         "show-notebook-in-folder",
-                        locale
-                            .pick(
-                                "Show recording folder",
-                                "Afficher le dossier de l’enregistrement",
-                            )
-                            .into(),
+                        locale.text("show-recording-folder").into(),
                         Reader::reveal_notebook_folder,
                         cx,
                     ))
@@ -645,12 +588,7 @@ impl Reader {
                         |row| {
                             row.child(button(
                                 "show-trash-recording",
-                                locale
-                                    .pick(
-                                        "Move recording to Trash…",
-                                        "Mettre l’enregistrement à la corbeille…",
-                                    )
-                                    .into(),
+                                locale.text("move-recording-to-trash").into(),
                                 Reader::confirm_trash_recording,
                                 cx,
                             ))
@@ -675,12 +613,7 @@ impl Reader {
             if self.local_path.is_some() && book.active_version != book.default_version {
                 row = row.child(button(
                     "transcript-set-default",
-                    locale
-                        .pick(
-                            "Make this transcript the default",
-                            "Définir cette transcription par défaut",
-                        )
-                        .into(),
+                    locale.text("make-this-transcript-the-default").into(),
                     Reader::make_default_transcript,
                     cx,
                 ));
@@ -690,9 +623,7 @@ impl Reader {
             row = row
                 .child(button(
                     "transcript-batch-open",
-                    locale
-                        .pick("Edit several lines", "Modifier plusieurs lignes")
-                        .into(),
+                    locale.text("edit-several-lines").into(),
                     Reader::begin_transcript_batch,
                     cx,
                 ))
@@ -700,7 +631,7 @@ impl Reader {
                 .when(!book.audio.is_empty(), |r| {
                     r.child(button(
                         "transcript-new-version",
-                        locale.pick("Re-transcribe", "Retranscrire").into(),
+                        locale.text("re-transcribe").into(),
                         Reader::show_retranscription_setup,
                         cx,
                     ))
@@ -736,31 +667,15 @@ impl Reader {
                             book.default_version = version;
                         }
                         warning.map_or_else(
-                            || {
-                                locale
-                                    .pick(
-                                        "Default transcript updated.",
-                                        "Transcription par défaut mise à jour.",
-                                    )
-                                    .into()
-                            },
+                            || locale.text("default-transcript-updated").into(),
                             |warning| {
-                                format!(
-                                    "{} {warning}",
-                                    locale.pick(
-                                        "Default transcript updated.",
-                                        "Transcription par défaut mise à jour."
-                                    )
-                                )
+                                format!("{} {warning}", locale.text("default-transcript-updated"))
                             },
                         )
                     }
                     Err(error) => format!(
                         "{} {error}",
-                        locale.pick(
-                            "Could not set the default transcript.",
-                            "Impossible de définir la transcription par défaut."
-                        )
+                        locale.text("could-not-set-the-default-transcript")
                     ),
                 };
                 cx.notify();
@@ -785,9 +700,7 @@ impl Reader {
                 .and_then(|batch| batch.text_for(&row));
             let input = new_input(
                 cx,
-                language(cx)
-                    .pick("Transcript text", "Texte de la transcription")
-                    .into(),
+                language(cx).text("transcript-text").into(),
                 current.unwrap_or(&row.text).to_owned(),
             );
             self.show_line_editor(version, input, EditTarget::Text(row), cx);
@@ -825,15 +738,13 @@ impl Reader {
     ) {
         let input = new_input(
             cx,
-            language(cx)
-                .pick("Transcript text", "Texte de la transcription")
-                .into(),
+            language(cx).text("transcript-text").into(),
             row.as_ref()
                 .map_or_else(String::new, |row| row.text.clone()),
         );
         let time = new_input(
             cx,
-            language(cx).pick("Elapsed time", "Temps écoulé").into(),
+            language(cx).text("elapsed-time").into(),
             timestamp_input(start),
         );
         let participant = row
@@ -913,7 +824,7 @@ impl Reader {
         let version = editor.version.clone();
         self.accept_transcript_edit(
             version,
-            language(cx).pick("Added line removed.", "Ligne ajoutée supprimée."),
+            language(cx).text("added-line-removed"),
             PendingEdit::RemoveInsertion(row),
             None,
             cx,
@@ -987,12 +898,7 @@ impl Reader {
         }
         let name = new_input(
             cx,
-            language(cx)
-                .pick(
-                    "Or enter a speaker name",
-                    "Ou saisir le nom d’un intervenant",
-                )
-                .into(),
+            language(cx).text("or-enter-a-speaker-name").into(),
             String::new(),
         );
         self.show_line_editor(
@@ -1036,10 +942,7 @@ impl Reader {
         let version = editor.version.clone();
         self.accept_transcript_edit(
             version,
-            language(cx).pick(
-                "Speaker assignment updated.",
-                "Attribution de l’intervenant mise à jour.",
-            ),
+            language(cx).text("speaker-assignment-updated"),
             PendingEdit::Speaker { rows, choice },
             None,
             cx,
@@ -1073,10 +976,7 @@ impl Reader {
                 let row = row.clone();
                 if review && row.text == text.trim() {
                     self.status = language(cx)
-                        .pick(
-                            "Edit the transcript line before reviewing its spelling.",
-                            "Modifiez la ligne de transcription avant de vérifier son orthographe.",
-                        )
+                        .text("edit-the-transcript-line-before-reviewing-its")
                         .into();
                     cx.notify();
                     return;
@@ -1084,10 +984,7 @@ impl Reader {
                 let review = review.then(|| learning::extract(&row.text, text.trim()));
                 self.accept_transcript_edit(
                     version,
-                    language(cx).pick(
-                        "Transcript text saved.",
-                        "Texte de la transcription enregistré.",
-                    ),
+                    language(cx).text("transcript-text-saved"),
                     PendingEdit::Text {
                         row,
                         text: Some(text),
@@ -1099,17 +996,14 @@ impl Reader {
             EditTarget::SplitParts(split) => {
                 let Some(parts) = split.collect(cx) else {
                     self.status = language(cx)
-                        .pick(
-                            "Enter an elapsed start time for each estimated boundary.",
-                            "Saisissez un temps écoulé pour chaque début estimé.",
-                        )
+                        .text("enter-an-elapsed-start-time-for-each")
                         .into();
                     cx.notify();
                     return;
                 };
                 self.accept_transcript_edit(
                     version,
-                    language(cx).pick("Split parts saved.", "Parties scindées enregistrées."),
+                    language(cx).text("split-parts-saved"),
                     PendingEdit::ReviseSplit {
                         rows: split.expected.clone(),
                         parts,
@@ -1128,20 +1022,14 @@ impl Reader {
                 let participant = participant.clone();
                 let Some(start_ms) = parse_elapsed(time.read(cx).value()) else {
                     self.status = language(cx)
-                        .pick(
-                            "Enter an elapsed start time, such as 00:01:30.",
-                            "Saisissez un temps écoulé, par exemple 00:01:30.",
-                        )
+                        .text("enter-an-elapsed-start-time-such-as")
                         .into();
                     cx.notify();
                     return;
                 };
                 self.accept_transcript_edit(
                     version,
-                    language(cx).pick(
-                        "Transcript line saved.",
-                        "Ligne de transcription enregistrée.",
-                    ),
+                    language(cx).text("transcript-line-saved"),
                     PendingEdit::Insertion {
                         row,
                         text,
@@ -1171,7 +1059,7 @@ impl Reader {
         };
         self.accept_transcript_edit(
             version,
-            language(cx).pick("Original line restored.", "Ligne d’origine rétablie."),
+            language(cx).text("original-line-restored"),
             edit,
             None,
             cx,
@@ -1224,9 +1112,7 @@ impl Reader {
         let previous_selection = self.selected;
         let staged = self.transcript_batch.is_some();
         let locale = language(cx);
-        self.status = locale
-            .pick("Saving transcript…", "Enregistrement de la transcription…")
-            .into();
+        self.status = locale.text("saving-transcript").into();
         self.loading = true;
         cx.notify();
         cx.spawn(async move |reader, cx| {
@@ -1237,13 +1123,7 @@ impl Reader {
                         && let Err(error) = SummaryStore::mark_transcript_stale(&path, &version)
                     {
                         change.warning.get_or_insert_with(|| {
-                            format!(
-                                "{} {error}",
-                                locale.pick(
-                                    "Could not refresh summaries.",
-                                    "Impossible d’actualiser les résumés."
-                                )
-                            )
+                            format!("{} {error}", locale.text("could-not-refresh-summaries"))
                         });
                     }
                     Ok::<_, io::Error>(change)
@@ -1276,10 +1156,7 @@ impl Reader {
                         reader.status = if change.changed {
                             success
                         } else {
-                            locale.pick(
-                                "No transcript changes were needed.",
-                                "Aucune modification de la transcription n’était nécessaire.",
-                            )
+                            locale.text("no-transcript-changes-were-needed")
                         }
                         .to_owned();
                         if let Some(warning) = change.warning {
@@ -1293,13 +1170,8 @@ impl Reader {
                         }
                     }
                     Err(error) => {
-                        reader.status = format!(
-                            "{} {error}",
-                            locale.pick(
-                                "Could not save the transcript.",
-                                "Impossible d’enregistrer la transcription."
-                            )
-                        )
+                        reader.status =
+                            format!("{} {error}", locale.text("could-not-save-the-transcript"))
                     }
                 }
                 cx.notify();
@@ -1322,12 +1194,7 @@ impl Reader {
         let (id, version) = (book.id.clone(), book.active_version.clone());
         self.loading = true;
         let locale = language(cx);
-        self.status = locale
-            .pick(
-                "Verifying the notebook files…",
-                "Vérification des fichiers du carnet…",
-            )
-            .into();
+        self.status = locale.text("verifying-the-notebook-files").into();
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let result = cx
@@ -1337,43 +1204,37 @@ impl Reader {
                 reader.loading = false;
                 reader.status = match result {
                     Ok(None) => locale
-                        .pick(
-                            "This transcript version has no integrity seal.",
-                            "Cette version de la transcription n’a pas de sceau d’intégrité.",
-                        )
+                        .text("this-transcript-version-has-no-integrity-seal")
                         .into(),
                     Ok(Some(report)) if report.changed.is_empty() && report.missing.is_empty() => {
                         format!(
                             "{} {} {}",
-                            locale.pick("Integrity verified for", "Intégrité vérifiée pour"),
+                            locale.text("integrity-verified-for"),
                             report.checked,
-                            locale.pick("files.", "fichiers.")
+                            locale.text("files")
                         )
                     }
                     Ok(Some(report)) => {
                         let issues = report
                             .changed
                             .into_iter()
-                            .map(|file| format!("{} · {file}", locale.pick("Changed", "Modifié")))
-                            .chain(report.missing.into_iter().map(|file| {
-                                format!("{} · {file}", locale.pick("Missing", "Manquant"))
-                            }))
+                            .map(|file| format!("{} · {file}", locale.text("changed")))
+                            .chain(
+                                report
+                                    .missing
+                                    .into_iter()
+                                    .map(|file| format!("{} · {file}", locale.text("missing"))),
+                            )
                             .collect::<Vec<_>>()
                             .join("\n");
                         format!(
                             "{}\n{issues}",
-                            locale.pick(
-                                "Some sealed files did not verify.",
-                                "Certains fichiers scellés n’ont pas pu être vérifiés."
-                            )
+                            locale.text("some-sealed-files-did-not-verify")
                         )
                     }
                     Err(error) => format!(
                         "{} {error}",
-                        locale.pick(
-                            "Could not verify the integrity seal.",
-                            "Impossible de vérifier le sceau d’intégrité."
-                        )
+                        locale.text("could-not-verify-the-integrity-seal")
                     ),
                 };
                 cx.notify();
@@ -1408,10 +1269,7 @@ impl Reader {
                     Err(error) => {
                         reader.status = format!(
                             "{} {error}",
-                            locale.pick(
-                                "Could not open that transcript version.",
-                                "Impossible d’ouvrir cette version de la transcription."
-                            )
+                            locale.text("could-not-open-that-transcript-version")
                         )
                     }
                 }
@@ -1460,7 +1318,7 @@ impl Reader {
             input: cx.new(|cx| {
                 MultilineTextInput::with_rich_value(
                     cx.focus_handle(),
-                    language(cx).pick("Meeting notes", "Notes de réunion"),
+                    language(cx).text("meeting-notes"),
                     value,
                     editor_formatting,
                 )
@@ -1497,20 +1355,15 @@ impl Reader {
                     book.notes_rich = Some(formatting);
                 }
                 self.notes_editor = None;
-                self.status = language(cx)
-                    .pick("Notes saved.", "Notes enregistrées.")
-                    .into();
+                self.status = language(cx).text("notes-saved").into();
             }
             Err(error) => {
                 self.status = format!(
                     "{} {error}",
                     if error.kind() == io::ErrorKind::WouldBlock {
-                        language(cx).pick("Notes changed on disk. Your draft is still here; copy or revise it before reopening.", "Les notes ont changé sur le disque. Votre brouillon est toujours là ; copiez-le ou modifiez-le avant de rouvrir.")
+                        language(cx).text("notes-changed-on-disk-your-draft-is")
                     } else {
-                        language(cx).pick(
-                            "Could not save your notes.",
-                            "Impossible d’enregistrer les notes.",
-                        )
+                        language(cx).text("could-not-save-your-notes")
                     }
                 )
             }
@@ -1534,66 +1387,66 @@ pub(super) fn note_formatting_toolbar(
         div()
             .text_xs()
             .text_color(colors(cx).muted)
-            .child(locale.pick("Format", "Format")),
+            .child(locale.text("format")),
     );
     let controls = [
         (
             "note-bold",
-            locale.pick("Bold", "Gras"),
+            locale.text("bold"),
             "B",
             NoteToolbarAction::Inline(NoteInlineStyle::Bold),
         ),
         (
             "note-italic",
-            locale.pick("Italic", "Italique"),
+            locale.text("italic"),
             "I",
             NoteToolbarAction::Inline(NoteInlineStyle::Italic),
         ),
         (
             "note-underline",
-            locale.pick("Underline", "Souligné"),
+            locale.text("underline"),
             "U̲",
             NoteToolbarAction::Inline(NoteInlineStyle::Underline),
         ),
         (
             "note-title",
-            locale.pick("Title", "Titre"),
+            locale.text("title"),
             "T",
             NoteToolbarAction::Block(NoteBlockStyle::Title),
         ),
         (
             "note-heading",
-            locale.pick("Heading", "En-tête"),
+            locale.text("heading"),
             "H1",
             NoteToolbarAction::Block(NoteBlockStyle::Heading),
         ),
         (
             "note-subheading",
-            locale.pick("Subheading", "Sous-titre"),
+            locale.text("subheading"),
             "H2",
             NoteToolbarAction::Block(NoteBlockStyle::Subheading),
         ),
         (
             "note-bullets",
-            locale.pick("Bulleted list", "Liste à puces"),
+            locale.text("bulleted-list"),
             "•",
             NoteToolbarAction::Block(NoteBlockStyle::Bulleted),
         ),
         (
             "note-numbered",
-            locale.pick("Numbered list", "Liste numérotée"),
+            locale.text("numbered-list"),
             "1.",
             NoteToolbarAction::Block(NoteBlockStyle::Numbered { number: 1 }),
         ),
         (
             "note-checklist",
-            locale.pick("Checklist", "Liste de tâches"),
+            locale.text("checklist"),
             "☐",
             NoteToolbarAction::Block(NoteBlockStyle::Checklist { checked: false }),
         ),
         (
             "note-check-state",
-            locale.pick("Toggle checked", "Cocher / décocher"),
+            locale.text("toggle-checked"),
             "☑",
             NoteToolbarAction::ToggleChecklist,
         ),

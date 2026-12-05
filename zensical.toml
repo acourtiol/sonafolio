@@ -20,6 +20,7 @@ nav = [
   ] },
   { "Development" = [
     "development.md",
+    "translating.md",
     { "Packaging and release" = "https://github.com/acourtiol/sonafolio/blob/main/packaging/README.md" },
   ] },
 ]

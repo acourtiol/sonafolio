@@ -188,43 +188,39 @@ impl Reader {
             .flex_col()
             .gap_2();
         if progress.waiting_for_path {
-            section = section.child(div().text_sm().child(locale.pick(
-                "Choose where to save the collection archive.",
-                "Choisissez où enregistrer l’archive de la collection.",
-            )));
+            section = section.child(
+                div()
+                    .text_sm()
+                    .child(locale.text("choose-where-to-save-the-collection-archive")),
+            );
         } else if job.cancelled.load(Ordering::Relaxed) {
-            section =
-                section.child(div().text_sm().child(
-                    locale.pick("Cancelling archive export…", "Annulation de l’exportation…"),
-                ));
+            section = section.child(
+                div()
+                    .text_sm()
+                    .child(locale.text("cancelling-archive-export")),
+            );
         } else if progress.result.is_none() && progress.error.is_none() && !progress.cancelled {
-            section = section.child(div().text_sm().child(locale.pick(
-                format!(
-                    "Exporting collection archive: {} / {} sessions",
-                    progress.completed, progress.total
-                ),
-                format!(
-                    "Exportation de l’archive : {} / {} sessions",
-                    progress.completed, progress.total
-                ),
+            section = section.child(div().text_sm().child(locale.message(
+                "exporting-collection-archive-sessions",
+                &[
+                    ("value1", (progress.completed).to_string()),
+                    ("value2", (progress.total).to_string()),
+                ],
             )));
             section = section.child(button(
                 "cancel-collection-export",
-                locale.pick("Cancel export", "Annuler l’exportation").into(),
+                locale.text("cancel-export").into(),
                 Reader::cancel_collection_export,
                 cx,
             ));
         }
         if let Some(report) = progress.result {
-            let message = locale.pick(
-                format!(
-                    "Archive created: {} session(s) added, {} skipped.",
-                    report.added, report.skipped
-                ),
-                format!(
-                    "Archive créée : {} session(s) ajoutée(s), {} ignorée(s).",
-                    report.added, report.skipped
-                ),
+            let message = locale.message(
+                "archive-created-session-s-added-skipped",
+                &[
+                    ("value1", (report.added).to_string()),
+                    ("value2", (report.skipped).to_string()),
+                ],
             );
             section = section.child(
                 div()
@@ -239,15 +235,12 @@ impl Reader {
                 div()
                     .id("collection-export-cancelled")
                     .role(Role::Status)
-                    .child(locale.pick(
-                        "Export cancelled; no archive was kept.",
-                        "Exportation annulée ; aucune archive conservée.",
-                    )),
+                    .child(locale.text("export-cancelled-no-archive-was-kept")),
             );
         } else if let Some(error) = &progress.error {
-            let message = locale.pick(
-                format!("Could not export collection archive. {error}"),
-                format!("Impossible d’exporter l’archive de la collection. {error}"),
+            let message = locale.message(
+                "could-not-export-collection-archive",
+                &[("error", (error).to_string())],
             );
             section = section.child(
                 div()

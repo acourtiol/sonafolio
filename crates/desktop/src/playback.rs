@@ -347,13 +347,13 @@ pub(super) fn render_controls(
     for kind in available_tracks(files) {
         let state = settings.get(kind);
         let label = match kind {
-            TrackKind::Microphone => locale.pick("Microphone", "Microphone"),
-            TrackKind::Meeting => locale.pick("Meeting audio", "Audio de la réunion"),
+            TrackKind::Microphone => locale.text("playback-microphone"),
+            TrackKind::Meeting => locale.text("meeting-audio"),
         };
         let mute_label = if state.muted {
-            locale.pick("Unmute", "Réactiver le son")
+            locale.text("unmute")
         } else {
-            locale.pick("Mute", "Couper le son")
+            locale.text("mute")
         };
         let volume_percent = (state.volume.clamp(0.0, 1.0) * 100.0).round() as u8;
         tracks = tracks.child(
@@ -363,9 +363,12 @@ pub(super) fn render_controls(
                     TrackKind::Meeting => "playback-meeting-controls",
                 })
                 .role(Role::Group)
-                .aria_label(locale.pick(
-                    format!("{label}, {volume_percent} percent volume"),
-                    format!("{label}, volume à {volume_percent} pour cent"),
+                .aria_label(locale.message(
+                    "percent-volume",
+                    &[
+                        ("label", (label).to_string()),
+                        ("volume-percent", (volume_percent).to_string()),
+                    ],
                 ))
                 .flex()
                 .flex_wrap()
@@ -386,7 +389,7 @@ pub(super) fn render_controls(
                         TrackKind::Microphone => "playback-microphone-volume-down",
                         TrackKind::Meeting => "playback-meeting-volume-down",
                     },
-                    locale.pick("Volume −", "Volume −").into(),
+                    locale.text("volume").into(),
                     move |reader, cx| reader.adjust_track_volume(kind, -0.1, cx),
                     cx,
                 ))
@@ -396,7 +399,7 @@ pub(super) fn render_controls(
                         TrackKind::Microphone => "playback-microphone-volume-up",
                         TrackKind::Meeting => "playback-meeting-volume-up",
                     },
-                    locale.pick("Volume +", "Volume +").into(),
+                    locale.text("playback-volume").into(),
                     move |reader, cx| reader.adjust_track_volume(kind, 0.1, cx),
                     cx,
                 )),
@@ -411,7 +414,7 @@ pub(super) fn render_controls(
     div()
         .id("playback-controls")
         .role(Role::Group)
-        .aria_label(locale.pick("Audio playback controls", "Commandes de lecture audio"))
+        .aria_label(locale.text("audio-playback-controls"))
         .flex()
         .flex_col()
         .gap_2()
@@ -434,16 +437,16 @@ pub(super) fn render_controls(
                 .gap_2()
                 .child(button(
                     "playback-back-10",
-                    locale.pick("−10 s", "−10 s").into(),
+                    locale.text("playback-10-s").into(),
                     |reader, cx| reader.step_playback(false, cx),
                     cx,
                 ))
                 .child(button(
                     "playback-toggle",
                     if playing {
-                        locale.pick("Pause", "Pause")
+                        locale.text("pause")
                     } else {
-                        locale.pick("Play", "Lire")
+                        locale.text("play")
                     }
                     .into(),
                     Reader::toggle_playback,
@@ -451,13 +454,13 @@ pub(super) fn render_controls(
                 ))
                 .child(button(
                     "playback-forward-10",
-                    locale.pick("+10 s", "+10 s").into(),
+                    locale.text("playback-playback-10-s").into(),
                     |reader, cx| reader.step_playback(true, cx),
                     cx,
                 ))
                 .child(button(
                     "playback-go-to",
-                    locale.pick("Go to time", "Aller à un temps").into(),
+                    locale.text("go-to-time").into(),
                     Reader::seek_playback_input,
                     cx,
                 ))
@@ -465,9 +468,9 @@ pub(super) fn render_controls(
                 .child(button(
                     "playback-follow",
                     if follow {
-                        locale.pick("Following playback", "Suivre la lecture")
+                        locale.text("following-playback")
                     } else {
-                        locale.pick("Follow playback", "Suivre la lecture")
+                        locale.text("follow-playback")
                     }
                     .into(),
                     Reader::toggle_follow_playback,
@@ -547,12 +550,7 @@ impl Reader {
     pub(super) fn seek_playback_input(&mut self, cx: &mut Context<Self>) {
         let value = self.playback_seek.read(cx).value().to_owned();
         let Some(position) = parse_elapsed(&value) else {
-            self.status = language(cx)
-                .pick(
-                    "Enter a time like 03:25 or 1:03:25.",
-                    "Saisissez un temps comme 03:25 ou 1:03:25.",
-                )
-                .into();
+            self.status = language(cx).text("enter-a-time-like-03-25-or").into();
             cx.notify();
             return;
         };
@@ -585,9 +583,9 @@ impl Reader {
                 );
             }
             Err(error) => {
-                self.status = language(cx).pick(
-                    format!("Could not seek retained audio. {error}"),
-                    format!("Impossible de déplacer la lecture audio. {error}"),
+                self.status = language(cx).message(
+                    "could-not-seek-retained-audio",
+                    &[("error", (error).to_string())],
                 )
             }
         }

@@ -42,24 +42,16 @@ fn authorization_message(e: &io::Error, l: crate::appearance::Language) -> Strin
         .get_ref()
         .and_then(|source| source.downcast_ref::<GoogleError>());
     match google {
-        Some(GoogleError::Cancelled) => l.pick("Sign-in cancelled.", "Connexion annulée."),
-        Some(GoogleError::AuthorizationDenied | GoogleError::ScopeMissing) => l.pick(
-            "Google access was denied. To connect, try again and grant the requested permission.",
-            "Accès Google refusé. Réessayez et accordez l’autorisation demandée.",
-        ),
-        Some(GoogleError::AdminPolicy) => l.pick(
-            "Your Google Workspace administrator has blocked this connection. Contact your administrator for access.",
-            "Votre administrateur Google Workspace a bloqué cette connexion. Contactez-le pour demander l’accès.",
-        ),
-        Some(GoogleError::Timeout) => l.pick(
-            "Google sign-in timed out. Connect again to retry.",
-            "Délai de connexion Google dépassé. Connectez-vous de nouveau.",
-        ),
+        Some(GoogleError::Cancelled) => l.text("sign-in-cancelled"),
+        Some(GoogleError::AuthorizationDenied | GoogleError::ScopeMissing) => {
+            l.text("google-access-was-denied-to-connect-try")
+        }
+        Some(GoogleError::AdminPolicy) => {
+            l.text("your-google-workspace-administrator-has-blocked-this")
+        }
+        Some(GoogleError::Timeout) => l.text("google-sign-in-timed-out-connect-again"),
         _ => {
-            return l.pick(
-                format!("Could not connect to Google. {e}"),
-                format!("Connexion à Google impossible. {e}"),
-            );
+            return l.message("could-not-connect-to-google", &[("e", (e).to_string())]);
         }
     }
     .into()
@@ -310,10 +302,10 @@ impl Reader {
             return;
         };
         let l = language(cx);
-        let Some(flag) = self.agenda.begin(
-            Scope::Calendar,
-            l.pick("Refreshing your calendar…", "Actualisation de l’agenda…"),
-        ) else {
+        let Some(flag) = self
+            .agenda
+            .begin(Scope::Calendar, l.text("refreshing-your-calendar"))
+        else {
             return;
         };
         self.agenda.last_refresh_attempt = Some(std::time::Instant::now());
@@ -341,10 +333,8 @@ impl Reader {
                             if let Ok(cache) = r.agenda.path().and_then(|path| Cache::load(&path)) {
                                 r.agenda.reconcile(cache);
                             }
-                            r.agenda.calendar_message = l.pick(
-                                format!("Could not refresh the agenda. {e}"),
-                                format!("Actualisation impossible. {e}"),
-                            );
+                            r.agenda.calendar_message = l
+                                .message("could-not-refresh-the-agenda", &[("e", (e).to_string())]);
                         }
                     }
                     c.notify();
@@ -361,10 +351,10 @@ impl Reader {
         let l = language(cx);
         let secret = self.agenda.input.read(cx).value().trim().to_owned();
         let previous = self.agenda.cache.calendar;
-        let Some(flag) = self.agenda.begin(
-            Scope::Calendar,
-            l.pick("Checking your calendar link…", "Vérification du lien…"),
-        ) else {
+        let Some(flag) = self
+            .agenda
+            .begin(Scope::Calendar, l.text("checking-your-calendar-link"))
+        else {
             return;
         };
         cx.notify();
@@ -410,10 +400,8 @@ impl Reader {
                         r.start_calendar_refreshes(c);
                     }
                     Err(e) => {
-                        r.agenda.calendar_message = l.pick(
-                            format!("Could not connect this calendar. {e}"),
-                            format!("Connexion à cet agenda impossible. {e}"),
-                        )
+                        r.agenda.calendar_message =
+                            l.message("could-not-connect-this-calendar", &[("e", (e).to_string())])
                     }
                 }
                 c.notify();
@@ -439,13 +427,10 @@ impl Reader {
         let config = previous
             .filter(|grant| grant.method == Method::OAuth)
             .map_or(self.agenda.cache.client, |grant| grant.client);
-        let Some(flag) = self.agenda.begin(
-            scope,
-            l.pick(
-                "Finish signing in in your browser…",
-                "Terminez la connexion dans votre navigateur…",
-            ),
-        ) else {
+        let Some(flag) = self
+            .agenda
+            .begin(scope, l.text("finish-signing-in-in-your-browser"))
+        else {
             return;
         };
         cx.notify();
@@ -455,10 +440,7 @@ impl Reader {
                 .background_spawn(async move {
                     #[cfg(target_os = "linux")]
                     credential_store::check_unlocked().map_err(|_| {
-                        io::Error::other(l.pick(
-                            "Start and unlock your desktop keyring before connecting Google Calendar.",
-                            "Démarrez et déverrouillez le trousseau de votre bureau avant de connecter Google Agenda.",
-                        ))
+                        io::Error::other(l.text("start-and-unlock-your-desktop-keyring-before"))
                     })?;
                     let google = client(config)?;
                     if previous.is_some_and(|grant| grant.method == Method::OAuth) {
@@ -474,20 +456,18 @@ impl Reader {
                         .map_err(error)?;
                     check(&cancel)?;
                     open::that_detached(pending.authorization_url()).map_err(|_| {
-                        io::Error::other(l.pick(
-                            "Open your default browser and try connecting again.",
-                            "Ouvrez votre navigateur par défaut, puis réessayez.",
-                        ))
+                        io::Error::other(l.text("open-your-default-browser-and-try-connecting"))
                     })?;
                     let tokens = pending.wait(&cancel).map_err(error)?;
                     let secret = tokens.refresh_token.ok_or_else(missing)?;
-                    let initial = match InitialData::fetch(&google, scope, &tokens.access_token, &cancel) {
-                        Ok(data) => data,
-                        Err(err) => {
-                            let _ = google.revoke(&secret);
-                            return Err(err);
-                        }
-                    };
+                    let initial =
+                        match InitialData::fetch(&google, scope, &tokens.access_token, &cancel) {
+                            Ok(data) => data,
+                            Err(err) => {
+                                let _ = google.revoke(&secret);
+                                return Err(err);
+                            }
+                        };
                     let grant = Connection {
                         id: Uuid::new_v4(),
                         method: Method::OAuth,
@@ -513,7 +493,8 @@ impl Reader {
                         Ok(cache) => cache,
                         Err(err) => {
                             // Avoid revoking a newer authorization from another app instance.
-                            if Cache::load(&path).is_ok_and(|cache| cache.grant(scope) == previous) {
+                            if Cache::load(&path).is_ok_and(|cache| cache.grant(scope) == previous)
+                            {
                                 let _ = google.revoke(&secret);
                             }
                             return Err(err);
@@ -560,18 +541,9 @@ impl Reader {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(
-                l.pick(
-                    "Choose Google Desktop client JSON",
-                    "Choisir le fichier JSON du client Google de bureau",
-                )
-                .into(),
-            ),
+            prompt: Some(l.text("choose-google-desktop-client-json").into()),
         });
-        let Some(flag) = self.agenda.begin(
-            scope,
-            l.pick("Choosing an OAuth client…", "Sélection d’un client OAuth…"),
-        ) else {
+        let Some(flag) = self.agenda.begin(scope, l.text("choosing-an-oauth-client")) else {
             return;
         };
         let prev = self.agenda.cache.client;
@@ -600,7 +572,7 @@ impl Reader {
             }).await;
             _=reader.update(cx,|r,c|{
                 if !r.agenda.finish(scope,&flag){return;}
-                match result{Ok(Some(cache))=>{r.agenda.reconcile(cache);r.agenda.message(scope,l.pick("Desktop client configured. You can now connect Google.","Client de bureau configuré. Vous pouvez maintenant connecter Google.").into());},Ok(None)=>{},Err(e)=>r.agenda.message(scope,e.to_string())}
+                match result{Ok(Some(cache))=>{r.agenda.reconcile(cache);r.agenda.message(scope,l.text("desktop-client-configured-you-can-now-connect").into());},Ok(None)=>{},Err(e)=>r.agenda.message(scope,e.to_string())}
                 c.notify();
             });
         }).detach();
@@ -615,10 +587,7 @@ impl Reader {
         }
         let l = language(cx);
         let Ok(path) = self.agenda.path() else { return };
-        let Some(flag) = self
-            .agenda
-            .begin(scope, l.pick("Disconnecting…", "Déconnexion…"))
-        else {
+        let Some(flag) = self.agenda.begin(scope, l.text("disconnecting")) else {
             return;
         };
         self.agenda.timer = None;
@@ -626,35 +595,44 @@ impl Reader {
             job.cancel();
         }
         cx.spawn(async move |reader, cx| {
-            let result = cx.background_spawn(async move {
-                let key = vault_key(grant.id);
-                let mut remote_pending = false;
-                let cache = Cache::update(&path, |cache| {
-                    if cache.grant(scope) != Some(grant) {
-                        return Err(changed());
-                    }
-                    if grant.method == Method::OAuth && let Some(token) = credential_store::load(&key)? {
-                        // The grant is checked under the same lock as refresh-token rotation.
-                        remote_pending = client(grant.client).and_then(|google| google.revoke(&token).map_err(error)).is_err();
-                    }
-                    credential_store::remove(&key)?;
-                    cache.set_grant(scope, None);
-                    Ok(())
-                })?;
-                Ok::<_, io::Error>((cache, remote_pending))
-            }).await;
+            let result = cx
+                .background_spawn(async move {
+                    let key = vault_key(grant.id);
+                    let mut remote_pending = false;
+                    let cache = Cache::update(&path, |cache| {
+                        if cache.grant(scope) != Some(grant) {
+                            return Err(changed());
+                        }
+                        if grant.method == Method::OAuth
+                            && let Some(token) = credential_store::load(&key)?
+                        {
+                            // The grant is checked under the same lock as refresh-token rotation.
+                            remote_pending = client(grant.client)
+                                .and_then(|google| google.revoke(&token).map_err(error))
+                                .is_err();
+                        }
+                        credential_store::remove(&key)?;
+                        cache.set_grant(scope, None);
+                        Ok(())
+                    })?;
+                    Ok::<_, io::Error>((cache, remote_pending))
+                })
+                .await;
             _ = reader.update(cx, |r, c| {
                 if r.agenda.finish(scope, &flag) {
                     match result {
                         Ok((cache, remote_pending)) => {
                             r.agenda.reconcile(cache);
                             r.agenda.last_refresh_attempt = None;
-                            r.agenda.message(scope, if remote_pending {
-                                l.pick(
-                                    "Disconnected on this device. Use Google Account connections to remove Sonafolio’s access.",
-                                    "Déconnecté sur cet appareil. Supprimez l’accès de Sonafolio dans les connexions de votre compte Google.",
-                                ).into()
-                            } else { String::new() });
+                            r.agenda.message(
+                                scope,
+                                if remote_pending {
+                                    l.text("disconnected-on-this-device-use-google-account")
+                                        .into()
+                                } else {
+                                    String::new()
+                                },
+                            );
                         }
                         Err(error) => {
                             r.agenda.message(scope, error.to_string());
@@ -664,7 +642,8 @@ impl Reader {
                     c.notify();
                 }
             });
-        }).detach();
+        })
+        .detach();
     }
 }
 

@@ -500,18 +500,21 @@ impl Reader {
                 reader.local_setup.calibration.run = None;
                 reader.local_setup.calibration.message = match result {
                     Ok((tested, failure)) => {
-                        let summary = locale.pick(
-                            format!("Saved {tested} of {total} automatic assistant measurements."),
-                            format!("{tested} mesures automatiques de l’assistant enregistrées sur {total}."),
+                        let summary = locale.message(
+                            "saved-of-automatic-assistant-measurements",
+                            &[
+                                ("tested", (tested).to_string()),
+                                ("total", (total).to_string()),
+                            ],
                         );
                         match failure {
                             Some(error) => format!("{summary} {}", assistant_error(&error, locale)),
                             None => summary,
                         }
                     }
-                    Err(SummaryError::Cancelled) => locale
-                        .pick("Automatic assistant calibration paused.", "Calibration automatique de l’assistant suspendue.")
-                        .into(),
+                    Err(SummaryError::Cancelled) => {
+                        locale.text("automatic-assistant-calibration-paused").into()
+                    }
                     Err(error) => assistant_error(&error, locale),
                 };
                 reader.refresh_local_setup(cx);
@@ -554,13 +557,13 @@ impl Reader {
         let state = &setup.calibration;
         if let Some(run) = &state.run {
             let phase = if run.cancelled.load(Relaxed) {
-                locale.pick("Cancelling model test…", "Annulation du test du modèle…")
+                locale.text("cancelling-model-test")
             } else {
                 match run.phase.load(Relaxed) {
-                    1 => locale.pick("Testing questions…", "Test des questions…"),
-                    2 => locale.pick("Testing summaries…", "Test des résumés…"),
-                    3 => locale.pick("Testing search…", "Test de la recherche…"),
-                    _ => locale.pick("Verifying the model…", "Vérification du modèle…"),
+                    1 => locale.text("testing-questions"),
+                    2 => locale.text("testing-summaries"),
+                    3 => locale.text("testing-search"),
+                    _ => locale.text("verifying-the-model"),
                 }
             };
             let text = format!("{} · {phase}", run.model.label());
@@ -572,16 +575,12 @@ impl Reader {
                         .aria_label(text.clone())
                         .child(text),
                 )
-                .child(
-                    div().flex().child(button(
-                        "cancel-assistant-model-test",
-                        locale
-                            .pick("Cancel model test", "Annuler le test du modèle")
-                            .into(),
-                        Reader::cancel_assistant_calibration,
-                        cx,
-                    )),
-                );
+                .child(div().flex().child(button(
+                    "cancel-assistant-model-test",
+                    locale.text("calibration-cancel-model-test").into(),
+                    Reader::cancel_assistant_calibration,
+                    cx,
+                )));
         }
         if !state.message.is_empty() {
             panel = panel.child(
@@ -596,9 +595,9 @@ impl Reader {
             && let Some((engine, _)) = setup.engine()
         {
             let backend = backend_label(engine, locale);
-            let title = locale.pick(
-                format!("Test assistant models on this computer · {backend}"),
-                format!("Tester les modèles d’assistant sur cet ordinateur · {backend}"),
+            let title = locale.message(
+                "test-assistant-models-on-this-computer",
+                &[("backend", (backend).to_string())],
             );
             panel = panel.children(self.calibration_group(
                 "assistant-model-tests",
@@ -609,10 +608,7 @@ impl Reader {
             ));
         }
         if setup.semantic_enabled() && setup.managed_embeddings() {
-            let title = locale.pick(
-                "Test search models on this computer",
-                "Tester les modèles de recherche sur cet ordinateur",
-            );
+            let title = locale.text("test-search-models-on-this-computer");
             panel = panel.children(self.calibration_group(
                 "search-model-tests",
                 title.to_owned(),
@@ -650,7 +646,7 @@ impl Reader {
             if can_test {
                 row = row.child(button(
                     "test-local-model",
-                    locale.pick(format!("Test {name}"), format!("Tester {name}")),
+                    locale.message("test", &[("name", (name).to_string())]),
                     move |reader, cx| reader.start_assistant_calibration(model, cx),
                     cx,
                 ));
@@ -733,16 +729,14 @@ impl Reader {
                 reader.local_setup.calibration.message = match result {
                     Ok((tested, failure)) => {
                         let prefix = if tested == 1 && total == 1 {
-                            locale
-                                .pick(
-                                    "Saved search model test.",
-                                    "Test du modèle de recherche enregistré.",
-                                )
-                                .to_owned()
+                            locale.text("saved-search-model-test").to_owned()
                         } else {
-                            locale.pick(
-                                format!("Saved {tested} of {total} model tests."),
-                                format!("{tested} tests du modèle enregistrés sur {total}."),
+                            locale.message(
+                                "saved-of-model-tests",
+                                &[
+                                    ("tested", (tested).to_string()),
+                                    ("total", (total).to_string()),
+                                ],
                             )
                         };
                         match failure {
@@ -750,9 +744,9 @@ impl Reader {
                             None => prefix,
                         }
                     }
-                    Err(SummaryError::Cancelled) => locale
-                        .pick("Model test cancelled.", "Test du modèle annulé.")
-                        .into(),
+                    Err(SummaryError::Cancelled) => {
+                        locale.text("calibration-model-test-cancelled").into()
+                    }
                     Err(error) => assistant_error(&error, locale),
                 };
                 reader.refresh_local_setup(cx);
@@ -850,9 +844,9 @@ fn test_model(
 
 fn describe(result: &Measurement, locale: Language) -> String {
     let task = match result.task {
-        Task::Question => locale.pick("Questions", "Questions"),
-        Task::Summary => locale.pick("Summaries", "Résumés"),
-        Task::Search => locale.pick("Search", "Recherche"),
+        Task::Question => locale.text("questions"),
+        Task::Summary => locale.text("summaries"),
+        Task::Search => locale.text("model-library-search"),
     };
     let inference = if result.task == Task::Search {
         format!("{} ms", result.inference_ms)
@@ -863,23 +857,17 @@ fn describe(result: &Measurement, locale: Language) -> String {
     let mut text = format!("{task} · {backend} · {inference}");
     if let Some(load) = result.load_ms {
         let seconds = load as f64 / 1000.0;
-        text.push_str(&locale.pick(
-            format!(" · load {seconds:.1} s"),
-            format!(" · chargement {seconds:.1} s"),
-        ));
+        text.push_str(&locale.message("s", &[("seconds", format!("{:.1}", seconds))]));
     }
     if let Some(ram) = result.peak_process_bytes {
         let size = size_label(ram, locale);
-        text.push_str(&locale.pick(format!(" · RAM {size}"), format!(" · mémoire {size}")));
+        text.push_str(&locale.message("calibration-value", &[("size", (size).to_string())]));
     }
     if let Some(peak) = result.peak_gpu_bytes {
         text.push_str(&format!(" · GPU {}", size_label(peak, locale)));
     } else if let Some(buffers) = result.gpu_buffer_bytes {
         let size = size_label(buffers, locale);
-        text.push_str(&locale.pick(
-            format!(" · GPU buffers {size}"),
-            format!(" · tampons GPU {size}"),
-        ));
+        text.push_str(&locale.message("calibration-value-2", &[("size", (size).to_string())]));
     }
     text
 }

@@ -36,22 +36,14 @@ impl Reader {
             .or_else(|| recording::fallback_library(None));
         let Some(root) = root else {
             self.status = language(cx)
-                .pick(
-                    "Choose a local recordings folder before opening the sample.",
-                    "Choisissez un dossier d’enregistrements local avant d’ouvrir l’exemple.",
-                )
+                .text("choose-a-local-recordings-folder-before-opening")
                 .into();
             cx.notify();
             return;
         };
         let locale = language(cx);
         self.loading = true;
-        self.status = locale
-            .pick(
-                "Preparing the sample notebook…",
-                "Préparation du carnet exemple…",
-            )
-            .into();
+        self.status = locale.text("preparing-the-sample-notebook").into();
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let result = cx
@@ -62,15 +54,14 @@ impl Reader {
                 match result {
                     Ok((path, notebook)) => {
                         reader.show(Ok(OpenedFolder::Notebook(path, Box::new(notebook))), cx);
-                        reader.status = locale.pick(
-                            "Sample notebook opened. Its notes and edits are preserved when you reopen it.",
-                            "Carnet exemple ouvert. Ses notes et modifications sont conservées à la prochaine ouverture.",
-                        ).into();
+                        reader.status = locale
+                            .text("sample-notebook-opened-its-notes-and-edits")
+                            .into();
                     }
                     Err(error) => {
-                        reader.status = locale.pick(
-                            format!("Could not open the sample notebook. {error}"),
-                            format!("Impossible d’ouvrir le carnet exemple. {error}"),
+                        reader.status = locale.message(
+                            "could-not-open-the-sample-notebook",
+                            &[("error", (error).to_string())],
                         );
                     }
                 }

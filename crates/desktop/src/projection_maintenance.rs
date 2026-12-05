@@ -60,7 +60,7 @@ impl Reader {
 
     pub(super) fn render_projection_maintenance(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = language(cx);
-        let heading = locale.pick("Transcript projections", "Projections de transcription");
+        let heading = locale.text("transcript-projections");
         let mut section = div()
             .id("projection-maintenance")
             .flex()
@@ -74,10 +74,11 @@ impl Reader {
                     .aria_label(heading)
                     .child(heading),
             )
-            .child(div().text_sm().child(locale.pick(
-                "Rebuild the cached text files for completed notebooks using the current vocabulary. Original transcripts and edits are preserved.",
-                "Reconstruisez les fichiers texte en cache des carnets terminés avec le vocabulaire actuel. Les transcriptions d’origine et les modifications sont conservées.",
-            )));
+            .child(
+                div()
+                    .text_sm()
+                    .child(locale.text("rebuild-the-cached-text-files-for-completed")),
+            );
 
         if self.projection_maintenance_busy() {
             if let Some(job) = &self.projection_maintenance.job {
@@ -86,21 +87,16 @@ impl Reader {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
                 section = section
-                    .child(div().text_sm().child(locale.pick(
-                        format!(
-                            "Refreshing notebooks: {} / {}",
-                            progress.completed, progress.total
-                        ),
-                        format!(
-                            "Actualisation des carnets : {} / {}",
-                            progress.completed, progress.total
-                        ),
+                    .child(div().text_sm().child(locale.message(
+                        "refreshing-notebooks",
+                        &[
+                            ("value1", (progress.completed).to_string()),
+                            ("value2", (progress.total).to_string()),
+                        ],
                     )))
                     .child(button(
                         "cancel-projection-maintenance",
-                        locale
-                            .pick("Stop after this notebook", "Arrêter après ce carnet")
-                            .into(),
+                        locale.text("stop-after-this-notebook").into(),
                         Reader::cancel_projection_maintenance,
                         cx,
                     ));
@@ -109,18 +105,17 @@ impl Reader {
             section = section.when_some(self.local_recordings_path(), |section, root| {
                 section.child(button(
                     "refresh-all-projections",
-                    locale
-                        .pick("Refresh all notebooks", "Actualiser tous les carnets")
-                        .into(),
+                    locale.text("refresh-all-notebooks").into(),
                     move |reader, cx| reader.start_projection_maintenance(root.clone(), cx),
                     cx,
                 ))
             });
             if self.local_recordings_path().is_none() {
-                section = section.child(div().text_sm().child(locale.pick(
-                    "Open a local recordings folder to refresh its notebooks.",
-                    "Ouvrez un dossier d’enregistrements local pour actualiser ses carnets.",
-                )));
+                section = section.child(
+                    div()
+                        .text_sm()
+                        .child(locale.text("open-a-local-recordings-folder-to-refresh")),
+                );
             }
         }
 
@@ -131,26 +126,22 @@ impl Reader {
                 .unwrap_or_else(|error| error.into_inner());
             if let Some(report) = progress.report {
                 let message = if report.cancelled {
-                    locale.pick(
-                        format!(
-                            "Stopped after {} of {} notebooks. {} refreshed, {} failed.",
-                            report.completed, report.total, report.refreshed, report.failed
-                        ),
-                        format!(
-                            "Arrêt après {} carnets sur {}. {} actualisés, {} en échec.",
-                            report.completed, report.total, report.refreshed, report.failed
-                        ),
+                    locale.message(
+                        "stopped-after-of-notebooks-refreshed-failed",
+                        &[
+                            ("value1", (report.completed).to_string()),
+                            ("value2", (report.total).to_string()),
+                            ("value3", (report.refreshed).to_string()),
+                            ("value4", (report.failed).to_string()),
+                        ],
                     )
                 } else {
-                    locale.pick(
-                        format!(
-                            "Finished: {} notebooks refreshed, {} failed.",
-                            report.refreshed, report.failed
-                        ),
-                        format!(
-                            "Terminé : {} carnets actualisés, {} en échec.",
-                            report.refreshed, report.failed
-                        ),
+                    locale.message(
+                        "finished-notebooks-refreshed-failed",
+                        &[
+                            ("value1", (report.refreshed).to_string()),
+                            ("value2", (report.failed).to_string()),
+                        ],
                     )
                 };
                 section = section.child(
@@ -162,9 +153,9 @@ impl Reader {
                         .child(message),
                 );
             } else if let Some(error) = &progress.error {
-                let message = locale.pick(
-                    format!("Could not refresh notebook projections. {error}"),
-                    format!("Impossible d’actualiser les projections des carnets. {error}"),
+                let message = locale.message(
+                    "could-not-refresh-notebook-projections",
+                    &[("error", (error).to_string())],
                 );
                 section = section.child(
                     div()

@@ -565,25 +565,19 @@ impl SpeechEngines {
         let total = transfer.asset.bytes;
         let received = transfer.received.load(Ordering::Relaxed);
         let phase = if transfer.cancelled.load(Ordering::Relaxed) {
-            locale
-                .pick(
-                    "Cancelling engine installation…",
-                    "Annulation de l’installation du moteur…",
-                )
-                .to_owned()
+            locale.text("cancelling-engine-installation").to_owned()
         } else if received >= total {
-            locale
-                .pick(
-                    "Verifying and preparing the engine…",
-                    "Vérification et préparation du moteur…",
-                )
-                .to_owned()
+            locale.text("verifying-and-preparing-the-engine").to_owned()
         } else {
             let received = bytes_label(received);
             let total = bytes_label(total);
-            locale.pick(
-                format!("Installing {label} · {received} / {total}"),
-                format!("Installation de {label} · {received} / {total}"),
+            locale.message(
+                "installing",
+                &[
+                    ("label", (label).to_string()),
+                    ("received", (received).to_string()),
+                    ("total", (total).to_string()),
+                ],
             )
         };
         div()
@@ -594,7 +588,7 @@ impl SpeechEngines {
             .child(div().id("runtime-progress").role(Role::Status).child(phase))
             .child(button(
                 "runtime-cancel",
-                locale.pick("Cancel", "Annuler").into(),
+                locale.text("cancel").into(),
                 Reader::cancel_speech_engine_install,
                 cx,
             ))
@@ -610,9 +604,9 @@ impl SpeechEngines {
         let mut details = div().flex().flex_col().gap_2();
         if let Some(engine) = current {
             let backend = backend_label(engine.backend, locale);
-            let label = locale.pick(
-                format!("Transcription engine · {backend}"),
-                format!("Moteur de transcription · {backend}"),
+            let label = locale.message(
+                "speech-engines-transcription-engine",
+                &[("backend", (backend).to_string())],
             );
             details = details.child(
                 div()
@@ -625,10 +619,11 @@ impl SpeechEngines {
         } else if let Some(asset) = self.recommended_asset() {
             details = details.child(div().flex().child(install_button(asset, cx)));
         } else {
-            details = details.child(div().text_sm().child(locale.pick(
-                "Choose a transcription engine first.",
-                "Choisissez d’abord un moteur de transcription.",
-            )));
+            details = details.child(
+                div()
+                    .text_sm()
+                    .child(locale.text("choose-a-transcription-engine-first")),
+            );
         }
         details
     }
@@ -644,7 +639,7 @@ impl SpeechEngines {
                 .id("transcription-engines-heading")
                 .role(Role::Heading)
                 .aria_level(3)
-                .child(locale.pick("Transcription engines", "Moteurs de transcription")),
+                .child(locale.text("transcription-engines")),
         );
         if self.installing() {
             return panel.child(self.render_install_status(cx));
@@ -674,12 +669,12 @@ impl SpeechEngines {
                 continue;
             }
             let label = match backend {
-                Compute::Automatic => locale.pick("Automatic", "Automatique"),
+                Compute::Automatic => locale.text("automatic"),
                 backend => backend_label(backend, locale),
             };
             options.push((backend, label.into(), available));
         }
-        let label = locale.pick("Compute", "Calcul");
+        let label = locale.text("compute");
         panel = panel.child(crate::controls::field(
             label,
             crate::controls::select(
@@ -696,12 +691,7 @@ impl SpeechEngines {
         if external.is_some() {
             panel = panel.child(button(
                 "clear-custom-whisper",
-                locale
-                    .pick(
-                        "Clear custom engine path",
-                        "Effacer le chemin du moteur personnalisé",
-                    )
-                    .into(),
+                locale.text("clear-custom-engine-path").into(),
                 Reader::clear_custom_whisper,
                 cx,
             ));
@@ -809,9 +799,9 @@ fn install_button(asset: &'static RuntimeAsset, cx: &mut Context<Reader>) -> imp
     let locale = language(cx);
     let name = backend_label(asset.backend, locale);
     let size = bytes_label(asset.bytes);
-    let label = locale.pick(
-        format!("Install {name} engine · {size}"),
-        format!("Installer le moteur {name} · {size}"),
+    let label = locale.message(
+        "install-engine",
+        &[("name", (name).to_string()), ("size", (size).to_string())],
     );
     button(
         ("runtime-download", asset.backend as usize),
@@ -823,7 +813,7 @@ fn install_button(asset: &'static RuntimeAsset, cx: &mut Context<Reader>) -> imp
 
 fn backend_label(backend: Compute, locale: Language) -> &'static str {
     match backend {
-        Compute::Automatic => locale.pick("Custom Whisper", "Whisper personnalisé"),
+        Compute::Automatic => locale.text("custom-whisper"),
         Compute::Cpu => "CPU",
         Compute::Cuda => "CUDA (NVIDIA)",
         Compute::Rocm => "ROCm (AMD)",
@@ -863,7 +853,7 @@ pub(super) fn describe_backend(backend: &str, locale: Language) -> Option<String
         "coreml" => "Core ML",
         "npu" => "NPU",
         "openvino-gpu" => "OpenVINO GPU",
-        "mixed" => locale.pick("Multiple backends", "Plusieurs moteurs"),
+        "mixed" => locale.text("multiple-backends"),
         _ => backend,
     };
     Some(label.to_owned())
@@ -1232,12 +1222,7 @@ impl Reader {
         }
         let locale = language(cx);
         let Some(root) = runtime_root() else {
-            self.status = locale
-                .pick(
-                    "Could not find the app’s settings folder.",
-                    "Impossible de trouver le dossier de paramètres de l’application.",
-                )
-                .into();
+            self.status = locale.text("could-not-find-the-app-s-settings").into();
             cx.notify();
             return;
         };
@@ -1269,25 +1254,15 @@ impl Reader {
                         if reader.recording.visible || reader.settings_open {
                             reader.scan_models(cx);
                         }
-                        reader.status = locale
-                            .pick(
-                                "Transcription engine ready.",
-                                "Moteur de transcription prêt.",
-                            )
-                            .into();
+                        reader.status = locale.text("transcription-engine-ready").into();
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                        reader.status = locale
-                            .pick(
-                                "Engine installation cancelled.",
-                                "Installation du moteur annulée.",
-                            )
-                            .into();
+                        reader.status = locale.text("engine-installation-cancelled").into();
                     }
                     Err(error) => {
-                        reader.status = locale.pick(
-                            format!("Could not install the transcription engine. {error}"),
-                            format!("Impossible d’installer le moteur de transcription. {error}"),
+                        reader.status = locale.message(
+                            "could-not-install-the-transcription-engine",
+                            &[("error", (error).to_string())],
                         );
                     }
                 }

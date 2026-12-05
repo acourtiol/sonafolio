@@ -59,7 +59,7 @@ pub struct TextEntry {
     focus_handle: FocusHandle,
     content: String,
     placeholder: String,
-    french_placeholder: Option<&'static str>,
+    placeholder_key: Option<&'static str>,
     masked: bool,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -76,7 +76,7 @@ impl TextEntry {
             focus_handle,
             content: String::new(),
             placeholder: placeholder.into(),
-            french_placeholder: None,
+            placeholder_key: None,
             masked: false,
             selected_range: 0..0,
             selection_reversed: false,
@@ -88,37 +88,24 @@ impl TextEntry {
         }
     }
 
-    pub fn password(
-        focus_handle: FocusHandle,
-        english: &'static str,
-        french: &'static str,
-    ) -> Self {
+    pub fn password(focus_handle: FocusHandle, key: &'static str) -> Self {
         Self {
             masked: true,
-            ..Self::localized(focus_handle, english, french)
+            ..Self::localized(focus_handle, key)
         }
     }
 
-    pub fn localized(
-        focus_handle: FocusHandle,
-        english: &'static str,
-        french: &'static str,
-    ) -> Self {
+    pub fn localized(focus_handle: FocusHandle, key: &'static str) -> Self {
         Self {
-            french_placeholder: Some(french),
-            ..Self::new(focus_handle, english)
+            placeholder_key: Some(key),
+            ..Self::new(focus_handle, "")
         }
     }
 
-    pub fn localized_with_value(
-        focus_handle: FocusHandle,
-        english: &'static str,
-        french: &'static str,
-        value: &str,
-    ) -> Self {
+    pub fn localized_with_value(focus_handle: FocusHandle, key: &'static str, value: &str) -> Self {
         Self {
-            french_placeholder: Some(french),
-            ..Self::with_value(focus_handle, english, value)
+            placeholder_key: Some(key),
+            ..Self::with_value(focus_handle, "", value)
         }
     }
 
@@ -134,7 +121,7 @@ impl TextEntry {
             focus_handle,
             content,
             placeholder: placeholder.into(),
-            french_placeholder: None,
+            placeholder_key: None,
             masked: false,
             selected_range: cursor..cursor,
             selection_reversed: false,
@@ -171,14 +158,13 @@ impl TextEntry {
 
     pub(crate) fn set_field_name(&mut self, name: String, cx: &mut Context<Self>) {
         self.placeholder = name;
-        self.french_placeholder = None;
+        self.placeholder_key = None;
         cx.notify();
     }
 
     fn placeholder(&self, cx: &App) -> &str {
-        let english = self.placeholder.as_str();
-        let french = self.french_placeholder.map_or(english, |text| text);
-        language(cx).pick(english, french)
+        self.placeholder_key
+            .map_or(self.placeholder.as_str(), |key| language(cx).text(key))
     }
 
     pub(crate) fn cursor(&self) -> usize {

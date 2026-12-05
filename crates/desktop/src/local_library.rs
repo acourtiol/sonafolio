@@ -164,24 +164,16 @@ impl LocalLibrary {
         let report = match &self.recovery {
             Ok(report) => report,
             Err(error) => {
-                return locale.pick(
-                    format!("Could not check for interrupted recordings. {error}"),
-                    format!("Impossible de vérifier les enregistrements interrompus. {error}"),
+                return locale.message(
+                    "could-not-check-for-interrupted-recordings",
+                    &[("error", (error).to_string())],
                 );
             }
         };
         let mut status = match report.recovered.len() {
             0 => String::new(),
-            1 => locale
-                .pick(
-                    "Recovered one recording.",
-                    "Un enregistrement a été récupéré.",
-                )
-                .to_owned(),
-            count => locale.pick(
-                format!("Recovered {count} recordings."),
-                format!("{count} enregistrements ont été récupérés."),
-            ),
+            1 => locale.text("recovered-one-recording").to_owned(),
+            count => locale.message("recovered-recordings", &[("count", (count).to_string())]),
         };
         if let Some(issue) = report.issues.first() {
             if !status.is_empty() {
@@ -189,9 +181,12 @@ impl LocalLibrary {
             }
             let folder = issue.path.display();
             let error = &issue.error;
-            status.push_str(&locale.pick(
-                format!("A recording needs attention in {folder}. {error}"),
-                format!("Un enregistrement nécessite une vérification dans {folder}. {error}"),
+            status.push_str(&locale.message(
+                "a-recording-needs-attention-in",
+                &[
+                    ("folder", (folder).to_string()),
+                    ("error", (error).to_string()),
+                ],
             ));
         }
         status
@@ -266,14 +261,7 @@ impl Reader {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(
-                locale
-                    .pick(
-                        "Choose a Sonafolio notebook backup",
-                        "Choisir une sauvegarde de carnet Sonafolio",
-                    )
-                    .into(),
-            ),
+            prompt: Some(locale.text("choose-a-sonafolio-notebook-backup").into()),
         });
         self.loading = true;
         cx.notify();
@@ -290,10 +278,7 @@ impl Reader {
                                 let prompt = reader.update(cx, |_, cx| {
                                     cx.prompt_for_paths(gpui::PathPromptOptions {
                                     files: false, directories: true, multiple: false,
-                                    prompt: Some(locale.pick(
-                                        "Meeting already here. Choose another library folder",
-                                        "Réunion déjà présente. Choisissez une autre bibliothèque",
-                                    ).into()),
+                                    prompt: Some(locale.text("meeting-already-here-choose-another-library-folder").into()),
                                 })
                                 });
                                 match prompt {
@@ -331,7 +316,7 @@ impl Reader {
                     Ok(Some(path)) => {
                         reader.status = format!(
                             "{} {}",
-                            language(cx).pick("Restored as", "Restauré sous"),
+                            language(cx).text("restored-as"),
                             path.display()
                         );
                         reader.open_folder_from_launch(path, cx);
@@ -340,10 +325,7 @@ impl Reader {
                     Err(error) => {
                         reader.status = format!(
                             "{} {error}",
-                            language(cx).pick(
-                                "Could not restore notebook backup:",
-                                "Impossible de restaurer la sauvegarde :"
-                            )
+                            language(cx).text("could-not-restore-notebook-backup")
                         )
                     }
                 }
@@ -383,14 +365,14 @@ impl Reader {
                 .flex_wrap()
                 .child(crate::workspace::heading(
                     "local-library-title",
-                    locale.pick("Meetings", "Réunions"),
+                    locale.text("meetings"),
                 ))
                 .child(button(
                     "library-options",
                     if self.library_options {
-                        locale.pick("Hide library tools", "Masquer les outils")
+                        locale.text("hide-library-tools")
                     } else {
-                        locale.pick("Library tools", "Outils de bibliothèque")
+                        locale.text("library-tools")
                     }
                     .into(),
                     |r, c| {
@@ -404,9 +386,9 @@ impl Reader {
             return panel;
         };
         let archives_label = if library.view.archived_visible {
-            locale.pick("Hide archived", "Masquer les archives")
+            locale.text("hide-archived")
         } else {
-            locale.pick("Show archived", "Afficher les archives")
+            locale.text("show-archived")
         };
         panel = panel
             .child(div().w_full().child(self.library_filter_input.clone()))
@@ -417,30 +399,26 @@ impl Reader {
                     .gap_2()
                     .child(button(
                         "library-search",
-                        locale
-                            .pick("Search across meetings", "Recherche détaillée")
-                            .into(),
+                        locale.text("search-across-meetings").into(),
                         Reader::show_search,
                         cx,
                     ))
                     .child(button(
                         "ask-library",
-                        locale
-                            .pick("Ask library", "Interroger la bibliothèque")
-                            .into(),
+                        locale.text("ask-library").into(),
                         Reader::ask_library,
                         cx,
                     ))
                     .child(button(
                         "library-collections",
-                        locale.pick("Collections", "Collections").into(),
+                        locale.text("collections").into(),
                         Reader::show_collections,
                         cx,
                     ))
                     .when(!self.recording.busy_with_audio(), |s| {
                         s.child(button(
                             "library-import",
-                            locale.pick("Import media", "Importer un média").into(),
+                            locale.text("import-media").into(),
                             Reader::show_import_setup,
                             cx,
                         ))
@@ -455,15 +433,13 @@ impl Reader {
                         .items_center()
                         .child(button(
                             "library-shared-folder",
-                            locale
-                                .pick("Open shared notebooks…", "Ouvrir des carnets partagés…")
-                                .into(),
+                            locale.text("open-shared-notebooks").into(),
                             Reader::open_shared_folder,
                             cx,
                         ))
                         .child(button(
                             "library-open-folder",
-                            locale.pick("Open folder…", "Ouvrir un dossier…").into(),
+                            locale.text("open-folder").into(),
                             Reader::open,
                             cx,
                         ))
@@ -471,12 +447,9 @@ impl Reader {
                             row.child(button(
                                 "library-toggle-collection",
                                 if library.view.collections_visible {
-                                    locale.pick(
-                                        "Hide collections filter",
-                                        "Masquer le filtre par collection",
-                                    )
+                                    locale.text("hide-collections-filter")
                                 } else {
-                                    locale.pick("Filter by collection", "Filtrer par collection")
+                                    locale.text("filter-by-collection")
                                 }
                                 .into(),
                                 |reader, cx| {
@@ -491,23 +464,19 @@ impl Reader {
                         })
                         .child(button(
                             "local-refresh",
-                            language(cx).pick("Refresh", "Actualiser").into(),
+                            language(cx).text("refresh").into(),
                             Reader::return_to_local_library,
                             cx,
                         ))
                         .child(button(
                             "import-transcript",
-                            language(cx)
-                                .pick("Import transcript", "Importer une transcription")
-                                .into(),
+                            language(cx).text("import-transcript").into(),
                             Reader::start_transcript_import,
                             cx,
                         ))
                         .child(button(
                             "restore-notebook-backup",
-                            locale
-                                .pick("Restore backup…", "Restaurer une sauvegarde…")
-                                .into(),
+                            locale.text("restore-backup").into(),
                             Reader::restore_notebook_backup,
                             cx,
                         ))
@@ -663,20 +632,14 @@ impl Reader {
             entries = entries.child(row);
         }
         let empty = if library.searching.is_some() {
-            locale.pick(
-                "Checking transcripts for matches…",
-                "Recherche dans les transcriptions…",
-            )
+            locale.text("checking-transcripts-for-matches")
         } else if library.query.is_empty()
             && library.view.collection == CollectionFilter::All
             && library.view.tag == TagFilter::All
         {
-            locale.pick("No meetings yet.", "Aucune réunion pour le moment.")
+            locale.text("no-meetings-yet")
         } else {
-            locale.pick(
-                "No recordings match these filters.",
-                "Aucun enregistrement ne correspond à ces filtres.",
-            )
+            locale.text("no-recordings-match-these-filters")
         };
         if count == 0 && !library.sessions.is_empty() {
             panel = panel.child(
@@ -688,14 +651,45 @@ impl Reader {
             );
         }
         if library.sessions.is_empty() {
-            panel=panel.child(div().flex().flex_col().items_start().gap_3().p_5().rounded_lg().bg(palette.surface).border_1().border_color(palette.border)
-                .child(div().font_family(crate::workspace::DISPLAY).text_size(gpui::px(29.)).child(locale.pick("Start your first notebook","Créez votre premier carnet")))
-                .child(div().text_sm().text_color(palette.muted).child(locale.pick("Record a meeting, import audio, or explore a bilingual example.","Enregistrez une réunion, importez un fichier audio ou explorez un exemple bilingue.")))
-                .child(div().flex().flex_wrap().gap_2()
-                    .when(!self.recording.busy_with_audio(), |actions| actions.child(crate::workspace::primary(
-                        "empty-library-record", locale.pick("New recording", "Nouvel enregistrement").into(),
-                        Reader::show_recording_setup, cx)))
-                    .child(self.sample_notebook_button(cx))));
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_3()
+                    .p_5()
+                    .rounded_lg()
+                    .bg(palette.surface)
+                    .border_1()
+                    .border_color(palette.border)
+                    .child(
+                        div()
+                            .font_family(crate::workspace::DISPLAY)
+                            .text_size(gpui::px(29.))
+                            .child(locale.text("start-your-first-notebook")),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(palette.muted)
+                            .child(locale.text("record-a-meeting-import-audio-or-explore")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .when(!self.recording.busy_with_audio(), |actions| {
+                                actions.child(crate::workspace::primary(
+                                    "empty-library-record",
+                                    locale.text("new-recording").into(),
+                                    Reader::show_recording_setup,
+                                    cx,
+                                ))
+                            })
+                            .child(self.sample_notebook_button(cx)),
+                    ),
+            );
         }
         panel.child(entries).when(page_count > 1, |panel| {
             let display_page = page + 1;
@@ -707,19 +701,22 @@ impl Reader {
                     .when(page > 0, |row| {
                         row.child(button(
                             "previous-library-page",
-                            locale.pick("Previous page", "Page précédente").into(),
+                            locale.text("previous-page").into(),
                             move |reader, cx| reader.set_library_page(page - 1, cx),
                             cx,
                         ))
                     })
-                    .child(locale.pick(
-                        format!("Page {display_page} of {page_count}"),
-                        format!("Page {display_page} sur {page_count}"),
+                    .child(locale.message(
+                        "page-of",
+                        &[
+                            ("display-page", (display_page).to_string()),
+                            ("page-count", (page_count).to_string()),
+                        ],
                     ))
                     .when(display_page < page_count, |row| {
                         row.child(button(
                             "next-library-page",
-                            locale.pick("Next page", "Page suivante").into(),
+                            locale.text("next-page").into(),
                             move |reader, cx| reader.set_library_page(page + 1, cx),
                             cx,
                         ))
@@ -733,7 +730,9 @@ impl Reader {
             return;
         }
         if self.notes_editor.is_some() {
-            self.status = language(cx).pick("Save or cancel the note edit before opening the library.", "Enregistrez ou annulez la modification des notes avant d’ouvrir la bibliothèque.").into();
+            self.status = language(cx)
+                .text("save-or-cancel-the-note-edit-before")
+                .into();
             cx.notify();
             return;
         }
@@ -952,9 +951,9 @@ impl Reader {
                         }
                     }
                     Err(error) => {
-                        reader.status = language(cx).pick(
-                            format!("Could not open the notebook. {error}"),
-                            format!("Impossible d’ouvrir le carnet. {error}"),
+                        reader.status = language(cx).message(
+                            "could-not-open-the-notebook",
+                            &[("error", (error).to_string())],
                         )
                     }
                 }
@@ -973,19 +972,15 @@ impl LocalLibrary {
             .iter()
             .flat_map(|item| item.tags.iter().cloned())
             .collect();
-        let options = std::iter::once((
-            TagFilter::All,
-            locale.pick("All tags", "Toutes les étiquettes").into(),
-            true,
-        ))
-        .chain(
-            tags.into_iter()
-                .map(|tag| (TagFilter::Named(tag.clone()), tag.into(), true)),
-        )
-        .collect();
+        let options = std::iter::once((TagFilter::All, locale.text("all-tags").into(), true))
+            .chain(
+                tags.into_iter()
+                    .map(|tag| (TagFilter::Named(tag.clone()), tag.into(), true)),
+            )
+            .collect();
         crate::controls::select(
             "library-tag-options",
-            locale.pick("Filter by tag", "Filtrer par étiquette"),
+            locale.text("filter-by-tag"),
             Some(self.view.tag.clone()),
             options,
             None,
@@ -999,7 +994,7 @@ impl LocalLibrary {
         let mut queue = div()
             .id("local-review-queue")
             .role(Role::Group)
-            .aria_label(locale.pick("Review queue", "Éléments à vérifier"))
+            .aria_label(locale.text("review-queue"))
             .flex()
             .flex_col()
             .gap_2()
@@ -1008,7 +1003,7 @@ impl LocalLibrary {
                     .id("local-review-heading")
                     .role(Role::Heading)
                     .aria_level(3)
-                    .child(locale.pick("Needs review", "À vérifier")),
+                    .child(locale.text("needs-review")),
             );
         for (index, item) in self.review_queue.iter().take(20).enumerate() {
             let Some(listing) = self.sessions.get(item.listing_index) else {
@@ -1016,27 +1011,19 @@ impl LocalLibrary {
             };
             let (reason, minutes) = match item.reason {
                 ReviewReason::Speakers(count) => (
-                    locale.pick(
-                        format!("{count} machine speaker(s) need a name"),
-                        format!("{count} intervenant(s) automatique(s) à nommer"),
+                    locale.message(
+                        "machine-speaker-s-need-a-name",
+                        &[("count", (count).to_string())],
                     ),
                     false,
                 ),
                 ReviewReason::TranscriptUpdated => (
-                    locale
-                        .pick(
-                            "Review saved transcript edits",
-                            "Relire les corrections de la transcription",
-                        )
-                        .to_owned(),
+                    locale.text("review-saved-transcript-edits").to_owned(),
                     false,
                 ),
                 ReviewReason::Minutes => (
                     locale
-                        .pick(
-                            "Meeting notes have no current reviewed copy",
-                            "Les notes n’ont pas de compte rendu relu à jour",
-                        )
+                        .text("meeting-notes-have-no-current-reviewed-copy")
                         .to_owned(),
                     true,
                 ),
@@ -1053,9 +1040,9 @@ impl LocalLibrary {
                     .child(button(
                         ("open-review-item", index),
                         if minutes {
-                            locale.pick("Review minutes", "Relire le compte rendu")
+                            locale.text("review-minutes")
                         } else {
-                            locale.pick("Open notebook", "Ouvrir le carnet")
+                            locale.text("open-notebook")
                         }
                         .into(),
                         move |reader, cx| reader.open_local_session(session_index, minutes, cx),
@@ -1071,14 +1058,12 @@ impl LocalLibrary {
         let options = [
             (
                 CollectionFilter::All,
-                locale
-                    .pick("All collections", "Toutes les collections")
-                    .into(),
+                locale.text("all-collections").into(),
                 true,
             ),
             (
                 CollectionFilter::Unassigned,
-                locale.pick("No collection", "Sans collection").into(),
+                locale.text("no-collection").into(),
                 true,
             ),
         ]
@@ -1093,7 +1078,7 @@ impl LocalLibrary {
         .collect();
         crate::controls::select(
             "library-collection-options",
-            locale.pick("Filter by collection", "Filtrer par collection"),
+            locale.text("filter-by-collection"),
             Some(self.view.collection.clone()),
             options,
             None,
@@ -1116,7 +1101,7 @@ fn listing_details(item: &NotebookListing, locale: Language) -> Vec<String> {
     }
     details.push(crate::timestamp(item.duration_ms));
     if let Some(format) = &item.imported_format {
-        let imported = locale.pick("Imported", "Importé");
+        let imported = locale.text("imported");
         details.push(if format.is_empty() {
             imported.into()
         } else {
@@ -1125,25 +1110,20 @@ fn listing_details(item: &NotebookListing, locale: Language) -> Vec<String> {
     } else {
         if !item.app.is_empty() {
             details.push(match item.app.as_str() {
-                "Manual" => locale
-                    .pick("Manual recording", "Enregistrement manuel")
-                    .into(),
-                "Browser" => locale.pick("Browser", "Navigateur").into(),
+                "Manual" => locale.text("manual-recording").into(),
+                "Browser" => locale.text("browser").into(),
                 app => app.into(),
             });
         }
         if item.system_audio {
-            details.push(locale.pick("System audio", "Audio système").into());
+            details.push(locale.text("system-audio").into());
         }
     }
     for (flag, label) in [
-        (item.archived, locale.pick("Archived", "Archivé")),
-        (item.recovered, locale.pick("Recovered", "Récupéré")),
-        (item.edited, locale.pick("Edited", "Modifié")),
-        (
-            item.diarised,
-            locale.pick("Speakers detected", "Intervenants détectés"),
-        ),
+        (item.archived, locale.text("local-library-archived")),
+        (item.recovered, locale.text("recovered")),
+        (item.edited, locale.text("edited")),
+        (item.diarised, locale.text("speakers-detected")),
     ] {
         if flag {
             details.push(label.into());

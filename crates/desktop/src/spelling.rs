@@ -55,14 +55,14 @@ impl SpellingEntry {
         let heard = cx.new(|cx| {
             TextEntry::with_value(
                 cx.focus_handle(),
-                locale.pick("As transcribed", "Tel que transcrit"),
+                locale.text("as-transcribed"),
                 candidate.heard,
             )
         });
         let correct = cx.new(|cx| {
             TextEntry::with_value(
                 cx.focus_handle(),
-                locale.pick("Preferred spelling", "Orthographe préférée"),
+                locale.text("preferred-spelling"),
                 candidate.correct,
             )
         });
@@ -181,15 +181,9 @@ impl SpellingReview {
                         .child(button(
                             ("spelling-mode", index),
                             if entry.prompt_only {
-                                locale.pick(
-                                    "Guide transcription only",
-                                    "Guider la transcription uniquement",
-                                )
+                                locale.text("guide-transcription-only")
                             } else {
-                                locale.pick(
-                                    "Correct matching text",
-                                    "Corriger le texte correspondant",
-                                )
+                                locale.text("correct-matching-text")
                             }
                             .into(),
                             move |reader, cx| {
@@ -207,7 +201,7 @@ impl SpellingReview {
                         ))
                         .child(button(
                             ("spelling-remove", index),
-                            locale.pick("Remove", "Retirer").into(),
+                            locale.text("remove").into(),
                             move |reader, cx| {
                                 if let Some(review) = &mut reader.spelling_review
                                     && index < review.entries.len()
@@ -220,20 +214,14 @@ impl SpellingReview {
                         )),
                 )
                 .when_some(conflict, |item, conflict| {
-                    let caption = locale.pick(
-                        format!("Current correction · {}", conflict.previous),
-                        format!("Correction actuelle · {}", conflict.previous),
+                    let caption = locale.message(
+                        "current-correction",
+                        &[("value1", (conflict.previous).to_string())],
                     );
                     let label = if entry.replace.as_ref() == Some(&conflict) {
-                        locale.pick(
-                            "✓ Replace existing correction",
-                            "✓ Remplacer la correction existante",
-                        )
+                        locale.text("replace-existing-correction")
                     } else {
-                        locale.pick(
-                            "Replace existing correction",
-                            "Remplacer la correction existante",
-                        )
+                        locale.text("spelling-replace-existing-correction")
                     };
                     item.child(
                         div()
@@ -274,15 +262,12 @@ impl SpellingReview {
                     .id("spelling-review-title")
                     .role(Role::Heading)
                     .aria_level(2)
-                    .aria_label(locale.pick("Remember a spelling", "Mémoriser une orthographe"))
-                    .child(locale.pick("Remember a spelling", "Mémoriser une orthographe")),
+                    .aria_label(locale.text("remember-a-spelling"))
+                    .child(locale.text("remember-a-spelling")),
             )
             .child(scope_buttons)
             .when(self.entries.is_empty(), |panel| {
-                panel.child(locale.pick(
-                    "Add a short word or phrase to remember.",
-                    "Ajoutez un mot ou une courte expression à mémoriser.",
-                ))
+                panel.child(locale.text("add-a-short-word-or-phrase-to"))
             })
             .child(entries)
             .child(
@@ -292,27 +277,21 @@ impl SpellingReview {
                     .gap_2()
                     .child(button(
                         "spelling-add",
-                        locale
-                            .pick("Add a spelling", "Ajouter une orthographe")
-                            .into(),
+                        locale.text("add-a-spelling").into(),
                         Reader::add_spelling_entry,
                         cx,
                     ))
                     .when(!self.entries.is_empty(), |row| {
                         row.child(button(
                             "spelling-apply",
-                            locale
-                                .pick("Save spellings", "Enregistrer les orthographes")
-                                .into(),
+                            locale.text("save-spellings").into(),
                             Reader::save_spelling_learning,
                             cx,
                         ))
                     })
                     .child(button(
                         "spelling-done",
-                        locale
-                            .pick("Keep correction only", "Garder la correction seule")
-                            .into(),
+                        locale.text("keep-correction-only").into(),
                         |reader, cx| {
                             if !reader.loading {
                                 reader.spelling_review = None;
@@ -341,12 +320,7 @@ impl Reader {
         let locale = language(cx);
         let mut scopes = vec![SpellingScope {
             collection: None,
-            label: locale
-                .pick(
-                    "All recordings on this computer",
-                    "Tous les enregistrements sur cet ordinateur",
-                )
-                .into(),
+            label: locale.text("all-recordings-on-this-computer").into(),
             vocabulary: vocabulary::local_vocabulary(),
         }];
         if let Some(library) = vocabulary::session_library(session) {
@@ -408,10 +382,7 @@ impl Reader {
         let locale = language(cx);
         if requests.is_empty() || learning::merge(&MatterVocabulary::default(), &requests).is_err()
         {
-            self.status = locale.pick(
-                "Enter a spelling and its correction of up to four words and 80 characters. Each heard spelling needs one correction.",
-                "Saisissez une orthographe et sa correction, de quatre mots et 80 caractères au maximum. Chaque orthographe doit avoir une seule correction.",
-            ).into();
+            self.status = locale.text("enter-a-spelling-and-its-correction-of").into();
             cx.notify();
             return;
         }
@@ -420,23 +391,35 @@ impl Reader {
         let collection = scope.collection.clone();
         let label = scope.label.clone();
         self.loading = true;
-        self.status = locale
-            .pick("Saving spellings…", "Enregistrement des orthographes…")
-            .into();
+        self.status = locale.text("saving-spellings").into();
         cx.notify();
         cx.spawn(async move |reader, cx| {
-            let result = cx.background_spawn(async move {
-                let result = publish_spellings(&path, &version, &row, collection.as_deref(), &requests, &confirmations);
-                let updated = if result.is_err() { scope_vocabulary(&path, collection.as_deref()).ok() } else { None };
-                (result, updated)
-            }).await;
+            let result = cx
+                .background_spawn(async move {
+                    let result = publish_spellings(
+                        &path,
+                        &version,
+                        &row,
+                        collection.as_deref(),
+                        &requests,
+                        &confirmations,
+                    );
+                    let updated = if result.is_err() {
+                        scope_vocabulary(&path, collection.as_deref()).ok()
+                    } else {
+                        None
+                    };
+                    (result, updated)
+                })
+                .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
                 let locale = language(cx);
                 match result {
                     (Ok(()), _) => {
                         reader.spelling_review = None;
-                        reader.status = locale.pick(format!("Spellings saved · {label}"), format!("Orthographes enregistrées · {label}"));
+                        reader.status =
+                            locale.message("spellings-saved", &[("label", (label).to_string())]);
                         reader.refresh_vocabulary_projection(cx);
                     }
                     (Err(error), updated) => {
@@ -445,15 +428,16 @@ impl Reader {
                         {
                             review.scopes[scope_index].vocabulary = updated;
                         }
-                        reader.status = locale.pick(
-                            format!("The transcript correction was saved. Could not remember the spelling. {error}"),
-                            format!("La correction de la transcription est enregistrée. Impossible de mémoriser l’orthographe. {error}"),
+                        reader.status = locale.message(
+                            "the-transcript-correction-was-saved-could-not",
+                            &[("error", (error).to_string())],
                         );
                     }
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     pub(super) fn refresh_vocabulary_projection(&mut self, cx: &mut Context<Self>) {

@@ -125,15 +125,15 @@ impl Reader {
                 div()
                     .font_family(DISPLAY)
                     .text_size(px(25.))
-                    .child(l.pick("Actions & decisions", "Actions et décisions")),
+                    .child(l.text("actions-decisions")),
             );
             for (index, moment) in preview.moments.iter().enumerate() {
                 let kind = if moment.kind == "Decision" {
-                    l.pick("Decision", "Décision")
+                    l.text("decision")
                 } else if moment.completed() {
-                    l.pick("Action · Done", "Action · Terminée")
+                    l.text("action-done")
                 } else {
-                    l.pick("Action · Open", "Action · À faire")
+                    l.text("action-open")
                 };
                 let at = moment.elapsed_ms;
                 let title = self
@@ -171,14 +171,12 @@ impl Reader {
                         .when(moment.kind == "Decision", |row| {
                             row.child(super::super::button(
                                 ("copy-decision", index),
-                                l.pick("Copy decision", "Copier la décision").into(),
+                                l.text("copy-decision").into(),
                                 move |reader, cx| {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                         copy_text.clone(),
                                     ));
-                                    reader.status = language(cx)
-                                        .pick("Decision copied.", "Décision copiée.")
-                                        .into();
+                                    reader.status = language(cx).text("decision-copied").into();
                                     cx.notify();
                                 },
                                 cx,
@@ -194,15 +192,16 @@ impl Reader {
                 .aria_level(2)
                 .font_family(DISPLAY)
                 .text_size(px(25.))
-                .child(l.pick("Meeting summary", "Résumé de la réunion")),
+                .child(l.text("meeting-summary")),
         );
         if !preview.loaded {
-            panel = panel.child(l.pick("Loading meeting summary…", "Chargement du résumé…"));
+            panel = panel.child(l.text("loading-meeting-summary"));
         } else if preview.load_error {
-            panel = panel.child(div().text_color(p.warning).child(l.pick(
-                "Could not load the meeting summary or saved moments.",
-                "Impossible de charger le résumé ou les moments enregistrés.",
-            )));
+            panel = panel.child(
+                div()
+                    .text_color(p.warning)
+                    .child(l.text("could-not-load-the-meeting-summary-or")),
+            );
         } else if !preview.summary.trim().is_empty() {
             panel = panel.child(crate::assistant::render_markdown(&preview.summary));
         } else {
@@ -211,11 +210,25 @@ impl Reader {
                     .iter()
                     .any(|row| !row.marker && !row.text.trim().is_empty())
             });
-            panel = panel.child(div().text_sm().text_color(p.muted).child(if has_transcript {
-                l.pick("No summary yet. Generate one from this meeting's transcript.", "Aucun résumé pour le moment. Créez-en un à partir de la transcription.")
-            } else {
-                l.pick("A transcript is needed to create a summary.", "Une transcription est nécessaire pour créer un résumé.")
-            })).when(has_transcript, |panel| panel.child(super::super::button("summary-open", l.pick("Create summary", "Créer un résumé").into(), Reader::show_summary, cx)));
+            panel = panel
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(p.muted)
+                        .child(if has_transcript {
+                            l.text("no-summary-yet-generate-one-from-this")
+                        } else {
+                            l.text("a-transcript-is-needed-to-create-a")
+                        }),
+                )
+                .when(has_transcript, |panel| {
+                    panel.child(super::super::button(
+                        "summary-open",
+                        l.text("create-summary").into(),
+                        Reader::show_summary,
+                        cx,
+                    ))
+                });
         }
         Some(panel.into_any_element())
     }
@@ -225,7 +238,7 @@ fn decision_copy(title: &str, moment: &NotebookMoment, l: Language) -> String {
     format!(
         "{}\n{} · {}\n{}",
         title.trim(),
-        l.pick("Decision", "Décision"),
+        l.text("decision"),
         timestamp(moment.elapsed_ms),
         moment.text.trim()
     )
@@ -241,11 +254,11 @@ mod tests {
     fn decision_copy_contains_only_meeting_context_and_decision() {
         let moment = NotebookMoment::new(4_434, MomentKind::Decision, "Ship Thursday").unwrap();
         assert_eq!(
-            decision_copy(" Planning ", &moment, Language::English),
+            decision_copy(" Planning ", &moment, Language::ENGLISH),
             "Planning\nDecision · 00:00:04\nShip Thursday"
         );
         assert_eq!(
-            decision_copy("Planning", &moment, Language::French),
+            decision_copy("Planning", &moment, Language::FRENCH),
             "Planning\nDécision · 00:00:04\nShip Thursday"
         );
     }

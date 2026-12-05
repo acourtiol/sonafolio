@@ -43,37 +43,26 @@ impl AudioPreference {
 
     pub(crate) fn label(self, locale: Language) -> &'static str {
         match self {
-            Self::Microphone => locale.pick("Microphone only", "Microphone uniquement"),
-            Self::Automatic => locale.pick("Automatic", "Automatique"),
-            Self::System => locale.pick("System audio", "Audio système"),
-            Self::Teams => locale.pick("Teams desktop", "Application Teams"),
-            Self::App => locale.pick("Choose another app", "Choisir une autre application"),
-            Self::Browser => locale.pick("Chrome meeting tab", "Onglet de réunion Chrome"),
+            Self::Microphone => locale.text("microphone-only"),
+            Self::Automatic => locale.text("automatic"),
+            Self::System => locale.text("system-audio"),
+            Self::Teams => locale.text("teams-desktop"),
+            Self::App => locale.text("choose-another-app"),
+            Self::Browser => locale.text("chrome-meeting-tab"),
         }
     }
 
     pub(crate) fn disclosure(self, locale: Language) -> Option<&'static str> {
         match self {
-            Self::Automatic => Some(locale.pick(
-                "Your microphone and computer playback, including other apps and notifications.",
-                "Votre micro et le son de l’ordinateur, y compris les autres applications et notifications.",
-            )),
-            Self::System => Some(locale.pick(
-                "Requires computer playback. Your microphone is recorded alongside it.",
-                "Le son système est requis. Votre micro est enregistré en parallèle.",
-            )),
-            Self::Browser => Some(locale.pick(
-                "Pair the meeting tab when you start recording.",
-                "Associez l’onglet de réunion au début de l’enregistrement.",
-            )),
-            Self::Teams => Some(locale.pick(
-                "Choose a Teams window or audio process. Its other sounds may also be recorded.",
-                "Choisissez une fenêtre ou un processus audio Teams. Ses autres sons peuvent aussi être enregistrés.",
-            )),
-            Self::App => Some(locale.pick(
-                "Choose the app whose playback you want to record with your microphone.",
-                "Choisissez l’application dont vous souhaitez enregistrer le son avec votre micro.",
-            )),
+            Self::Automatic => {
+                Some(locale.text("your-microphone-and-computer-playback-including-other"))
+            }
+            Self::System => {
+                Some(locale.text("requires-computer-playback-your-microphone-is-recorded"))
+            }
+            Self::Browser => Some(locale.text("pair-the-meeting-tab-when-you-start")),
+            Self::Teams => Some(locale.text("choose-a-teams-window-or-audio-process")),
+            Self::App => Some(locale.text("choose-the-app-whose-playback-you-want")),
             Self::Microphone => None,
         }
     }
@@ -225,19 +214,16 @@ pub(super) fn source_name(
     locale: Language,
 ) -> String {
     if source.target == RemoteTarget::System && automatic == Some(&AutomaticRoute::Ready) {
-        return Language::pick(locale, "Computer playback", "Son de l’ordinateur").into();
+        return locale.text("meeting-computer-playback").into();
     }
     match (source.target, source.app.as_deref()) {
         (RemoteTarget::None, _) => AudioPreference::Microphone.label(locale).into(),
         (RemoteTarget::System, _) => AudioPreference::System.label(locale).into(),
         (RemoteTarget::Browser, _) => AudioPreference::Browser.label(locale).into(),
-        (RemoteTarget::Process(_), Some(app)) => locale.pick(
-            format!("{app} audio only"),
-            format!("Audio de {app} uniquement"),
-        ),
-        (RemoteTarget::Process(_), None) => locale
-            .pick("Selected app only", "Application sélectionnée uniquement")
-            .into(),
+        (RemoteTarget::Process(_), Some(app)) => {
+            locale.message("meeting-audio-audio-only", &[("app", (app).to_string())])
+        }
+        (RemoteTarget::Process(_), None) => locale.text("selected-app-only").into(),
     }
 }
 
@@ -260,14 +246,8 @@ impl AutomaticRoute {
 
     pub(super) fn description(self, locale: Language) -> &'static str {
         match self {
-            Self::Ready => locale.pick(
-                "Computer playback selected",
-                "Son de l’ordinateur sélectionné",
-            ),
-            Self::Unavailable => locale.pick(
-                "Computer playback unavailable",
-                "Son de l’ordinateur indisponible",
-            ),
+            Self::Ready => locale.text("computer-playback-selected"),
+            Self::Unavailable => locale.text("computer-playback-unavailable"),
         }
     }
 }

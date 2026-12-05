@@ -109,23 +109,19 @@ impl PendingEdit {
             Self::Text { row, text } => (
                 row.start_ms,
                 if text.is_some() {
-                    locale.pick("Correct text", "Corriger le texte")
+                    locale.text("correct-text")
                 } else {
-                    locale.pick("Restore original text", "Rétablir le texte d’origine")
+                    locale.text("restore-original-text")
                 },
                 text.as_deref(),
             ),
-            Self::RestoreSplit(row) => (
-                row.start_ms,
-                locale.pick("Restore unsplit line", "Rétablir la ligne non scindée"),
-                None,
-            ),
+            Self::RestoreSplit(row) => (row.start_ms, locale.text("restore-unsplit-line"), None),
             Self::ReviseSplit { rows, parts } => (
                 rows.first().map_or(0, |row| row.start_ms),
                 if rows.first().is_some_and(|row| row.split) {
-                    locale.pick("Revise split parts", "Modifier les parties scindées")
+                    locale.text("revise-split-parts")
                 } else {
-                    locale.pick("Split line", "Scinder la ligne")
+                    locale.text("split-line")
                 },
                 parts.first().map(|part| part.text.as_str()),
             ),
@@ -137,23 +133,19 @@ impl PendingEdit {
             } => (
                 *start_ms,
                 if row.is_some() {
-                    locale.pick("Edit added line", "Modifier la ligne ajoutée")
+                    locale.text("edit-added-line")
                 } else {
-                    locale.pick("Add line", "Ajouter une ligne")
+                    locale.text("add-line")
                 },
                 Some(text.as_str()),
             ),
-            Self::RemoveInsertion(row) => (
-                row.start_ms,
-                locale.pick("Remove added line", "Supprimer la ligne ajoutée"),
-                None,
-            ),
+            Self::RemoveInsertion(row) => (row.start_ms, locale.text("remove-added-line"), None),
             Self::Speaker { rows, choice } => (
                 rows.first().map_or(0, |row| row.start_ms),
                 if matches!(choice, SpeakerChoice::Restore) {
-                    locale.pick("Restore speaker", "Rétablir l’intervenant")
+                    locale.text("restore-speaker")
                 } else {
-                    locale.pick("Change speaker", "Changer l’intervenant")
+                    locale.text("change-speaker")
                 },
                 match choice {
                     SpeakerChoice::Name(name) => Some(name.as_str()),
@@ -223,7 +215,7 @@ impl TranscriptBatch {
 
     pub(super) fn render(&self, reader: &Reader, book: &Notebook, cx: &mut Context<Reader>) -> Div {
         let locale = language(cx);
-        let title = locale.pick("Edit transcript", "Modifier la transcription");
+        let title = locale.text("edit-transcript");
         let panel = div().w_full().flex().flex_col().gap_2().child(
             div()
                 .id("batch-edit-heading")
@@ -233,10 +225,7 @@ impl TranscriptBatch {
                 .child(title),
         );
         if self.confirm_discard {
-            let question = locale.pick(
-                "Discard your pending edits?",
-                "Abandonner les modifications en attente ?",
-            );
+            let question = locale.text("discard-your-pending-edits");
             return panel
                 .child(
                     div()
@@ -252,15 +241,13 @@ impl TranscriptBatch {
                         .gap_2()
                         .child(button(
                             "batch-confirm-discard",
-                            locale
-                                .pick("Discard edits", "Abandonner les modifications")
-                                .into(),
+                            locale.text("discard-edits").into(),
                             Reader::discard_transcript_batch,
                             cx,
                         ))
                         .child(button(
                             "batch-keep-editing",
-                            locale.pick("Keep editing", "Continuer à modifier").into(),
+                            locale.text("keep-editing").into(),
                             |reader, cx| {
                                 if let Some(batch) = &mut reader.transcript_batch {
                                     batch.confirm_discard = false;
@@ -278,18 +265,14 @@ impl TranscriptBatch {
         if !self.edits.is_empty() {
             controls = controls.child(button(
                 "batch-save-transcript",
-                locale
-                    .pick("Save transcript edits", "Enregistrer les modifications")
-                    .into(),
+                locale.text("save-transcript-edits").into(),
                 Reader::save_transcript_batch,
                 cx,
             ));
         }
         controls = controls.child(button(
             "batch-cancel-transcript",
-            locale
-                .pick("Cancel editing", "Annuler la modification")
-                .into(),
+            locale.text("cancel-editing").into(),
             Reader::cancel_transcript_batch,
             cx,
         ));
@@ -317,9 +300,7 @@ impl TranscriptBatch {
                     .child(accessibility)
                     .child(button(
                         ("batch-remove-edit", index),
-                        locale
-                            .pick("Undo pending edit", "Annuler cette modification")
-                            .into(),
+                        locale.text("undo-pending-edit").into(),
                         move |reader, cx| reader.remove_transcript_batch_edit(index, cx),
                         cx,
                     )),
@@ -424,10 +405,7 @@ impl Reader {
         let pending = batch.edits.clone();
         self.run_transcript_edit(
             version,
-            language(cx).pick(
-                "Transcript edits saved.",
-                "Modifications de la transcription enregistrées.",
-            ),
+            language(cx).text("transcript-edits-saved"),
             move |path, version| {
                 apply_transcript_edits(
                     path,

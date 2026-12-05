@@ -99,9 +99,7 @@ impl FollowUp {
             .gap_3()
             .child(button(
                 "follow-up-close",
-                locale
-                    .pick("Back to collection", "Retour à la collection")
-                    .into(),
+                locale.text("back-to-collection").into(),
                 Reader::close_collection_editor,
                 cx,
             ));
@@ -114,10 +112,7 @@ impl FollowUp {
                 div()
                     .id("follow-up-review-preparing")
                     .role(gpui::Role::Status)
-                    .child(locale.pick(
-                        "Preparing the selected moments for review…",
-                        "Préparation des moments sélectionnés pour la relecture…",
-                    )),
+                    .child(locale.text("preparing-the-selected-moments-for-review")),
             );
         }
         if !self.review_error.is_empty() {
@@ -129,15 +124,14 @@ impl FollowUp {
             );
         }
         if self.meetings.is_empty() {
-            view = view.child(locale.pick("Mark an action, decision or question in a meeting to see it here.",
-                "Marquez une action, une décision ou une question dans une réunion pour la retrouver ici."));
+            view = view.child(locale.text("mark-an-action-decision-or-question-in"));
         }
         if !self.selected.is_empty() {
             view = view.child(button(
                 "follow-up-review-selection",
-                locale.pick(
-                    format!("Review {} selected moments…", self.selected.len()),
-                    format!("Relire les {} moments sélectionnés…", self.selected.len()),
+                locale.message(
+                    "review-selected-moments",
+                    &[("value1", (self.selected.len()).to_string())],
                 ),
                 Reader::review_follow_up_moments,
                 cx,
@@ -166,12 +160,12 @@ impl FollowUp {
             for entry in &meeting.moments {
                 let moment = &entry.moment;
                 let name = match (moment.kind.as_str(), moment.completed()) {
-                    ("Action", true) => locale.pick("Completed action", "Action terminée"),
-                    ("Action", false) => locale.pick("Open action", "Action à faire"),
-                    ("Decision", _) => locale.pick("Decision", "Décision"),
-                    ("Question", _) => locale.pick("Question", "Question"),
-                    ("Bookmark", _) => locale.pick("Bookmark", "Repère"),
-                    _ => locale.pick("Moment", "Moment"),
+                    ("Action", true) => locale.text("completed-action"),
+                    ("Action", false) => locale.text("open-action"),
+                    ("Decision", _) => locale.text("decision"),
+                    ("Question", _) => locale.text("question"),
+                    ("Bookmark", _) => locale.text("bookmark"),
+                    _ => locale.text("moment"),
                 };
                 let at = moment.elapsed_ms;
                 let owner = moment
@@ -192,9 +186,12 @@ impl FollowUp {
                         .items_center()
                         .child(crate::controls::checkbox(
                             ("follow-up-select", index),
-                            locale.pick(
-                                format!("Include {} · {}", meeting.title, elapsed_stamp(at)),
-                                format!("Inclure {} · {}", meeting.title, elapsed_stamp(at)),
+                            locale.message(
+                                "include",
+                                &[
+                                    ("value1", (meeting.title).to_string()),
+                                    ("value2", (elapsed_stamp(at)).to_string()),
+                                ],
                             ),
                             selected,
                             move |reader, cx| {
@@ -218,9 +215,9 @@ impl FollowUp {
             }
         }
         if self.unavailable > 0 {
-            view = view.child(locale.pick(
-                format!("{} notebooks could not be read.", self.unavailable),
-                format!("{} carnets n’ont pas pu être lus.", self.unavailable),
+            view = view.child(locale.message(
+                "notebooks-could-not-be-read",
+                &[("value1", (self.unavailable).to_string())],
             ));
         }
         view
@@ -233,7 +230,7 @@ impl FollowUp {
     ) -> gpui::Stateful<gpui::Div> {
         let locale = language(cx);
         let palette = crate::appearance::colors(cx);
-        let heading = locale.pick("Review selected moments", "Relire les moments sélectionnés");
+        let heading = locale.text("follow-up-review-selected-moments");
         let mut content = div()
             .id("follow-up-reviewed-clips")
             .flex()
@@ -310,24 +307,20 @@ impl FollowUp {
                 div()
                     .text_xs()
                     .text_color(crate::appearance::colors(cx).muted)
-                    .child(locale.pick(
-                        format!(
-                            "Transcript context · {}–{}",
-                            elapsed_stamp(from_ms),
-                            elapsed_stamp(to_ms)
-                        ),
-                        format!(
-                            "Contexte de transcription · {}–{}",
-                            elapsed_stamp(from_ms),
-                            elapsed_stamp(to_ms)
-                        ),
+                    .child(locale.message(
+                        "transcript-context",
+                        &[
+                            ("value1", (elapsed_stamp(from_ms)).to_string()),
+                            ("value2", (elapsed_stamp(to_ms)).to_string()),
+                        ],
                     )),
             );
             if clip_data.transcript().is_empty() {
-                context = context.child(div().text_sm().child(locale.pick(
-                    "No transcript lines are available around this moment.",
-                    "Aucune ligne de transcription n’est disponible autour de ce moment.",
-                )));
+                context = context.child(
+                    div()
+                        .text_sm()
+                        .child(locale.text("no-transcript-lines-are-available-around-this")),
+                );
             } else {
                 context = context.children(clip_data.transcript().iter().map(|line| {
                     div()
@@ -353,27 +346,23 @@ impl FollowUp {
             .pt_3()
             .border_t_1()
             .border_color(palette.border)
-            .child(div().text_xs().text_color(palette.muted).child(locale.pick(
-                "Your private notepad stays in the notebook.",
-                "Votre bloc-notes privé reste dans le carnet.",
-            )));
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(palette.muted)
+                    .child(locale.text("your-private-notepad-stays-in-the-notebook")),
+            );
         if self.audio_available {
             footer = footer.child(crate::controls::switch(
                 "follow-up-include-audio",
-                locale.pick(
-                    "Include microphone and meeting clips (ZIP)",
-                    "Inclure les extraits du micro et de la réunion (ZIP)",
-                ),
+                locale.text("include-microphone-and-meeting-clips-zip"),
                 self.include_audio,
                 Reader::set_follow_up_audio,
                 cx,
             ));
         }
         if self.export_job.is_some() {
-            let progress = locale.pick(
-                "Preparing the reviewed clips…",
-                "Préparation des extraits relus…",
-            );
+            let progress = locale.text("preparing-the-reviewed-clips");
             footer = footer.child(
                 div()
                     .id("follow-up-export-progress")
@@ -399,9 +388,7 @@ impl FollowUp {
                     .child(
                         crate::workspace::primary(
                             "follow-up-save-clips",
-                            locale
-                                .pick("Export reviewed clips…", "Exporter les extraits relus…")
-                                .into(),
+                            locale.text("export-reviewed-clips").into(),
                             Reader::export_follow_up_moments,
                             cx,
                         )
@@ -409,7 +396,7 @@ impl FollowUp {
                     )
                     .child(button(
                         "follow-up-back-to-moments",
-                        locale.pick("Back to moments", "Retour aux moments").into(),
+                        locale.text("back-to-moments").into(),
                         Reader::close_follow_up_review,
                         cx,
                     )),
@@ -435,13 +422,20 @@ fn meeting_identity(
         .map(|name| format!(" · {name}"))
         .unwrap_or_default();
     match date {
-        Some(date) => locale.pick(
-            format!("{date} UTC · meeting {short_id}{distinct_folder}"),
-            format!("{date} UTC · réunion {short_id}{distinct_folder}"),
+        Some(date) => locale.message(
+            "utc-meeting",
+            &[
+                ("date", (date).to_string()),
+                ("short-id", (short_id).to_string()),
+                ("distinct-folder", (distinct_folder).to_string()),
+            ],
         ),
-        None => locale.pick(
-            format!("Meeting {short_id}{distinct_folder}"),
-            format!("Réunion {short_id}{distinct_folder}"),
+        None => locale.message(
+            "meeting",
+            &[
+                ("short-id", (short_id).to_string()),
+                ("distinct-folder", (distinct_folder).to_string()),
+            ],
         ),
     }
 }
@@ -535,9 +529,9 @@ impl Reader {
                             view.audio_available = audio_available;
                         }
                         Err(error) => {
-                            view.review_error = locale.pick(
-                                format!("Could not prepare the selected moments. {error}"),
-                                format!("Impossible de préparer les moments sélectionnés. {error}"),
+                            view.review_error = locale.message(
+                                "could-not-prepare-the-selected-moments",
+                                &[("error", (error).to_string())],
                             );
                         }
                     }
@@ -627,16 +621,16 @@ impl Reader {
                     }
                     view.export_job = None;
                     view.export_message = match result {
-                        Ok(path) => locale.pick(
-                            format!("Reviewed clips exported to {}.", path.display()),
-                            format!("Extraits relus exportés vers {}.", path.display()),
+                        Ok(path) => locale.message(
+                            "reviewed-clips-exported-to",
+                            &[("value1", (path.display()).to_string())],
                         ),
-                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => locale
-                            .pick("Export cancelled.", "Exportation annulée.")
-                            .into(),
-                        Err(error) => locale.pick(
-                            format!("Could not export the selected clips. {error}"),
-                            format!("Impossible d’exporter les extraits sélectionnés. {error}"),
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                            locale.text("export-cancelled").into()
+                        }
+                        Err(error) => locale.message(
+                            "could-not-export-the-selected-clips",
+                            &[("error", (error).to_string())],
                         ),
                     };
                     cx.notify();
@@ -654,10 +648,7 @@ impl Reader {
         let Some(matter) = &tool.selected else { return };
         let id = matter.matter.id.clone();
         self.run_collection(
-            language(cx).pick(
-                "Reading meeting moments…",
-                "Lecture des moments des réunions…",
-            ),
+            language(cx).text("reading-meeting-moments"),
             move |root| {
                 let matter =
                     matters::open_with_sessions(&root, &id)?.ok_or_else(collection_missing)?;

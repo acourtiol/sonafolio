@@ -71,17 +71,14 @@ impl Reader {
             return;
         }
         let Some(root) = self.local_recordings_path() else {
-            self.status =
-                language(cx).pick("Open a local notebook or recordings folder to search its sessions.", "Ouvrez un carnet local ou un dossier d’enregistrements pour y effectuer une recherche.").into();
+            self.status = language(cx)
+                .text("open-a-local-notebook-or-recordings-folder")
+                .into();
             cx.notify();
             return;
         };
         let query = cx.new(|cx| {
-            TextEntry::localized(
-                cx.focus_handle(),
-                "Search transcripts, speakers, and slides",
-                "Rechercher dans les transcriptions, les intervenants et les diapositives",
-            )
+            TextEntry::localized(cx.focus_handle(), "search-transcripts-speakers-and-slides")
         });
         let filters = search_filters::Filters::new(cx);
         self.tools = Some(LibraryTools::Search(Box::new(SearchTool {
@@ -130,7 +127,7 @@ impl Reader {
             .flex_1()
             .child(crate::workspace::heading(
                 "search-heading",
-                language(cx).pick("Search meetings", "Rechercher dans les réunions"),
+                language(cx).text("search-meetings"),
             ))
             .child(
                 div()
@@ -146,23 +143,24 @@ impl Reader {
                     )
                     .child(crate::workspace::primary(
                         "search-run",
-                        language(cx).pick("Search", "Rechercher").into(),
+                        language(cx).text("search").into(),
                         Reader::run_local_search,
                         cx,
                     ))
                     .child(button(
                         "search-close",
-                        language(cx).pick("Close", "Fermer").into(),
+                        language(cx).text("close").into(),
                         Reader::close_library_tools,
                         cx,
                     )),
             );
         panel = panel.child(tool.filters.render(cx));
         if tool.loading {
-            panel = panel.child(div().text_sm().child(language(cx).pick(
-                "Searching local sessions…",
-                "Recherche dans les enregistrements locaux…",
-            )));
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .child(language(cx).text("searching-local-sessions")),
+            );
         }
         if !tool.message.is_empty() {
             panel = panel.child(
@@ -186,15 +184,15 @@ impl Reader {
                     .id("exact-search-heading")
                     .role(Role::Heading)
                     .aria_level(3)
-                    .child(language(cx).pick("Exact matches", "Résultats exacts")),
+                    .child(language(cx).text("exact-matches")),
             );
         }
         for (result_index, result) in tool.results.iter().enumerate() {
             let count = result.hits.len();
             let unit = if count == 1 {
-                language(cx).pick("match", "résultat")
+                language(cx).text("match")
             } else {
-                language(cx).pick("matches", "résultats")
+                language(cx).text("matches")
             };
             hits_view = hits_view.child(
                 div()
@@ -205,22 +203,21 @@ impl Reader {
                     .child(format!("{} · {count} {unit}", result.session.title,)),
             );
             for (hit_index, hit) in result.hits.iter().enumerate() {
-                let timestamp = hit.start_ms.map(timestamp).unwrap_or_else(|| {
-                    language(cx)
-                        .pick("Time unavailable", "Sans horodatage")
-                        .into()
-                });
+                let timestamp = hit
+                    .start_ms
+                    .map(timestamp)
+                    .unwrap_or_else(|| language(cx).text("time-unavailable").into());
                 let label = if hit.slide_id.is_some() {
                     format!(
                         "{timestamp} · {}\n{}",
-                        language(cx).pick("Slide", "Diapositive"),
+                        language(cx).text("slide"),
                         hit.snippet
                     )
                 } else {
                     let origin = if hit.matches_original_only {
-                        language(cx).pick(" · original text", " · Texte d’origine")
+                        language(cx).text("library-tools-value")
                     } else if hit.is_speaker_name_match {
-                        language(cx).pick(" · speaker", " · Intervenant")
+                        language(cx).text("library-tools-value-2")
                     } else {
                         ""
                     };
@@ -242,7 +239,7 @@ impl Reader {
 
     fn render_related(&self, related: &Related, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = language(cx);
-        let heading = locale.pick("Related passages", "Passages associés");
+        let heading = locale.text("related-passages");
         let mut section = div()
             .id("related-search-results")
             .flex()
@@ -258,57 +255,47 @@ impl Reader {
                     .child(heading),
             );
         let message = if related.waiting.is_some() {
-            Some(
-                locale
-                    .pick(
-                        "Preparing local search…",
-                        "Préparation de la recherche locale…",
-                    )
-                    .to_owned(),
-            )
+            Some(locale.text("preparing-local-search").to_owned())
         } else if let Some(progress) = &related.progress {
             let completed = progress.completed();
             let total = progress.total;
-            Some(locale.pick(
-                format!("Searching for related passages · {completed} of {total} recordings"),
-                format!("Recherche de passages associés · {completed} enregistrements sur {total}"),
+            Some(locale.message(
+                "searching-for-related-passages-of-recordings",
+                &[
+                    ("completed", (completed).to_string()),
+                    ("total", (total).to_string()),
+                ],
             ))
         } else if let Some(output) = &related.output {
             if output.indexed < output.total {
-                Some(locale.pick(
-                    format!(
-                        "Related search covered {} of {} recordings.",
-                        output.indexed, output.total
-                    ),
-                    format!(
-                        "La recherche de passages associés a couvert {} enregistrements sur {}.",
-                        output.indexed, output.total
-                    ),
+                Some(locale.message(
+                    "related-search-covered-of-recordings",
+                    &[
+                        ("value1", (output.indexed).to_string()),
+                        ("value2", (output.total).to_string()),
+                    ],
                 ))
             } else {
-                output.results.is_empty().then(|| {
-                    locale
-                        .pick(
-                            "No related passages found.",
-                            "Aucun passage associé trouvé.",
-                        )
-                        .into()
-                })
+                output
+                    .results
+                    .is_empty()
+                    .then(|| locale.text("no-related-passages-found").into())
             }
         } else {
             match related.notice {
-                Some(RelatedNotice::Setup) => Some(locale.pick(
-                    "Set up a local search model to find ideas and paraphrases.",
-                    "Configurez un modèle de recherche local pour retrouver des idées et des reformulations.",
-                ).into()),
-                Some(RelatedNotice::Paused) => Some(locale.pick(
-                    "Related search is paused during recording or other local processing.",
-                    "La recherche de passages associés est suspendue pendant l’enregistrement ou un autre traitement local.",
-                ).into()),
-                Some(RelatedNotice::Failed) => Some(locale.pick(
-                    "Could not search for related passages. Check the local search model in Settings.",
-                    "La recherche de passages associés a échoué. Vérifiez le modèle de recherche dans les paramètres.",
-                ).into()),
+                Some(RelatedNotice::Setup) => {
+                    Some(locale.text("set-up-a-local-search-model-to").into())
+                }
+                Some(RelatedNotice::Paused) => Some(
+                    locale
+                        .text("related-search-is-paused-during-recording-or")
+                        .into(),
+                ),
+                Some(RelatedNotice::Failed) => Some(
+                    locale
+                        .text("could-not-search-for-related-passages-check")
+                        .into(),
+                ),
                 None => None,
             }
         };
@@ -328,9 +315,7 @@ impl Reader {
         ) {
             section = section.child(button(
                 "open-related-search-settings",
-                locale
-                    .pick("Search settings", "Paramètres de recherche")
-                    .into(),
+                locale.text("search-settings").into(),
                 Reader::show_settings,
                 cx,
             ));
@@ -341,9 +326,9 @@ impl Reader {
                 for (offset, hit) in result.hits.iter().enumerate() {
                     let label = format!(
                         "{} · {}\n{}",
-                        hit.start_ms.map(timestamp).unwrap_or_else(|| language(cx)
-                            .pick("Time unavailable", "Sans horodatage")
-                            .into()),
+                        hit.start_ms
+                            .map(timestamp)
+                            .unwrap_or_else(|| language(cx).text("time-unavailable").into()),
                         hit.speaker,
                         hit.snippet
                     );
@@ -380,12 +365,7 @@ impl Reader {
         }
         let query_text = tool.query.read(cx).value().trim().to_owned();
         if query_text.is_empty() {
-            tool.message = language(cx)
-                .pick(
-                    "Enter a word or phrase to search.",
-                    "Saisissez un mot ou une expression à rechercher.",
-                )
-                .into();
+            tool.message = language(cx).text("enter-a-word-or-phrase-to-search").into();
             cx.notify();
             return;
         }
@@ -409,63 +389,90 @@ impl Reader {
         let scope = tool.filters.scope(cx);
         cx.notify();
         cx.spawn(async move |reader, cx| {
-            let result = cx.background_spawn(async move {
-                let listings = Notebook::discover(&root)?;
-                let sessions: Vec<_> = listings.iter().filter(|l| search::listing_passes_facets(l, &query)).cloned().collect();
-                let catalog = sonafolio_library_index::LibraryIndex::open_read_only(&root).ok();
-                let candidates = crate::library_catalog::candidates(catalog.as_ref(), &sessions, &query, false);
-                let mut projected = Vec::<SearchSession>::new();
-                let mut skipped = 0usize;
-                for listing in &sessions {
-                    if candidates.as_ref().is_some_and(|ids| !ids.contains(&listing.id)) {
-                        continue;
+            let result = cx
+                .background_spawn(async move {
+                    let listings = Notebook::discover(&root)?;
+                    let sessions: Vec<_> = listings
+                        .iter()
+                        .filter(|l| search::listing_passes_facets(l, &query))
+                        .cloned()
+                        .collect();
+                    let catalog = sonafolio_library_index::LibraryIndex::open_read_only(&root).ok();
+                    let candidates = crate::library_catalog::candidates(
+                        catalog.as_ref(),
+                        &sessions,
+                        &query,
+                        false,
+                    );
+                    let mut projected = Vec::<SearchSession>::new();
+                    let mut skipped = 0usize;
+                    for listing in &sessions {
+                        if candidates
+                            .as_ref()
+                            .is_some_and(|ids| !ids.contains(&listing.id))
+                        {
+                            continue;
+                        }
+                        match crate::library_catalog::projected(catalog.as_ref(), listing) {
+                            Ok(session) => projected.push(session),
+                            Err(_) => skipped += 1,
+                        }
                     }
-                    match crate::library_catalog::projected(catalog.as_ref(), listing) {
-                        Ok(session) => projected.push(session),
-                        Err(_) => skipped += 1,
-                    }
-                }
-                let results = search::search(&projected, &query);
-                let material = semantic_search::Material {
-                    library: root,
-                    known_paths: listings.iter().map(|listing| listing.path.clone()).collect(),
-                    sessions,
-                    exact: results.iter().map(|result| (result.session.session_id.clone(), result.hits.clone())).collect(),
-                    query,
-                };
-                Ok::<_, io::Error>((listings, results, material, skipped))
-            }).await;
-            _ = reader.update(cx, |reader, cx| {
-                if let Some(LibraryTools::Search(tool)) = &mut reader.tools
-                    && tool.query.entity_id() == query_id
-                    && tool.generation == generation
-                {
-                    tool.loading = false;
-                    match result {
-                        Ok((listings, results, material, skipped)) => {
-                            tool.listings = listings; tool.results = results;
-                            let locale = language(cx);
-                            let count = tool.results.len();
-                            let matches = match count {
-                                0 => locale.pick("No exact matches".into(), "Aucun résultat exact".into()),
-                                1 => locale.pick("1 matching meeting".into(), "1 réunion trouvée".into()),
-                                _ => locale.pick(format!("{count} matching meetings"), format!("{count} réunions trouvées")),
-                            };
-                            tool.message = format!("{matches} · {scope}");
-                            if skipped > 0 {
-                                tool.message.push_str(&locale.pick(format!(" · {skipped} unreadable"), format!(" · {skipped} illisible(s)")));
+                    let results = search::search(&projected, &query);
+                    let material = semantic_search::Material {
+                        library: root,
+                        known_paths: listings
+                            .iter()
+                            .map(|listing| listing.path.clone())
+                            .collect(),
+                        sessions,
+                        exact: results
+                            .iter()
+                            .map(|result| (result.session.session_id.clone(), result.hits.clone()))
+                            .collect(),
+                        query,
+                    };
+                    Ok::<_, io::Error>((listings, results, material, skipped))
+                })
+                .await;
+            _ =
+                reader.update(cx, |reader, cx| {
+                    if let Some(LibraryTools::Search(tool)) = &mut reader.tools
+                        && tool.query.entity_id() == query_id
+                        && tool.generation == generation
+                    {
+                        tool.loading = false;
+                        match result {
+                            Ok((listings, results, material, skipped)) => {
+                                tool.listings = listings;
+                                tool.results = results;
+                                let locale = language(cx);
+                                let count = tool.results.len();
+                                let matches = locale.count("library-match-count", count);
+                                tool.message = format!("{matches} · {scope}");
+                                if skipped > 0 {
+                                    tool.message.push_str(&locale.message(
+                                        "unreadable",
+                                        &[("skipped", (skipped).to_string())],
+                                    ));
+                                }
+                                if reader.local_setup.semantic_enabled() {
+                                    tool.related.waiting = Some(material);
+                                }
                             }
-                            if reader.local_setup.semantic_enabled() {
-                                tool.related.waiting = Some(material);
+                            Err(error) => {
+                                tool.message = language(cx).message(
+                                    "could-not-search-this-library",
+                                    &[("error", (error).to_string())],
+                                )
                             }
                         }
-                        Err(error) => tool.message = language(cx).pick(format!("Could not search this library. {error}"), format!("Impossible d’effectuer une recherche dans cette bibliothèque. {error}")),
                     }
-                }
-                reader.resume_related_search(cx);
-                cx.notify();
-            });
-        }).detach();
+                    reader.resume_related_search(cx);
+                    cx.notify();
+                });
+        })
+        .detach();
     }
 
     pub(super) fn related_search_working(&self) -> bool {
@@ -618,9 +625,9 @@ impl Reader {
             .iter()
             .find(|listing| session_id == listing.id)
         else {
-            self.status = language(cx).pick(
-                format!("Could not find the session folder for {title}."),
-                format!("Le dossier de l’enregistrement {title} est introuvable."),
+            self.status = language(cx).message(
+                "could-not-find-the-session-folder-for",
+                &[("title", (title).to_string())],
             );
             cx.notify();
             return;
@@ -650,12 +657,7 @@ impl Reader {
         }
         self.stop_related_search(cx);
         self.loading = true;
-        self.status = language(cx)
-            .pick(
-                "Opening the matching notebook…",
-                "Ouverture du carnet correspondant…",
-            )
-            .into();
+        self.status = language(cx).text("opening-the-matching-notebook").into();
         cx.notify();
         let required_slide_hit = hit.as_ref().filter(|hit| hit.slide_id.is_some()).cloned();
         cx.spawn(async move |reader, cx| {
@@ -713,9 +715,9 @@ impl Reader {
                         reader.tools = None;
                     }
                     Err(error) => {
-                        reader.status = language(cx).pick(
-                            format!("Could not open the matching notebook. {error}"),
-                            format!("Impossible d’ouvrir le carnet correspondant. {error}"),
+                        reader.status = language(cx).message(
+                            "could-not-open-the-matching-notebook",
+                            &[("error", (error).to_string())],
                         )
                     }
                 }
@@ -739,7 +741,7 @@ pub(super) fn session_label(
         label.push_str(&format!(" · {date}"));
     }
     if session.archived {
-        label.push_str(locale.pick(" · Archived", " · Archivé"));
+        label.push_str(locale.text("library-tools-value-3"));
     }
     label
 }

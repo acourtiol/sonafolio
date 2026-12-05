@@ -13,12 +13,11 @@ use sonafolio_notebook::{Notebook, NotebookListing};
 use std::cmp::Reverse;
 
 pub(super) fn invitation(event: &Meeting, l: Language) -> String {
-    let french = l == Language::French;
-    let mut parts = vec![event.title.clone(), event_time(event, french)];
+    let mut parts = vec![event.title.clone(), event_time(event, l)];
     if !event.attendees.is_empty() {
         parts.push(format!(
             "{} · {}",
-            l.pick("Guests", "Invités"),
+            l.text("guests"),
             event.attendees.join(", ")
         ));
     }
@@ -154,10 +153,7 @@ impl Reader {
                         Ok(items) => r.agenda.source_list = items,
                         Err(_) => {
                             r.agenda.calendar_message = language(c)
-                                .pick(
-                                    "Previous notebooks could not be read.",
-                                    "Impossible de lire les carnets précédents.",
-                                )
+                                .text("previous-notebooks-could-not-be-read")
                                 .into()
                         }
                     }
@@ -189,20 +185,22 @@ impl Reader {
             return;
         }
         let Some(engine) = self.local_setup.assistant(AssistantTask::Summary) else {
-            self.agenda.calendar_message = l
-                .pick(
-                    "Set up the local assistant to prepare a brief.",
-                    "Configurez l’assistant local pour préparer la réunion.",
-                )
-                .into();
+            self.agenda.calendar_message = l.text("set-up-the-local-assistant-to-prepare").into();
             cx.notify();
             return;
         };
         let sources = self.agenda.prep_sources_for(&event);
-        let output_language = self
-            .assistant
-            .requested_language()
-            .unwrap_or(l.pick("English", "French"));
+        let output_language =
+            self.assistant
+                .requested_language()
+                .unwrap_or_else(|| match l.tag() {
+                    "zh-Hans" => "Simplified Chinese",
+                    "zh-Hant" => "Traditional Chinese",
+                    tag => sonafolio_languages::Language::from_code_or_name(
+                        tag.split('-').next().unwrap_or(tag),
+                    )
+                    .map_or("English", |language| language.name),
+                });
         let text = invitation(&event, l);
         let fingerprint = invitation_hash(&event);
         let event_id = event.id.clone();
@@ -285,15 +283,11 @@ impl Reader {
                         }
                     }
                     Err(SummaryError::Cancelled) => {
-                        r.agenda.calendar_message = l
-                            .pick("Preparation stopped.", "Préparation interrompue.")
-                            .into()
+                        r.agenda.calendar_message = l.text("preparation-stopped").into()
                     }
                     Err(e) => {
-                        r.agenda.calendar_message = l.pick(
-                            format!("Could not prepare this meeting. {e}"),
-                            format!("Préparation impossible. {e}"),
-                        )
+                        r.agenda.calendar_message =
+                            l.message("could-not-prepare-this-meeting", &[("e", (e).to_string())])
                     }
                 }
                 c.notify();
@@ -326,12 +320,7 @@ impl Reader {
             .due_event(Utc::now().timestamp())
             .is_some_and(|event| event.id == id)
         {
-            self.status = language(cx)
-                .pick(
-                    "This event is no longer the next meeting. Choose it in Agenda.",
-                    "Cet événement n’est plus la prochaine réunion. Choisissez-le dans Agenda.",
-                )
-                .into();
+            self.status = language(cx).text("this-event-is-no-longer-the-next").into();
             cx.notify();
             return;
         }
@@ -351,7 +340,7 @@ impl Reader {
         {
             notes.push_str(&format!(
                 "\n\n{}\n{}",
-                l.pick("Preparation brief", "Fiche de préparation"),
+                l.text("preparation-brief"),
                 brief.brief.text
             ));
             for (i, s) in brief.brief.sources.iter().enumerate() {

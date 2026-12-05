@@ -66,16 +66,13 @@ pub(super) struct PublishDialog {
 impl PublishDialog {
     pub(super) fn render(&self, loading: bool, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
-        let title = locale.pick(
-            "Publish to shared folder",
-            "Publier dans le dossier partagé",
-        );
+        let title = locale.text("publish-to-shared-folder");
         let mut actions = div().flex().flex_wrap().gap_2();
         if !loading {
             if self.destination.is_some() {
                 actions = actions.child(button(
                     "publish-notebook-confirm",
-                    locale.pick("Publish notebook", "Publier le carnet").into(),
+                    locale.text("publish-notebook").into(),
                     Reader::confirm_shared_publish,
                     cx,
                 ));
@@ -84,9 +81,9 @@ impl PublishDialog {
                 .child(button(
                     "publish-notebook-folder",
                     if self.destination.is_some() {
-                        locale.pick("Choose another folder", "Choisir un autre dossier")
+                        locale.text("choose-another-folder")
                     } else {
-                        locale.pick("Choose folder", "Choisir un dossier")
+                        locale.text("choose-folder")
                     }
                     .into(),
                     |reader, cx| reader.choose_shared_folder(FolderTarget::Publish, cx),
@@ -94,7 +91,7 @@ impl PublishDialog {
                 ))
                 .child(button(
                     "publish-notebook-back",
-                    locale.pick("Back", "Retour").into(),
+                    locale.text("back").into(),
                     Reader::close_shared_publish,
                     cx,
                 ));
@@ -112,15 +109,9 @@ impl PublishDialog {
                     .text_2xl()
                     .child(title),
             )
-            .child(locale.pick(
-                "The shared copy includes the transcript, saved notes, and any retained audio, original imports, slides, or assistant work.",
-                "La copie partagée comprend la transcription, les notes enregistrées et les éléments conservés parmi l’audio, les fichiers importés d’origine, les diapositives et le travail de l’assistant.",
-            ))
+            .child(locale.text("the-shared-copy-includes-the-transcript-saved"))
             .when_some(self.destination.as_ref(), |panel, folder| {
-                panel.child(shared_folder_path(
-                    locale.pick("Destination", "Destination"),
-                    &folder.path,
-                ))
+                panel.child(shared_folder_path(locale.text("destination"), &folder.path))
             })
             .child(actions)
     }
@@ -134,19 +125,14 @@ impl Reader {
             actions = actions
                 .child(button(
                     "configure-shared-notebook-folder",
-                    locale
-                        .pick(
-                            "Choose shared notebook folder",
-                            "Choisir le dossier des carnets partagés",
-                        )
-                        .into(),
+                    locale.text("choose-shared-notebook-folder").into(),
                     |reader, cx| reader.choose_shared_folder(FolderTarget::Settings, cx),
                     cx,
                 ))
                 .when(self.shared_folder.is_some(), |actions| {
                     actions.child(button(
                         "forget-shared-notebook-folder",
-                        locale.pick("Forget folder", "Oublier le dossier").into(),
+                        locale.text("forget-folder").into(),
                         |reader, cx| reader.save_shared_folder(None, cx),
                         cx,
                     ))
@@ -162,21 +148,34 @@ impl Reader {
                     .id("shared-notebook-settings-heading")
                     .role(Role::Heading)
                     .aria_level(3)
-                    .child(locale.pick("Shared notebooks", "Carnets partagés")),
+                    .child(locale.text("shared-notebooks")),
             )
             .when_some(self.shared_folder.as_ref(), |panel, folder| {
                 panel.child(shared_folder_path(
-                    locale.pick("Shared folder", "Dossier partagé"),
+                    locale.text("shared-folder"),
                     &folder.path,
                 ))
             })
-            .child(div().text_sm().child(locale.pick(
-                "Choose a dedicated folder synced by Google Drive. Set up the same shared folder on each computer.",
-                "Choisissez un dossier dédié synchronisé par Google Drive. Configurez le même dossier partagé sur chaque ordinateur.",
-            )))
-            .when_some(self.recording.library.as_deref().and_then(|path| recording::recording_folder_warning(path, locale)), |panel, warning| {
-                panel.child(div().id("recording-folder-sync-warning").role(Role::Status).aria_label(warning.clone()).child(warning))
-            })
+            .child(
+                div()
+                    .text_sm()
+                    .child(locale.text("choose-a-dedicated-folder-synced-by-google")),
+            )
+            .when_some(
+                self.recording
+                    .library
+                    .as_deref()
+                    .and_then(|path| recording::recording_folder_warning(path, locale)),
+                |panel, warning| {
+                    panel.child(
+                        div()
+                            .id("recording-folder-sync-warning")
+                            .role(Role::Status)
+                            .aria_label(warning.clone())
+                            .child(warning),
+                    )
+                },
+            )
             .child(actions)
     }
 
@@ -197,12 +196,7 @@ impl Reader {
             return;
         }
         self.loading = true;
-        self.status = language(cx)
-            .pick(
-                "Loading shared notebooks…",
-                "Chargement des carnets partagés…",
-            )
-            .into();
+        self.status = language(cx).text("loading-shared-notebooks").into();
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let result = cx.background_spawn(async move { folder.browse() }).await;
@@ -229,14 +223,7 @@ impl Reader {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some(
-                locale
-                    .pick(
-                        "Choose your shared Google Drive folder",
-                        "Choisir le dossier partagé Google Drive",
-                    )
-                    .into(),
-            ),
+            prompt: Some(locale.text("choose-your-shared-google-drive-folder").into()),
         });
         self.loading = true;
         self.status.clear();
@@ -253,10 +240,9 @@ impl Reader {
                     None => Ok(None),
                 },
                 Ok(Ok(None)) => Ok(None),
-                _ => Err(io::Error::other(locale.pick(
-                    "The system folder picker could not be opened.",
-                    "Impossible d’ouvrir le sélecteur de dossiers.",
-                ))),
+                _ => Err(io::Error::other(
+                    locale.text("the-system-folder-picker-could-not-be"),
+                )),
             };
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
@@ -271,9 +257,9 @@ impl Reader {
                     },
                     Ok(None) => {}
                     Err(error) => {
-                        reader.status = locale.pick(
-                            format!("Could not use that shared folder. {error}"),
-                            format!("Impossible d’utiliser ce dossier partagé. {error}"),
+                        reader.status = locale.message(
+                            "could-not-use-that-shared-folder",
+                            &[("error", (error).to_string())],
                         );
                     }
                 }
@@ -288,20 +274,13 @@ impl Reader {
         let previous = std::mem::replace(&mut self.shared_folder, folder);
         let locale = language(cx);
         self.status = match self.try_save_preferences() {
-            Ok(()) if configured => locale
-                .pick("Shared folder saved.", "Dossier partagé enregistré.")
-                .into(),
-            Ok(()) => locale
-                .pick(
-                    "Shared folder removed from Settings.",
-                    "Dossier partagé retiré des paramètres.",
-                )
-                .into(),
+            Ok(()) if configured => locale.text("shared-folder-saved").into(),
+            Ok(()) => locale.text("shared-folder-removed-from-settings").into(),
             Err(error) => {
                 self.shared_folder = previous;
-                locale.pick(
-                    format!("Could not save your app settings. {error}"),
-                    format!("Impossible d’enregistrer les paramètres de l’application. {error}"),
+                locale.message(
+                    "could-not-save-your-app-settings",
+                    &[("error", (error).to_string())],
                 )
             }
         };
@@ -345,12 +324,7 @@ impl Reader {
         let source = dialog.source.clone();
         let locale = language(cx);
         self.loading = true;
-        self.status = locale
-            .pick(
-                "Publishing the completed notebook…",
-                "Publication du carnet terminé…",
-            )
-            .into();
+        self.status = locale.text("publishing-the-completed-notebook").into();
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let result = cx
@@ -361,16 +335,11 @@ impl Reader {
                 reader.status = match result {
                     Ok(_) => {
                         reader.shared_publish = None;
-                        locale
-                            .pick(
-                                "Notebook saved in the shared folder.",
-                                "Carnet enregistré dans le dossier partagé.",
-                            )
-                            .into()
+                        locale.text("notebook-saved-in-the-shared-folder").into()
                     }
-                    Err(error) => locale.pick(
-                        format!("Could not publish the notebook. {error}"),
-                        format!("Impossible de publier le carnet. {error}"),
+                    Err(error) => locale.message(
+                        "could-not-publish-the-notebook",
+                        &[("error", (error).to_string())],
                     ),
                 };
                 cx.notify();
@@ -395,10 +364,7 @@ impl Reader {
             multiple: false,
             prompt: Some(
                 locale
-                    .pick(
-                        "Choose the local recording library for your working copy",
-                        "Choisir la bibliothèque locale pour la copie de travail",
-                    )
+                    .text("choose-the-local-recording-library-for-your")
                     .into(),
             ),
         });
@@ -411,12 +377,7 @@ impl Reader {
                 _ => {
                     _ = reader.update(cx, |reader, cx| {
                         reader.loading = false;
-                        reader.status = locale
-                            .pick(
-                                "The system folder picker could not be opened.",
-                                "Impossible d’ouvrir le sélecteur de dossiers.",
-                            )
-                            .into();
+                        reader.status = locale.text("the-system-folder-picker-could-not-be").into();
                         cx.notify();
                     });
                     return;
@@ -424,12 +385,7 @@ impl Reader {
             };
             let result = if let Some(path) = path {
                 _ = reader.update(cx, |reader, cx| {
-                    reader.status = locale
-                        .pick(
-                            "Opening a local working copy…",
-                            "Ouverture d’une copie de travail locale…",
-                        )
-                        .into();
+                    reader.status = locale.text("opening-a-local-working-copy").into();
                     cx.notify();
                 });
                 Some(
@@ -451,27 +407,18 @@ impl Reader {
                     Some(Ok((opened, copy))) => {
                         reader.show(Ok(opened), cx);
                         reader.status = if !copy.existing {
-                            locale.pick(
-                                "Working copy opened in your local library.",
-                                "Copie de travail ouverte dans la bibliothèque locale.",
-                            )
+                            locale.text("working-copy-opened-in-your-local-library")
                         } else if copy.parent == revision {
-                            locale.pick(
-                                "Opened your existing working copy.",
-                                "Votre copie de travail existante est ouverte.",
-                            )
+                            locale.text("opened-your-existing-working-copy")
                         } else {
-                            locale.pick(
-                                "Opened your existing working copy, based on a different shared version.",
-                                "Votre copie de travail existante, basée sur une autre version partagée, est ouverte.",
-                            )
+                            locale.text("opened-your-existing-working-copy-based-on")
                         }
                         .into();
                     }
                     Some(Err(error)) => {
-                        reader.status = locale.pick(
-                            format!("Could not open the working copy. {error}"),
-                            format!("Impossible d’ouvrir la copie de travail. {error}"),
+                        reader.status = locale.message(
+                            "could-not-open-the-working-copy",
+                            &[("error", (error).to_string())],
                         );
                     }
                     None => {}

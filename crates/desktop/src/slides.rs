@@ -41,12 +41,9 @@ impl Reader {
                 .child(
                     div()
                         .id("presentation-gallery-empty-heading")
-                        .child(language(cx).pick("Presented material", "Contenu présenté")),
+                        .child(language(cx).text("presented-material")),
                 )
-                .child(language(cx).pick(
-                    "No presentation images were saved during this meeting.",
-                    "Aucune image de présentation n’a été enregistrée pendant cette réunion.",
-                ));
+                .child(language(cx).text("no-presentation-images-were-saved-during-this"));
         }
 
         let index = self
@@ -57,7 +54,7 @@ impl Reader {
         let count = slides.len();
         let l = language(cx);
         let p = colors(cx);
-        let title = l.pick("Presented material", "Contenu présenté");
+        let title = l.text("presented-material");
         let mut frames = div()
             .id("presentation-frame-timeline")
             .flex()
@@ -72,7 +69,7 @@ impl Reader {
                 timestamp(frame.elapsed_ms),
                 frame.provider,
                 if frame_index == index {
-                    language(cx).pick(" · Selected", " · Sélectionnée")
+                    language(cx).text("selected-2")
                 } else {
                     ""
                 }
@@ -102,7 +99,7 @@ impl Reader {
             index + 1,
             count,
             if slide.pinned {
-                language(cx).pick(" · Pinned", " · Épinglée")
+                language(cx).text("pinned")
             } else {
                 ""
             },
@@ -146,27 +143,20 @@ impl Reader {
             );
         let time = slide.elapsed_ms;
         if transcript_row_for_time(&book.transcript, time).is_some() {
-            preview = preview.child(
-                div().flex().flex_wrap().gap_2().child(button(
-                    "presentation-transcript",
-                    language(cx)
-                        .pick(
-                            "Open transcript at this moment",
-                            "Ouvrir la transcription à ce moment",
-                        )
-                        .into(),
-                    move |reader, cx| {
-                        if let Some(book) = &reader.notebook
-                            && let Some(row) = transcript_row_for_time(&book.transcript, time)
-                        {
-                            reader.focus_transcript_row(row, cx);
-                        }
-                    },
-                    cx,
-                )),
-            );
+            preview = preview.child(div().flex().flex_wrap().gap_2().child(button(
+                "presentation-transcript",
+                language(cx).text("open-transcript-at-this-moment").into(),
+                move |reader, cx| {
+                    if let Some(book) = &reader.notebook
+                        && let Some(row) = transcript_row_for_time(&book.transcript, time)
+                    {
+                        reader.focus_transcript_row(row, cx);
+                    }
+                },
+                cx,
+            )));
         }
-        let text_heading = l.pick("Recognized text", "Texte reconnu");
+        let text_heading = l.text("recognized-text");
         let mut details = div()
             .flex()
             .flex_col()
@@ -205,10 +195,12 @@ impl Reader {
                     .child(text.to_owned()),
             );
         } else {
-            details = details.child(div().text_sm().text_color(p.muted).child(l.pick(
-                "No text has been recognized in this frame.",
-                "Aucun texte reconnu dans cette image.",
-            )));
+            details = details.child(
+                div()
+                    .text_sm()
+                    .text_color(p.muted)
+                    .child(l.text("no-text-has-been-recognized-in-this")),
+            );
         }
         if let Some(notice) = self.slide_text_notice(cx) {
             details = details.child(notice);

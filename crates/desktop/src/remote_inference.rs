@@ -25,24 +25,15 @@ pub(super) enum Work {
 impl Work {
     fn title(self, locale: UiLanguage) -> &'static str {
         match self {
-            Self::Assistant => locale.pick("Remote assistant", "Assistant à distance"),
-            Self::Transcription => locale.pick(
-                "Remote re-transcription",
-                "Nouvelle transcription à distance",
-            ),
+            Self::Assistant => locale.text("remote-assistant"),
+            Self::Transcription => locale.text("remote-re-transcription"),
         }
     }
 
     fn explanation(self, locale: UiLanguage) -> &'static str {
         match self {
-            Self::Assistant => locale.pick(
-                "Send transcript excerpts, questions and recap material to an OpenAI-compatible server you choose.",
-                "Envoyez des extraits de transcription, vos questions et les éléments du compte rendu à un serveur compatible OpenAI de votre choix.",
-            ),
-            Self::Transcription => locale.pick(
-                "Offer a server for individual re-transcription jobs. Recording and import use this computer.",
-                "Proposez un serveur pour relancer une transcription au cas par cas. L’enregistrement et l’import restent sur cet ordinateur.",
-            ),
+            Self::Assistant => locale.text("send-transcript-excerpts-questions-and-recap-material"),
+            Self::Transcription => locale.text("offer-a-server-for-individual-re-transcription"),
         }
     }
 }
@@ -106,12 +97,7 @@ impl Route {
             .filter(|model| !model.trim().is_empty())
             .unwrap_or(&self.model);
         if work == Work::Transcription && model.trim().is_empty() {
-            return Err(locale
-                .pick(
-                    "Enter the name of the server’s transcription model.",
-                    "Saisissez le nom du modèle de transcription du serveur.",
-                )
-                .into());
+            return Err(locale.text("enter-the-name-of-the-server-s").into());
         }
         validate_route(&self.address, model, locale)?;
         let key = self
@@ -120,12 +106,7 @@ impl Route {
             .map(|name| {
                 credential_store::load(&name)
                     .map_err(|error| vault_error(locale, &error))?
-                    .ok_or_else(|| {
-                        locale.pick(
-                            "The API key is missing from this device. Replace it or remove it in Settings.",
-                            "La clé API est introuvable sur cet appareil. Remplacez-la ou supprimez-la dans les paramètres.",
-                        ).to_owned()
-                    })
+                    .ok_or_else(|| locale.text("the-api-key-is-missing-from-this").to_owned())
             })
             .transpose()?;
         Endpoint::new(&self.address, model, key).map_err(|error| transport_error(&error, locale))
@@ -146,24 +127,19 @@ fn credential_name(path: &Path, work: Work, base: &str, id: Uuid) -> String {
 }
 
 fn validate_route(address: &str, model: &str, locale: UiLanguage) -> Result<Endpoint, String> {
-    Endpoint::new(address, model, None).map_err(|_| {
-        locale.pick(
-            "Enter a full HTTPS or HTTP server address without credentials, a query, or a fragment. Check the model name for invalid characters.",
-            "Saisissez une adresse HTTPS ou HTTP complète sans identifiants, paramètres ni fragment. Vérifiez le nom du modèle.",
-        ).into()
-    })
+    Endpoint::new(address, model, None)
+        .map_err(|_| locale.text("enter-a-full-https-or-http-server").into())
 }
 
 fn vault_error(locale: UiLanguage, error: &io::Error) -> String {
     if error.kind() == io::ErrorKind::Unsupported {
-        locale.pick(
-            "This platform has no supported operating-system vault for an API key.",
-            "Aucun gestionnaire de mots de passe pris en charge ne peut enregistrer la clé API sur cette plateforme.",
-        ).into()
+        locale
+            .text("this-platform-has-no-supported-operating-system")
+            .into()
     } else {
-        locale.pick(
-            format!("The operating-system credential vault reported an error. {error}"),
-            format!("Le gestionnaire de mots de passe du système a signalé une erreur. {error}"),
+        locale.message(
+            "the-operating-system-credential-vault-reported-an",
+            &[("error", (error).to_string())],
         )
     }
 }
@@ -211,10 +187,7 @@ impl Reader {
             return Err(super::assistant::disabled_message(locale));
         }
         if self.assistant_testing() {
-            return Err(locale.pick(
-                "Wait for the local model test to finish.",
-                "Attendez la fin du test du modèle local.",
-            ));
+            return Err(locale.text("wait-for-the-local-model-test-to"));
         }
         let route = &self.remote_inference.assistant;
         if route.enabled {
@@ -223,12 +196,7 @@ impl Reader {
             self.local_setup
                 .assistant(task)
                 .map(AssistantTarget::Local)
-                .ok_or_else(|| {
-                    locale.pick(
-                        "Set up the local assistant first.",
-                        "Configurez d’abord l’assistant local.",
-                    )
-                })
+                .ok_or_else(|| locale.text("set-up-the-local-assistant-first"))
         }
     }
 
@@ -249,15 +217,11 @@ impl Reader {
         let current = self.remote_inference.route(work);
         let summary = if current.enabled {
             current.endpoint().map_or_else(
-                |_| {
-                    locale
-                        .pick("Server address needed", "Adresse du serveur requise")
-                        .into()
-                },
+                |_| locale.text("server-address-needed").into(),
                 |endpoint| endpoint.origin().to_owned(),
             )
         } else {
-            locale.pick("This computer", "Sur cet ordinateur").into()
+            locale.text("this-computer").into()
         };
         let mut area = div()
             .id(("remote-connection", work as usize))
@@ -291,22 +255,14 @@ impl Reader {
                     .child(button(
                         ("configure-remote", work as usize),
                         match (work, current.enabled) {
-                            (Work::Assistant, false) => locale.pick(
-                                "Configure remote assistant",
-                                "Configurer l’assistant à distance",
-                            ),
-                            (Work::Assistant, true) => locale.pick(
-                                "Edit assistant connection",
-                                "Modifier la connexion de l’assistant",
-                            ),
-                            (Work::Transcription, false) => locale.pick(
-                                "Configure remote transcription",
-                                "Configurer la transcription à distance",
-                            ),
-                            (Work::Transcription, true) => locale.pick(
-                                "Edit transcription connection",
-                                "Modifier la connexion de transcription",
-                            ),
+                            (Work::Assistant, false) => locale.text("configure-remote-assistant"),
+                            (Work::Assistant, true) => locale.text("edit-assistant-connection"),
+                            (Work::Transcription, false) => {
+                                locale.text("configure-remote-transcription")
+                            }
+                            (Work::Transcription, true) => {
+                                locale.text("edit-transcription-connection")
+                            }
                         }
                         .into(),
                         move |reader, cx| reader.edit_remote_connection(work, cx),
@@ -316,14 +272,8 @@ impl Reader {
                         row.child(crate::controls::switch(
                             ("toggle-remote", work as usize),
                             match work {
-                                Work::Assistant => locale.pick(
-                                    "Use remote assistant",
-                                    "Utiliser l’assistant à distance",
-                                ),
-                                Work::Transcription => locale.pick(
-                                    "Offer remote transcription",
-                                    "Proposer la transcription à distance",
-                                ),
+                                Work::Assistant => locale.text("use-remote-assistant"),
+                                Work::Transcription => locale.text("offer-remote-transcription"),
                             },
                             current.enabled,
                             move |reader, _, cx| reader.toggle_remote(work, cx),
@@ -353,16 +303,13 @@ impl Reader {
                         .flex_wrap()
                         .gap_2()
                         .items_center()
-                        .child(locale.pick(
-                            "API key saved on this device",
-                            "Clé API enregistrée sur cet appareil",
-                        ))
+                        .child(locale.text("api-key-saved-on-this-device"))
                         .child(button(
                             "remote-clear-key",
                             if editor.clear_key {
-                                locale.pick("Keep saved key", "Conserver la clé enregistrée")
+                                locale.text("keep-saved-key")
                             } else {
-                                locale.pick("Remove saved key", "Supprimer la clé enregistrée")
+                                locale.text("remove-saved-key")
                             }
                             .into(),
                             |reader, cx| {
@@ -382,20 +329,13 @@ impl Reader {
                     .gap_2()
                     .child(button(
                         "save-remote-connection",
-                        locale
-                            .pick("Save connection", "Enregistrer la connexion")
-                            .into(),
+                        locale.text("save-connection").into(),
                         Self::save_remote_connection,
                         cx,
                     ))
                     .child(button(
                         "cancel-remote-connection",
-                        locale
-                            .pick(
-                                "Cancel connection edit",
-                                "Annuler la modification de la connexion",
-                            )
-                            .into(),
+                        locale.text("cancel-connection-edit").into(),
                         |reader, cx| {
                             reader.remote_editor = None;
                             cx.notify();
@@ -416,20 +356,12 @@ impl Reader {
 
     fn edit_remote_connection(&mut self, work: Work, cx: &mut Context<Self>) {
         let current = self.remote_inference.route(work);
-        let (english_model, french_model) = match work {
-            Work::Assistant => ("Model name (optional)", "Nom du modèle (facultatif)"),
-            Work::Transcription => (
-                "Default transcription model (optional)",
-                "Modèle de transcription par défaut (facultatif)",
-            ),
+        let model_key = match work {
+            Work::Assistant => "remote-assistant-model-placeholder",
+            Work::Transcription => "remote-transcription-model-placeholder",
         };
         let address = cx.new(|cx| {
-            TextEntry::localized_with_value(
-                cx.focus_handle(),
-                "Server address",
-                "Adresse du serveur",
-                &current.address,
-            )
+            TextEntry::localized_with_value(cx.focus_handle(), "server-address", &current.address)
         });
         let observe_address = cx.observe(&address, |_, _, cx| cx.notify());
         self.remote_editor = Some(Editor {
@@ -437,20 +369,9 @@ impl Reader {
             address,
             _observe_address: observe_address,
             model: cx.new(|cx| {
-                TextEntry::localized_with_value(
-                    cx.focus_handle(),
-                    english_model,
-                    french_model,
-                    &current.model,
-                )
+                TextEntry::localized_with_value(cx.focus_handle(), model_key, &current.model)
             }),
-            key: cx.new(|cx| {
-                TextEntry::password(
-                    cx.focus_handle(),
-                    "API key (optional)",
-                    "Clé API (facultative)",
-                )
-            }),
+            key: cx.new(|cx| TextEntry::password(cx.focus_handle(), "api-key-optional")),
             clear_key: false,
             message: String::new(),
         });
@@ -499,14 +420,8 @@ impl Reader {
             };
             let mut new_key = None;
             if !key.is_empty() {
-                Endpoint::new(&next.address, &next.model, Some(key.clone())).map_err(|_| {
-                    locale
-                        .pick(
-                            "Enter an API key without spaces or control characters.",
-                            "Saisissez une clé API sans espace ni caractère de contrôle.",
-                        )
-                        .to_owned()
-                })?;
+                Endpoint::new(&next.address, &next.model, Some(key.clone()))
+                    .map_err(|_| locale.text("enter-an-api-key-without-spaces-or").to_owned())?;
                 next.credential_id = Some(Uuid::new_v4());
                 let name = next
                     .key_name(work)
@@ -561,17 +476,14 @@ impl Reader {
 }
 
 fn save_error(locale: UiLanguage, error: &io::Error) -> String {
-    locale.pick(
-        format!("Could not save your app settings. {error}"),
-        format!("Impossible d’enregistrer les paramètres de l’application. {error}"),
+    locale.message(
+        "could-not-save-your-app-settings",
+        &[("error", (error).to_string())],
     )
 }
 
 pub(super) fn plain_http_notice(locale: UiLanguage) -> impl IntoElement {
-    let notice = locale.pick(
-        "This HTTP connection is unencrypted. Use HTTPS unless you trust the network.",
-        "Cette connexion HTTP est en clair. Utilisez HTTPS sauf sur un réseau de confiance.",
-    );
+    let notice = locale.text("this-http-connection-is-unencrypted-use-https");
     div()
         .id("remote-plain-http-notice")
         .role(Role::Status)
@@ -581,39 +493,47 @@ pub(super) fn plain_http_notice(locale: UiLanguage) -> impl IntoElement {
 }
 
 pub(super) fn transport_error(error: &Error, locale: UiLanguage) -> String {
-    if locale == UiLanguage::English {
-        return error.to_string();
-    }
     match error {
-        Error::InvalidEndpoint(_) => "Vérifiez l’adresse du serveur dans les paramètres.".into(),
-        Error::InvalidInput(_) => "Vérifiez le modèle et la clé API de la connexion.".into(),
-        Error::Cancelled => "La requête a été annulée.".into(),
-        Error::Deadline { origin } => format!("Le délai de réponse de {origin} a été dépassé."),
-        Error::Unreachable { origin } => format!("Impossible de joindre {origin}."),
+        Error::InvalidEndpoint(reason) => {
+            locale.message("remote-invalid-endpoint", &[("detail", reason.to_string())])
+        }
+        Error::InvalidInput(reason) => {
+            locale.message("remote-invalid-input", &[("detail", reason.to_string())])
+        }
+        Error::Cancelled => locale.text("remote-request-cancelled").into(),
+        Error::Deadline { origin } => {
+            locale.message("remote-deadline", &[("origin", origin.to_owned())])
+        }
+        Error::Unreachable { origin } => {
+            locale.message("remote-unreachable", &[("origin", origin.to_owned())])
+        }
         Error::HttpStatus {
             origin,
             status,
-            redirect: true,
+            redirect,
             ..
-        } => format!(
-            "{origin} a répondu avec le code HTTP {status}. Entrez l’adresse finale dans les paramètres."
+        } => locale.message(
+            if *redirect {
+                "remote-http-redirect"
+            } else {
+                "remote-http-error"
+            },
+            &[
+                ("origin", origin.to_owned()),
+                ("status", status.to_string()),
+            ],
         ),
-        Error::HttpStatus { origin, status, .. } => {
-            format!("{origin} a répondu avec le code HTTP {status}.")
+        Error::Protocol(detail) => {
+            locale.message("remote-invalid-response", &[("detail", detail.to_string())])
         }
-        Error::Protocol(_) => {
-            "La réponse du serveur était incomplète ou dans un format inattendu.".into()
-        }
-        Error::ResponseTooLarge => "La réponse du serveur dépasse la taille maximale.".into(),
-        Error::ClientSetup | Error::WorkerStopped => {
-            "La connexion au serveur n’a pas pu être établie.".into()
-        }
+        Error::ResponseTooLarge => locale.text("remote-response-too-large").into(),
+        Error::ClientSetup | Error::WorkerStopped => locale.text("remote-connection-failed").into(),
     }
 }
 
 pub(super) fn assistant_notice(
     route: &Route,
-    material: (&str, &str),
+    material: &'static str,
     cx: &mut Context<Reader>,
 ) -> impl IntoElement {
     let locale = language(cx);
@@ -623,13 +543,12 @@ pub(super) fn assistant_notice(
         .text_sm();
     match route.endpoint() {
         Ok(endpoint) => {
-            let notice = locale.pick(
-                format!("This sends {} to {}.", material.0, endpoint.origin()),
-                format!(
-                    "Cette action envoie {} à {}.",
-                    material.1,
-                    endpoint.origin()
-                ),
+            let notice = locale.message(
+                "remote-sends-material",
+                &[
+                    ("material", locale.text(material).to_owned()),
+                    ("origin", endpoint.origin().to_owned()),
+                ],
             );
             panel
                 .aria_label(notice.clone())
@@ -639,10 +558,7 @@ pub(super) fn assistant_notice(
                 })
         }
         Err(_) => {
-            let notice = locale.pick(
-                "Update the remote assistant connection in Settings.",
-                "Corrigez la connexion de l’assistant à distance dans les paramètres.",
-            );
+            let notice = locale.text("update-the-remote-assistant-connection-in-settings");
             panel.aria_label(notice).child(notice)
         }
     }

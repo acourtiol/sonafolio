@@ -138,10 +138,7 @@ impl Reader {
         }
         if self.projection_maintenance_busy() {
             self.status = language(cx)
-                .pick(
-                    "Finish or stop refreshing notebooks before quitting.",
-                    "Terminez ou arrêtez l’actualisation des carnets avant de quitter.",
-                )
+                .text("finish-or-stop-refreshing-notebooks-before-quitting")
                 .into();
             cx.notify();
             return false;
@@ -154,10 +151,7 @@ impl Reader {
                 .is_some_and(|editor| editor.is_dirty())
         {
             self.status = language(cx)
-                .pick(
-                    "Save or cancel your edits before quitting.",
-                    "Enregistrez ou annulez vos modifications avant de quitter.",
-                )
+                .text("save-or-cancel-your-edits-before-quitting")
                 .into();
             cx.notify();
             return false;

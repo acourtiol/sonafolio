@@ -32,6 +32,7 @@ pub(crate) struct Select<T: Clone + Eq + 'static> {
     selected: Option<T>,
     options: Vec<(T, SharedString, bool)>,
     search_hint: Option<SharedString>,
+    search_label: SharedString,
     leading_icon: Option<AnyElement>,
     palette: Palette,
     on_open: Option<OpenSelect>,
@@ -52,10 +53,11 @@ pub(crate) fn select<T: Clone + Eq + 'static>(
     Select {
         id: id.into(),
         label: label.into(),
-        placeholder: language(cx).pick("Choose…", "Choisir…").into(),
+        placeholder: language(cx).text("choose").into(),
         selected,
         options,
         search_hint: None,
+        search_label: language(cx).text("type-to-filter-languages").into(),
         leading_icon: None,
         palette: colors(cx),
         on_open: on_open.map(|open| {
@@ -71,7 +73,7 @@ pub(crate) fn select<T: Clone + Eq + 'static>(
 
 impl<T: Clone + Eq + 'static> Select<T> {
     pub(crate) fn searchable(mut self) -> Self {
-        self.search_hint = Some("Type to filter languages".into());
+        self.search_hint = Some(self.search_label.clone());
         self
     }
 

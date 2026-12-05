@@ -109,12 +109,7 @@ impl Reader {
             .clone()
             .zip(self.notebook.as_ref().map(|b| b.title.clone()))
         else {
-            self.status = language(cx)
-                .pick(
-                    "Open a local meeting to back it up.",
-                    "Ouvrez une réunion locale à sauvegarder.",
-                )
-                .into();
+            self.status = language(cx).text("open-a-local-meeting-to-back-it").into();
             cx.notify();
             return;
         };
@@ -146,14 +141,9 @@ impl Reader {
         };
         let l = language(cx);
         let label = match &action {
-            DriveAction::List => l.pick("Reading backups…", "Lecture des sauvegardes…"),
-            DriveAction::Upload(..) => {
-                l.pick("Backing up this notebook…", "Sauvegarde de ce carnet…")
-            }
-            DriveAction::Restore(..) => l.pick(
-                "Restoring a new local copy…",
-                "Restauration d’une nouvelle copie locale…",
-            ),
+            DriveAction::List => l.text("reading-backups"),
+            DriveAction::Upload(..) => l.text("backing-up-this-notebook"),
+            DriveAction::Restore(..) => l.text("restoring-a-new-local-copy"),
         };
         let Some(flag) = self.agenda.begin(Scope::Drive, label) else {
             return;
@@ -178,11 +168,7 @@ impl Reader {
                                 &cancel,
                                 || Ok(()),
                             )?;
-                            l.pick(
-                                "Notebook backed up to Google Drive.",
-                                "Carnet sauvegardé sur Google Drive.",
-                            )
-                            .to_owned()
+                            l.text("notebook-backed-up-to-google-drive").to_owned()
                         }
                         DriveAction::Restore(backup, root) => {
                             let mut file = tempfile::NamedTempFile::new()?;
@@ -206,12 +192,9 @@ impl Reader {
                                 &root,
                                 &cancel,
                             )?;
-                            let message = l.pick(
-                                format!("Restored a new local copy at {}.", local.display()),
-                                format!(
-                                    "Nouvelle copie locale restaurée dans {}.",
-                                    local.display()
-                                ),
+                            let message = l.message(
+                                "restored-a-new-local-copy-at",
+                                &[("value1", (local.display()).to_string())],
                             );
                             restored = Some(local);
                             message
@@ -273,14 +256,11 @@ impl Reader {
             .overflow_y_scroll()
             .child(workspace::heading(
                 "drive-heading",
-                l.pick("Google Drive backups", "Sauvegardes Google Drive"),
+                l.text("google-drive-backups"),
             ));
         let mut body = div().flex().flex_col().items_start().gap_3().py_4();
         if let Some((_, title)) = &self.agenda.upload {
-            let detail = l.pick(
-                "This backup includes the private notes, transcript, slides and saved audio from this meeting. The compressed backup can be up to 2 GiB.",
-                "Cette sauvegarde comprend les notes privées, la transcription, les diapositives et l’audio enregistré de cette réunion. La taille maximale de l’archive est de 2 Gio.",
-            );
+            let detail = l.text("this-backup-includes-the-private-notes-transcript");
             body = body
                 .child(
                     div()
@@ -304,7 +284,7 @@ impl Reader {
                     )
                     .child(button(
                         "drive-cancel",
-                        l.pick("Cancel", "Annuler").into(),
+                        l.text("cancel").into(),
                         |r, c| r.cancel_google(Scope::Drive, c),
                         cx,
                     ));
@@ -313,7 +293,7 @@ impl Reader {
                 body = body.child(
                     workspace::primary(
                         "drive-upload",
-                        l.pick("Upload this notebook", "Envoyer ce carnet").into(),
+                        l.text("upload-this-notebook").into(),
                         |r, c| {
                             if let Some((source, title)) = r.agenda.upload.clone() {
                                 r.run_drive(DriveAction::Upload(source, title), c);
@@ -327,32 +307,27 @@ impl Reader {
             body = body.child(
                 button(
                     "drive-refresh",
-                    l.pick("Refresh backups", "Actualiser les sauvegardes")
-                        .into(),
+                    l.text("refresh-backups").into(),
                     Reader::refresh_drive,
                     cx,
                 )
                 .disabled(busy),
             );
             if !busy && self.agenda.backups.is_empty() {
-                body = body.child(div().text_sm().text_color(p.muted).child(l.pick(
-                    "No backups found. To restore from another device, connect the Google account that made the backup.",
-                    "Aucune sauvegarde trouvée. Pour restaurer un carnet depuis un autre appareil, connectez le compte Google qui a créé la sauvegarde.",
-                )));
+                body = body.child(
+                    div()
+                        .text_sm()
+                        .text_color(p.muted)
+                        .child(l.text("no-backups-found-to-restore-from-another")),
+                );
             }
             let destination = self.drive_restore_library();
             if !self.agenda.backups.is_empty() {
                 let folder_text = match &destination {
-                    Some(folder) => l.pick(
-                        format!("Restore to {}", folder.display()),
-                        format!("Restaurer dans {}", folder.display()),
-                    ),
-                    None => l
-                        .pick(
-                            "Choose a local library to restore a backup.",
-                            "Choisissez une bibliothèque locale pour restaurer une sauvegarde.",
-                        )
-                        .into(),
+                    Some(folder) => {
+                        l.message("restore-to", &[("value1", (folder.display()).to_string())])
+                    }
+                    None => l.text("choose-a-local-library-to-restore-a").into(),
                 };
                 body = body.child(div().text_sm().text_color(p.muted).child(folder_text));
             }
@@ -377,15 +352,14 @@ impl Reader {
                     ));
                 if let Some(root) = destination.clone() {
                     let backup = b.clone();
-                    let label = l.pick(
-                        format!("Restore {} to the library", b.name),
-                        format!("Restaurer {} dans la bibliothèque", b.name),
+                    let label = l.message(
+                        "restore-to-the-library",
+                        &[("value1", (b.name).to_string())],
                     );
                     row = row.child(
                         button(
                             ("drive-restore", i),
-                            l.pick("Restore to library", "Restaurer dans la bibliothèque")
-                                .into(),
+                            l.text("restore-to-library").into(),
                             move |r, c| {
                                 r.run_drive(DriveAction::Restore(backup.clone(), root.clone()), c);
                             },

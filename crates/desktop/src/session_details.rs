@@ -26,10 +26,7 @@ impl DetailsEditor {
     pub fn render(&self, book: Option<&Notebook>, cx: &mut Context<Reader>) -> AnyElement {
         let locale = language(cx);
         if self.attribution_confirmation.is_some() {
-            let message = locale.pick(
-                "Saving will change existing speaker labels in this notebook.",
-                "L’enregistrement modifiera des noms d’intervenants dans ce carnet.",
-            );
+            let message = locale.text("saving-will-change-existing-speaker-labels-in");
             return div()
                 .flex()
                 .flex_col()
@@ -48,20 +45,13 @@ impl DetailsEditor {
                         .gap_2()
                         .child(button(
                             "confirm-speaker-edits",
-                            locale
-                                .pick(
-                                    "Save speaker changes",
-                                    "Enregistrer les modifications des intervenants",
-                                )
-                                .into(),
+                            locale.text("save-speaker-changes").into(),
                             Reader::confirm_details_edit,
                             cx,
                         ))
                         .child(button(
                             "keep-editing-speakers",
-                            locale
-                                .pick("Keep editing", "Continuer les modifications")
-                                .into(),
+                            locale.text("session-details-keep-editing").into(),
                             |reader, cx| {
                                 if let Some(editor) = &mut reader.details_editor {
                                     editor.attribution_confirmation = None;
@@ -75,13 +65,13 @@ impl DetailsEditor {
         }
         let backend = book.map(|book| book.backend.as_str());
         let mut media = div().flex().flex_wrap().gap_2().items_center();
-        for (index, (medium, english, french)) in [
-            ("Teams", "Teams", "Teams"),
-            ("Zoom", "Zoom", "Zoom"),
-            ("Webex", "Webex", "Webex"),
-            ("Phone", "Phone", "Téléphone"),
-            ("In-person", "In-person", "En personne"),
-            ("Other", "Other", "Autre"),
+        for (index, (medium, label)) in [
+            ("Teams", "teams"),
+            ("Zoom", "zoom"),
+            ("Webex", "webex"),
+            ("Phone", "phone"),
+            ("In-person", "in-person"),
+            ("Other", "other"),
         ]
         .into_iter()
         .enumerate()
@@ -93,12 +83,12 @@ impl DetailsEditor {
                         .py_2()
                         .rounded_md()
                         .bg(colors(cx).selected)
-                        .child(locale.pick(english, french)),
+                        .child(locale.text(label)),
                 );
             } else {
                 media = media.child(button(
                     ("details-medium", index),
-                    locale.pick(english, french).into(),
+                    locale.text(label).into(),
                     move |reader, cx| {
                         if let Some(editor) = &mut reader.details_editor {
                             editor.medium = medium.to_owned();
@@ -123,22 +113,21 @@ impl DetailsEditor {
                     .role(Role::Heading)
                     .aria_level(2)
                     .text_2xl()
-                    .child(locale.pick("Session details", "Détails de la session")),
+                    .child(locale.text("session-details")),
             )
             .when_some(
                 backend.and_then(|backend| describe_backend(backend, locale)),
                 |panel, engine| {
-                    panel.child(div().text_sm().child(locale.pick(
-                        format!("Transcription engine · {engine}"),
-                        format!("Moteur de transcription · {engine}"),
-                    )))
+                    panel.child(div().text_sm().child(
+                        locale.message("transcription-engine", &[("engine", (engine).to_string())]),
+                    ))
                 },
             )
-            .child(div().child(locale.pick("Title", "Titre")))
+            .child(div().child(locale.text("title")))
             .child(self.title.clone())
-            .child(div().child(locale.pick("Description", "Description")))
+            .child(div().child(locale.text("description")))
             .child(self.description.clone())
-            .child(div().child(locale.pick("Tags", "Étiquettes")))
+            .child(div().child(locale.text("tags")))
             .child(
                 div()
                     .flex()
@@ -148,7 +137,7 @@ impl DetailsEditor {
                     .child(self.tag_input.clone())
                     .child(button(
                         "details-add-tag",
-                        locale.pick("Add tag", "Ajouter une étiquette").into(),
+                        locale.text("add-tag").into(),
                         Reader::add_session_tag,
                         cx,
                     )),
@@ -157,7 +146,7 @@ impl DetailsEditor {
                 div()
                     .id("details-tags")
                     .role(Role::Group)
-                    .aria_label(locale.pick("Notebook tags", "Étiquettes du carnet"))
+                    .aria_label(locale.text("notebook-tags"))
                     .flex()
                     .flex_wrap()
                     .gap_2()
@@ -170,13 +159,16 @@ impl DetailsEditor {
                             .child(tag.clone())
                             .child(button(
                                 ("remove-session-tag", index),
-                                locale.pick(format!("Remove {tag}"), format!("Supprimer {tag}")),
+                                locale.message(
+                                    "session-details-remove",
+                                    &[("tag", (tag).to_string())],
+                                ),
                                 move |reader, cx| reader.remove_session_tag(&tag, cx),
                                 cx,
                             ))
                     })),
             )
-            .child(div().child(locale.pick("Meeting medium", "Type de réunion")))
+            .child(div().child(locale.text("meeting-medium")))
             .child(media)
             .when_some(self.speakers.as_ref(), |panel, speakers| {
                 panel.child(speakers.render(cx))
@@ -188,15 +180,13 @@ impl DetailsEditor {
                     .gap_2()
                     .child(button(
                         "details-save",
-                        locale
-                            .pick("Save changes", "Enregistrer les modifications")
-                            .into(),
+                        locale.text("save-changes").into(),
                         Reader::save_details_edit,
                         cx,
                     ))
                     .child(button(
                         "details-cancel",
-                        locale.pick("Cancel", "Annuler").into(),
+                        locale.text("cancel").into(),
                         Reader::cancel_details_edit,
                         cx,
                     )),
@@ -274,28 +264,25 @@ impl Reader {
                         let title = cx.new(|cx| {
                             TextEntry::with_value(
                                 cx.focus_handle(),
-                                locale.pick("Session title", "Titre de la session"),
+                                locale.text("session-title"),
                                 initial_title,
                             )
                         });
                         let description = cx.new(|cx| {
                             TextEntry::with_value(
                                 cx.focus_handle(),
-                                locale.pick("Description", "Description"),
+                                locale.text("description"),
                                 expected.description.clone(),
                             )
                         });
-                        let tag_input = cx.new(|cx| {
-                            TextEntry::localized(cx.focus_handle(), "Short tag", "Étiquette courte")
-                        });
+                        let tag_input =
+                            cx.new(|cx| TextEntry::localized(cx.focus_handle(), "short-tag"));
                         let speakers = match SpeakerEditor::new(&expected.speakers, roster) {
                             Ok(speakers) => Some(speakers),
                             Err(error) => {
-                                reader.status = locale.pick(
-                                    format!("Could not open the speaker list. {error}"),
-                                    format!(
-                                        "Impossible d’ouvrir la liste des intervenants. {error}"
-                                    ),
+                                reader.status = locale.message(
+                                    "could-not-open-the-speaker-list",
+                                    &[("error", (error).to_string())],
                                 );
                                 None
                             }
@@ -314,13 +301,8 @@ impl Reader {
                         });
                     }
                     Err(error) => {
-                        reader.status = format!(
-                            "{} {error}",
-                            locale.pick(
-                                "Could not open session details.",
-                                "Impossible d’ouvrir les détails de la session."
-                            )
-                        )
+                        reader.status =
+                            format!("{} {error}", locale.text("could-not-open-session-details"))
                     }
                 }
                 cx.notify();
@@ -419,10 +401,7 @@ impl Reader {
         cx: &mut Context<Self>,
     ) {
         self.update_session_meta(
-            language(cx).pick(
-                "Session details saved.",
-                "Détails de la session enregistrés.",
-            ),
+            language(cx).text("session-details-saved"),
             move |path, version| save_session_details(path, version, &expected, &updated),
             cx,
         );
@@ -435,12 +414,9 @@ impl Reader {
         let Some(book) = &self.notebook else { return };
         let archived = !book.archived;
         let message = if archived {
-            language(cx).pick("Session moved to archive.", "Session archivée.")
+            language(cx).text("session-moved-to-archive")
         } else {
-            language(cx).pick(
-                "Session restored to the library.",
-                "Session restaurée dans la bibliothèque.",
-            )
+            language(cx).text("session-restored-to-the-library")
         };
         self.update_session_meta(
             message,
@@ -484,13 +460,8 @@ impl Reader {
                         );
                     }
                     Err(error) => {
-                        reader.status = format!(
-                            "{} {error}",
-                            locale.pick(
-                                "Could not save session details.",
-                                "Impossible d’enregistrer les détails de la session."
-                            )
-                        )
+                        reader.status =
+                            format!("{} {error}", locale.text("could-not-save-session-details"))
                     }
                 }
                 cx.notify();

@@ -238,15 +238,41 @@ impl Reader {
 
     pub(super) fn render_diagnostics(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = language(cx);
-        div().flex().flex_col().gap_2()
-            .child(div().id("diagnostics-heading").role(Role::Heading).aria_level(3).aria_label("Diagnostics").child("Diagnostics"))
-            .child(div().text_sm().child(locale.pick(
-                "Diagnostic files on this device track when recording and summary stages change and which categories of errors occur.",
-                "Les fichiers de diagnostic sur cet appareil retracent les étapes de l’enregistrement et de la génération du résumé, ainsi que les catégories d’erreurs rencontrées.",
-            )))
-            .child(div().flex().flex_wrap().gap_2()
-                .child(button("open-diagnostics-folder", locale.pick("Open diagnostics folder", "Ouvrir le dossier de diagnostics").into(), Reader::show_diagnostics_folder, cx))
-                .child(button("copy-last-diagnostic", locale.pick("Copy last error", "Copier la dernière erreur").into(), Reader::copy_last_diagnostic, cx)))
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .id("diagnostics-heading")
+                    .role(Role::Heading)
+                    .aria_level(3)
+                    .aria_label("Diagnostics")
+                    .child("Diagnostics"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .child(locale.text("diagnostic-files-on-this-device-track-when")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(button(
+                        "open-diagnostics-folder",
+                        locale.text("open-diagnostics-folder").into(),
+                        Reader::show_diagnostics_folder,
+                        cx,
+                    ))
+                    .child(button(
+                        "copy-last-diagnostic",
+                        locale.text("copy-last-error").into(),
+                        Reader::copy_last_diagnostic,
+                        cx,
+                    )),
+            )
     }
 
     fn show_diagnostics_folder(&mut self, cx: &mut Context<Self>) {
@@ -256,10 +282,7 @@ impl Reader {
             cx.reveal_path(&path);
         } else {
             self.status = language(cx)
-                .pick(
-                    "Could not open the diagnostics folder.",
-                    "Impossible d’ouvrir le dossier de diagnostics.",
-                )
+                .text("could-not-open-the-diagnostics-folder")
                 .into();
             cx.notify();
         }
@@ -269,12 +292,9 @@ impl Reader {
         let locale = language(cx);
         self.status = if let Some(incident) = &self.diagnostics.latest {
             cx.write_to_clipboard(ClipboardItem::new_string(incident.report(&app_version())));
-            locale.pick("Copied the support report.", "Rapport de diagnostic copié.")
+            locale.text("copied-the-support-report")
         } else {
-            locale.pick(
-                "No recent error to copy.",
-                "Aucune erreur récente à copier.",
-            )
+            locale.text("no-recent-error-to-copy")
         }
         .into();
         cx.notify();

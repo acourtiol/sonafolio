@@ -10,7 +10,7 @@ pub(super) struct IdentityEditor {
 impl Reader {
     pub(super) fn render_local_identity(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = language(cx);
-        let title = locale.pick("Your identity", "Votre identité");
+        let title = locale.text("your-identity");
         let mut section = div()
             .flex()
             .flex_col()
@@ -23,10 +23,11 @@ impl Reader {
                     .aria_label(title)
                     .child(title),
             )
-            .child(div().text_sm().child(locale.pick(
-                "Use your name and role in new recordings and imports.",
-                "Utilisez votre nom et votre rôle dans les nouveaux enregistrements et imports.",
-            )));
+            .child(
+                div()
+                    .text_sm()
+                    .child(locale.text("use-your-name-and-role-in-new")),
+            );
         if let Some(editor) = &self.local_identity_editor {
             return section
                 .child(editor.name.clone())
@@ -38,15 +39,13 @@ impl Reader {
                         .gap_2()
                         .child(button(
                             "save-local-identity",
-                            locale
-                                .pick("Save identity", "Enregistrer l’identité")
-                                .into(),
+                            locale.text("save-identity").into(),
                             Reader::save_local_identity,
                             cx,
                         ))
                         .child(button(
                             "cancel-local-identity",
-                            locale.pick("Cancel", "Annuler").into(),
+                            locale.text("cancel").into(),
                             |reader, cx| {
                                 reader.local_identity_editor = None;
                                 cx.notify();
@@ -69,32 +68,26 @@ impl Reader {
                     .child(identity),
             );
         }
-        section.child(
-            div().flex().child(button(
-                "edit-local-identity",
-                locale
-                    .pick("Edit your identity…", "Modifier votre identité…")
-                    .into(),
-                Reader::edit_local_identity,
-                cx,
-            )),
-        )
+        section.child(div().flex().child(button(
+            "edit-local-identity",
+            locale.text("edit-your-identity").into(),
+            Reader::edit_local_identity,
+            cx,
+        )))
     }
 
     fn edit_local_identity(&mut self, cx: &mut Context<Self>) {
         let name = cx.new(|cx| {
             TextEntry::localized_with_value(
                 cx.focus_handle(),
-                "Your name (optional)",
-                "Votre nom (facultatif)",
+                "your-name-optional",
                 &self.local_identity.name,
             )
         });
         let role = cx.new(|cx| {
             TextEntry::localized_with_value(
                 cx.focus_handle(),
-                "Your role (optional)",
-                "Votre rôle (facultatif)",
+                "your-role-optional",
                 self.local_identity.role.as_deref().unwrap_or_default(),
             )
         });
@@ -122,9 +115,9 @@ impl Reader {
             }
             Err(error) => {
                 self.local_identity = previous;
-                self.status = language(cx).pick(
-                    format!("Could not save your app settings. {error}"),
-                    format!("Impossible d’enregistrer les paramètres de l’application. {error}"),
+                self.status = language(cx).message(
+                    "could-not-save-your-app-settings",
+                    &[("error", (error).to_string())],
                 );
             }
         }

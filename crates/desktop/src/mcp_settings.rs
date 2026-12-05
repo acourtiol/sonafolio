@@ -48,9 +48,9 @@ impl Reader {
                 match collections {
                     Ok(index) => settings.collections = index.matters,
                     Err(error) => {
-                        settings.notice = Some(language(cx).pick(
-                            format!("Could not list collections. {error}"),
-                            format!("Impossible de lister les collections. {error}"),
+                        settings.notice = Some(language(cx).message(
+                            "could-not-list-collections",
+                            &[("error", (error).to_string())],
                         ));
                     }
                 }
@@ -63,24 +63,29 @@ impl Reader {
     pub(super) fn render_mcp_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = &self.mcp_settings;
         let locale = language(cx);
-        let heading = locale.pick("External tools (MCP)", "Outils externes (MCP)");
+        let heading = locale.text("external-tools-mcp");
         let mut section = div()
             .id("mcp-settings")
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().id("mcp-settings-heading").role(Role::Heading)
-                .aria_level(3).aria_label(heading).child(heading))
-            .child(div().text_sm().child(locale.pick(
-                "Choose what each assistant can read. A connected assistant can send retrieved passages to its AI provider.",
-                "Choisissez ce que chaque assistant peut lire. Un assistant connecté peut envoyer les passages consultés à son fournisseur d’IA.",
-            )));
+            .child(
+                div()
+                    .id("mcp-settings-heading")
+                    .role(Role::Heading)
+                    .aria_level(3)
+                    .aria_label(heading)
+                    .child(heading),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .child(locale.text("choose-what-each-assistant-can-read-a")),
+            );
         let mut clients = div().flex().flex_wrap().gap_2();
         for (index, client) in Client::ALL.into_iter().enumerate() {
             let label = match client {
-                Client::Custom => {
-                    locale.pick("Other / existing client", "Autre client / client existant")
-                }
+                Client::Custom => locale.text("other-existing-client"),
                 Client::Claude => "Claude Desktop",
                 Client::Gemini => "Gemini CLI",
             };
@@ -105,20 +110,20 @@ impl Reader {
             section = section.child(mcp_notice(notice.clone()));
         }
         let Some(root) = &settings.root else {
-            return section.child(div().text_sm().child(locale.pick(
-                "Choose a local recording folder before enabling access.",
-                "Choisissez un dossier d’enregistrements local avant d’activer l’accès.",
-            )));
+            return section.child(
+                div()
+                    .text_sm()
+                    .child(locale.text("choose-a-local-recording-folder-before-enabling")),
+            );
         };
         let path = root.display().to_string();
         section = section.child(
             div()
                 .id("mcp-library-path")
                 .role(Role::Status)
-                .aria_label(locale.pick(
-                    format!("Local recording folder · {path}"),
-                    format!("Dossier d’enregistrements local · {path}"),
-                ))
+                .aria_label(
+                    locale.message("local-recording-folder", &[("path", (path).to_string())]),
+                )
                 .text_sm()
                 .whitespace_nowrap()
                 .text_ellipsis_start()
@@ -129,55 +134,51 @@ impl Reader {
         }
         if settings.confirm {
             return section
-                .child(div().text_sm().child(locale.pick(
-                    "The client can list meetings in the collections you choose. You can also allow transcripts, generated summaries and approved minutes. Sonafolio logs tool names and result counts.",
-                    "Le client peut lister les réunions des collections choisies. Vous pouvez aussi autoriser les transcriptions, les résumés générés et les comptes rendus approuvés. Sonafolio journalise les noms des outils et les nombres de résultats.",
-                )))
-                .child(div().flex().flex_wrap().gap_2()
-                    .child(button(
-                        "mcp-confirm",
-                        locale.pick("Enable access", "Activer l’accès").into(),
-                        |reader, cx| reader.change_mcp(|consent| consent.enabled = true, cx),
-                        cx,
-                    ))
-                    .child(button(
-                        "mcp-cancel",
-                        locale.pick("Cancel", "Annuler").into(),
-                        |reader, cx| {
-                            reader.mcp_settings.confirm = false;
-                            cx.notify();
-                        },
-                        cx,
-                    )));
+                .child(
+                    div()
+                        .text_sm()
+                        .child(locale.text("the-client-can-list-meetings-in-the")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(button(
+                            "mcp-confirm",
+                            locale.text("enable-access").into(),
+                            |reader, cx| reader.change_mcp(|consent| consent.enabled = true, cx),
+                            cx,
+                        ))
+                        .child(button(
+                            "mcp-cancel",
+                            locale.text("cancel").into(),
+                            |reader, cx| {
+                                reader.mcp_settings.confirm = false;
+                                cx.notify();
+                            },
+                            cx,
+                        )),
+                );
         }
         if !settings.consent.enabled {
-            return section.child(
-                div().flex().child(button(
-                    "mcp-request-access",
-                    locale
-                        .pick("Enable local MCP access…", "Activer l’accès MCP local…")
-                        .into(),
-                    |reader, cx| {
-                        reader.mcp_settings.confirm = true;
-                        cx.notify();
-                    },
-                    cx,
-                )),
-            );
+            return section.child(div().flex().child(button(
+                "mcp-request-access",
+                locale.text("enable-local-mcp-access").into(),
+                |reader, cx| {
+                    reader.mcp_settings.confirm = true;
+                    cx.notify();
+                },
+                cx,
+            )));
         }
 
         let mut choices = div().flex().flex_wrap().gap_2().child(button(
             "mcp-unassigned",
             if settings.consent.allow_unassigned {
-                locale.pick(
-                    "✓ Include recordings outside collections",
-                    "✓ Inclure les enregistrements hors collection",
-                )
+                locale.text("include-recordings-outside-collections")
             } else {
-                locale.pick(
-                    "Include recordings outside collections",
-                    "Inclure les enregistrements hors collection",
-                )
+                locale.text("mcp-settings-include-recordings-outside-collections")
             }
             .into(),
             |reader, cx| {
@@ -216,18 +217,12 @@ impl Reader {
         for (i, label, enabled) in [
             (
                 0,
-                locale.pick(
-                    "Transcript search and speaker names",
-                    "Recherche dans les transcriptions et noms des intervenants",
-                ),
+                locale.text("transcript-search-and-speaker-names"),
                 settings.consent.transcripts,
             ),
             (
                 1,
-                locale.pick(
-                    "Generated transcript summaries",
-                    "Résumés générés depuis la transcription",
-                ),
+                locale.text("generated-transcript-summaries"),
                 settings.consent.generated_summaries,
             ),
         ] {
@@ -257,15 +252,9 @@ impl Reader {
         choices = choices.child(button(
             "mcp-reviewed-minutes",
             if settings.consent.reviewed_minutes {
-                locale.pick(
-                    "✓ Include approved minutes",
-                    "✓ Inclure les comptes rendus approuvés",
-                )
+                locale.text("include-approved-minutes")
             } else {
-                locale.pick(
-                    "Include approved minutes",
-                    "Inclure les comptes rendus approuvés",
-                )
+                locale.text("mcp-settings-include-approved-minutes")
             }
             .into(),
             |reader, cx| reader.change_mcp(|c| c.reviewed_minutes = !c.reviewed_minutes, cx),
@@ -276,41 +265,42 @@ impl Reader {
         {
             choices = choices.child(button(
                 "mcp-claude-extension",
-                locale
-                    .pick(
-                        "Open Claude Desktop extension…",
-                        "Ouvrir l’extension Claude Desktop…",
-                    )
-                    .into(),
+                locale.text("open-claude-desktop-extension").into(),
                 move |_, cx| cx.open_with_system(&package),
                 cx,
             ));
         }
         section
-            .child(div().text_sm().child(locale.pick(
-                "Choose the collections to expose. A recording in several collections is available when you choose each one.",
-                "Choisissez les collections à exposer. Un enregistrement présent dans plusieurs collections est disponible lorsque vous choisissez chacune d’entre elles.",
-            )))
+            .child(
+                div()
+                    .text_sm()
+                    .child(locale.text("choose-the-collections-to-expose-a-recording")),
+            )
             .child(choices)
-            .child(div().flex().flex_wrap().gap_2()
-                .child(button(
-                    "mcp-copy",
-                    locale.pick("Copy client configuration", "Copier la configuration du client").into(),
-                    Reader::copy_mcp_configuration,
-                    cx,
-                ))
-                .child(button(
-                    "mcp-audit",
-                    locale.pick("Show access log folder", "Afficher le dossier du journal d’accès").into(),
-                    Reader::show_mcp_audit,
-                    cx,
-                ))
-                .child(button(
-                    "mcp-disable",
-                    locale.pick("Disable MCP access", "Désactiver l’accès MCP").into(),
-                    |reader, cx| reader.change_mcp(|consent| consent.enabled = false, cx),
-                    cx,
-                )))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(button(
+                        "mcp-copy",
+                        locale.text("copy-client-configuration").into(),
+                        Reader::copy_mcp_configuration,
+                        cx,
+                    ))
+                    .child(button(
+                        "mcp-audit",
+                        locale.text("show-access-log-folder").into(),
+                        Reader::show_mcp_audit,
+                        cx,
+                    ))
+                    .child(button(
+                        "mcp-disable",
+                        locale.text("disable-mcp-access").into(),
+                        |reader, cx| reader.change_mcp(|consent| consent.enabled = false, cx),
+                        cx,
+                    )),
+            )
     }
 
     fn change_mcp(&mut self, change: impl FnOnce(&mut Consent), cx: &mut Context<Self>) {
@@ -346,16 +336,12 @@ impl Reader {
                     Ok(consent) => {
                         settings.consent = consent;
                         settings.confirm = false;
-                        settings.notice = Some(
-                            locale
-                                .pick("Access settings saved.", "Paramètres d’accès enregistrés.")
-                                .into(),
-                        );
+                        settings.notice = Some(locale.text("access-settings-saved").into());
                     }
                     Err(error) => {
-                        settings.notice = Some(locale.pick(
-                            format!("Could not save your access settings. {error}"),
-                            format!("Impossible d’enregistrer vos paramètres d’accès. {error}"),
+                        settings.notice = Some(locale.message(
+                            "could-not-save-your-access-settings",
+                            &[("error", (error).to_string())],
                         ))
                     }
                 }
@@ -381,10 +367,7 @@ impl Reader {
         let Some(executable) = executable.filter(|path| path.is_file()) else {
             self.mcp_settings.notice = Some(
                 locale
-                    .pick(
-                        "The Sonafolio MCP executable is missing from this installation.",
-                        "L’exécutable MCP de Sonafolio est absent de cette installation.",
-                    )
+                    .text("the-sonafolio-mcp-executable-is-missing-from")
                     .into(),
             );
             cx.notify();
@@ -417,14 +400,7 @@ impl Reader {
         }}});
         if let Ok(config) = serde_json::to_string_pretty(&config) {
             cx.write_to_clipboard(ClipboardItem::new_string(config));
-            self.mcp_settings.notice = Some(
-                locale
-                    .pick(
-                        "Client configuration copied.",
-                        "Configuration du client copiée.",
-                    )
-                    .into(),
-            );
+            self.mcp_settings.notice = Some(locale.text("client-configuration-copied").into());
             cx.notify();
         }
     }
@@ -437,10 +413,11 @@ impl Reader {
         if path.is_dir() {
             cx.reveal_path(&path);
         } else {
-            self.mcp_settings.notice = Some(language(cx).pick(
-                "The access log folder will appear after the first tool request.",
-                "Le dossier du journal d’accès apparaîtra après la première requête d’un outil.",
-            ).into());
+            self.mcp_settings.notice = Some(
+                language(cx)
+                    .text("the-access-log-folder-will-appear-after")
+                    .into(),
+            );
             cx.notify();
         }
     }

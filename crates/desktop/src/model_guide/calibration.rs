@@ -436,73 +436,49 @@ impl ModelGuide {
                     .id("speech-calibration-heading")
                     .role(Role::Heading)
                     .aria_level(3)
-                    .child(locale.pick(
-                        "Test transcription on this computer",
-                        "Tester la transcription sur cet ordinateur",
-                    )),
+                    .child(locale.text("test-transcription-on-this-computer")),
             );
         let captions = &self.calibration;
         if let Some(run) = &captions.run {
             let progress = if run.cancelled.load(Relaxed) {
-                locale
-                    .pick("Stopping model test…", "Arrêt du test des modèles…")
-                    .to_owned()
+                locale.text("stopping-model-test").to_owned()
             } else {
                 let tested = run.tested.load(Relaxed);
-                locale.pick(
-                    format!(
-                        "Testing models locally · {tested} of {} finished",
-                        run.total
-                    ),
-                    format!(
-                        "Test local des modèles · {tested} sur {} terminés",
-                        run.total
-                    ),
+                locale.message(
+                    "testing-models-locally-of-finished",
+                    &[
+                        ("tested", (tested).to_string()),
+                        ("value2", (run.total).to_string()),
+                    ],
                 )
             };
             return panel.child(status(progress)).child(button(
                 "speech-calibration-cancel",
-                locale
-                    .pick("Cancel model test", "Annuler le test des modèles")
-                    .into(),
+                locale.text("cancel-model-test").into(),
                 Reader::cancel_speech_calibration,
                 cx,
             ));
         }
-        panel = panel.child(div().text_sm().child(locale.pick(
-            "Use a short WAV clip with speech. Test results help Automatic choose an installed model. The clip stays on this computer.",
-            "Utilisez un court fichier WAV contenant de la parole. Les résultats aident le mode Automatique à choisir un modèle installé. Le fichier reste sur cet ordinateur.",
-        )));
+        panel = panel.child(
+            div()
+                .text_sm()
+                .child(locale.text("use-a-short-wav-clip-with-speech")),
+        );
         let Some(scan) = &self.scan else {
-            return panel.child(status(
-                locale
-                    .pick(
-                        "Checking installed models…",
-                        "Vérification des modèles installés…",
-                    )
-                    .into(),
-            ));
+            return panel.child(status(locale.text("checking-installed-models").into()));
         };
         let can_test = scan.benchmarks.for_choice(self.choice).next().is_some();
         if can_test && captions.picking.is_none() {
             panel = panel.child(button(
                 "speech-calibration-start",
-                locale
-                    .pick(
-                        "Choose WAV and test models",
-                        "Choisir un fichier WAV et tester les modèles",
-                    )
-                    .into(),
+                locale.text("choose-wav-and-test-models").into(),
                 Reader::choose_calibration_sample,
                 cx,
             ));
         } else if captions.picking.is_none() && captions.message.is_empty() {
             panel = panel.child(status(
                 locale
-                    .pick(
-                        "Install a compatible model and engine to run a test.",
-                        "Installez un modèle et un moteur compatibles pour lancer un test.",
-                    )
+                    .text("install-a-compatible-model-and-engine-to")
                     .into(),
             ));
         }
@@ -528,9 +504,9 @@ impl ModelGuide {
             panel = panel.child(button(
                 "speech-calibration-results",
                 if captions.details {
-                    locale.pick("Hide test results", "Masquer les résultats des tests")
+                    locale.text("hide-test-results")
                 } else {
-                    locale.pick("View test results", "Voir les résultats des tests")
+                    locale.text("view-test-results")
                 }
                 .into(),
                 |reader, cx| {
@@ -541,24 +517,42 @@ impl ModelGuide {
                 cx,
             ));
             if captions.details {
-                let results = profiles.into_values().enumerate().map(|(index, (target, profile))| {
-                    let engine = describe_backend(&profile.backend, locale).unwrap_or_default();
-                    let model = family_label(target.model.family, locale);
-                    let time = profile.final_seconds;
-                    let audio = profile.audio_seconds;
-                    let memory = super::size_label(profile.peak_ram_bytes, locale);
-                    let label = locale.pick(format!("{model} · {engine} · {audio:.1} s of audio in {time:.1} s · {memory} RAM"),
-                        format!("{model} · {engine} · {audio:.1} s d’audio en {time:.1} s · {memory} de mémoire"));
-                    let live = if target.eligible_factor(profile, true).is_some() {
-                        locale.pick("Ready for live captions", "Prêt pour les sous-titres en direct")
-                    } else if target.eligible_factor(profile, false).is_some() {
-                        locale.pick("For completed recordings and imports", "Pour les enregistrements terminés et les imports")
-                    } else {
-                        locale.pick("Timing result", "Temps mesuré")
-                    };
-                    let label = format!("{label} · {live}");
-                    div().id(("speech-calibration-result", index)).role(Role::Group).aria_label(label.clone()).text_sm().child(label)
-                });
+                let results =
+                    profiles
+                        .into_values()
+                        .enumerate()
+                        .map(|(index, (target, profile))| {
+                            let engine =
+                                describe_backend(&profile.backend, locale).unwrap_or_default();
+                            let model = family_label(target.model.family, locale);
+                            let time = profile.final_seconds;
+                            let audio = profile.audio_seconds;
+                            let memory = super::size_label(profile.peak_ram_bytes, locale);
+                            let label = locale.message(
+                                "s-of-audio-in-s-ram",
+                                &[
+                                    ("model", (model).to_string()),
+                                    ("engine", (engine).to_string()),
+                                    ("audio", format!("{:.1}", audio)),
+                                    ("time", format!("{:.1}", time)),
+                                    ("memory", (memory).to_string()),
+                                ],
+                            );
+                            let live = if target.eligible_factor(profile, true).is_some() {
+                                locale.text("ready-for-live-captions")
+                            } else if target.eligible_factor(profile, false).is_some() {
+                                locale.text("for-completed-recordings-and-imports")
+                            } else {
+                                locale.text("timing-result")
+                            };
+                            let label = format!("{label} · {live}");
+                            div()
+                                .id(("speech-calibration-result", index))
+                                .role(Role::Group)
+                                .aria_label(label.clone())
+                                .text_sm()
+                                .child(label)
+                        });
                 panel = panel.children(results);
             }
         }
@@ -700,10 +694,7 @@ impl Reader {
         }
         if !self.may_test_speech() {
             self.recording.model_guide.calibration.message = locale
-                .pick(
-                    "Finish the current recording or local task before testing models.",
-                    "Terminez l’enregistrement ou la tâche locale avant de tester les modèles.",
-                )
+                .text("finish-the-current-recording-or-local-task")
                 .into();
             cx.notify();
             return;
@@ -714,14 +705,7 @@ impl Reader {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(
-                locale
-                    .pick(
-                        "Choose a WAV with at least five seconds of speech",
-                        "Choisir un fichier WAV contenant au moins cinq secondes de parole",
-                    )
-                    .into(),
-            ),
+            prompt: Some(locale.text("choose-a-wav-with-at-least-five").into()),
         });
         cx.notify();
         cx.spawn(async move |reader, cx| {
@@ -744,12 +728,8 @@ impl Reader {
                     }
                     Ok(Ok(None)) => {}
                     _ => {
-                        calibration.message = language(cx)
-                            .pick(
-                                "Could not open the file picker.",
-                                "Impossible d’ouvrir le sélecteur de fichiers.",
-                            )
-                            .into()
+                        calibration.message =
+                            language(cx).text("could-not-open-the-file-picker").into()
                     }
                 }
                 cx.notify();
@@ -799,18 +779,21 @@ impl Reader {
                     Ok(result) => {
                         let successful = result.successful;
                         let attempted = result.attempted;
-                        let prefix = locale.pick(
-                            format!("Saved {successful} of {attempted} local tests."),
-                            format!("{successful} tests locaux enregistrés sur {attempted}."),
+                        let prefix = locale.message(
+                            "saved-of-local-tests",
+                            &[
+                                ("successful", (successful).to_string()),
+                                ("attempted", (attempted).to_string()),
+                            ],
                         );
                         match result.first_failure {
                             Some(error) => format!("{prefix} {error}"),
                             None => prefix,
                         }
                     }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => locale
-                        .pick("Model test cancelled.", "Test des modèles annulé.")
-                        .into(),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                        locale.text("model-test-cancelled").into()
+                    }
                     Err(error) => calibration_error(locale, &error),
                 };
                 let calibration = &mut reader.recording.model_guide.calibration;
@@ -855,23 +838,17 @@ fn calibration_error(locale: Language, error: &io::Error) -> String {
         .get_ref()
         .and_then(|error| error.downcast_ref::<SampleIssue>());
     if let Some(issue) = issue {
-        return locale.pick(
-            issue.to_string(),
-            match issue {
-                SampleIssue::Format => {
-                    "Choisissez un fichier WAV lisible au format PCM ou en virgule flottante."
-                }
-                SampleIssue::Short => {
-                    "Choisissez un fichier WAV contenant au moins cinq secondes de parole."
-                }
-                SampleIssue::Silent => "Choisissez un fichier WAV contenant de la parole audible.",
-            }
-            .into(),
-        );
+        return locale
+            .text(match issue {
+                SampleIssue::Format => "choose-a-readable-pcm-or-float-wav",
+                SampleIssue::Short => "choose-a-wav-with-at-least-five-2",
+                SampleIssue::Silent => "choose-a-wav-with-audible-speech",
+            })
+            .into();
     }
-    locale.pick(
-        format!("Could not test transcription. {error}"),
-        format!("Impossible de tester la transcription. {error}"),
+    locale.message(
+        "could-not-test-transcription",
+        &[("error", (error).to_string())],
     )
 }
 

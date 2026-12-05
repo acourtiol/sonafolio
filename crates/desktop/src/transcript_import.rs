@@ -53,14 +53,48 @@ impl TranscriptImport {
         if let Some(preview) = &self.preview {
             return self.render_preview(preview, cx).into_any_element();
         }
-        div().id("transcript-import-panel").flex().flex_col().gap_2().p_3().rounded_md().bg(colors(cx).surface)
-            .child(div().id("transcript-import-title").role(Role::Heading).aria_level(3).child(locale.pick("Import transcript", "Importer une transcription")))
-            .child(locale.pick("SRT, WebVTT, text, Markdown, Granola CSV, and iCalendar files are supported. Calendar events create private note-only notebooks; no audio is created.", "Les formats SRT, WebVTT, texte, Markdown, CSV Granola et iCalendar sont pris en charge. Les événements du calendrier créent des carnets privés sans transcription ; aucun audio n’est créé."))
+        div()
+            .id("transcript-import-panel")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .bg(colors(cx).surface)
+            .child(
+                div()
+                    .id("transcript-import-title")
+                    .role(Role::Heading)
+                    .aria_level(3)
+                    .child(locale.text("import-transcript")),
+            )
+            .child(locale.text("srt-webvtt-text-markdown-granola-csv-and"))
             .child(self.input.clone())
-            .child(div().flex().flex_wrap().gap_2()
-                .child(button("transcript-import-file", locale.pick("Choose file", "Choisir un fichier").into(), Reader::choose_transcript_import_file, cx))
-                .child(button("transcript-import-paste", locale.pick("Import pasted text", "Importer le texte collé").into(), Reader::import_pasted_transcript, cx))
-                .child(button("transcript-import-cancel", locale.pick("Cancel", "Annuler").into(), Reader::cancel_transcript_import, cx))).into_any_element()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(button(
+                        "transcript-import-file",
+                        locale.text("choose-file").into(),
+                        Reader::choose_transcript_import_file,
+                        cx,
+                    ))
+                    .child(button(
+                        "transcript-import-paste",
+                        locale.text("import-pasted-text").into(),
+                        Reader::import_pasted_transcript,
+                        cx,
+                    ))
+                    .child(button(
+                        "transcript-import-cancel",
+                        locale.text("cancel").into(),
+                        Reader::cancel_transcript_import,
+                        cx,
+                    )),
+            )
+            .into_any_element()
     }
 
     fn render_preview(
@@ -82,19 +116,43 @@ impl TranscriptImport {
                     .id("transcript-import-preview-title")
                     .role(Role::Heading)
                     .aria_level(3)
-                    .child(locale.pick("Choose one meeting", "Choisir une réunion")),
+                    .child(locale.text("choose-one-meeting")),
             );
         match preview {
             ImportPreview::Granola { rows, selected, .. } => {
                 let row = &rows[*selected];
                 panel = panel
-                    .child(locale.pick(format!("Granola row {} of {}", selected + 1, rows.len()), format!("Ligne Granola {} sur {}", selected + 1, rows.len())))
+                    .child(locale.message(
+                        "granola-row-of",
+                        &[
+                            ("value1", (selected + 1).to_string()),
+                            ("value2", (rows.len()).to_string()),
+                        ],
+                    ))
                     .child(div().text_lg().child(row.title.clone()))
                     .when(!row.date.is_empty(), |panel| panel.child(row.date.clone()))
-                    .when(!row.participants.is_empty(), |panel| panel.child(format!("Participants: {}", row.participants)))
-                    .when(!row.summary.is_empty(), |panel| panel.child(div().id("import-summary-preview").max_h(px(100.)).overflow_y_scroll().child(preview_text(&row.summary))))
-                    .when(!row.transcript.is_empty(), |panel| panel.child(div().id("import-transcript-preview").max_h(px(100.)).overflow_y_scroll().child(preview_text(&row.transcript))))
-                    .child(locale.pick("Only this meeting's transcript, summary, title, and row provenance will be stored.", "Seules la transcription, le résumé, le titre et la provenance de cette réunion seront enregistrés."))
+                    .when(!row.participants.is_empty(), |panel| {
+                        panel.child(format!("Participants: {}", row.participants))
+                    })
+                    .when(!row.summary.is_empty(), |panel| {
+                        panel.child(
+                            div()
+                                .id("import-summary-preview")
+                                .max_h(px(100.))
+                                .overflow_y_scroll()
+                                .child(preview_text(&row.summary)),
+                        )
+                    })
+                    .when(!row.transcript.is_empty(), |panel| {
+                        panel.child(
+                            div()
+                                .id("import-transcript-preview")
+                                .max_h(px(100.))
+                                .overflow_y_scroll()
+                                .child(preview_text(&row.transcript)),
+                        )
+                    })
+                    .child(locale.text("only-this-meeting-s-transcript-summary-title"))
                     .child(self.preview_controls(*selected, rows.len(), true, cx));
             }
             ImportPreview::Calendar {
@@ -102,10 +160,16 @@ impl TranscriptImport {
             } => {
                 let event = &events[*selected];
                 panel = panel
-                    .child(locale.pick(format!("Calendar event {} of {}", selected + 1, events.len()), format!("Événement de calendrier {} sur {}", selected + 1, events.len())))
+                    .child(locale.message(
+                        "calendar-event-of",
+                        &[
+                            ("value1", (selected + 1).to_string()),
+                            ("value2", (events.len()).to_string()),
+                        ],
+                    ))
                     .child(div().text_lg().child(event.title.clone()))
                     .child(event.private_notes())
-                    .child(locale.pick("This creates a notebook with private event context and no transcript or audio.", "Cela crée un carnet avec le contexte privé de l’événement, sans transcription ni audio."))
+                    .child(locale.text("this-creates-a-notebook-with-private-event"))
                     .child(self.preview_controls(*selected, events.len(), false, cx));
             }
         }
@@ -124,7 +188,7 @@ impl TranscriptImport {
         if selected > 0 {
             row = row.child(button(
                 "import-preview-previous",
-                locale.pick("Previous", "Précédent").into(),
+                locale.text("previous").into(),
                 move |reader, cx| reader.move_import_selection(-1, cx),
                 cx,
             ));
@@ -132,7 +196,7 @@ impl TranscriptImport {
         if selected + 1 < total {
             row = row.child(button(
                 "import-preview-next",
-                locale.pick("Next", "Suivant").into(),
+                locale.text("next").into(),
                 move |reader, cx| reader.move_import_selection(1, cx),
                 cx,
             ));
@@ -140,25 +204,21 @@ impl TranscriptImport {
         row = if granola {
             row.child(button(
                 "import-preview-selected",
-                locale
-                    .pick("Import this meeting", "Importer cette réunion")
-                    .into(),
+                locale.text("import-this-meeting").into(),
                 Reader::import_selected_granola,
                 cx,
             ))
         } else {
             row.child(button(
                 "import-preview-selected",
-                locale
-                    .pick("Save event context", "Enregistrer le contexte")
-                    .into(),
+                locale.text("save-event-context").into(),
                 Reader::import_selected_calendar_event,
                 cx,
             ))
         };
         row.child(button(
             "transcript-import-cancel-preview",
-            locale.pick("Cancel", "Annuler").into(),
+            locale.text("cancel").into(),
             Reader::cancel_transcript_import,
             cx,
         ))
@@ -210,10 +270,7 @@ impl Reader {
         }
         let Some(root) = self.local_recordings_path() else {
             self.status = language(cx)
-                .pick(
-                    "Open or choose a local recordings library before importing.",
-                    "Ouvrez ou choisissez une bibliothèque locale avant l’importation.",
-                )
+                .text("open-or-choose-a-local-recordings-library")
                 .into();
             cx.notify();
             return;
@@ -225,10 +282,7 @@ impl Reader {
             multiple: false,
             prompt: Some(
                 locale
-                    .pick(
-                        "Choose SRT, WebVTT, text, Markdown, JSON, Granola CSV, or iCalendar",
-                        "Choisir SRT, WebVTT, texte, Markdown, JSON, CSV Granola ou iCalendar",
-                    )
+                    .text("choose-srt-webvtt-text-markdown-json-granola")
                     .into(),
             ),
         });
@@ -251,25 +305,38 @@ impl Reader {
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
                 match result {
-                    Some(Ok(PreparedImport::Transcript(path, book))) => reader.finish_transcript_import(path, *book, locale, cx),
+                    Some(Ok(PreparedImport::Transcript(path, book))) => {
+                        reader.finish_transcript_import(path, *book, locale, cx)
+                    }
                     Some(Ok(PreparedImport::Granola(source_name, rows))) => {
                         if let Some(import) = &mut reader.transcript_import {
-                            import.preview = Some(ImportPreview::Granola { source_name, rows, selected: 0 });
+                            import.preview = Some(ImportPreview::Granola {
+                                source_name,
+                                rows,
+                                selected: 0,
+                            });
                         }
-                        reader.status = locale.pick("Preview the export and import one meeting at a time.", "Prévisualisez l’export et importez une réunion à la fois.").into();
+                        reader.status = locale
+                            .text("preview-the-export-and-import-one-meeting")
+                            .into();
                     }
                     Some(Ok(PreparedImport::Calendar(source_name, events))) => {
                         if let Some(import) = &mut reader.transcript_import {
-                            import.preview = Some(ImportPreview::Calendar { source_name, events, selected: 0 });
+                            import.preview = Some(ImportPreview::Calendar {
+                                source_name,
+                                events,
+                                selected: 0,
+                            });
                         }
-                        reader.status = locale.pick("Preview the calendar and save one event at a time.", "Prévisualisez le calendrier et enregistrez un événement à la fois.").into();
+                        reader.status = locale
+                            .text("preview-the-calendar-and-save-one-event")
+                            .into();
                     }
                     Some(Err(error)) => {
-                        reader.status = locale
-                            .pick(
-                                format!("Could not import this transcript. {error}"),
-                                format!("Impossible d’importer cette transcription. {error}"),
-                            )
+                        reader.status = locale.message(
+                            "could-not-import-this-transcript",
+                            &[("error", (error).to_string())],
+                        )
                     }
                     None => {}
                 }
@@ -300,12 +367,7 @@ impl Reader {
         let (source_name, row) = (source_name.clone(), rows[*selected].clone());
         let locale = language(cx);
         self.loading = true;
-        self.status = locale
-            .pick(
-                "Importing selected Granola meeting…",
-                "Importation de la réunion Granola sélectionnée…",
-            )
-            .into();
+        self.status = locale.text("importing-selected-granola-meeting").into();
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let result = cx
@@ -316,9 +378,9 @@ impl Reader {
                 match result {
                     Ok((path, book)) => reader.finish_transcript_import(path, book, locale, cx),
                     Err(error) => {
-                        reader.status = locale.pick(
-                            format!("Could not import this Granola row. {error}"),
-                            format!("Impossible d’importer cette ligne Granola. {error}"),
+                        reader.status = locale.message(
+                            "could-not-import-this-granola-row",
+                            &[("error", (error).to_string())],
                         )
                     }
                 }
@@ -349,12 +411,7 @@ impl Reader {
         let (source_name, event) = (source_name.clone(), events[*selected].clone());
         let locale = language(cx);
         self.loading = true;
-        self.status = locale
-            .pick(
-                "Saving calendar event context…",
-                "Enregistrement du contexte du calendrier…",
-            )
-            .into();
+        self.status = locale.text("saving-calendar-event-context").into();
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let result = cx
@@ -365,9 +422,9 @@ impl Reader {
                 match result {
                     Ok((path, book)) => reader.finish_transcript_import(path, book, locale, cx),
                     Err(error) => {
-                        reader.status = locale.pick(
-                            format!("Could not import this calendar event. {error}"),
-                            format!("Impossible d’importer cet événement de calendrier. {error}"),
+                        reader.status = locale.message(
+                            "could-not-import-this-calendar-event",
+                            &[("error", (error).to_string())],
                         )
                     }
                 }
@@ -383,10 +440,7 @@ impl Reader {
         }
         let Some(root) = self.local_recordings_path() else {
             self.status = language(cx)
-                .pick(
-                    "Open or choose a local recordings library before importing.",
-                    "Ouvrez ou choisissez une bibliothèque locale avant l’importation.",
-                )
+                .text("open-or-choose-a-local-recordings-library")
                 .into();
             cx.notify();
             return;
@@ -397,9 +451,7 @@ impl Reader {
         let text = editor.input.read(cx).value().to_owned();
         let locale = language(cx);
         self.loading = true;
-        self.status = locale
-            .pick("Importing transcript…", "Importation de la transcription…")
-            .into();
+        self.status = locale.text("importing-transcript").into();
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let result = cx
@@ -412,9 +464,9 @@ impl Reader {
                 match result {
                     Ok((path, book)) => reader.finish_transcript_import(path, book, locale, cx),
                     Err(error) => {
-                        reader.status = locale.pick(
-                            format!("Could not import this transcript. {error}"),
-                            format!("Impossible d’importer cette transcription. {error}"),
+                        reader.status = locale.message(
+                            "could-not-import-this-transcript",
+                            &[("error", (error).to_string())],
                         )
                     }
                 }
@@ -434,10 +486,7 @@ impl Reader {
         self.transcript_import = None;
         self.show(Ok(OpenedFolder::Notebook(path, Box::new(book))), cx);
         self.status = locale
-            .pick(
-                "Transcript imported. The source text is kept with this notebook.",
-                "Transcription importée. Le texte source est conservé dans ce carnet.",
-            )
+            .text("transcript-imported-the-source-text-is-kept")
             .into();
     }
 }

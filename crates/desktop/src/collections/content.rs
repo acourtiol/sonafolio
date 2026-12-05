@@ -17,14 +17,14 @@ impl PeopleEditor {
             name: cx.new(|cx| {
                 TextEntry::with_value(
                     cx.focus_handle(),
-                    language(cx).pick("Full name", "Nom complet"),
+                    language(cx).text("full-name"),
                     member.map_or("", |member| &member.name),
                 )
             }),
             role: cx.new(|cx| {
                 TextEntry::with_value(
                     cx.focus_handle(),
-                    language(cx).pick("Role (optional)", "Rôle (facultatif)"),
+                    language(cx).text("role-optional"),
                     member
                         .and_then(|member| member.role.as_deref())
                         .unwrap_or_default(),
@@ -52,9 +52,9 @@ impl PeopleEditor {
                 .find(|member| Some(&member.id) == self.id.as_ref())
                 .map_or("", |member| &member.name);
             return panel
-                .child(t.pick(
-                    format!("Remove {name} from the collection?"),
-                    format!("Retirer {name} de la collection ?"),
+                .child(t.message(
+                    "remove-from-the-collection",
+                    &[("name", (name).to_string())],
                 ))
                 .child(
                     div()
@@ -63,13 +63,13 @@ impl PeopleEditor {
                         .gap_2()
                         .child(button(
                             "confirm-remove-person",
-                            t.pick("Remove person", "Retirer la personne").into(),
+                            t.text("remove-person").into(),
                             Reader::remove_collection_person,
                             cx,
                         ))
                         .child(button(
                             "cancel-remove-person",
-                            t.pick("Cancel", "Annuler").into(),
+                            t.text("cancel").into(),
                             Reader::toggle_remove_collection_person,
                             cx,
                         )),
@@ -78,9 +78,9 @@ impl PeopleEditor {
         let mut actions = div().flex().flex_wrap().gap_2().child(button(
             "save-collection-person",
             if self.id.is_some() {
-                t.pick("Save person", "Enregistrer la personne")
+                t.text("save-person")
             } else {
-                t.pick("Add person", "Ajouter une personne")
+                t.text("add-person")
             }
             .into(),
             Reader::save_collection_person,
@@ -89,15 +89,14 @@ impl PeopleEditor {
         if self.id.is_some() {
             actions = actions.child(button(
                 "remove-collection-person",
-                t.pick("Remove from collection", "Retirer de la collection")
-                    .into(),
+                t.text("remove-from-collection").into(),
                 Reader::toggle_remove_collection_person,
                 cx,
             ));
         }
         actions = actions.child(button(
             "back-from-people",
-            t.pick("Back", "Retour").into(),
+            t.text("back").into(),
             Reader::close_collection_editor,
             cx,
         ));
@@ -106,10 +105,7 @@ impl PeopleEditor {
             .child(self.role.clone())
             .child(actions);
         if matter.roster.is_empty() {
-            return panel.child(t.pick(
-                "No people in this collection yet.",
-                "Aucune personne dans cette collection.",
-            ));
+            return panel.child(t.text("no-people-in-this-collection-yet"));
         }
         for (index, member) in matter.roster.iter().enumerate() {
             let id = member.id.clone();
@@ -174,7 +170,7 @@ impl Reader {
         };
         let expected = matter.clone();
         self.run_collection(
-            language(cx).pick("Removing person…", "Retrait de la personne…"),
+            language(cx).text("removing-person"),
             move |root| {
                 matters::update_roster_member(&root, &expected, RosterChange::Remove { id: &id })
             },
@@ -192,7 +188,7 @@ impl Reader {
         let name = editor.name.read(cx).value().trim().to_owned();
         let role = editor.role.read(cx).value().trim().to_owned();
         self.run_collection(
-            language(cx).pick("Saving person…", "Enregistrement de la personne…"),
+            language(cx).text("saving-person"),
             move |root| {
                 let role = (!role.is_empty()).then_some(role.as_str());
                 let change = match &id {
@@ -248,7 +244,7 @@ impl Reader {
         let baseline = editor.baseline.clone();
         let edited = editor.vocabulary.clone();
         self.run_collection(
-            language(cx).pick("Saving vocabulary…", "Enregistrement du vocabulaire…"),
+            language(cx).text("saving-vocabulary"),
             move |root| {
                 matters::edit_vocabulary(&root, &id, |current| {
                     sonafolio_notebook::vocabulary::learning::apply_editor_changes(

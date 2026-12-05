@@ -1627,9 +1627,9 @@ impl Render for MultilineTextInput {
             )
             .when(self.limit_hit, |d| {
                 let max = self.max_utf16.unwrap_or_default();
-                let msg = crate::appearance::language(cx).pick(
-                    format!("This edit exceeds the {max}-character limit."),
-                    format!("Cette modification dépasse la limite de {max} caractères."),
+                let msg = crate::appearance::language(cx).message(
+                    "this-edit-exceeds-the-character-limit",
+                    &[("max", (max).to_string())],
                 );
                 d.child(
                     div()

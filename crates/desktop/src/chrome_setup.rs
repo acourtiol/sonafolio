@@ -21,7 +21,7 @@ impl Reader {
     pub(super) fn render_chrome_setup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         packaged_paths()?;
         let locale = language(cx);
-        let title = locale.pick("Chrome companion", "Compagnon Chrome");
+        let title = locale.text("chrome-companion");
         let published = sonafolio_browser_bridge::store_extension_id().is_some();
         let panel = div()
             .flex()
@@ -30,7 +30,7 @@ impl Reader {
             .gap_1()
             .child(button(
                 "setup-chrome-companion",
-                locale.pick("Add to Chrome…", "Ajouter à Chrome…").into(),
+                locale.text("add-to-chrome").into(),
                 Reader::setup_chrome_companion,
                 cx,
             ))
@@ -38,10 +38,7 @@ impl Reader {
                 div()
                     .text_xs()
                     .text_color(crate::appearance::colors(cx).muted)
-                    .child(locale.pick(
-                        "Optional · Capture only the Meet or Teams tab you select.",
-                        "Facultatif · Capturez uniquement l’onglet Meet ou Teams choisi.",
-                    )),
+                    .child(locale.text("optional-capture-only-the-meet-or-teams")),
             );
         let panel = match &self.chrome_setup {
             ChromeSetup::Idle => panel,
@@ -50,10 +47,7 @@ impl Reader {
                     .id("chrome-registering")
                     .role(Role::Status)
                     .text_sm()
-                    .child(locale.pick(
-                        "Connecting Sonafolio to Chrome…",
-                        "Connexion de Sonafolio à Chrome…",
-                    )),
+                    .child(locale.text("connecting-sonafolio-to-chrome")),
             ),
             ChromeSetup::Error(message) => panel.child(
                 div()
@@ -64,17 +58,13 @@ impl Reader {
             ),
             ChromeSetup::Instructions => {
                 let help = if published {
-                    locale.pick("Add the extension in Chrome, then pair your meeting tab during recording.",
-                "Ajoutez l’extension dans Chrome puis associez votre onglet pendant l’enregistrement.")
+                    locale.text("add-the-extension-in-chrome-then-pair")
                 } else if cfg!(target_os = "macos") {
-                    locale.pick("Folder copied. In chrome://extensions, turn on Developer mode and choose Load unpacked. In the folder picker press ⌘⇧G, paste the path, press Return, then choose Open. Open your meeting and click Sonafolio to check the connection.",
-                        "Dossier copié. Dans chrome://extensions, activez le mode développeur et choisissez Charger l’extension non empaquetée. Dans le sélecteur, appuyez sur ⌘⇧G, collez le chemin, appuyez sur Entrée puis choisissez Ouvrir. Ouvrez votre réunion et cliquez sur Sonafolio pour vérifier la connexion.")
+                    locale.text("folder-copied-in-chrome-extensions-turn-on")
                 } else if cfg!(windows) {
-                    locale.pick("Folder copied. In chrome://extensions, turn on Developer mode and choose Load unpacked. In the folder picker press Alt+D, paste the path, press Enter, then choose Select Folder. Open your meeting and click Sonafolio to check the connection.",
-                        "Dossier copié. Dans chrome://extensions, activez le mode développeur et choisissez Charger l’extension non empaquetée. Dans le sélecteur, appuyez sur Alt+D, collez le chemin, appuyez sur Entrée puis choisissez Sélectionner un dossier. Ouvrez votre réunion et cliquez sur Sonafolio pour vérifier la connexion.")
+                    locale.text("chrome-setup-folder-copied-in-chrome-extensions-turn-on")
                 } else {
-                    locale.pick("Folder copied. In chrome://extensions, turn on Developer mode and choose Load unpacked. In the folder picker press Ctrl+L, paste the path, press Enter, then choose Open. Open your meeting and click Sonafolio to check the connection.",
-                        "Dossier copié. Dans chrome://extensions, activez le mode développeur et choisissez Charger l’extension non empaquetée. Dans le sélecteur, appuyez sur Ctrl+L, collez le chemin, appuyez sur Entrée puis choisissez Ouvrir. Ouvrez votre réunion et cliquez sur Sonafolio pour vérifier la connexion.")
+                    locale.text("chrome-setup-folder-copied-in-chrome-extensions-turn-on-2")
                 };
                 panel
                     .child(
@@ -88,9 +78,7 @@ impl Reader {
                     .when(!published, |s| {
                         s.child(button(
                             "copy-chrome-extension",
-                            locale
-                                .pick("Copy folder path again", "Recopier le chemin du dossier")
-                                .into(),
+                            locale.text("copy-folder-path-again").into(),
                             Reader::copy_chrome_extension,
                             cx,
                         ))
@@ -127,10 +115,10 @@ impl Reader {
                         }
                         ChromeSetup::Instructions
                     }
-                    Err(error) => ChromeSetup::Error(locale.pick(
-                        format!("Could not set up Chrome. {error}"),
-                        format!("Impossible de configurer Chrome. {error}"),
-                    )),
+                    Err(error) => ChromeSetup::Error(
+                        locale
+                            .message("could-not-set-up-chrome", &[("error", (error).to_string())]),
+                    ),
                 };
                 cx.notify();
             });
@@ -144,10 +132,7 @@ impl Reader {
                 extension.to_string_lossy().into_owned(),
             ));
             self.status = language(cx)
-                .pick(
-                    "Copied the Chrome extension folder path.",
-                    "Le chemin du dossier de l’extension Chrome a été copié.",
-                )
+                .text("copied-the-chrome-extension-folder-path")
                 .into();
             cx.notify();
         }

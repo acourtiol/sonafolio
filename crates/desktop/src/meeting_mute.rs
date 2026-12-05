@@ -100,9 +100,9 @@ impl MeetingMuteReminder {
         let desired = app_muted(&reading);
         let message = mute_message(&reading, locale);
         let action = if desired {
-            locale.pick("Mute in Sonafolio", "Couper le micro dans Sonafolio")
+            locale.text("mute-in-sonafolio")
         } else {
-            locale.pick("Unmute in Sonafolio", "Réactiver le micro dans Sonafolio")
+            locale.text("unmute-in-sonafolio")
         };
         let revision = self.revision;
         Some(
@@ -152,18 +152,14 @@ impl MeetingMuteReminder {
 fn mute_message(reading: &MeetingAppMute, locale: crate::appearance::Language) -> String {
     let app = &reading.app;
     if app_muted(reading) {
-        locale.pick(
-            format!(
-                "Your mic appears muted in {app}. Sonafolio is still recording your microphone."
-            ),
-            format!(
-                "Votre micro semble coupé dans {app}. Sonafolio enregistre toujours votre micro."
-            ),
+        locale.message(
+            "your-mic-appears-muted-in-sonafolio-is",
+            &[("app", (app).to_string())],
         )
     } else {
-        locale.pick(
-            format!("Your mic appears live in {app}. Your microphone is muted in Sonafolio."),
-            format!("Votre micro semble actif dans {app}. Votre micro est coupé dans Sonafolio."),
+        locale.message(
+            "your-mic-appears-live-in-your-microphone",
+            &[("app", (app).to_string())],
         )
     }
 }
@@ -230,11 +226,11 @@ impl Reader {
             return None;
         }
         let locale = language(cx);
-        let heading = locale.pick("Meeting microphone reminder", "Rappel du micro en réunion");
+        let heading = locale.text("meeting-microphone-reminder");
         let mut choices = div().flex().flex_wrap().gap_2();
         for (index, (enabled, label)) in [
-            (true, locale.pick("Show reminders", "Afficher les rappels")),
-            (false, locale.pick("Hide reminders", "Masquer les rappels")),
+            (true, locale.text("show-reminders")),
+            (false, locale.text("hide-reminders")),
         ]
         .into_iter()
         .enumerate()
@@ -260,24 +256,34 @@ impl Reader {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().id("meeting-mute-heading").role(Role::Heading).aria_level(3).child(heading))
-            .child(div().text_sm().child(locale.pick(
-                "While recording, get a reminder when your microphone is muted in only one app.",
-                "Pendant l’enregistrement, recevez un rappel si votre micro est coupé dans une seule des deux applications.",
-            )))
+            .child(
+                div()
+                    .id("meeting-mute-heading")
+                    .role(Role::Heading)
+                    .aria_level(3)
+                    .child(heading),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .child(locale.text("while-recording-get-a-reminder-when-your")),
+            )
             .child(choices);
         if self.meeting_mute.enabled
             && self.meeting_mute.access == MeetingMuteAccess::PermissionRequired
         {
             settings = settings
-                .child(div().text_sm().child(locale.pick(
-                    "Allow Sonafolio to read supported meeting controls in System Settings → Privacy & Security → Accessibility.",
-                    "Autorisez Sonafolio à lire les commandes de réunion compatibles dans Réglages Système → Confidentialité et sécurité → Accessibilité.",
-                )))
+                .child(
+                    div()
+                        .text_sm()
+                        .child(locale.text("allow-sonafolio-to-read-supported-meeting-controls")),
+                )
                 .child(div().flex().child(button(
                     "meeting-mute-access",
-                    locale.pick("Request Accessibility access", "Demander l’accès à l’accessibilité").into(),
-                    |reader, cx| reader.refresh_meeting_mute_access(request_meeting_mute_access(), cx),
+                    locale.text("request-accessibility-access").into(),
+                    |reader, cx| {
+                        reader.refresh_meeting_mute_access(request_meeting_mute_access(), cx)
+                    },
                     cx,
                 )));
         }

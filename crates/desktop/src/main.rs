@@ -24,6 +24,7 @@ mod live_speakers;
 mod local_identity;
 mod local_library;
 mod local_review;
+mod localization;
 mod mcp_settings;
 mod meeting_advisories;
 mod meeting_mute;
@@ -259,27 +260,18 @@ impl Reader {
             Ok(preferences) => (preferences, String::new()),
             Err(error) => (
                 preferences::Preferences::default(),
-                appearance::UiLanguage::System.resolve().pick(
-                    format!("Could not read the app settings. {error}"),
-                    format!("Impossible de lire les paramètres de l’application. {error}"),
+                appearance::UiLanguage::System.resolve().message(
+                    "could-not-read-the-app-settings",
+                    &[("error", (error).to_string())],
                 ),
             ),
         };
         let focus = cx.focus_handle();
         let playback_seek = cx.new(|cx| {
-            text_entry::TextEntry::localized(
-                cx.focus_handle(),
-                "Elapsed time, for example 03:25",
-                "Temps écoulé, par exemple 03:25",
-            )
+            text_entry::TextEntry::localized(cx.focus_handle(), "elapsed-time-for-example-03-25")
         });
-        let library_filter_input = cx.new(|cx| {
-            text_entry::TextEntry::localized(
-                cx.focus_handle(),
-                "Filter recordings",
-                "Filtrer les enregistrements",
-            )
-        });
+        let library_filter_input =
+            cx.new(|cx| text_entry::TextEntry::localized(cx.focus_handle(), "filter-recordings"));
         let observe_library_filter = cx.observe(&library_filter_input, |reader, _, cx| {
             reader.search_local_library(cx);
         });
@@ -290,9 +282,9 @@ impl Reader {
             window_privacy::apply(window, exclude)
                 .err()
                 .map(|error| {
-                    appearance.language.resolve().pick(
-                        format!("Could not apply screen sharing protection. {error}"),
-                        format!("Impossible d’appliquer la protection du partage d’écran. {error}"),
+                    appearance.language.resolve().message(
+                        "could-not-apply-screen-sharing-protection",
+                        &[("error", (error).to_string())],
                     )
                 })
                 .unwrap_or_default()
@@ -449,10 +441,7 @@ impl Reader {
         }
         if self.folder_context_busy() || self.editing_notebook() || self.app_updates.applying() {
             self.status = language(cx)
-                .pick(
-                    "Finish the current task before opening another folder.",
-                    "Terminez la tâche en cours avant d’ouvrir un autre dossier.",
-                )
+                .text("finish-the-current-task-before-opening-another")
                 .into();
             cx.notify();
             return;
@@ -516,10 +505,7 @@ impl Reader {
         }
         if self.editing_notebook() {
             self.status = language(cx)
-                .pick(
-                    "Save or cancel the edit before opening another notebook.",
-                    "Enregistrez ou annulez la modification avant d’ouvrir un autre carnet.",
-                )
+                .text("save-or-cancel-the-edit-before-opening")
                 .into();
             cx.notify();
             return;
@@ -533,10 +519,7 @@ impl Reader {
             multiple: false,
             prompt: Some(
                 language(cx)
-                    .pick(
-                        "Open a session or Sonafolio library folder",
-                        "Ouvrir un enregistrement ou un dossier de bibliothèque Sonafolio",
-                    )
+                    .text("open-a-session-or-sonafolio-library-folder")
                     .into(),
             ),
         });
@@ -550,10 +533,7 @@ impl Reader {
                     _ = reader.update(cx, |reader, cx| {
                         reader.loading = false;
                         reader.status = language(cx)
-                            .pick(
-                                "The system folder picker could not be opened.",
-                                "Impossible d’ouvrir le sélecteur de dossiers.",
-                            )
+                            .text("the-system-folder-picker-could-not-be")
                             .into();
                         cx.notify();
                     });
@@ -625,9 +605,9 @@ impl Reader {
             }
             Err(error) => {
                 self.note_io_error(diagnostics::Operation::OpenFolder, &error);
-                self.status = language(cx).pick(
-                    format!("Could not open the folder. {error}"),
-                    format!("Impossible d’ouvrir le dossier. {error}"),
+                self.status = language(cx).message(
+                    "could-not-open-the-folder",
+                    &[("error", (error).to_string())],
                 )
             }
         }
@@ -687,20 +667,19 @@ impl Reader {
         let (item, revision_id) = (revision.item_id, revision.revision_id);
         self.loading = true;
         self.status = language(cx)
-            .pick(
-                "Verifying and opening the shared notebook…",
-                "Vérification et ouverture du carnet partagé…",
-            )
+            .text("verifying-and-opening-the-shared-notebook")
             .into();
         cx.notify();
         cx.spawn(async move |reader, cx| {
-            let result = cx.background_spawn(async move {
-                let staging = tempfile::tempdir()?;
-                let path = staging.path().join("notebook");
-                folder.open()?.materialize(item, revision_id, &path)?;
-                let notebook = Notebook::open(&path)?;
-                Ok::<_, io::Error>((staging, notebook))
-            }).await;
+            let result = cx
+                .background_spawn(async move {
+                    let staging = tempfile::tempdir()?;
+                    let path = staging.path().join("notebook");
+                    folder.open()?.materialize(item, revision_id, &path)?;
+                    let notebook = Notebook::open(&path)?;
+                    Ok::<_, io::Error>((staging, notebook))
+                })
+                .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
                 match result {
@@ -709,13 +688,22 @@ impl Reader {
                         reader.snapshot = Some(staging);
                         reader.shared_revision = Some(revision);
                     }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound =>
-                        reader.status = language(cx).pick("Some shared files are pending. Let Google Drive finish syncing, then open the revision again.", "Certains fichiers partagés sont en attente. Laissez Google Drive terminer la synchronisation, puis rouvrez la version.").into(),
-                    Err(error) => reader.status = language(cx).pick(format!("Could not verify the shared notebook. {error}"), format!("Impossible de vérifier le carnet partagé. {error}")),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        reader.status = language(cx)
+                            .text("some-shared-files-are-pending-let-google")
+                            .into()
+                    }
+                    Err(error) => {
+                        reader.status = language(cx).message(
+                            "could-not-verify-the-shared-notebook",
+                            &[("error", (error).to_string())],
+                        )
+                    }
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn show_shared_library(&mut self, cx: &mut Context<Self>) {
@@ -748,19 +736,17 @@ impl Reader {
             .collect::<Vec<_>>();
         let folder = shared.folder.clone();
         self.loading = true;
-        self.status = language(cx)
-            .pick(
-                "Publishing the chosen revision…",
-                "Publication de la version choisie…",
-            )
-            .into();
+        self.status = language(cx).text("publishing-the-chosen-revision").into();
         cx.notify();
         cx.spawn(async move |reader, cx| {
-            let result = cx.background_spawn(async move {
-                let library = folder.open()?;
-                library.resolve(item, chosen, &reviewed)
-                    .map(|revision| (revision.revision_id, library.session_catalog().ok()))
-            }).await;
+            let result = cx
+                .background_spawn(async move {
+                    let library = folder.open()?;
+                    library
+                        .resolve(item, chosen, &reviewed)
+                        .map(|revision| (revision.revision_id, library.session_catalog().ok()))
+                })
+                .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
                 match result {
@@ -773,13 +759,21 @@ impl Reader {
                             opened.revision_id = revision_id;
                             opened.has_conflict = false;
                         }
-                        reader.status = language(cx).pick("Choice saved in the shared folder. Earlier revisions are available for recovery.", "Choix enregistré dans le dossier partagé. Les versions précédentes restent disponibles.").into();
+                        reader.status = language(cx)
+                            .text("choice-saved-in-the-shared-folder-earlier")
+                            .into();
                     }
-                    Err(error) => reader.status = language(cx).pick(format!("Could not choose this revision. {error}"), format!("Impossible de choisir cette version. {error}")),
+                    Err(error) => {
+                        reader.status = language(cx).message(
+                            "could-not-choose-this-revision",
+                            &[("error", (error).to_string())],
+                        )
+                    }
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.correction_editor.is_none()
@@ -797,9 +791,9 @@ impl Reader {
                 && let Some(playback) = &mut self.playback
                 && let Err(error) = playback.seek(position, self.playback_settings)
             {
-                self.status = language(cx).pick(
-                    format!("Could not seek retained audio. {error}"),
-                    format!("Impossible de déplacer la lecture audio. {error}"),
+                self.status = language(cx).message(
+                    "could-not-seek-retained-audio",
+                    &[("error", (error).to_string())],
                 );
             }
             self.selected = index;
@@ -853,9 +847,9 @@ impl Reader {
                 }
             }
             Err(error) => {
-                self.status = language(cx).pick(
-                    format!("Could not play the retained audio. {error}"),
-                    format!("Impossible de lire l’audio enregistré. {error}"),
+                self.status = language(cx).message(
+                    "could-not-play-the-retained-audio",
+                    &[("error", (error).to_string())],
                 );
             }
         }
@@ -944,9 +938,7 @@ impl Render for Reader {
             {
                 heading = heading.child(button(
                     "recording-setup",
-                    language(cx)
-                        .pick("New recording", "Enregistrer l’audio")
-                        .into(),
+                    language(cx).text("main-new-recording").into(),
                     Reader::show_recording_setup,
                     cx,
                 ));
@@ -955,9 +947,7 @@ impl Render for Reader {
         if navigating && self.shared_revision.is_some() {
             heading = heading.child(button(
                 "shared-back",
-                language(cx)
-                    .pick("Back to shared notebooks", "Retour aux carnets partagés")
-                    .into(),
+                language(cx).text("back-to-shared-notebooks").into(),
                 Self::show_shared_library,
                 cx,
             ));
@@ -965,9 +955,7 @@ impl Render for Reader {
         if self.can_open_saved_recording() {
             heading = heading.child(button(
                 "open-saved-recording",
-                language(cx)
-                    .pick("Open saved recording", "Ouvrir l’enregistrement sauvegardé")
-                    .into(),
+                language(cx).text("open-saved-recording").into(),
                 Reader::open_saved_recording,
                 cx,
             ));
@@ -1071,33 +1059,21 @@ impl Render for Reader {
                         if self.local_path.is_some() {
                             controls = controls.child(button(
                                 "share-publish",
-                                language(cx)
-                                    .pick(
-                                        "Publish to shared folder",
-                                        "Publier dans le dossier partagé",
-                                    )
-                                    .into(),
+                                language(cx).text("publish-to-shared-folder").into(),
                                 Reader::publish_shared_copy,
                                 cx,
                             ));
                         } else if self.shared_revision.is_some() {
                             controls = controls.child(button(
                                 "share-copy",
-                                language(cx)
-                                    .pick(
-                                        "Get a local working copy",
-                                        "Obtenir une copie de travail locale",
-                                    )
-                                    .into(),
+                                language(cx).text("get-a-local-working-copy").into(),
                                 Reader::download_shared_copy,
                                 cx,
                             ));
                         }
                         controls = controls.child(button(
                             "share-notebook-zip",
-                            language(cx)
-                                .pick("Share notebook…", "Partager le carnet…")
-                                .into(),
+                            language(cx).text("main-share-notebook").into(),
                             Reader::show_notebook_share,
                             cx,
                         ));
@@ -1143,18 +1119,10 @@ impl Render for Reader {
                         .items_center()
                         .gap_3()
                         .py_2()
-                        .child(language(cx).pick(
-                            "This notebook has conflicting revisions.",
-                            "Plusieurs versions de ce carnet sont en conflit.",
-                        ))
+                        .child(language(cx).text("this-notebook-has-conflicting-revisions"))
                         .child(button(
                             "choose-revision",
-                            language(cx)
-                                .pick(
-                                    "Make this version current",
-                                    "Définir comme version actuelle",
-                                )
-                                .into(),
+                            language(cx).text("make-this-version-current").into(),
                             Reader::make_revision_current,
                             cx,
                         )),
@@ -1163,10 +1131,11 @@ impl Render for Reader {
             body = body.child(controls);
             if !editing && tab == workspace::NotebookTab::Transcript {
                 if book.transcript.is_empty() {
-                    body = body.child(div().pt_4().child(language(cx).pick(
-                        "This notebook has no transcript rows.",
-                        "Ce carnet ne contient aucune transcription.",
-                    )));
+                    body = body.child(
+                        div()
+                            .pt_4()
+                            .child(language(cx).text("this-notebook-has-no-transcript-rows")),
+                    );
                 } else {
                     let rows = list(self.list.clone(), move |index, _, cx| {
                         let reader = entity.read(cx);
@@ -1175,10 +1144,7 @@ impl Render for Reader {
                         let locale = language(cx);
                         let label = speakers::speaker_label(row, locale);
                         let title = if row.timing_unavailable {
-                            format!(
-                                "{} · {label}",
-                                locale.pick("Time unavailable", "Sans horodatage")
-                            )
+                            format!("{} · {label}", locale.text("time-unavailable"))
                         } else {
                             match transcript_timestamp(
                                 book,
@@ -1267,7 +1233,7 @@ impl Render for Reader {
         } else if self.local_library.is_some() {
             body = body.child(self.render_local_library(narrow, cx));
         } else if let Some(shared) = &self.library {
-            let heading = language(cx).pick("Shared notebooks", "Carnets partagés");
+            let heading = language(cx).text("shared-notebooks");
             body = body.child(
                 div()
                     .flex()
@@ -1285,16 +1251,16 @@ impl Render for Reader {
                     )
                     .child(button(
                         "refresh-shared-notebooks",
-                        language(cx).pick("Refresh", "Actualiser").into(),
+                        language(cx).text("refresh").into(),
                         Reader::refresh_shared_library,
                         cx,
                     )),
             );
             if shared.pending_items > 0 {
                 let count = shared.pending_items;
-                let notice = language(cx).pick(
-                    format!("{count} shared notebooks could not be read. Refresh after Google Drive finishes syncing."),
-                    format!("Impossible de lire {count} carnets partagés. Actualisez après la synchronisation Google Drive."),
+                let notice = language(cx).message(
+                    "shared-notebooks-could-not-be-read-refresh",
+                    &[("count", (count).to_string())],
                 );
                 body = body.child(
                     div()
@@ -1305,10 +1271,9 @@ impl Render for Reader {
                 );
             }
             if !self.loading && shared.revisions.is_empty() && shared.pending_items == 0 {
-                body = body.child(div().pt_4().child(language(cx).pick(
-                    "Finished notebooks will appear here after publication.",
-                    "Les carnets terminés apparaîtront ici après leur publication.",
-                )));
+                body = body.child(div().pt_4().child(
+                    language(cx).text("finished-notebooks-will-appear-here-after-publication"),
+                ));
             } else if !self.loading && !shared.revisions.is_empty() {
                 let mut revisions = div()
                     .id("shared-revisions")
@@ -1323,9 +1288,9 @@ impl Render for Reader {
                             let id = revision.revision_id.to_string();
                             let id = &id[..8];
                             let title = &revision.title;
-                            language(cx).pick(
-                                format!("{title} · Conflicting revision {id}"),
-                                format!("{title} · Version en conflit {id}"),
+                            language(cx).message(
+                                "conflicting-revision",
+                                &[("title", (title).to_string()), ("id", (id).to_string())],
                             )
                         }
                     } else {
@@ -1342,10 +1307,14 @@ impl Render for Reader {
             }
         } else {
             body = body.child(
-                div().flex().flex_col().items_start().gap_3()
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_3()
                     .text_color(palette.muted)
                     .pt_6()
-                    .child(language(cx).pick("Open a session, local recordings folder, or shared library.", "Ouvrez un carnet, un dossier d’enregistrements local ou une bibliothèque partagée."))
+                    .child(language(cx).text("open-a-session-local-recordings-folder-or"))
                     .child(self.sample_notebook_button(cx)),
             );
         }
@@ -1393,8 +1362,7 @@ impl Render for Reader {
         } else {
             "meetings"
         };
-        let saved =
-            self.status == language(cx).pick("Recording saved.", "Enregistrement sauvegardé.");
+        let saved = self.status == language(cx).text("recording-saved");
         let content = div()
             .min_h_0()
             .flex_1()
@@ -1515,12 +1483,7 @@ impl Reader {
     fn sample_notebook_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         button(
             "open-sample-notebook",
-            language(cx)
-                .pick(
-                    "Try a bilingual sample notebook",
-                    "Essayer un carnet exemple bilingue",
-                )
-                .into(),
+            language(cx).text("try-a-bilingual-sample-notebook").into(),
             Reader::open_sample_notebook,
             cx,
         )

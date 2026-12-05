@@ -24,7 +24,7 @@ impl Reader {
         let control = match self.login_item {
             LoginItem::Disabled | LoginItem::Enabled => crate::controls::switch(
                 "launch-at-login",
-                locale.pick("Launch at sign-in", "Lancement à l’ouverture de session"),
+                locale.text("launch-at-sign-in"),
                 matches!(self.login_item, LoginItem::Enabled),
                 Reader::set_login_item,
                 cx,
@@ -32,9 +32,7 @@ impl Reader {
             .into_any_element(),
             LoginItem::PendingApproval => button(
                 "launch-at-login",
-                locale
-                    .pick("Remove login item", "Retirer l’élément d’ouverture")
-                    .into(),
+                locale.text("remove-login-item").into(),
                 |reader, cx| reader.set_login_item(false, cx),
                 cx,
             )
@@ -44,10 +42,7 @@ impl Reader {
         Some(div().flex().flex_col().gap_2().child(control).when(
             matches!(self.login_item, LoginItem::PendingApproval),
             |section| {
-                let message = locale.pick(
-                    "Approve Sonafolio in System Settings under General → Login Items.",
-                    "Autorisez Sonafolio dans Réglages Système → Général → Ouverture.",
-                );
+                let message = locale.text("approve-sonafolio-in-system-settings-under-general");
                 section.child(
                     div()
                         .id("login-item-approval")
@@ -69,9 +64,9 @@ impl Reader {
         let locale = language(cx);
         self.status = match result {
             Ok(()) => String::new(),
-            Err(error) => locale.pick(
-                format!("Could not change launch at sign-in. {error}"),
-                format!("Impossible de modifier le lancement à l’ouverture de session. {error}"),
+            Err(error) => locale.message(
+                "could-not-change-launch-at-sign-in",
+                &[("error", (error).to_string())],
             ),
         };
         cx.notify();

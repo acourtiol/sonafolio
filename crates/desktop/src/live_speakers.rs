@@ -32,27 +32,24 @@ impl SpeakerCuePanel {
     ) -> impl IntoElement {
         let locale = language(cx);
         let mut panel = div().flex().flex_col().gap_2().child(
-            div().text_sm().child(locale.pick(
-                "Optional: choose a Teams window for speaking suggestions. Review names after the meeting.",
-                "Facultatif : choisissez une fenêtre Teams pour suggérer qui parle. Vérifiez les noms après la réunion.",
-            )),
+            div()
+                .text_sm()
+                .child(locale.text("optional-choose-a-teams-window-for-speaking")),
         );
         if let Some(selected) = &self.selected {
-            let label = locale.pick(
-                format!("Teams speaker cues · {selected}"),
-                format!("Indices de prise de parole dans Teams · {selected}"),
+            let label = locale.message(
+                "teams-speaker-cues",
+                &[("selected", (selected).to_string())],
             );
             panel = panel.child(cue_status("teams-cue-selected", label));
         }
         let problem = problem.map(|problem| match problem {
-            NativeCueProblem::AccessibilityPermission => locale.pick(
-                "Allow Sonafolio in system Accessibility settings to read speaker cues from this Teams window.",
-                "Autorisez Sonafolio dans les réglages d’accessibilité du système pour lire les indices de prise de parole de cette fenêtre Teams.",
-            ),
-            NativeCueProblem::WindowUnavailable => locale.pick(
-                "Speaker cues are unavailable from this Teams window. Choose another window or bring it back into view.",
-                "Les indices de prise de parole sont indisponibles pour cette fenêtre Teams. Choisissez une autre fenêtre ou rendez-la de nouveau visible.",
-            ),
+            NativeCueProblem::AccessibilityPermission => {
+                locale.text("allow-sonafolio-in-system-accessibility-settings-to")
+            }
+            NativeCueProblem::WindowUnavailable => {
+                locale.text("speaker-cues-are-unavailable-from-this-teams")
+            }
         });
         if let Some(notice) = self.notice.clone().or_else(|| problem.map(str::to_owned)) {
             panel = panel.child(cue_status("teams-cue-notice", notice));
@@ -60,9 +57,7 @@ impl SpeakerCuePanel {
         if self.loading {
             panel = panel.child(cue_status(
                 "teams-cue-loading",
-                locale
-                    .pick("Finding Teams windows…", "Recherche des fenêtres Teams…")
-                    .into(),
+                locale.text("finding-teams-windows").into(),
             ));
         } else if let Some(choices) = &self.choices {
             let mut list = div().flex().flex_wrap().gap_2();
@@ -76,14 +71,11 @@ impl SpeakerCuePanel {
                 ));
             }
             panel = panel
-                .child(locale.pick(
-                    "Choose a Teams meeting window. Suggestions depend on the speaking labels Teams exposes and may be unavailable.",
-                    "Choisissez une fenêtre de réunion Teams. Les suggestions dépendent des indications de prise de parole fournies par Teams et peuvent être indisponibles.",
-                ))
+                .child(locale.text("choose-a-teams-meeting-window-suggestions-depend"))
                 .child(list)
                 .child(button(
                     "teams-cue-close-list",
-                    locale.pick("Cancel", "Annuler").into(),
+                    locale.text("cancel").into(),
                     |reader, cx| {
                         reader.recording.speaker_cues.choices = None;
                         cx.notify();
@@ -99,13 +91,9 @@ impl SpeakerCuePanel {
                     .child(button(
                         "teams-cue-picker",
                         if self.selected.is_some() {
-                            locale.pick(
-                                "Choose another Teams window…",
-                                "Choisir une autre fenêtre Teams…",
-                            )
+                            locale.text("choose-another-teams-window")
                         } else {
-                            locale
-                                .pick("Watch Teams speaker cues…", "Repérer qui parle dans Teams…")
+                            locale.text("watch-teams-speaker-cues")
                         }
                         .into(),
                         Reader::pick_teams_speaker_window,
@@ -114,12 +102,7 @@ impl SpeakerCuePanel {
                     .when(self.selected.is_some(), |actions| {
                         actions.child(button(
                             "teams-cue-stop",
-                            locale
-                                .pick(
-                                    "Stop Teams speaker cues",
-                                    "Arrêter les indices de prise de parole",
-                                )
-                                .into(),
+                            locale.text("stop-teams-speaker-cues").into(),
                             |reader, cx| reader.set_teams_speaker_window(None, cx),
                             cx,
                         ))
@@ -128,29 +111,18 @@ impl SpeakerCuePanel {
         }
         if meeting_audio {
             let label = if self.remembered {
-                locale.pick(
-                    "Stop using saved voices",
-                    "Cesser d’utiliser les voix enregistrées",
-                )
+                locale.text("stop-using-saved-voices")
             } else {
-                locale.pick(
-                    "Suggest names from saved voices",
-                    "Suggérer des noms à partir des voix enregistrées",
-                )
+                locale.text("suggest-names-from-saved-voices")
             };
             let status = match voices {
-                Some(RememberedVoiceStatus::Checking) => Some(locale.pick(
-                    "Checking saved voices…",
-                    "Vérification des voix enregistrées…",
-                )),
-                Some(RememberedVoiceStatus::NoVoices) => Some(locale.pick(
-                    "Save a voice in speaker review to use it during future recordings.",
-                    "Enregistrez une voix lors de la révision des intervenants pour l’utiliser pendant de futurs enregistrements.",
-                )),
-                Some(RememberedVoiceStatus::Unavailable) => Some(locale.pick(
-                    "Saved voices are unavailable. Check the speaker component in Settings.",
-                    "Les voix enregistrées sont indisponibles. Vérifiez le composant de reconnaissance des intervenants dans les paramètres.",
-                )),
+                Some(RememberedVoiceStatus::Checking) => Some(locale.text("checking-saved-voices")),
+                Some(RememberedVoiceStatus::NoVoices) => {
+                    Some(locale.text("save-a-voice-in-speaker-review-to"))
+                }
+                Some(RememberedVoiceStatus::Unavailable) => {
+                    Some(locale.text("saved-voices-are-unavailable-check-the-speaker"))
+                }
                 Some(RememberedVoiceStatus::Listening) | None => None,
             };
             panel = panel
@@ -190,9 +162,9 @@ impl Reader {
                 panel.remembered_notice = None;
             }
             Err(error) => {
-                panel.remembered_notice = Some(language(cx).pick(
-                    format!("Could not change saved voice suggestions. {error}"),
-                    format!("Impossible de modifier les suggestions à partir des voix enregistrées. {error}"),
+                panel.remembered_notice = Some(language(cx).message(
+                    "could-not-change-saved-voice-suggestions",
+                    &[("error", (error).to_string())],
                 ));
             }
         }
@@ -223,19 +195,12 @@ impl Reader {
                 match result {
                     Ok(windows) if !windows.is_empty() => panel.choices = Some(windows),
                     Ok(_) => {
-                        panel.notice = Some(
-                            locale
-                                .pick(
-                                    "No visible Teams window was found.",
-                                    "Aucune fenêtre Teams visible n’a été trouvée.",
-                                )
-                                .into(),
-                        )
+                        panel.notice = Some(locale.text("no-visible-teams-window-was-found").into())
                     }
                     Err(error) => {
-                        panel.notice = Some(locale.pick(
-                            format!("Could not find Teams windows. {error}"),
-                            format!("Impossible de trouver les fenêtres Teams. {error}"),
+                        panel.notice = Some(locale.message(
+                            "could-not-find-teams-windows",
+                            &[("error", (error).to_string())],
                         ))
                     }
                 }
@@ -258,9 +223,9 @@ impl Reader {
                 panel.notice = None;
             }
             Err(error) => {
-                panel.notice = Some(language(cx).pick(
-                    format!("Could not change the Teams speaker cue source. {error}"),
-                    format!("Impossible de changer la source des indices de prise de parole de Teams. {error}"),
+                panel.notice = Some(language(cx).message(
+                    "could-not-change-the-teams-speaker-cue",
+                    &[("error", (error).to_string())],
                 ));
             }
         }

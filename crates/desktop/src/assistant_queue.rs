@@ -20,18 +20,9 @@ pub(super) enum Waiting {
 impl Waiting {
     pub fn label(self, locale: Language) -> &'static str {
         match self {
-            Self::Recording => locale.pick(
-                "Waiting for recording to finish…",
-                "En attente de la fin de l’enregistrement…",
-            ),
-            Self::SavingRecording => locale.pick(
-                "Waiting for the recording to save…",
-                "En attente de la sauvegarde de l’enregistrement…",
-            ),
-            Self::AnotherJob => locale.pick(
-                "Waiting for another analysis to finish…",
-                "En attente de la fin d’une autre analyse…",
-            ),
+            Self::Recording => locale.text("waiting-for-recording-to-finish"),
+            Self::SavingRecording => locale.text("waiting-for-the-recording-to-save"),
+            Self::AnotherJob => locale.text("waiting-for-another-analysis-to-finish"),
         }
     }
 }

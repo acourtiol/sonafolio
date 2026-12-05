@@ -53,7 +53,7 @@ mod native {
         pub fn can_hide_window(&self) -> bool {
             #[cfg(windows)]
             {
-                let (phase, locale) = self.state.unwrap_or((None, Language::English));
+                let (phase, locale) = self.state.unwrap_or((None, Language::ENGLISH));
                 self._icon
                     .set_tooltip(Some(format!("Sonafolio · {}", phase_label(phase, locale))))
                     .is_ok()
@@ -114,7 +114,7 @@ mod native {
                 open_library,
                 quit,
             };
-            tray.set_state(None, Language::English);
+            tray.set_state(None, Language::ENGLISH);
             Ok(tray)
         }
 
@@ -126,32 +126,18 @@ mod native {
             self.state = Some((phase, locale));
             self.status
                 .set_text(format!("Sonafolio · {}", phase_label(phase, locale)));
-            self.open.set_text(match locale {
-                Language::English => "Open Sonafolio",
-                Language::French => "Ouvrir Sonafolio",
-            });
-            self.start.set_text(match locale {
-                Language::English => "Start recording",
-                Language::French => "Démarrer l’enregistrement",
-            });
-            self.pause_resume.set_text(match (phase, locale) {
-                (Some(Phase::Paused), Language::English) => "Resume recording",
-                (Some(Phase::Paused), Language::French) => "Reprendre l’enregistrement",
-                (_, Language::English) => "Pause recording",
-                (_, Language::French) => "Mettre l’enregistrement en pause",
-            });
-            self.stop.set_text(match locale {
-                Language::English => "Stop recording",
-                Language::French => "Arrêter l’enregistrement",
-            });
-            self.open_library.set_text(match locale {
-                Language::English => "Open recordings library",
-                Language::French => "Ouvrir la bibliothèque des enregistrements",
-            });
-            self.quit.set_text(match locale {
-                Language::English => "Quit Sonafolio",
-                Language::French => "Quitter Sonafolio",
-            });
+            self.open.set_text(locale.text("tray-open-sonafolio"));
+            self.start.set_text(locale.text("tray-start-recording"));
+            self.pause_resume
+                .set_text(locale.text(if phase == Some(Phase::Paused) {
+                    "tray-resume-recording"
+                } else {
+                    "tray-pause-recording"
+                }));
+            self.stop.set_text(locale.text("tray-stop-recording"));
+            self.open_library
+                .set_text(locale.text("tray-open-recordings-library"));
+            self.quit.set_text(locale.text("tray-quit-sonafolio"));
 
             self.start
                 .set_enabled(action_allowed(TrayAction::Start, phase));
@@ -250,18 +236,13 @@ pub(super) use native::StatusTray;
 
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 fn phase_label(phase: Option<Phase>, locale: Language) -> &'static str {
-    match (phase, locale) {
-        (None, Language::English) => "Ready",
-        (None, Language::French) => "Prêt",
-        (Some(Phase::Recording), Language::English) => "Recording",
-        (Some(Phase::Recording), Language::French) => "Enregistrement",
-        (Some(Phase::Paused), Language::English) => "Paused",
-        (Some(Phase::Paused), Language::French) => "En pause",
-        (Some(Phase::Finalizing), Language::English) => "Finalizing",
-        (Some(Phase::Finalizing), Language::French) => "Finalisation",
-        (Some(Phase::Transcribing), Language::English) => "Transcribing",
-        (Some(Phase::Transcribing), Language::French) => "Transcription",
-    }
+    locale.text(match phase {
+        None => "tray-status-ready",
+        Some(Phase::Recording) => "tray-status-recording",
+        Some(Phase::Paused) => "tray-status-paused",
+        Some(Phase::Finalizing) => "tray-status-finalizing",
+        Some(Phase::Transcribing) => "tray-status-transcribing",
+    })
 }
 
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
@@ -303,10 +284,10 @@ mod tests {
 
     #[test]
     fn phase_status_is_localized() {
-        assert_eq!(phase_label(None, Language::English), "Ready");
-        assert_eq!(phase_label(None, Language::French), "Prêt");
+        assert_eq!(phase_label(None, Language::ENGLISH), "Ready");
+        assert_eq!(phase_label(None, Language::FRENCH), "Prêt");
         assert_eq!(
-            phase_label(Some(Phase::Recording), Language::French),
+            phase_label(Some(Phase::Recording), Language::FRENCH),
             "Enregistrement"
         );
     }

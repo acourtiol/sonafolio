@@ -21,11 +21,8 @@ impl Reader {
         let calendar = scope == Scope::Calendar;
         let (title, description, id, operation, status) = if calendar {
             (
-                l.pick("Google Calendar", "Google Agenda"),
-                l.pick(
-                    "Agenda reads the next 14 days of your primary calendar, including titles, times, descriptions, guests, and recurring events. Sonafolio can use those details to prepare a brief on this device.",
-                    "Agenda lit les événements des 14 prochains jours de votre agenda principal, avec leurs titres, horaires, descriptions, invités et récurrences. Sonafolio peut utiliser ces détails pour préparer une fiche sur cet appareil.",
-                ),
+                l.text("google-calendar"),
+                l.text("agenda-reads-the-next-14-days-of"),
                 "calendar-connection",
                 &self.agenda.calendar_op,
                 &self.agenda.calendar_message,
@@ -33,10 +30,7 @@ impl Reader {
         } else {
             (
                 "Google Drive",
-                l.pick(
-                    "Back up and restore notebooks in Sonafolio’s private Drive storage.",
-                    "Sauvegardez et restaurez vos carnets dans l’espace Drive privé de Sonafolio.",
-                ),
+                l.text("back-up-and-restore-notebooks-in-sonafolio"),
                 "drive-connection",
                 &self.agenda.drive_op,
                 &self.agenda.drive_message,
@@ -65,18 +59,18 @@ impl Reader {
                 )
                 .child(button(
                     (id, 1usize),
-                    l.pick("Cancel", "Annuler").into(),
+                    l.text("cancel").into(),
                     move |r, c| r.cancel_google(scope, c),
                     cx,
                 ));
         } else {
             if can_sign_in && (!onboarding || !oauth) {
                 let label = if oauth {
-                    l.pick("Reconnect", "Reconnecter")
+                    l.text("reconnect")
                 } else if calendar {
-                    l.pick("Connect Google Calendar", "Connecter Google Agenda")
+                    l.text("connect-google-calendar")
                 } else {
-                    l.pick("Connect Google Drive", "Connecter Google Drive")
+                    l.text("connect-google-drive")
                 };
                 if oauth {
                     actions = actions.child(button(
@@ -99,7 +93,7 @@ impl Reader {
             if grant.is_some() && !onboarding {
                 actions = actions.child(button(
                     (id, 4usize),
-                    l.pick("Disconnect", "Déconnecter").into(),
+                    l.text("disconnect").into(),
                     move |r, c| r.disconnect_google(scope, c),
                     cx,
                 ));
@@ -109,9 +103,9 @@ impl Reader {
             actions = actions.child(button(
                 (id, 3usize),
                 if calendar {
-                    l.pick("Open agenda", "Ouvrir l’agenda")
+                    l.text("open-agenda")
                 } else {
-                    l.pick("Open backups", "Ouvrir les sauvegardes")
+                    l.text("open-backups")
                 }
                 .into(),
                 move |r, c| {
@@ -140,31 +134,26 @@ impl Reader {
         if grant.is_some() {
             card = card.child(div().text_sm().child(
                 if calendar && oauth && !self.agenda.cache.calendar_scope_current {
-                    l.pick(
-                        "Reconnect to update Calendar permissions.",
-                        "Reconnectez Google Agenda pour actualiser les autorisations.",
-                    )
+                    l.text("reconnect-to-update-calendar-permissions")
                 } else if oauth {
-                    l.pick("Connected on this device", "Connecté sur cet appareil")
+                    l.text("connected-on-this-device")
                 } else {
-                    l.pick(
-                        "Connected via calendar link",
-                        "Connecté via un lien d’agenda",
-                    )
+                    l.text("connected-via-calendar-link")
                 },
             ));
         }
         if !can_sign_in {
-            card = card.child(div().text_sm().text_color(p.muted).child(l.pick(
-                "Google sign-in requires a configured Sonafolio build.",
-                "La connexion Google nécessite une version configurée de Sonafolio.",
-            )));
+            card = card.child(
+                div()
+                    .text_sm()
+                    .text_color(p.muted)
+                    .child(l.text("google-sign-in-requires-a-configured-sonafolio")),
+            );
         }
         if calendar {
             card = card.child(button(
                 (id, 6usize),
-                l.pick("Privacy policy", "Politique de confidentialité")
-                    .into(),
+                l.text("privacy-policy").into(),
                 |_, _| {
                     let _ = open::that_detached(super::PRIVACY);
                 },
@@ -173,8 +162,7 @@ impl Reader {
             if !onboarding {
                 card = card.child(button(
                     (id, 7usize),
-                    l.pick("Google Account connections", "Connexions au compte Google")
-                        .into(),
+                    l.text("google-account-connections").into(),
                     |_, _| {
                         let _ = open::that_detached("https://myaccount.google.com/connections");
                     },
@@ -197,10 +185,12 @@ impl Reader {
                 card = card.child(self.calendar_link_control(cx));
             }
             if !self.agenda.cache.briefs.is_empty() {
-                card = card.child(div().text_sm().text_color(p.muted).child(l.pick(
-                    "Save briefs you want to keep to a notebook before replacing or disconnecting this calendar.",
-                    "Enregistrez les fiches à conserver dans un carnet avant de remplacer ou déconnecter cet agenda.",
-                )));
+                card = card.child(
+                    div()
+                        .text_sm()
+                        .text_color(p.muted)
+                        .child(l.text("save-briefs-you-want-to-keep-to")),
+                );
             }
         }
         if !calendar && oauth {
@@ -225,7 +215,7 @@ impl Reader {
         if enabled || self.onboarding_drive_backup_library().is_some() {
             content = content.child(crate::controls::switch(
                 "automatic-drive-backups",
-                l.pick("Automatic backups", "Sauvegardes automatiques"),
+                l.text("automatic-backups"),
                 enabled,
                 |r, checked, c| r.onboarding_enable_drive_backups(checked, c),
                 cx,
@@ -233,44 +223,43 @@ impl Reader {
         }
         if let Some(root) = self.onboarding_drive_backup_library() {
             let disclosure = if enabled && !library_approved {
-                l.pick(
-                    "Confirm this folder to resume automatic backups.",
-                    "Confirmez ce dossier pour reprendre les sauvegardes automatiques.",
-                )
-                .to_owned()
+                l.text("confirm-this-folder-to-resume-automatic-backups")
+                    .to_owned()
             } else {
-                l.pick(
-                    format!("Includes completed notebooks in {} and future changes. Backups contain transcripts, private notes, slides and retained audio.", root.display()),
-                    format!("Inclut les carnets terminés dans {} et les modifications ultérieures. Les sauvegardes contiennent les transcriptions, notes privées, diapositives et l’audio conservé.", root.display()),
+                l.message(
+                    "includes-completed-notebooks-in-and-future-changes",
+                    &[("value1", (root.display()).to_string())],
                 )
             };
             content = content.child(div().text_sm().text_color(p.muted).child(disclosure));
             if enabled && !library_approved {
-                let label = l.pick(
-                    format!("Resume backups for {}", root.display()),
-                    format!("Reprendre les sauvegardes pour {}", root.display()),
+                let label = l.message(
+                    "resume-backups-for",
+                    &[("value1", (root.display()).to_string())],
                 );
-                content = content
-                    .child(div().text_sm().text_color(p.muted).child(l.pick(
-                        "Includes transcripts, private notes, slides and retained audio.",
-                        "Inclut les transcriptions, notes privées, diapositives et l’audio conservé.",
-                    )))
-                    .child(button("drive-include-existing", label, Reader::approve_legacy_drive_backup_library, cx));
+                content =
+                    content
+                        .child(div().text_sm().text_color(p.muted).child(
+                            l.text("includes-transcripts-private-notes-slides-and-retained"),
+                        ))
+                        .child(button(
+                            "drive-include-existing",
+                            label,
+                            Reader::approve_legacy_drive_backup_library,
+                            cx,
+                        ));
             }
         } else if !enabled {
-            content = content.child(div().text_sm().child(l.pick(
-                "Choose a local recording folder to enable automatic backups.",
-                "Choisissez un dossier d’enregistrement local pour activer les sauvegardes automatiques.",
-            )));
+            content = content.child(
+                div()
+                    .text_sm()
+                    .child(l.text("choose-a-local-recording-folder-to-enable")),
+            );
         }
         if enabled && library_approved && self.agenda.drive_op.is_none() {
             content = content.child(button(
                 "drive-retry-backups",
-                l.pick(
-                    "Check for notebook changes",
-                    "Vérifier les modifications des carnets",
-                )
-                .into(),
+                l.text("check-for-notebook-changes").into(),
                 Reader::refresh_drive_backup_jobs,
                 cx,
             ));
@@ -290,11 +279,7 @@ impl Reader {
             })
             .child(button(
                 "drive-folder-guide",
-                l.pick(
-                    "Use a Google Drive folder",
-                    "Utiliser un dossier Google Drive",
-                )
-                .into(),
+                l.text("use-a-google-drive-folder").into(),
                 |_, _| {
                     let _ = open::that_detached(format!("{}#drive", super::SITE));
                 },
@@ -316,8 +301,7 @@ impl Reader {
                     .child(
                         button(
                             "advanced-google",
-                            l.pick("Advanced Google settings", "Paramètres Google avancés")
-                                .into(),
+                            l.text("advanced-google-settings").into(),
                             |r, c| {
                                 r.agenda.advanced_google = !r.agenda.advanced_google;
                                 c.notify();
@@ -329,11 +313,7 @@ impl Reader {
                     .when(self.agenda.advanced_google, |row| {
                         row.child(button(
                             "google-change-client",
-                            l.pick(
-                                "Import desktop OAuth client JSON…",
-                                "Importer un client OAuth de bureau JSON…",
-                            )
-                            .into(),
+                            l.text("import-desktop-oauth-client-json").into(),
                             |r, c| r.choose_google_client(Scope::Calendar, c),
                             cx,
                         ))
@@ -352,14 +332,11 @@ impl Reader {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(workspace::heading(
-                "agenda-title",
-                l.pick("Agenda", "Agenda"),
-            ));
+            .child(workspace::heading("agenda-title", l.text("agenda")));
         if self.agenda.cache.calendar.is_some() && self.agenda.calendar_op.is_none() {
             title = title.child(button(
                 "agenda-refresh",
-                l.pick("Refresh calendar", "Actualiser l’agenda").into(),
+                l.text("refresh-calendar").into(),
                 Reader::refresh_calendar,
                 cx,
             ));
@@ -385,7 +362,7 @@ impl Reader {
                     )
                     .child(button(
                         "agenda-cancel",
-                        l.pick("Cancel", "Annuler").into(),
+                        l.text("cancel").into(),
                         |r, c| r.cancel_google(Scope::Calendar, c),
                         cx,
                     )),
@@ -402,9 +379,16 @@ impl Reader {
         }
         let skipped = self.agenda.cache.skipped;
         if skipped > 0 {
-            content=content.child(div().id("agenda-skipped").role(Role::Status).text_sm().child(l.pick(
-                format!("This calendar link contains {skipped} entries with unsupported dates or recurrence. Open Google Calendar to check them."),
-                format!("Ce lien contient {skipped} événements aux dates ou récurrences non prises en charge. Consultez-les dans Google Agenda."))));
+            content = content.child(
+                div()
+                    .id("agenda-skipped")
+                    .role(Role::Status)
+                    .text_sm()
+                    .child(l.message(
+                        "this-calendar-link-contains-entries-with-unsupported",
+                        &[("skipped", (skipped).to_string())],
+                    )),
+            );
         }
         content = match (self.agenda.cache.calendar, self.agenda.event()) {
             (None, _) => content.child(self.agenda_connect(cx)),
@@ -417,10 +401,9 @@ impl Reader {
                     .and_then(DateTime::from_timestamp_millis)
                 {
                     let when = stamp.with_timezone(&Local).format("%Y-%m-%d %H:%M");
-                    content = content.child(div().text_sm().text_color(p.muted).child(l.pick(
-                        format!("Next 14 days · Last synced {when}"),
-                        format!("14 prochains jours · Dernière synchronisation le {when}"),
-                    )));
+                    content = content.child(div().text_sm().text_color(p.muted).child(
+                        l.message("next-14-days-last-synced", &[("when", (when).to_string())]),
+                    ));
                 }
                 content.child(self.agenda_list(cx))
             }
@@ -448,32 +431,46 @@ impl Reader {
             .flex_col()
             .gap_2();
         if !self.agenda.feed_form {
-            return panel.child(
-                div().flex().child(button(
-                    "agenda-feed",
-                    l.pick("Use a calendar link", "Utiliser un lien d’agenda")
-                        .into(),
-                    |r, c| {
-                        r.agenda.feed_form = true;
-                        c.notify();
-                    },
-                    cx,
-                )),
-            );
+            return panel.child(div().flex().child(button(
+                "agenda-feed",
+                l.text("use-a-calendar-link").into(),
+                |r, c| {
+                    r.agenda.feed_form = true;
+                    c.notify();
+                },
+                cx,
+            )));
         }
         panel
-            .child(div().text_sm().text_color(p.muted).child(l.pick(
-                "In Google Calendar settings, select your calendar, open Integrate calendar, and copy Secret address in iCal format.",
-                "Dans les paramètres Google Agenda, choisissez votre agenda, ouvrez Intégrer l’agenda et copiez l’adresse secrète au format iCal.",
-            )))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(p.muted)
+                    .child(l.text("in-google-calendar-settings-select-your-calendar")),
+            )
             .child(div().w_full().min_w_0().child(self.agenda.input.clone()))
-            .child(div().flex().flex_wrap().gap_2()
-                .child(workspace::primary("agenda-subscribe", l.pick("Connect calendar link", "Connecter le lien d’agenda").into(), Reader::subscribe_calendar, cx))
-                .child(button("agenda-hide-feed", l.pick("Cancel", "Annuler").into(), |r, c| {
-                    r.agenda.feed_form = false;
-                    r.agenda.input.update(c, |f, c| f.set_value("", c));
-                    c.notify();
-                }, cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(workspace::primary(
+                        "agenda-subscribe",
+                        l.text("connect-calendar-link").into(),
+                        Reader::subscribe_calendar,
+                        cx,
+                    ))
+                    .child(button(
+                        "agenda-hide-feed",
+                        l.text("cancel").into(),
+                        |r, c| {
+                            r.agenda.feed_form = false;
+                            r.agenda.input.update(c, |f, c| f.set_value("", c));
+                            c.notify();
+                        },
+                        cx,
+                    )),
+            )
     }
 
     pub(crate) fn today_agenda(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -488,12 +485,12 @@ impl Reader {
         let l = language(cx);
         let p = colors(cx);
         let title = display_title(event, l);
-        let when = event_time(event, l == Language::French);
+        let when = event_time(event, l);
         let key = event.id.clone();
         let section = if event_instant(event, false).is_some_and(|t| t <= now) {
-            l.pick("Happening now", "En cours")
+            l.text("happening-now")
         } else {
-            l.pick("Up next", "À venir")
+            l.text("up-next")
         };
         Some(
             workspace::action(
@@ -548,7 +545,7 @@ impl Reader {
     fn agenda_list(&self, cx: &mut Context<Self>) -> Div {
         let l = language(cx);
         let p = colors(cx);
-        let french = l == Language::French;
+
         let now = Utc::now().timestamp();
         let events: Vec<_> = self
             .agenda
@@ -558,23 +555,26 @@ impl Reader {
             .collect();
         let mut list = div().flex().flex_col().gap_2();
         if events.is_empty() {
-            return list.child(div().p_4().rounded_lg().bg(p.surface).child(l.pick(
-                "No upcoming meetings in the next 14 days.",
-                "Aucune réunion prévue dans les 14 prochains jours.",
-            )));
+            return list.child(
+                div()
+                    .p_4()
+                    .rounded_lg()
+                    .bg(p.surface)
+                    .child(l.text("no-upcoming-meetings-in-the-next-14")),
+            );
         }
         let pages = events.len().div_ceil(PAGE);
         let page = self.agenda.page.min(pages - 1);
         for (index, event) in events.iter().enumerate().skip(page * PAGE).take(PAGE) {
             let key = event.id.clone();
-            let when = event_time(event, french);
+            let when = event_time(event, l);
             let title = display_title(event, l);
             let record_key = key.clone();
             let open = workspace::action(
                 ("upcoming-meeting", index),
-                l.pick(
-                    format!("Prepare {title}, {when}"),
-                    format!("Préparer {title}, {when}"),
+                l.message(
+                    "prepare",
+                    &[("title", (title).to_string()), ("when", (when).to_string())],
                 ),
                 move |r, c| r.select_agenda_event(key.clone(), c),
                 cx,
@@ -600,7 +600,7 @@ impl Reader {
                 div()
                     .text_sm()
                     .text_color(p.muted)
-                    .child(l.pick("Prepare", "Préparer")),
+                    .child(l.text("view-prepare")),
             )
             .child(glyph(icon!("arrow"), 16., p.muted));
             list = list.child(
@@ -618,7 +618,7 @@ impl Reader {
                     .when(!self.recording.busy_with_audio(), |row| {
                         row.child(crate::secondary_button(
                             ("agenda-record", index),
-                            l.pick("Record", "Enregistrer").into(),
+                            l.text("record").into(),
                             move |r, c| {
                                 r.select_agenda_event(record_key.clone(), c);
                                 r.record_event(c);
@@ -636,7 +636,7 @@ impl Reader {
                 .when(page > 0, |s| {
                     s.child(button(
                         "agenda-prev",
-                        l.pick("Previous", "Précédent").into(),
+                        l.text("previous").into(),
                         move |r, c| {
                             r.agenda.page = page - 1;
                             c.notify();
@@ -648,7 +648,7 @@ impl Reader {
                 .when(page + 1 < pages, |s| {
                     s.child(button(
                         "agenda-next",
-                        l.pick("Next", "Suivant").into(),
+                        l.text("next").into(),
                         move |r, c| {
                             r.agenda.page = page + 1;
                             c.notify();
@@ -664,7 +664,7 @@ impl Reader {
     fn agenda_detail(&self, event: &Meeting, cx: &mut Context<Self>) -> Div {
         let l = language(cx);
         let p = colors(cx);
-        let french = l == Language::French;
+
         let mut panel = div()
             .flex()
             .flex_col()
@@ -672,8 +672,7 @@ impl Reader {
             .items_start()
             .child(button(
                 "agenda-back",
-                l.pick("All upcoming meetings", "Toutes les réunions à venir")
-                    .into(),
+                l.text("all-upcoming-meetings").into(),
                 |r, c| {
                     r.agenda.selected = None;
                     c.notify();
@@ -690,7 +689,7 @@ impl Reader {
                 div()
                     .text_sm()
                     .text_color(p.muted)
-                    .child(event_time(event, french)),
+                    .child(event_time(event, l)),
             );
         if !event.attendees.is_empty() {
             panel = panel.child(div().text_sm().child(event.attendees.join(" · ")));
@@ -713,13 +712,15 @@ impl Reader {
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(l.pick("Preparation brief", "Fiche de préparation")),
+                        .child(l.text("preparation-brief")),
                 );
             if saved.invitation_hash != invitation_hash(event) {
-                card = card.child(div().text_sm().text_color(p.warning).child(l.pick(
-                    "The invitation has changed since this brief was prepared.",
-                    "L’invitation a changé depuis la préparation de cette fiche.",
-                )));
+                card = card.child(
+                    div()
+                        .text_sm()
+                        .text_color(p.warning)
+                        .child(l.text("the-invitation-has-changed-since-this-brief")),
+                );
             }
             card = card.child(saved.brief.text.clone());
             for (i, source) in saved.brief.sources.iter().enumerate() {
@@ -744,32 +745,23 @@ impl Reader {
         let candidates = self.agenda.sources_for(event);
         let previous_series_count = self.agenda.included_series_count(event);
         if previous_series_count > 0 {
-            panel = panel.child(div().text_sm().text_color(p.muted).child(l.pick(
-                format!(
-                    "{} previous meeting{} in this series will inform preparation.",
-                    previous_series_count,
-                    if previous_series_count == 1 { "" } else { "s" }
-                ),
-                format!(
-                    "{} réunion{} précédente{} de cette série peuvent aider à préparer.",
-                    previous_series_count,
-                    if previous_series_count == 1 { "" } else { "s" },
-                    if previous_series_count == 1 { "" } else { "s" }
-                ),
+            panel = panel.child(div().text_sm().text_color(p.muted).child(l.message(
+                "previous-meeting-in-this-series-will-inform",
+                &[
+                    ("previous-series-count", (previous_series_count).to_string()),
+                    (
+                        "value2",
+                        (if previous_series_count == 1 { "" } else { "s" }).to_string(),
+                    ),
+                ],
             )));
         }
         if self.agenda.prep_job.is_none() && !candidates.is_empty() {
             panel = panel.child(button(
                 "agenda-choose-sources",
-                l.pick(
-                    format!(
-                        "Choose past meetings ({})",
-                        self.agenda.selected_sources.len()
-                    ),
-                    format!(
-                        "Choisir des réunions passées ({})",
-                        self.agenda.selected_sources.len()
-                    ),
+                l.message(
+                    "choose-past-meetings",
+                    &[("value1", (self.agenda.selected_sources.len()).to_string())],
                 ),
                 |r, c| {
                     r.agenda.choosing_sources = !r.agenda.choosing_sources;
@@ -799,10 +791,12 @@ impl Reader {
                 matches.sort_by_key(|n| !self.agenda.selected_sources.contains(&n.id));
                 matches.truncate(10);
                 if matches.is_empty() {
-                    panel =
-                        panel.child(div().text_sm().text_color(p.muted).child(
-                            l.pick("No matching meetings.", "Aucune réunion correspondante."),
-                        ));
+                    panel = panel.child(
+                        div()
+                            .text_sm()
+                            .text_color(p.muted)
+                            .child(l.text("no-matching-meetings")),
+                    );
                 }
                 for (i, source) in matches.into_iter().enumerate() {
                     let id = source.id.clone();
@@ -810,9 +804,9 @@ impl Reader {
                     let label = format!(
                         "{} · {}",
                         if checked {
-                            l.pick("Included", "Incluse")
+                            l.text("included")
                         } else {
-                            l.pick("Include", "Inclure")
+                            l.text("include-2")
                         },
                         source.title
                     );
@@ -839,30 +833,32 @@ impl Reader {
         }
         let mut actions = div().flex().flex_wrap().items_center().gap_2();
         if self.agenda.prep_job.is_some() {
-            actions =
-                actions
-                    .child(div().id("prep-progress").role(Role::Status).child(
-                        l.pick("Preparing on this device…", "Préparation sur cet appareil…"),
-                    ))
-                    .child(button(
-                        "prep-cancel",
-                        l.pick("Stop preparation", "Arrêter la préparation").into(),
-                        |r, c| {
-                            if let Some(job) = &r.agenda.prep_job {
-                                job.cancel();
-                            }
-                            c.notify();
-                        },
-                        cx,
-                    ));
+            actions = actions
+                .child(
+                    div()
+                        .id("prep-progress")
+                        .role(Role::Status)
+                        .child(l.text("preparing-on-this-device")),
+                )
+                .child(button(
+                    "prep-cancel",
+                    l.text("stop-preparation").into(),
+                    |r, c| {
+                        if let Some(job) = &r.agenda.prep_job {
+                            job.cancel();
+                        }
+                        c.notify();
+                    },
+                    cx,
+                ));
         } else if self.assistant.enabled
             && self.local_setup.ready()
             && self.agenda.source_root.is_some()
         {
             let label = if brief.is_some() {
-                l.pick("Regenerate brief", "Régénérer la fiche")
+                l.text("regenerate-brief")
             } else {
-                l.pick("Prepare on this device", "Préparer sur cet appareil")
+                l.text("prepare-on-this-device")
             };
             actions = actions.child(workspace::primary(
                 "prep-generate",
@@ -873,8 +869,7 @@ impl Reader {
         } else {
             actions = actions.child(button(
                 "prep-setup",
-                l.pick("Set up the local assistant", "Configurer l’assistant local")
-                    .into(),
+                l.text("set-up-the-local-assistant").into(),
                 |r, c| {
                     r.show_settings(c);
                     r.settings_section = crate::settings::Section::Models;
@@ -886,20 +881,20 @@ impl Reader {
         if brief.is_some() {
             actions = actions.child(button(
                 "prep-copy",
-                l.pick("Copy brief", "Copier la fiche").into(),
+                l.text("copy-brief").into(),
                 Reader::copy_event_brief,
                 cx,
             ));
         }
         if !self.recording.busy_with_audio() {
-            panel = panel.child(div().text_sm().child(l.pick(
-                "Using this event in a recording saves invitation details and any prepared brief in the notebook.",
-                "Si vous utilisez cet événement dans un enregistrement, les détails de l’invitation et sa fiche seront enregistrés dans le carnet.",
-            )));
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .child(l.text("using-this-event-in-a-recording-saves")),
+            );
             actions = actions.child(button(
                 "agenda-new-recording",
-                l.pick("Use in new recording", "Utiliser dans un enregistrement")
-                    .into(),
+                l.text("use-in-new-recording").into(),
                 Reader::record_event,
                 cx,
             ));
@@ -910,7 +905,7 @@ impl Reader {
 
 fn display_title(event: &Meeting, l: Language) -> String {
     if event.title.trim().is_empty() {
-        l.pick("Calendar event", "Événement").into()
+        l.text("calendar-event").into()
     } else {
         event.title.clone()
     }

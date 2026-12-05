@@ -29,7 +29,7 @@ pub(super) struct VoiceBackfill {
 impl VoiceBackfill {
     pub(super) fn render(&self, working: bool, cx: &mut Context<Reader>) -> Div {
         let locale = language(cx);
-        let heading = locale.pick("Review voice samples", "Vérifier les échantillons vocaux");
+        let heading = locale.text("review-voice-samples");
         let mut panel = div().flex().flex_col().gap_3().child(
             div()
                 .id("voice-backfill-heading")
@@ -40,15 +40,9 @@ impl VoiceBackfill {
         );
         if working {
             let stage = if self.scan.is_some() {
-                locale.pick(
-                    "Preparing the selected samples…",
-                    "Préparation des échantillons sélectionnés…",
-                )
+                locale.text("preparing-the-selected-samples")
             } else {
-                locale.pick(
-                    "Scanning finished recordings…",
-                    "Analyse des enregistrements terminés…",
-                )
+                locale.text("scanning-finished-recordings")
             };
             return panel
                 .child(
@@ -60,23 +54,18 @@ impl VoiceBackfill {
                 )
                 .child(button(
                     "cancel-voice-backfill",
-                    locale.pick("Cancel", "Annuler").into(),
+                    locale.text("cancel").into(),
                     Reader::cancel_voice_backfill,
                     cx,
                 ));
         }
         if let Some(scan) = &self.scan {
-            let counts = locale.pick(
-                format!(
-                    "{} recordings checked · {} samples available",
-                    scan.checked,
-                    scan.candidates.len()
-                ),
-                format!(
-                    "{} enregistrements vérifiés · {} échantillons disponibles",
-                    scan.checked,
-                    scan.candidates.len()
-                ),
+            let counts = locale.message(
+                "recordings-checked-samples-available",
+                &[
+                    ("value1", (scan.checked).to_string()),
+                    ("value2", (scan.candidates.len()).to_string()),
+                ],
             );
             panel = panel.child(
                 div()
@@ -86,21 +75,15 @@ impl VoiceBackfill {
                     .child(counts),
             );
             if scan.unreadable > 0 {
-                panel = panel.child(locale.pick(
-                    format!("{} recordings could not be opened.", scan.unreadable),
-                    format!("Impossible d’ouvrir {} enregistrements.", scan.unreadable),
+                panel = panel.child(locale.message(
+                    "recordings-could-not-be-opened",
+                    &[("value1", (scan.unreadable).to_string())],
                 ));
             }
             if !scan.has_profiles {
-                panel = panel.child(locale.pick(
-                    "Add a named voice from a finished recording to start building your saved voices.",
-                    "Ajoutez une voix nommée depuis un enregistrement terminé pour commencer à mémoriser des voix.",
-                ));
+                panel = panel.child(locale.text("add-a-named-voice-from-a-finished"));
             } else if !scan.candidates.is_empty() {
-                panel = panel.child(locale.pick(
-                    "Select each sample you want to add to that person's local voice profile.",
-                    "Sélectionnez chaque échantillon à ajouter au profil vocal local de cette personne.",
-                ));
+                panel = panel.child(locale.text("select-each-sample-you-want-to-add"));
             }
             let from = self.page * PAGE_SIZE;
             for (index, candidate) in scan
@@ -112,16 +95,10 @@ impl VoiceBackfill {
             {
                 let mut label = format!("{} · {}", candidate.person_name, candidate.title);
                 if candidate.name_match_only {
-                    label.push_str(locale.pick(
-                        " · Name match to confirm",
-                        " · Correspondance de nom à confirmer",
-                    ));
+                    label.push_str(locale.text("backfill-value"));
                 }
                 if self.selected.contains(&index) {
-                    label = locale.pick(
-                        format!("Selected · {label}"),
-                        format!("Sélectionné · {label}"),
-                    );
+                    label = locale.message("backfill-selected", &[("label", (label).to_string())]);
                 }
                 panel = panel.child(button(
                     ("voice-backfill-candidate", index),
@@ -134,9 +111,7 @@ impl VoiceBackfill {
             if self.page > 0 {
                 controls = controls.child(button(
                     "voice-backfill-prev",
-                    locale
-                        .pick("Previous recordings", "Enregistrements précédents")
-                        .into(),
+                    locale.text("previous-recordings").into(),
                     |reader, cx| reader.step_voice_backfill_page(false, cx),
                     cx,
                 ));
@@ -144,9 +119,7 @@ impl VoiceBackfill {
             if from + PAGE_SIZE < scan.candidates.len() {
                 controls = controls.child(button(
                     "voice-backfill-next",
-                    locale
-                        .pick("More recordings", "Autres enregistrements")
-                        .into(),
+                    locale.text("more-recordings").into(),
                     |reader, cx| reader.step_voice_backfill_page(true, cx),
                     cx,
                 ));
@@ -155,10 +128,7 @@ impl VoiceBackfill {
                 let count = self.selected.len();
                 controls = controls.child(button(
                     "save-reviewed-voice-samples",
-                    locale.pick(
-                        format!("Save selected samples ({count})"),
-                        format!("Enregistrer les échantillons sélectionnés ({count})"),
-                    ),
+                    locale.message("save-selected-samples", &[("count", (count).to_string())]),
                     Reader::save_voice_backfill,
                     cx,
                 ));
@@ -167,7 +137,7 @@ impl VoiceBackfill {
         }
         panel.child(button(
             "close-voice-backfill",
-            locale.pick("Close review", "Fermer la vérification").into(),
+            locale.text("close-review").into(),
             Reader::cancel_voice_backfill,
             cx,
         ))
@@ -189,12 +159,7 @@ impl Reader {
             .or_else(|| self.recording.library.clone())
             .or_else(|| crate::recording::fallback_library(None))
         else {
-            self.status = locale
-                .pick(
-                    "Choose a local recordings folder first.",
-                    "Choisissez d’abord un dossier d’enregistrements local.",
-                )
-                .into();
+            self.status = locale.text("choose-a-local-recordings-folder-first").into();
             cx.notify();
             return;
         };
@@ -220,13 +185,11 @@ impl Reader {
                     Err(error) => {
                         reader.speakers.review.backfill = None;
                         reader.status = if error.kind() == io::ErrorKind::Interrupted {
-                            locale.pick("Scan cancelled.", "Analyse annulée.").into()
+                            locale.text("scan-cancelled").into()
                         } else {
-                            locale.pick(
-                                format!("Could not scan local recordings. {error}"),
-                                format!(
-                                    "Impossible d’analyser les enregistrements locaux. {error}"
-                                ),
+                            locale.message(
+                                "could-not-scan-local-recordings",
+                                &[("error", (error).to_string())],
                             )
                         };
                     }
@@ -316,29 +279,21 @@ impl Reader {
                         reader.speakers.review.backfill = None;
                         reader.speakers.review.profiles = Some(saved.profiles);
                         reader.check_voice_evaluation(cx);
-                        reader.status = locale.pick(
-                            format!(
-                                "{} voice samples saved · {} skipped",
-                                saved.added, saved.skipped
-                            ),
-                            format!(
-                                "{} échantillons vocaux enregistrés · {} ignorés",
-                                saved.added, saved.skipped
-                            ),
+                        reader.status = locale.message(
+                            "voice-samples-saved-skipped",
+                            &[
+                                ("value1", (saved.added).to_string()),
+                                ("value2", (saved.skipped).to_string()),
+                            ],
                         );
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                        reader.status = locale
-                            .pick(
-                                "Voice sample preparation cancelled.",
-                                "Préparation des échantillons vocaux annulée.",
-                            )
-                            .into();
+                        reader.status = locale.text("voice-sample-preparation-cancelled").into();
                     }
                     Err(error) => {
-                        reader.status = locale.pick(
-                            format!("Could not add the voice samples. {error}"),
-                            format!("Impossible d’ajouter les échantillons vocaux. {error}"),
+                        reader.status = locale.message(
+                            "could-not-add-the-voice-samples",
+                            &[("error", (error).to_string())],
                         );
                     }
                 }

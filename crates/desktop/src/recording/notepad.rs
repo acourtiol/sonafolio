@@ -193,7 +193,7 @@ impl CapturePad {
                             .role(Role::Heading)
                             .aria_level(3)
                             .text_lg()
-                            .child(l.pick("Private notepad", "Notes privées")),
+                            .child(l.text("private-notepad")),
                     )
                     .children(actions),
             )
@@ -359,10 +359,7 @@ impl Reader {
             })
             .or_else(|| suggested_title(&book.notes))?;
         let shown = abbreviated_title(&title);
-        let label = language(cx).pick(
-            format!("Suggested title · {shown}"),
-            format!("Titre suggéré · {shown}"),
-        );
+        let label = language(cx).message("suggested-title", &[("shown", (shown).to_string())]);
         let original = book.title.clone();
         Some(
             super::super::button(
@@ -405,10 +402,7 @@ impl Reader {
                 .update(cx, |input, c| input.append_paragraph(notes, c))
         {
             self.status = language(cx)
-                .pick(
-                    "Your notepad is full. The meeting brief is saved in Agenda.",
-                    "Votre bloc-notes est plein. La fiche de préparation reste dans l’agenda.",
-                )
+                .text("your-notepad-is-full-the-meeting-brief")
                 .into();
             cx.notify();
             return false;
@@ -439,10 +433,7 @@ impl Reader {
             .as_ref()
             .map(|s| s.previous_formatting.clone())
             .unwrap_or_default();
-        let placeholder = language(cx).pick(
-            "Write an agenda or your own meeting notes…",
-            "Saisissez un ordre du jour ou vos notes de réunion…",
-        );
+        let placeholder = language(cx).text("write-an-agenda-or-your-own-meeting");
         let input = cx.new(|cx| {
             MultilineTextInput::with_rich_value(
                 cx.focus_handle(),
@@ -522,11 +513,8 @@ impl Reader {
                 {
                     pad.status = match result {
                         Err(error) => error.to_string(),
-                        Ok(()) => recording_error.unwrap_or_else(|| {
-                            language(cx)
-                                .pick("Saved on this computer", "Enregistré sur cet ordinateur")
-                                .into()
-                        }),
+                        Ok(()) => recording_error
+                            .unwrap_or_else(|| language(cx).text("saved-on-this-computer").into()),
                     };
                     cx.notify();
                 }

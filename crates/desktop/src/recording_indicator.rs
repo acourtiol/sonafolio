@@ -262,11 +262,8 @@ fn open_indicator(
     let reader = cx.weak_entity();
     let locale = language(cx);
     let title = match mode {
-        Mode::Floating => locale.pick(
-            "Sonafolio Recording Controls",
-            "Commandes d’enregistrement Sonafolio",
-        ),
-        Mode::Compact => locale.pick("Sonafolio Compact Console", "Console compacte Sonafolio"),
+        Mode::Floating => locale.text("sonafolio-recording-controls"),
+        Mode::Compact => locale.text("sonafolio-compact-console"),
     };
     let mut native_error = None;
     let handle = cx
@@ -380,7 +377,7 @@ fn compact_caption(latest: Option<(CaptionStatus, Option<Caption>)>, locale: Lan
         Some((_, Some(caption))) => {
             let source = match caption.source {
                 CaptionSource::Microphone => "Microphone",
-                CaptionSource::Meeting => locale.pick("Meeting audio", "Audio de la réunion"),
+                CaptionSource::Meeting => locale.text("meeting-audio"),
             };
             let text = caption
                 .text
@@ -391,24 +388,12 @@ fn compact_caption(latest: Option<(CaptionStatus, Option<Caption>)>, locale: Lan
                 .join(" ");
             format!("{source} · {text}")
         }
-        Some((CaptionStatus::Paused, None)) => locale
-            .pick("Captions paused.", "Sous-titres en pause.")
-            .into(),
+        Some((CaptionStatus::Paused, None)) => locale.text("captions-paused").into(),
         Some((CaptionStatus::Degraded, None)) => locale
-            .pick(
-                "Live captions are delayed or unavailable.",
-                "Les sous-titres en direct sont retardés ou indisponibles.",
-            )
+            .text("live-captions-are-delayed-or-unavailable")
             .into(),
-        Some(_) => locale
-            .pick("Waiting for speech…", "En attente de paroles…")
-            .into(),
-        None => locale
-            .pick(
-                "Live captions are off.",
-                "Les sous-titres en direct sont désactivés.",
-            )
-            .into(),
+        Some(_) => locale.text("waiting-for-speech").into(),
+        None => locale.text("live-captions-are-off").into(),
     }
 }
 
@@ -493,18 +478,18 @@ impl Render for RecordingIndicator {
         let palette = colors(cx);
         let paused = self.state.phase == Phase::Paused;
         let phase = if paused {
-            locale.pick("Paused", "En pause")
+            locale.text("paused")
         } else {
-            locale.pick("Recording", "Enregistrement")
+            locale.text("recording-recording")
         };
         let time = timestamp(self.state.elapsed_secs.saturating_mul(1_000));
         let mut header = format!("{phase} · {time}");
-        let error = locale.pick("Microphone error", "Erreur du micro");
-        let mute_differs = locale.pick("Check mic mute", "Vérifier le micro");
-        let device_muted = locale.pick("Device mic muted", "Micro système coupé");
-        let low_disk = locale.pick("Low disk space", "Espace disque faible");
+        let error = locale.text("microphone-error");
+        let mute_differs = locale.text("check-mic-mute");
+        let device_muted = locale.text("device-mic-muted");
+        let low_disk = locale.text("low-disk-space");
         let level_label = if self.state.microphone_muted {
-            let muted = locale.pick("Mic muted", "Micro coupé");
+            let muted = locale.text("mic-muted");
             header.push_str(&format!(" · {muted}"));
             muted
         } else {
@@ -589,7 +574,7 @@ impl Render for RecordingIndicator {
                 |row| {
                     row.child(indicator_button(
                         "indicator-expand",
-                        locale.pick("Expand console", "Agrandir la console"),
+                        locale.text("expand-console"),
                         Some(Reader::expand_recording_console),
                         &self.reader,
                         cx,
@@ -634,9 +619,9 @@ impl Render for RecordingIndicator {
                         "indicator-microphone",
                         if self.state.microphone_mute_pending {
                             if self.state.microphone_muted {
-                                locale.pick("Opening mic…", "Ouverture du micro…")
+                                locale.text("opening-mic")
                             } else {
-                                locale.pick("Muting mic…", "Coupure du micro…")
+                                locale.text("muting-mic")
                             }
                         } else {
                             microphone_button(self.state.microphone_muted, locale)
@@ -649,9 +634,9 @@ impl Render for RecordingIndicator {
                     .child(indicator_button(
                         "indicator-pause",
                         if paused {
-                            locale.pick("Resume", "Reprendre")
+                            locale.text("resume")
                         } else {
-                            locale.pick("Pause", "Pause")
+                            locale.text("pause")
                         },
                         Some(Reader::pause_or_resume),
                         &self.reader,
@@ -659,7 +644,7 @@ impl Render for RecordingIndicator {
                     ))
                     .child(indicator_button(
                         "indicator-stop",
-                        locale.pick("Stop and save", "Arrêter et enregistrer"),
+                        locale.text("stop-and-save"),
                         Some(Reader::stop_recording),
                         &self.reader,
                         cx,
@@ -685,7 +670,7 @@ impl Render for RecordingIndicator {
                         .when_some(self.state.meeting_level, |meters, level| {
                             meters.child(indicator_meter(
                                 "indicator-meeting-level",
-                                locale.pick("Meeting audio", "Audio de la réunion"),
+                                locale.text("meeting-audio"),
                                 if paused { 0 } else { level },
                                 cx,
                             ))
@@ -698,9 +683,9 @@ impl Render for RecordingIndicator {
 
 pub(super) fn microphone_button(muted: bool, locale: Language) -> &'static str {
     if muted {
-        locale.pick("Unmute microphone", "Réactiver le micro")
+        locale.text("unmute-microphone")
     } else {
-        locale.pick("Mute microphone", "Couper le micro")
+        locale.text("mute-microphone")
     }
 }
 
@@ -775,10 +760,7 @@ fn indicator_meter(id: &'static str, label: &'static str, level: u8, cx: &App) -
 impl Reader {
     pub(super) fn render_indicator_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = language(cx);
-        let heading = locale.pick(
-            "Floating recording controls",
-            "Commandes d’enregistrement flottantes",
-        );
+        let heading = locale.text("floating-recording-controls");
         let settings = self.recording_indicator.settings;
         let mut controls = div()
             .flex()
@@ -786,7 +768,7 @@ impl Reader {
             .gap_3()
             .child(crate::controls::switch(
                 "indicator-enabled",
-                locale.pick("Show while recording", "Afficher pendant l’enregistrement"),
+                locale.text("show-while-recording"),
                 settings.enabled,
                 |reader, checked, cx| {
                     reader.change_indicator(|settings| settings.enabled = checked, cx)
@@ -796,7 +778,7 @@ impl Reader {
         if supports_compact_console() {
             controls = controls.child(crate::controls::switch(
                 "compact-console-on-start",
-                locale.pick("Start in compact mode", "Ouvrir en mode compact"),
+                locale.text("start-in-compact-mode"),
                 settings.compact_on_start,
                 |reader, checked, cx| {
                     reader.change_indicator(|settings| settings.compact_on_start = checked, cx)
@@ -808,7 +790,7 @@ impl Reader {
             controls = controls
                 .child(crate::controls::switch(
                     "indicator-levels",
-                    locale.pick("Audio levels", "Niveaux audio"),
+                    locale.text("audio-levels"),
                     settings.show_level_meter,
                     |reader, checked, cx| {
                         reader.change_indicator(|settings| settings.show_level_meter = checked, cx)
@@ -817,7 +799,7 @@ impl Reader {
                 ))
                 .child(crate::controls::switch(
                     "indicator-name",
-                    locale.pick("Recording name", "Nom de l’enregistrement"),
+                    locale.text("recording-name"),
                     settings.show_session_name,
                     |reader, checked, cx| {
                         reader.change_indicator(|settings| settings.show_session_name = checked, cx)
@@ -827,7 +809,7 @@ impl Reader {
             if cfg!(windows) {
                 controls = controls.child(crate::controls::switch(
                     "indicator-hide-in-share",
-                    locale.pick("Hide in screen capture", "Masquer dans la capture d’écran"),
+                    locale.text("hide-in-screen-capture"),
                     settings.exclude_from_capture,
                     |reader, checked, cx| {
                         reader.change_indicator(
@@ -869,9 +851,9 @@ impl Reader {
                     .apply_mode_capture_exclusion(Mode::Floating, exclude, cx)
         {
             self.recording_indicator.settings = previous;
-            self.status = language(cx).pick(
-                format!("Could not change protection for the floating controls. {error}"),
-                format!("Impossible de modifier la protection des commandes flottantes. {error}"),
+            self.status = language(cx).message(
+                "could-not-change-protection-for-the-floating",
+                &[("error", (error).to_string())],
             );
             cx.notify();
             return;
@@ -898,16 +880,16 @@ mod tests {
         assert_eq!(
             compact_caption(
                 Some((CaptionStatus::Paused, Some(latest))),
-                Language::French
+                Language::FRENCH
             ),
             "Audio de la réunion · Première ligne Seconde ligne"
         );
         assert_eq!(
-            compact_caption(None, Language::English),
+            compact_caption(None, Language::ENGLISH),
             "Live captions are off."
         );
         assert_eq!(
-            compact_caption(Some((CaptionStatus::Listening, None)), Language::English),
+            compact_caption(Some((CaptionStatus::Listening, None)), Language::ENGLISH),
             "Waiting for speech…"
         );
     }

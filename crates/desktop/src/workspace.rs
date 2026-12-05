@@ -229,11 +229,11 @@ pub(super) enum NotebookTab {
 impl NotebookTab {
     fn label(self, l: Language) -> &'static str {
         match self {
-            Self::Notes => l.pick("Notes", "Notes"),
-            Self::Transcript => l.pick("Transcript", "Transcription"),
-            Self::Presentations => l.pick("Presentations", "Présentations"),
-            Self::People => l.pick("People", "Personnes"),
-            Self::Details => l.pick("Details", "Détails"),
+            Self::Notes => l.text("notes"),
+            Self::Transcript => l.text("workspace-transcript"),
+            Self::Presentations => l.text("presentations"),
+            Self::People => l.text("people"),
+            Self::Details => l.text("details"),
         }
     }
 }
@@ -249,11 +249,11 @@ enum Destination {
 impl Destination {
     fn title(self, l: Language) -> &'static str {
         match self {
-            Self::Today => l.pick("Today", "Aujourd’hui"),
-            Self::Meetings => l.pick("Meetings", "Réunions"),
-            Self::Agenda => l.pick("Agenda", "Agenda"),
-            Self::Record => l.pick("New recording", "Nouvel enregistrement"),
-            Self::Settings => l.pick("Settings", "Paramètres"),
+            Self::Today => l.text("today"),
+            Self::Meetings => l.text("meetings"),
+            Self::Agenda => l.text("agenda"),
+            Self::Record => l.text("new-recording"),
+            Self::Settings => l.text("settings"),
         }
     }
     fn icon(self) -> &'static [u8] {
@@ -399,7 +399,7 @@ impl Reader {
                 s.child(
                     action(
                         "mobile-menu",
-                        l.pick("Navigation menu", "Menu de navigation").into(),
+                        l.text("navigation-menu").into(),
                         |r, c| {
                             r.nav_menu_open = !r.nav_menu_open;
                             c.notify();
@@ -414,7 +414,7 @@ impl Reader {
                     .focus_visible(|s| s.border_color(bright))
                     .text_sm()
                     .child(if self.nav_menu_open {
-                        l.pick("Close menu", "Fermer le menu")
+                        l.text("close-menu")
                     } else {
                         "Menu"
                     }),
@@ -555,7 +555,7 @@ impl Reader {
                         quiet
                     },
                 ))
-                .when(!compact, |s| s.child(label));
+                .when(!compact, |s| s.child(div().flex_1().min_w_0().child(label)));
             if available {
                 rail = rail.child(
                     action(
@@ -565,11 +565,9 @@ impl Reader {
                         cx,
                     )
                     .when(current, |control| {
-                        control.aria_description(l.pick("Current page", "Page actuelle"))
+                        control.aria_description(l.text("current-page"))
                     })
-                    .when(compact, |control| {
-                        control.tooltip(move |_, cx| cx.new(|_| Tooltip(label.into())).into())
-                    })
+                    .tooltip(move |_, cx| cx.new(|_| Tooltip(label.into())).into())
                     .rounded_md()
                     .py_2()
                     .px_2()
@@ -619,9 +617,7 @@ impl Reader {
                 .text_xs()
                 .text_color(quiet)
                 .child(glyph(icon!("lock"), 14., quiet))
-                .when(!compact, |s| {
-                    s.child(l.pick("On this device", "Sur cet appareil"))
-                }),
+                .when(!compact, |s| s.child(l.text("on-this-device"))),
         )
     }
 
@@ -641,7 +637,7 @@ impl Reader {
         {
             meta.push(
                 date.with_timezone(&chrono::Local)
-                    .format(l.pick("%b %d, %Y", "%d/%m/%Y"))
+                    .format(l.text("b-d-y"))
                     .to_string(),
             );
         }
@@ -653,15 +649,12 @@ impl Reader {
             meta.push(book.app.clone());
         }
         if book.recovered {
-            meta.push(
-                l.pick("Recovered recording", "Enregistrement récupéré")
-                    .into(),
-            );
+            meta.push(l.text("recovered-recording").into());
         }
         let mut tabs = div()
             .id("notebook-tabs")
             .role(Role::TabList)
-            .aria_label(l.pick("Meeting views", "Vues de la réunion"))
+            .aria_label(l.text("meeting-views"))
             .flex()
             .flex_wrap()
             .gap_1()
@@ -754,7 +747,7 @@ impl Reader {
                         |s| {
                             s.child(primary(
                                 "share-minutes",
-                                l.pick("Share minutes", "Partager le compte rendu").into(),
+                                l.text("share-minutes").into(),
                                 Self::share_minutes,
                                 cx,
                             ))
@@ -815,21 +808,19 @@ impl Reader {
                             .items_center()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(glyph(icon!("notes"), 18., p.accent))
-                            .child(l.pick("Private notes", "Notes privées")),
+                            .child(l.text("private-notes")),
                     )
                     .when(self.local_path.is_some(), |s| {
                         s.child(super::button(
                             "notes-edit",
-                            l.pick("Edit notes", "Modifier les notes").into(),
+                            l.text("edit-notes").into(),
                             Self::open_notes_editor,
                             cx,
                         ))
                     }),
             )
             .child(if book.notes.trim().is_empty() {
-                div()
-                    .text_color(p.muted)
-                    .child(l.pick("No notes yet.", "Aucune note pour le moment."))
+                div().text_color(p.muted).child(l.text("no-notes-yet"))
             } else {
                 div().line_height(px(24.)).child(formatted_notes_view(
                     &book.notes,
@@ -862,13 +853,9 @@ impl Reader {
             .when(book.meeting_cues.names_to_review() > 0, |panel| {
                 let count = book.meeting_cues.names_to_review();
                 let label = if count == 1 {
-                    l.pick("Review 1 speaker name", "Vérifier 1 nom d’intervenant")
-                        .to_owned()
+                    l.text("review-1-speaker-name").to_owned()
                 } else {
-                    l.pick(
-                        format!("Review {count} speaker names"),
-                        format!("Vérifier {count} noms d’intervenants"),
-                    )
+                    l.message("review-speaker-names", &[("count", (count).to_string())])
                 };
                 panel.child(super::button(
                     "review-meeting-names",
@@ -882,7 +869,7 @@ impl Reader {
         let mut follow = div().w_full().flex().flex_wrap().gap_2();
         follow = follow.child(super::button(
             "open-questions",
-            l.pick("Ask a question", "Poser une question").into(),
+            l.text("ask-a-question").into(),
             if self.has_chat_return() {
                 Self::return_to_chat
             } else {
@@ -894,9 +881,9 @@ impl Reader {
         follow = follow.child(super::button(
             "overview-more",
             if more_open {
-                l.pick("Less", "Moins")
+                l.text("less")
             } else {
-                l.pick("More", "Plus")
+                l.text("more")
             }
             .into(),
             |reader, cx| {
@@ -910,7 +897,7 @@ impl Reader {
         if more_open {
             follow = follow.child(super::button(
                 "overview-summary-details",
-                l.pick("Summary options", "Options du résumé").into(),
+                l.text("summary-options").into(),
                 Self::show_summary,
                 cx,
             ));
@@ -919,14 +906,13 @@ impl Reader {
             follow = follow
                 .child(super::button(
                     "notebook-moments",
-                    l.pick("Actions and decisions", "Actions et décisions")
-                        .into(),
+                    l.text("actions-and-decisions").into(),
                     Self::show_notebook_moments,
                     cx,
                 ))
                 .child(super::button(
                     "notebook-recap",
-                    l.pick("Draft a recap", "Rédiger un compte rendu").into(),
+                    l.text("draft-a-recap").into(),
                     Self::show_notebook_drafts,
                     cx,
                 ));
@@ -940,12 +926,12 @@ impl Reader {
                     div()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(l.pick("Work with this meeting", "Exploiter cette réunion")),
+                        .child(l.text("work-with-this-meeting")),
                 )
                 .child(follow),
         );
         if let Some(slide) = book.slides.first() {
-            let title = l.pick("Presented in this meeting", "Présenté pendant la réunion");
+            let title = l.text("presented-in-this-meeting");
             let caption = slide
                 .ocr_text
                 .as_deref()
@@ -1011,9 +997,9 @@ impl Reader {
                 .as_ref()
                 .is_some_and(|audio| audio.is_playing())
             {
-                l.pick("Pause audio", "Suspendre l’écoute")
+                l.text("pause-audio")
             } else {
-                l.pick("Listen to the recording", "Écouter l’enregistrement")
+                l.text("listen-to-the-recording")
             };
             overview = overview.child(super::button(
                 "overview-listen",

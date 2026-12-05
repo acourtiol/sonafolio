@@ -95,40 +95,29 @@ impl Reader {
         let locale = language(cx);
         let status = self.listing_summaries.states.get(&listing.path)?;
         let (label, generate) = match status {
-            SummaryStatus::Ready => (locale.pick("View summary", "Voir le résumé").into(), false),
-            SummaryStatus::Stale => (
-                locale
-                    .pick("Summary out of date", "Résumé à actualiser")
-                    .into(),
-                false,
-            ),
+            SummaryStatus::Ready => (locale.text("view-summary").into(), false),
+            SummaryStatus::Stale => (locale.text("summary-out-of-date").into(), false),
             SummaryStatus::Missing if !self.assistant.enabled => {
                 return Some(
                     div()
                         .text_sm()
-                        .child(locale.pick("No summary yet", "Aucun résumé pour le moment"))
+                        .child(locale.text("no-summary-yet"))
                         .into_any_element(),
                 );
             }
             SummaryStatus::Missing if self.remote_inference.assistant.enabled => {
                 match self.remote_inference.assistant.endpoint() {
                     Ok(endpoint) => (
-                        locale.pick(
-                            format!("Generate summary via {}", endpoint.origin()),
-                            format!("Générer le résumé via {}", endpoint.origin()),
+                        locale.message(
+                            "generate-summary-via",
+                            &[("value1", (endpoint.origin()).to_string())],
                         ),
                         true,
                     ),
-                    Err(_) => (
-                        locale.pick("Set up summary", "Configurer le résumé").into(),
-                        false,
-                    ),
+                    Err(_) => (locale.text("set-up-summary").into(), false),
                 }
             }
-            SummaryStatus::Missing => (
-                locale.pick("Generate summary", "Générer le résumé").into(),
-                true,
-            ),
+            SummaryStatus::Missing => (locale.text("generate-summary").into(), true),
         };
         let accessible = format!("{label} · {}", listing.title);
         let path = listing.path.clone();

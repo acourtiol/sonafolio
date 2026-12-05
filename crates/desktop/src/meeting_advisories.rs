@@ -55,11 +55,7 @@ impl MeetingAdvisories {
             next_id: 0,
             main_window,
             add_app: cx.new(|cx| {
-                TextEntry::localized(
-                    cx.focus_handle(),
-                    "Process name or macOS bundle ID",
-                    "Nom du processus ou identifiant de l’application macOS",
-                )
+                TextEntry::localized(cx.focus_handle(), "process-name-or-macos-bundle-id")
             }),
             notice: None,
             popup: None,
@@ -265,8 +261,8 @@ impl Reader {
         if !supports_microphone_activity() {
             return None;
         }
-        let t = |english, french| language(cx).pick(english, french);
-        let heading = t("Meeting detection", "Détection des réunions");
+
+        let heading = language(cx).text("meeting-detection");
         let mut section = div()
             .id("meeting-advisory-settings")
             .role(Role::Group)
@@ -274,13 +270,23 @@ impl Reader {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().id("meeting-advisory-heading").role(Role::Heading).aria_level(3).child(heading))
-            .child(div().text_sm().child(t(
-                "Get a reminder when a listed app starts using the microphone or when a recorded call appears to end. You choose when to start and stop.",
-                "Recevez un rappel lorsqu’une application de la liste utilise le micro ou lorsqu’un appel enregistré semble se terminer. Vous choisissez quand démarrer et arrêter.",
-            )));
+            .child(
+                div()
+                    .id("meeting-advisory-heading")
+                    .role(Role::Heading)
+                    .aria_level(3)
+                    .child(heading),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .child(language(cx).text("get-a-reminder-when-a-listed-app")),
+            );
         let enabled = self.meeting_advisories.settings.enabled;
-        let choices = [(true, t("On", "Activée")), (false, t("Off", "Désactivée"))];
+        let choices = [
+            (true, language(cx).text("on")),
+            (false, language(cx).text("off")),
+        ];
         let mut toggle = div().flex().gap_2();
         for (index, (value, label)) in choices.into_iter().enumerate() {
             toggle = toggle.child(option(
@@ -296,7 +302,8 @@ impl Reader {
         }
         let mut apps = div().flex().flex_col().gap_1();
         for (index, name) in self.meeting_advisories.settings.apps.iter().enumerate() {
-            let remove = language(cx).pick(format!("Remove {name}"), format!("Retirer {name}"));
+            let remove =
+                language(cx).message("meeting-advisories-remove", &[("name", (name).to_string())]);
             let name = name.clone();
             apps = apps.child(
                 div()
@@ -322,13 +329,9 @@ impl Reader {
         }
         let empty = self.meeting_advisories.settings.apps.is_empty();
         let app_input = self.meeting_advisories.add_app.clone();
-        let add = language(cx)
-            .pick("Add app", "Ajouter une application")
-            .to_owned();
-        let reset = language(cx)
-            .pick("Restore default apps", "Rétablir la liste par défaut")
-            .to_owned();
-        let none = language(cx).pick("No apps selected.", "Aucune application sélectionnée.");
+        let add = language(cx).text("add-app").to_owned();
+        let reset = language(cx).text("restore-default-apps").to_owned();
+        let none = language(cx).text("no-apps-selected");
         section = section
             .child(toggle)
             .when(empty, |section| section.child(div().text_sm().child(none)))
@@ -361,10 +364,7 @@ impl Reader {
             self.update_meeting_settings(cx);
         } else if !input.trim().is_empty() {
             self.status = language(cx)
-                .pick(
-                    "Enter a new process name or macOS bundle ID.",
-                    "Saisissez un nouveau nom de processus ou identifiant d’application macOS.",
-                )
+                .text("enter-a-new-process-name-or-macos")
                 .into();
             cx.notify();
         }
@@ -386,28 +386,20 @@ impl Notice {
         let palette = colors(cx);
         let (heading, instruction, confirm, dismiss, id) = match &self.advisory {
             Advisory::Review(app) => (
-                locale.pick(
-                    format!("Call detected in {}", app.process.name),
-                    format!("Appel détecté dans {}", app.process.name),
+                locale.message(
+                    "call-detected-in",
+                    &[("value1", (app.process.name).to_string())],
                 ),
-                locale.pick(
-                    "Review your recording settings for this call.",
-                    "Vérifiez les réglages d’enregistrement de cet appel.",
-                ),
-                locale.pick("Review recording", "Préparer l’enregistrement"),
-                locale.pick("Dismiss", "Ignorer"),
+                locale.text("review-your-recording-settings-for-this-call"),
+                locale.text("review-recording"),
+                locale.text("dismiss"),
                 "call-detected",
             ),
             Advisory::End => (
-                locale
-                    .pick("The call may have ended", "L’appel semble terminé")
-                    .to_owned(),
-                locale.pick(
-                    "Your recording is still running.",
-                    "Votre enregistrement est toujours en cours.",
-                ),
-                locale.pick("Stop and save", "Arrêter et enregistrer"),
-                locale.pick("Keep recording", "Continuer l’enregistrement"),
+                locale.text("the-call-may-have-ended").to_owned(),
+                locale.text("your-recording-is-still-running"),
+                locale.text("stop-and-save"),
+                locale.text("keep-recording"),
                 "call-may-have-ended",
             ),
         };
@@ -514,7 +506,7 @@ fn open_call_popup(
         (area.size.height - popup_size.height - px(18.)).max(px(0.)),
     );
     let reader = cx.weak_entity();
-    let title = language(cx).pick("Sonafolio Meeting Reminder", "Rappel de réunion Sonafolio");
+    let title = language(cx).text("sonafolio-meeting-reminder");
     let mut configured = false;
     let popup = cx
         .open_window(

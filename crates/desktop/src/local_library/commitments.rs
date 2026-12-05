@@ -162,7 +162,7 @@ impl Reader {
                         div()
                             .font_family(DISPLAY)
                             .text_size(px(27.))
-                            .child(locale.pick("Your commitments", "Vos engagements")),
+                            .child(locale.text("your-commitments")),
                     )
                     .when(library.collections.len() > 1, |row| {
                         let chosen = library
@@ -171,9 +171,7 @@ impl Reader {
                             .as_ref()
                             .and_then(|id| library.collections.iter().find(|c| &c.0 == id))
                             .map(|c| c.1.as_str())
-                            .unwrap_or_else(|| {
-                                locale.pick("All collections", "Toutes les collections")
-                            });
+                            .unwrap_or_else(|| locale.text("all-collections"));
                         row.child(
                             button(
                                 "today-commitments-filter",
@@ -194,9 +192,7 @@ impl Reader {
         if library.view.commitments_filter_open {
             let mut choices = div().flex().flex_wrap().gap_2().child(button(
                 "today-commitments-all",
-                locale
-                    .pick("All collections", "Toutes les collections")
-                    .into(),
+                locale.text("all-collections").into(),
                 |reader, cx| {
                     if let Some(library) = &mut reader.local_library {
                         library.view.commitment_collection = None;
@@ -230,7 +226,7 @@ impl Reader {
                     .role(Role::Status)
                     .text_sm()
                     .text_color(p.muted)
-                    .child(locale.pick("Updating commitment…", "Mise à jour de l’engagement…")),
+                    .child(locale.text("updating-commitment")),
             );
         } else if library.commitment_scan.is_some() && library.commitments.is_some() {
             section = section.child(
@@ -239,9 +235,7 @@ impl Reader {
                     .role(Role::Status)
                     .text_sm()
                     .text_color(p.muted)
-                    .child(
-                        locale.pick("Refreshing commitments…", "Actualisation des engagements…"),
-                    ),
+                    .child(locale.text("refreshing-commitments")),
             );
         }
         let Some(list) = &library.commitments else {
@@ -253,10 +247,7 @@ impl Reader {
                             .role(Role::Status)
                             .text_sm()
                             .text_color(p.muted)
-                            .child(locale.pick(
-                                "Finding your open commitments…",
-                                "Recherche de vos engagements à faire…",
-                            )),
+                            .child(locale.text("finding-your-open-commitments")),
                     )
                     .into_any_element(),
             );
@@ -267,10 +258,12 @@ impl Reader {
             .filter(|entry| entry.in_collection(library.view.commitment_collection.as_deref()))
             .collect();
         if matching.is_empty() && !list.needs_identity && list.unavailable == 0 {
-            section = section.child(div().text_sm().text_color(p.muted).child(locale.pick(
-                "No open commitments in these collections.",
-                "Aucun engagement à faire dans ces collections.",
-            )));
+            section = section.child(
+                div()
+                    .text_sm()
+                    .text_color(p.muted)
+                    .child(locale.text("no-open-commitments-in-these-collections")),
+            );
         }
         let shown = if library.view.commitments_expanded {
             matching.len()
@@ -280,16 +273,17 @@ impl Reader {
         for (index, entry) in matching.iter().take(shown).enumerate() {
             let path = entry.path.clone();
             let at = entry.moment.elapsed_ms;
-            let source = locale.pick(
-                format!("{} · {}", entry.title, elapsed_stamp(at)),
-                format!("{} · {}", entry.title, elapsed_stamp(at)),
+            let source = locale.message(
+                "commitments-value",
+                &[
+                    ("value1", (entry.title).to_string()),
+                    ("value2", (elapsed_stamp(at)).to_string()),
+                ],
             );
             let moment = entry.moment.clone();
             let action_path = path.clone();
-            let done_label = locale.pick(
-                format!("Mark complete · {}", moment.text),
-                format!("Marquer comme terminé · {}", moment.text),
-            );
+            let done_label =
+                locale.message("mark-complete", &[("value1", (moment.text).to_string())]);
             section = section.child(
                 div()
                     .w_full()
@@ -337,7 +331,7 @@ impl Reader {
                     .child(
                         button(
                             ("today-commitment-done", index),
-                            locale.pick("Done", "Terminé").into(),
+                            locale.text("commitments-done").into(),
                             move |reader, cx| {
                                 reader.complete_today_commitment(
                                     action_path.clone(),
@@ -355,9 +349,9 @@ impl Reader {
             section = section.child(button(
                 "today-commitments-more",
                 if library.view.commitments_expanded {
-                    locale.pick("Show fewer", "Afficher moins")
+                    locale.text("show-fewer")
                 } else {
-                    locale.pick("Show all", "Tout afficher")
+                    locale.text("show-all")
                 }
                 .into(),
                 |reader, cx| {
@@ -372,20 +366,32 @@ impl Reader {
         if list.needs_identity {
             let identity_missing = self.local_identity.name.trim().is_empty();
             section = section.child(
-                div().flex().flex_wrap().items_center().gap_2()
-                    .child(div().text_sm().text_color(p.muted).child(if identity_missing {
-                        locale.pick("Some assignments need your identity.", "Certaines attributions nécessitent votre identité.")
-                    } else {
-                        locale.pick("Review participant names in meetings with ambiguous assignments.",
-                            "Vérifiez les noms des participants dans les réunions aux attributions ambiguës.")
-                    }))
-                    .when(identity_missing, |row| row.child(button(
-                        "today-commitments-identity",
-                        locale.pick("Set your identity…", "Définir votre identité…").into(),
-                        |reader, cx| {
-                            reader.settings_section = crate::settings::Section::General;
-                            reader.show_settings(cx);
-                        }, cx))),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(p.muted)
+                            .child(if identity_missing {
+                                locale.text("some-assignments-need-your-identity")
+                            } else {
+                                locale.text("review-participant-names-in-meetings-with-ambiguous")
+                            }),
+                    )
+                    .when(identity_missing, |row| {
+                        row.child(button(
+                            "today-commitments-identity",
+                            locale.text("set-your-identity").into(),
+                            |reader, cx| {
+                                reader.settings_section = crate::settings::Section::General;
+                                reader.show_settings(cx);
+                            },
+                            cx,
+                        ))
+                    }),
             );
         }
         if list.unavailable > 0 {
@@ -395,14 +401,14 @@ impl Reader {
                     .role(Role::Status)
                     .text_sm()
                     .text_color(p.muted)
-                    .child(locale.pick(
-                        format!("{} meetings could not be read.", list.unavailable),
-                        format!("{} réunions n’ont pas pu être lues.", list.unavailable),
+                    .child(locale.message(
+                        "meetings-could-not-be-read",
+                        &[("value1", (list.unavailable).to_string())],
                     )),
             );
             section = section.child(button(
                 "today-commitments-retry",
-                locale.pick("Retry", "Réessayer").into(),
+                locale.text("retry").into(),
                 Reader::refresh_today_commitments,
                 cx,
             ));
@@ -439,15 +445,11 @@ impl Reader {
                 {
                     library.commitment_saving = false;
                     match result {
-                        Ok(()) => {
-                            reader.status = locale
-                                .pick("Commitment completed.", "Engagement terminé.")
-                                .into()
-                        }
+                        Ok(()) => reader.status = locale.text("commitment-completed").into(),
                         Err(error) => {
-                            reader.status = locale.pick(
-                                format!("Could not update the commitment. {error}"),
-                                format!("Impossible de modifier l’engagement. {error}"),
+                            reader.status = locale.message(
+                                "could-not-update-the-commitment",
+                                &[("error", (error).to_string())],
                             )
                         }
                     }

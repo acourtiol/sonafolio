@@ -88,10 +88,7 @@ impl ChatScope {
             )),
             Self::Matter { library, id } => {
                 let mut matter = matters::open_with_sessions(library, id)?.ok_or_else(|| {
-                    io::Error::other(locale.pick(
-                        "This collection could not be opened.",
-                        "Impossible d’ouvrir cette collection.",
-                    ))
+                    io::Error::other(locale.text("this-collection-could-not-be-opened"))
                 })?;
                 if recent_pair {
                     matter.sessions.sort_by_cached_key(|s| {
@@ -102,10 +99,9 @@ impl ChatScope {
                         )
                     });
                     if matter.sessions.len() < 2 {
-                        return Err(io::Error::other(locale.pick(
-                            "This comparison needs two meetings.",
-                            "Cette comparaison nécessite deux réunions.",
-                        )));
+                        return Err(io::Error::other(
+                            locale.text("this-comparison-needs-two-meetings"),
+                        ));
                     }
                     matter.sessions.truncate(2);
                 }
@@ -172,12 +168,8 @@ impl ChatScope {
         evidence: &EvidenceReference,
         locale: Language,
     ) -> io::Result<EvidencePreview> {
-        let unavailable = || {
-            io::Error::other(locale.pick(
-                "The cited recording is no longer available in this scope.",
-                "L’enregistrement cité n’est plus disponible dans cet espace.",
-            ))
-        };
+        let unavailable =
+            || io::Error::other(locale.text("the-cited-recording-is-no-longer-available"));
         match self {
             Self::Meeting {
                 path,
@@ -243,12 +235,7 @@ fn checked_preview(
     reference: &EvidenceReference,
     locale: Language,
 ) -> io::Result<EvidencePreview> {
-    let unavailable = || {
-        io::Error::other(locale.pick(
-            "The cited source has changed. Ask again for a current source.",
-            "La source citée a changé. Reposez la question pour obtenir une source à jour.",
-        ))
-    };
+    let unavailable = || io::Error::other(locale.text("the-cited-source-has-changed-ask-again"));
     let (index, source_text, source_label) = if reference.source_kind.is_empty() {
         let index = resolve_evidence(&book, reference).ok_or_else(unavailable)?;
         (
@@ -474,10 +461,11 @@ fn answer_open_actions(
         books.push(book);
     }
     if unresolved_owner && books.is_empty() && actions.is_empty() {
-        return Err(SummaryError::Invalid(locale.pick(
-            "Set your meeting identity in Settings to list actions assigned to you.",
-            "Définissez votre identité de réunion dans les réglages pour afficher vos actions.",
-        ).into()));
+        return Err(SummaryError::Invalid(
+            locale
+                .text("set-your-meeting-identity-in-settings-to")
+                .into(),
+        ));
     }
     let evidence = sonafolio_assistant::evidence::build_sources_context(
         "open action",
@@ -532,15 +520,9 @@ fn answer_open_actions(
     );
     if lines.is_empty() {
         let text = if unresolved_owner {
-            locale.pick(
-                "I could not identify your actions in every meeting. Set your meeting identity in Settings to resolve the owners.",
-                "Je n’ai pas pu identifier vos actions dans toutes les réunions. Définissez votre identité de réunion dans les réglages pour résoudre les responsables.",
-            )
+            locale.text("i-could-not-identify-your-actions-in")
         } else {
-            locale.pick(
-                "No open actions assigned to you were found in the available meetings.",
-                "Aucune action ouverte ne vous est attribuée dans les réunions disponibles.",
-            )
+            locale.text("no-open-actions-assigned-to-you-were")
         };
         lines.push(AnswerLine {
             text: text.into(),
@@ -552,9 +534,12 @@ fn answer_open_actions(
     omitted.extend(unavailable.iter().cloned());
     let incomplete = !omitted.is_empty() || unresolved_owner;
     let disclosure = incomplete.then(|| {
-        locale.pick(
-                format!("Checked {} open action(s) in {} meeting(s). Some meeting actions could not be checked.", actions.len(), reviewed.len()),
-            format!("{} action(s) ouverte(s) vérifiée(s) dans {} réunion(s). Certaines actions n’ont pas pu être vérifiées.", actions.len(), reviewed.len()),
+        locale.message(
+            "checked-open-action-s-in-meeting-s",
+            &[
+                ("value1", (actions.len()).to_string()),
+                ("value2", (reviewed.len()).to_string()),
+            ],
         )
     });
     let answer_markdown = answer_parts.join("\n");
@@ -1095,10 +1080,7 @@ impl ChatPanel {
                 .text_2xl()
                 .child({
                     let title = &self.title;
-                    language(cx).pick(
-                        format!("Ask about {title}"),
-                        format!("Questions sur {title}"),
-                    )
+                    language(cx).message("ask-about", &[("title", (title).to_string())])
                 }),
         );
         let mut panel =
@@ -1111,16 +1093,14 @@ impl ChatPanel {
                 .child(if self.working() {
                     heading.child(button(
                         "chat-stop",
-                        language(cx)
-                            .pick("Cancel answer", "Annuler la réponse")
-                            .into(),
+                        language(cx).text("cancel-answer").into(),
                         Reader::stop_answer,
                         cx,
                     ))
                 } else {
                     heading.child(button(
                         "chat-close",
-                        language(cx).pick("Back", "Retour").into(),
+                        language(cx).text("back").into(),
                         Reader::close_chat,
                         cx,
                     ))
@@ -1165,17 +1145,13 @@ impl ChatPanel {
                             .gap_2()
                             .child(button(
                                 "chat-open-cited-line",
-                                language(cx)
-                                    .pick("Open cited source", "Ouvrir la source citée")
-                                    .into(),
+                                language(cx).text("open-cited-source").into(),
                                 Reader::open_cited_transcript,
                                 cx,
                             ))
                             .child(button(
                                 "chat-close-cited-line",
-                                language(cx)
-                                    .pick("Back to conversation", "Retour à la conversation")
-                                    .into(),
+                                language(cx).text("back-to-conversation").into(),
                                 Reader::dismiss_evidence,
                                 cx,
                             )),
@@ -1203,7 +1179,7 @@ impl ChatPanel {
         if let Some(job) = &self.job {
             let state = job.text.lock().unwrap_or_else(|error| error.into_inner());
             let phase = if job.handle.is_cancelled() {
-                language(cx).pick("Cancelling answer…", "Annulation de la réponse…")
+                language(cx).text("cancelling-answer")
             } else {
                 &state.phase
             };
@@ -1227,10 +1203,7 @@ impl ChatPanel {
                     )
                     .when(!state.preview.is_empty(), |turn| {
                         turn.child(div().text_sm().text_color(colors(cx).muted).child(
-                            language(cx).pick(
-                                "Draft · sources will be checked when complete",
-                                "Brouillon · les sources seront vérifiées à la fin",
-                            ),
+                            language(cx).text("draft-sources-will-be-checked-when-complete"),
                         ))
                         .child(state.preview.clone())
                     }),
@@ -1252,30 +1225,53 @@ impl ChatPanel {
             if remote.enabled {
                 panel = panel.child(super::remote_inference::assistant_notice(
                     remote,
-                    ("your question, conversation history and relevant transcript excerpts", "votre question, l’historique de la conversation et des extraits de transcription pertinents"),
+                    "your-question-conversation-history-and-relevant-transcript",
                     cx,
                 ));
             }
             let l = language(cx);
             let mut recipes = div().flex().flex_wrap().gap_2();
-            for (i,(label,prompt)) in [
-                (l.pick("Decisions","Décisions"),l.pick("What decisions were made? Cite each decision and its reasoning.", "Quelles décisions ont été prises ? Citez chaque décision et sa justification.")),
-                (l.pick("Action items","Actions à suivre"),l.pick("List the next actions, owners and deadlines that were explicitly mentioned. Cite each source.", "Liste les actions, responsables et échéances explicitement mentionnés. Cite chaque source.")),
-                (l.pick("Open questions","Questions ouvertes"),l.pick("Which questions remained unanswered? Cite where each one was raised.", "Quelles questions restent ouvertes ? Cite le passage où chacune a été posée.")),
-            ].into_iter().enumerate() {
-                recipes = recipes.child(button(("chat-recipe",i),label.into(),move |r,cx|r.choose_chat_recipe(prompt,false,cx),cx));
+            for (i, (label, prompt)) in [
+                (
+                    l.text("decisions"),
+                    l.text("what-decisions-were-made-cite-each-decision"),
+                ),
+                (
+                    l.text("action-items"),
+                    l.text("list-the-next-actions-owners-and-deadlines"),
+                ),
+                (
+                    l.text("open-questions"),
+                    l.text("which-questions-remained-unanswered-cite-where-each"),
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                recipes = recipes.child(button(
+                    ("chat-recipe", i),
+                    label.into(),
+                    move |r, cx| r.choose_chat_recipe(prompt, false, cx),
+                    cx,
+                ));
             }
             if matches!(self.scope, ChatScope::Matter { .. }) {
-                recipes=recipes.child(button("chat-recipe-delta",l.pick("What changed since last time?","Qu’est-ce qui a changé ?").into(),
-                    move |r,cx|r.choose_chat_recipe(l.pick("Compare the two most recent meetings. Which decisions, owners or dates changed, what stayed open, and which meeting supports each claim? Cite both meetings.", "Compare les deux dernières réunions. Quelles décisions, attributions ou dates ont changé, et quelles questions restent ouvertes ? Cite les deux réunions."),true,cx),cx));
+                recipes = recipes.child(button(
+                    "chat-recipe-delta",
+                    l.text("what-changed-since-last-time").into(),
+                    move |r, cx| {
+                        r.choose_chat_recipe(
+                            l.text("compare-the-two-most-recent-meetings-which"),
+                            true,
+                            cx,
+                        )
+                    },
+                    cx,
+                ));
                 if self.recent_pair {
                     recipes = recipes.child(button(
                         "chat-all-meetings",
-                        l.pick(
-                            "Search all meetings again",
-                            "Rechercher dans toutes les réunions",
-                        )
-                        .into(),
+                        l.text("search-all-meetings-again").into(),
                         |r, cx| {
                             if let Some(panel) = r.chat.as_mut() {
                                 panel.recent_pair = false;
@@ -1285,10 +1281,7 @@ impl ChatPanel {
                         },
                         cx,
                     ));
-                    panel = panel.child(l.pick(
-                        "Sources for this question · last two meetings",
-                        "Sources pour cette question · deux dernières réunions",
-                    ));
+                    panel = panel.child(l.text("sources-for-this-question-last-two-meetings"));
                 }
             }
             panel = panel.child(recipes);
@@ -1300,21 +1293,23 @@ impl ChatPanel {
                     .child(self.question.clone())
                     .child(button(
                         "ask-transcript",
-                        language(cx).pick("Ask", "Envoyer").into(),
+                        language(cx).text("ask").into(),
                         Reader::submit_chat,
                         cx,
                     )),
             );
         } else if self.selected_thread().is_some_and(|thread| thread.archived) {
-            panel = panel.child(div().text_sm().child(language(cx).pick(
-                "Restore this conversation to continue it.",
-                "Restaurez cette conversation pour la poursuivre.",
-            )));
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .child(language(cx).text("restore-this-conversation-to-continue-it")),
+            );
         } else if !self.scope.writable() {
-            panel = panel.child(div().text_sm().child(language(cx).pick(
-                "Open a local working copy to ask a question.",
-                "Ouvrez une copie de travail locale pour poser une question.",
-            )));
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .child(language(cx).text("open-a-local-working-copy-to-ask")),
+            );
         }
         panel
     }
@@ -1330,13 +1325,13 @@ impl ChatPanel {
                     .child(input.clone())
                     .child(button(
                         "chat-save-name",
-                        language(cx).pick("Save name", "Enregistrer le nom").into(),
+                        language(cx).text("save-name").into(),
                         Reader::submit_chat,
                         cx,
                     ))
                     .child(button(
                         "chat-cancel-name",
-                        language(cx).pick("Cancel", "Annuler").into(),
+                        language(cx).text("cancel").into(),
                         Reader::cancel_chat_rename,
                         cx,
                     )),
@@ -1351,7 +1346,7 @@ impl ChatPanel {
             let title = if thread.archived {
                 {
                     let name = &thread.name;
-                    language(cx).pick(format!("{name} · Archived"), format!("{name} · Archivée"))
+                    language(cx).message("archived", &[("name", (name).to_string())])
                 }
             } else {
                 thread.name.clone()
@@ -1378,9 +1373,7 @@ impl ChatPanel {
         if self.scope.writable() {
             choices = choices.child(button(
                 "chat-new",
-                language(cx)
-                    .pick("New conversation", "Nouvelle conversation")
-                    .into(),
+                language(cx).text("new-conversation").into(),
                 Reader::new_chat_thread,
                 cx,
             ));
@@ -1388,16 +1381,16 @@ impl ChatPanel {
                 choices = choices
                     .child(button(
                         "chat-rename",
-                        language(cx).pick("Rename", "Renommer").into(),
+                        language(cx).text("rename").into(),
                         Reader::rename_chat_thread,
                         cx,
                     ))
                     .child(button(
                         "chat-archive",
                         if thread.archived {
-                            language(cx).pick("Restore", "Restaurer")
+                            language(cx).text("restore")
                         } else {
-                            language(cx).pick("Archive", "Archiver")
+                            language(cx).text("archive")
                         }
                         .into(),
                         Reader::archive_chat_thread,
@@ -1409,9 +1402,9 @@ impl ChatPanel {
             choices = choices.child(button(
                 "chat-show-archived",
                 if self.archived_visible {
-                    language(cx).pick("Hide archived", "Masquer les archives")
+                    language(cx).text("hide-archived")
                 } else {
-                    language(cx).pick("Show archived", "Afficher les archives")
+                    language(cx).text("show-archived")
                 }
                 .into(),
                 Reader::toggle_archived_chats,
@@ -1438,44 +1431,40 @@ fn render_turn(turn: &ChatTurn, cx: &mut Context<Reader>) -> impl IntoElement {
         );
     let locale = language(cx);
     if let Some(name) = &turn.searched_collection {
-        let detail = locale.pick(
-            format!("Searched the “{name}” collection."),
-            format!("Recherche dans la collection « {name} »."),
-        );
+        let detail = locale.message("searched-the-collection", &[("name", (name).to_string())]);
         entry = entry.child(div().text_sm().text_color(colors(cx).muted).child(detail));
     }
     if let Some(coverage) = &turn.transcript_coverage {
         let reviewed = coverage.reviewed_lines;
         let available = coverage.available_lines;
         let missing = coverage.unavailable_recordings;
-        let mut detail = locale.pick(
-            format!("Used {reviewed} of {available} source passages in the opened notebooks."),
-            format!(
-                "{reviewed} passages sources utilisés sur {available} dans les carnets ouverts."
-            ),
+        let mut detail = locale.message(
+            "used-of-source-passages-in-the-opened",
+            &[
+                ("reviewed", (reviewed).to_string()),
+                ("available", (available).to_string()),
+            ],
         );
         if !turn.searched_session_ids.is_empty() {
             let searched = turn.searched_session_ids.len();
             let supplied = turn.included_session_ids.len();
-            detail.push_str(&locale.pick(
-                format!(" Searched {searched} meeting(s). {supplied} contributed evidence."),
-                format!(
-                    " Recherche dans {searched} réunion(s). {supplied} ont fourni des passages."
-                ),
+            detail.push_str(&locale.message(
+                "meeting-s-contributed-evidence",
+                &[
+                    ("searched", (searched).to_string()),
+                    ("supplied", (supplied).to_string()),
+                ],
             ));
         }
         let omitted = turn.omitted_session_ids.len();
         if omitted > 0 {
-            detail.push_str(&locale.pick(
-                format!(" {omitted} meeting(s) supplied no passages."),
-                format!(" Aucun passage fourni pour {omitted} réunion(s)."),
+            detail.push_str(&locale.message(
+                "meeting-s-supplied-no-passages",
+                &[("omitted", (omitted).to_string())],
             ));
         }
         if missing > 0 {
-            detail.push_str(&locale.pick(
-                format!(" Some sources were unavailable in {missing} meeting(s)."),
-                format!(" Certaines sources étaient indisponibles dans {missing} réunion(s)."),
-            ));
+            detail.push_str(&locale.message("meeting-s", &[("missing", (missing).to_string())]));
         }
         entry = entry.child(div().text_sm().child(detail));
     } else if let Some(disclosure) = &turn.disclosure {
@@ -1490,12 +1479,10 @@ fn render_turn(turn: &ChatTurn, cx: &mut Context<Reader>) -> impl IntoElement {
     let markdown = turn.answer_markdown.clone();
     entry.child(div().flex().gap_2().child(button(
         gpui::SharedString::from(format!("chat-copy-{}", turn.id)),
-        language(cx).pick("Copy answer", "Copier la réponse").into(),
+        language(cx).text("copy-answer").into(),
         move |reader, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(markdown.clone()));
-            reader.status = language(cx)
-                .pick("Answer copied.", "Réponse copiée.")
-                .into();
+            reader.status = language(cx).text("answer-copied").into();
             cx.notify();
         },
         cx,
@@ -1540,10 +1527,7 @@ fn render_line(line: &AnswerLine, key: String, cx: &mut Context<Reader>) -> impl
         } else {
             citations = citations.child(div().text_sm().text_color(colors(cx).warning).child({
                 let stamp = &chip.stamp;
-                language(cx).pick(
-                    format!("Unresolved · {stamp}"),
-                    format!("Non vérifiée · {stamp}"),
-                )
+                language(cx).message("unresolved", &[("stamp", (stamp).to_string())])
             }));
         }
     }
@@ -1553,34 +1537,26 @@ fn render_line(line: &AnswerLine, key: String, cx: &mut Context<Reader>) -> impl
                 .text_sm()
                 .text_color(colors(cx).warning)
                 .child(match line.reason.as_deref() {
-                    Some("no evidence citation") => language(cx)
-                        .pick("No source citation", "Aucune source citée")
-                        .to_owned(),
+                    Some("no evidence citation") => {
+                        language(cx).text("no-source-citation").to_owned()
+                    }
                     Some("citation_wrong_project") => language(cx)
-                        .pick(
-                            "Source outside the requested collection",
-                            "Source extérieure à la collection demandée",
-                        )
+                        .text("source-outside-the-requested-collection")
                         .to_owned(),
                     Some("requested_source_missing") => language(cx)
-                        .pick(
-                            "The requested source was not cited",
-                            "La source demandée n’est pas citée",
-                        )
+                        .text("the-requested-source-was-not-cited")
                         .to_owned(),
                     Some(reason)
                         if reason.starts_with("unsupported_identifier:")
                             || reason.starts_with("unsupported_date:") =>
                     {
                         let value = reason.split_once(':').map_or("", |(_, value)| value);
-                        language(cx).pick(
-                            format!("The quote does not support {value}"),
-                            format!("La citation ne confirme pas {value}"),
+                        language(cx).message(
+                            "the-quote-does-not-support",
+                            &[("value", (value).to_string())],
                         )
                     }
-                    _ => language(cx)
-                        .pick("No matching quote", "Aucune citation correspondante")
-                        .to_owned(),
+                    _ => language(cx).text("no-matching-quote").to_owned(),
                 }),
         );
     }
@@ -1661,9 +1637,7 @@ impl Reader {
         };
         self.open_chat(
             ChatScope::Library { library },
-            language(cx)
-                .pick("your library", "votre bibliothèque")
-                .into(),
+            language(cx).text("your-library").into(),
             cx,
         );
     }
@@ -1711,9 +1685,9 @@ impl Reader {
                         });
                     }
                     Err(error) => {
-                        reader.status = language(cx).pick(
-                            format!("Could not open the conversations. {error}"),
-                            format!("Impossible d’ouvrir les conversations. {error}"),
+                        reader.status = language(cx).message(
+                            "could-not-open-the-conversations",
+                            &[("error", (error).to_string())],
                         )
                     }
                 }
@@ -1787,7 +1761,7 @@ impl Reader {
         panel.renaming = Some(cx.new(|cx| {
             TextEntry::with_value(
                 cx.focus_handle(),
-                language(cx).pick("Conversation name", "Nom de la conversation"),
+                language(cx).text("conversation-name"),
                 name,
             )
         }));
@@ -1870,9 +1844,9 @@ impl Reader {
                         }
                     }
                     Err(error) => {
-                        reader.status = language(cx).pick(
-                            format!("Could not save the conversation. {error}"),
-                            format!("Impossible d’enregistrer la conversation. {error}"),
+                        reader.status = language(cx).message(
+                            "could-not-save-the-conversation",
+                            &[("error", (error).to_string())],
                         )
                     }
                 }
@@ -1937,7 +1911,7 @@ impl Reader {
         let locale = language(cx);
         let (handle, ticket) = self.assistant_queue.request();
         let flag = handle.flag();
-        let starting = locale.pick("Opening the transcript…", "Ouverture de la transcription…");
+        let starting = locale.text("opening-the-transcript");
         let progress = Arc::new(Mutex::new(AskText {
             phase: starting.into(),
             ..Default::default()
@@ -2084,16 +2058,12 @@ impl Reader {
                             reader.status = interrupted_for_recording(locale).into();
                         }
                         Err(SummaryError::Cancelled) => {
-                            reader.status = language(cx)
-                                .pick("Answer cancelled.", "Réponse annulée.")
-                                .into()
+                            reader.status = language(cx).text("answer-cancelled").into()
                         }
                         Err(error) => {
                             let error = assistant_error(&error, locale);
-                            reader.status = locale.pick(
-                                format!("Could not answer. {error}"),
-                                format!("Impossible de répondre. {error}"),
-                            );
+                            reader.status = locale
+                                .message("could-not-answer", &[("error", (error).to_string())]);
                         }
                     }
                 }
@@ -2233,37 +2203,17 @@ impl Reader {
 }
 
 fn new_question(cx: &mut Context<Reader>) -> Entity<TextEntry> {
-    cx.new(|cx| {
-        TextEntry::localized(
-            cx.focus_handle(),
-            "Ask a question about the transcript",
-            "Posez une question sur la transcription",
-        )
-    })
+    cx.new(|cx| TextEntry::localized(cx.focus_handle(), "ask-a-question-about-the-transcript"))
 }
 
 fn question_phase(phase: QuestionPhase, locale: Language) -> &'static str {
     match phase {
-        QuestionPhase::FindingEvidence => locale.pick(
-            "Finding meeting evidence…",
-            "Recherche dans les sources de réunion…",
-        ),
-        QuestionPhase::CheckingModel => locale.pick(
-            "Checking the selected model…",
-            "Vérification du modèle sélectionné…",
-        ),
-        QuestionPhase::Answering => locale.pick(
-            "Answering from meeting sources…",
-            "Génération d’une réponse à partir des sources de réunion…",
-        ),
+        QuestionPhase::FindingEvidence => locale.text("finding-meeting-evidence"),
+        QuestionPhase::CheckingModel => locale.text("checking-the-selected-model"),
+        QuestionPhase::Answering => locale.text("answering-from-meeting-sources"),
         QuestionPhase::SwitchingEngine => super::assistant::switching_engine(locale),
-        QuestionPhase::Retrying => locale.pick(
-            "Rechecking the answer against its sources…",
-            "Vérification de la réponse et de ses sources…",
-        ),
-        QuestionPhase::CheckingQuotes => {
-            locale.pick("Checking quoted sources…", "Vérification des citations…")
-        }
+        QuestionPhase::Retrying => locale.text("rechecking-the-answer-against-its-sources"),
+        QuestionPhase::CheckingQuotes => locale.text("checking-quoted-sources"),
     }
 }
 
@@ -2321,10 +2271,10 @@ mod evidence_scope_tests {
             id: "alpha".into(),
         };
         let own = citation(&included);
-        assert!(scope.open_evidence(&own, Language::English).is_ok());
+        assert!(scope.open_evidence(&own, Language::ENGLISH).is_ok());
         assert!(
             scope
-                .open_evidence(&citation(&outsider), Language::English)
+                .open_evidence(&citation(&outsider), Language::ENGLISH)
                 .is_err()
         );
 
@@ -2334,14 +2284,14 @@ mod evidence_scope_tests {
             r#"{"schemaVersion":2,"title":"included","matterIds":[]}"#,
         )
         .unwrap();
-        assert!(scope.open_evidence(&own, Language::English).is_err());
+        assert!(scope.open_evidence(&own, Language::ENGLISH).is_err());
         fs::write(
             &path,
             r#"{"schemaVersion":2,"title":"included","matterIds":["alpha"]}"#,
         )
         .unwrap();
         session(root.path(), "duplicate-folder", "included", &["alpha"]);
-        assert!(scope.open_evidence(&own, Language::English).is_err());
+        assert!(scope.open_evidence(&own, Language::ENGLISH).is_err());
     }
 
     #[test]
@@ -2373,7 +2323,7 @@ mod evidence_scope_tests {
             None,
             false,
             &std::sync::atomic::AtomicBool::new(false),
-            Language::English,
+            Language::ENGLISH,
         )
         .unwrap();
         assert_eq!(prepared.searched_session_ids, ["first"]);
@@ -2416,7 +2366,7 @@ mod evidence_scope_tests {
             None,
             false,
             &cancelled,
-            Language::English,
+            Language::ENGLISH,
         )
         .unwrap();
         assert_eq!(prepared.searched_session_ids.len(), 15);
@@ -2435,7 +2385,7 @@ mod evidence_scope_tests {
         };
         assert!(
             scope
-                .open_evidence(&citation(&book), Language::French)
+                .open_evidence(&citation(&book), Language::FRENCH)
                 .is_err()
         );
     }
@@ -2526,7 +2476,7 @@ mod evidence_scope_tests {
             None,
             None,
             &AtomicBool::new(false),
-            Language::English,
+            Language::ENGLISH,
         )
         .unwrap();
         let turn = &log.chats.last().unwrap().turns[0];
@@ -2585,7 +2535,7 @@ mod evidence_scope_tests {
             None,
             false,
             &AtomicBool::new(false),
-            Language::English,
+            Language::ENGLISH,
         )
         .unwrap();
         assert!(
@@ -2646,7 +2596,7 @@ mod evidence_scope_tests {
             None,
             false,
             &AtomicBool::new(false),
-            Language::English,
+            Language::ENGLISH,
         )
         .unwrap();
         assert!(
@@ -2733,7 +2683,7 @@ mod evidence_scope_tests {
             None,
             false,
             &AtomicBool::new(false),
-            Language::English,
+            Language::ENGLISH,
         )
         .unwrap();
         assert!(
@@ -2760,7 +2710,7 @@ mod evidence_scope_tests {
             None,
             false,
             &AtomicBool::new(false),
-            Language::English,
+            Language::ENGLISH,
         )
         .unwrap();
         assert!(!changed.query.contains("Argiope"));
@@ -2778,7 +2728,7 @@ mod evidence_scope_tests {
             None,
             false,
             &AtomicBool::new(false),
-            Language::English,
+            Language::ENGLISH,
         )
         .unwrap();
         assert!(!denied.query.contains("Argiope"));

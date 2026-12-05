@@ -27,29 +27,27 @@ impl Filters {
             .and_then(|id| self.collections.as_ref()?.iter().find(|item| item.id == id));
         let mut parts = vec![
             collection
-                .map_or(locale.pick("All meetings", "Toutes les réunions"), |item| {
-                    item.name.as_str()
-                })
+                .map_or(locale.text("all-meetings"), |item| item.name.as_str())
                 .to_owned(),
         ];
         if let Some(app) = self.app {
             parts.push(
                 match app {
-                    "Manual" => locale.pick("Manual recording", "Enregistrement manuel"),
-                    "Browser" => locale.pick("Browser", "Navigateur"),
+                    "Manual" => locale.text("manual-recording"),
+                    "Browser" => locale.text("browser"),
                     app => app,
                 }
                 .into(),
             );
         }
         for (field, prefix) in [
-            (&self.from, locale.pick("From", "Du")),
-            (&self.through, locale.pick("Through", "Au")),
+            (&self.from, locale.text("search-filters-from")),
+            (&self.through, locale.text("through")),
         ] {
             let value = field.read(cx).value().trim();
             if !value.is_empty() {
                 if date(value).is_none() {
-                    parts.push(locale.pick("Check dates", "Vérifier les dates").into());
+                    parts.push(locale.text("check-dates").into());
                     break;
                 }
                 parts.push(format!("{prefix} {value}"));
@@ -64,12 +62,8 @@ impl Filters {
             collections: None,
             collection: None,
             app: None,
-            from: cx.new(|cx| {
-                TextEntry::localized(cx.focus_handle(), "From (YYYY-MM-DD)", "Du (AAAA-MM-JJ)")
-            }),
-            through: cx.new(|cx| {
-                TextEntry::localized(cx.focus_handle(), "Through (YYYY-MM-DD)", "Au (AAAA-MM-JJ)")
-            }),
+            from: cx.new(|cx| TextEntry::localized(cx.focus_handle(), "from-yyyy-mm-dd")),
+            through: cx.new(|cx| TextEntry::localized(cx.focus_handle(), "through-yyyy-mm-dd")),
         }
     }
 
@@ -85,9 +79,9 @@ impl Filters {
                 format!(
                     "{} · {}",
                     if self.visible {
-                        locale.pick("Hide filters", "Masquer les filtres")
+                        locale.text("hide-filters")
                     } else {
-                        locale.pick("Filters", "Filtres")
+                        locale.text("filters")
                     },
                     self.scope(cx)
                 ),
@@ -97,13 +91,7 @@ impl Filters {
         if !self.visible {
             return filters;
         }
-        let mut collection_options = vec![(
-            None,
-            locale
-                .pick("All collections", "Toutes les collections")
-                .into(),
-            true,
-        )];
+        let mut collection_options = vec![(None, locale.text("all-collections").into(), true)];
         collection_options.extend(self.collections.iter().flatten().map(|collection| {
             let label = match &collection.reference {
                 Some(reference) => format!("{} · {reference}", collection.name),
@@ -111,7 +99,7 @@ impl Filters {
             };
             (Some(collection.id.clone()), label.into(), true)
         }));
-        let collection_label = locale.pick("Collection", "Collection");
+        let collection_label = locale.text("collection");
         let collections = div()
             .flex()
             .flex_wrap()
@@ -127,20 +115,16 @@ impl Filters {
                 Reader::set_search_collection,
                 cx,
             ));
-        let mut app_options = vec![(
-            None,
-            locale.pick("All apps", "Toutes les applications").into(),
-            true,
-        )];
+        let mut app_options = vec![(None, locale.text("all-apps").into(), true)];
         app_options.extend(APPS.into_iter().map(|app| {
             let label = match app {
-                "Manual" => locale.pick("Manual recording", "Enregistrement manuel"),
-                "Browser" => locale.pick("Browser", "Navigateur"),
+                "Manual" => locale.text("manual-recording"),
+                "Browser" => locale.text("browser"),
                 app => app,
             };
             (Some(app), label.into(), true)
         }));
-        let app_label = locale.pick("Meeting app", "Application de réunion");
+        let app_label = locale.text("meeting-app");
         let apps = div()
             .flex()
             .flex_wrap()
@@ -160,7 +144,7 @@ impl Filters {
             div()
                 .id("search-dates")
                 .role(Role::Group)
-                .aria_label(locale.pick("Date range", "Plage de dates"))
+                .aria_label(locale.text("date-range"))
                 .flex()
                 .gap_2()
                 .child(self.from.clone())
@@ -170,35 +154,20 @@ impl Filters {
 
     pub fn query(&self, text: String, cx: &Context<Reader>) -> Result<SearchQuery, String> {
         let locale = language(cx);
-        let invalid = || {
-            locale
-                .pick(
-                    "Enter dates as YYYY-MM-DD.",
-                    "Saisissez les dates au format AAAA-MM-JJ.",
-                )
-                .to_owned()
-        };
+        let invalid = || locale.text("enter-dates-as-yyyy-mm-dd").to_owned();
         let from = date(self.from.read(cx).value()).ok_or_else(invalid)?;
         let through = date(self.through.read(cx).value()).ok_or_else(invalid)?;
         if from
             .zip(through)
             .is_some_and(|(from, through)| from > through)
         {
-            return Err(locale
-                .pick(
-                    "The end date must be on or after the start date.",
-                    "La date de fin doit être égale ou postérieure à la date de début.",
-                )
-                .into());
+            return Err(locale.text("the-end-date-must-be-on-or").into());
         }
         let from_utc = from.and_then(day_start);
         let to_utc = through.and_then(|day| day.succ_opt()).and_then(day_start);
         if from.is_some() && from_utc.is_none() || through.is_some() && to_utc.is_none() {
             return Err(locale
-                .pick(
-                    "The selected date range is unavailable in your time zone.",
-                    "La plage de dates choisie est indisponible dans votre fuseau horaire.",
-                )
+                .text("the-selected-date-range-is-unavailable-in")
                 .into());
         }
         Ok(SearchQuery {

@@ -138,8 +138,8 @@ impl NotebookExtras {
     ) -> impl IntoElement {
         let locale = language(cx);
         let title = match self.view {
-            View::Moments { .. } => locale.pick("Notebook moments", "Moments du carnet"),
-            View::Drafts { .. } => locale.pick("Draft a recap", "Rédiger un compte rendu"),
+            View::Moments { .. } => locale.text("notebook-moments"),
+            View::Drafts { .. } => locale.text("draft-a-recap"),
         };
         let mut panel = div()
             .id("notebook-extras")
@@ -160,9 +160,7 @@ impl NotebookExtras {
         if !self.generating() && !setup.installing() {
             panel = panel.child(button(
                 "close-notebook-extras",
-                locale
-                    .pick("Back to transcript", "Retour à la transcription")
-                    .into(),
+                locale.text("back-to-transcript").into(),
                 Reader::hide_notebook_extras,
                 cx,
             ));
@@ -222,23 +220,23 @@ impl NotebookExtras {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(locale.pick("Recording time", "Temps dans l’enregistrement"))
+                    .child(locale.text("recording-time"))
                     .child(time.clone()),
             )
             .child(text.clone())
             .child(owner.clone())
             .child(controls);
         if self.annotations.entries.is_empty() {
-            return panel.child(locale.pick("No moments saved yet.", "Aucun moment enregistré."));
+            return panel.child(locale.text("no-moments-saved-yet"));
         }
         let mut timeline: Vec<_> = self.annotations.entries.iter().enumerate().collect();
         timeline.sort_by_key(|(_, entry)| entry.elapsed_ms);
         for (index, entry) in timeline {
             let at = entry.elapsed_ms;
             let kind = match entry.kind.as_str() {
-                "Decision" => locale.pick("Decision", "Décision"),
+                "Decision" => locale.text("decision"),
                 "Action" => "Action",
-                "Bookmark" => locale.pick("Bookmark", "Signet"),
+                "Bookmark" => locale.text("notebook-extras-bookmark"),
                 kind => kind,
             };
             let mut item = div()
@@ -266,9 +264,9 @@ impl NotebookExtras {
                     .child(button(
                         ("action-toggle", index),
                         if entry.completed() {
-                            locale.pick("Reopen", "Rouvrir")
+                            locale.text("reopen")
                         } else {
-                            locale.pick("Mark done", "Marquer terminée")
+                            locale.text("mark-done")
                         }
                         .into(),
                         move |r, cx| {
@@ -283,9 +281,7 @@ impl NotebookExtras {
                     ))
                     .child(button(
                         ("action-assign", index),
-                        locale
-                            .pick("Use entered owner", "Attribuer au nom saisi")
-                            .into(),
+                        locale.text("use-entered-owner").into(),
                         move |r, cx| {
                             r.edit_saved_action(
                                 assign.clone(),
@@ -315,9 +311,7 @@ impl NotebookExtras {
         let mut panel = div().flex().flex_col().gap_2();
         if let Some(job) = job {
             let status = if job.handle.is_cancelled() {
-                locale
-                    .pick("Cancelling draft…", "Annulation du brouillon…")
-                    .into()
+                locale.text("cancelling-draft").into()
             } else {
                 job.status
                     .lock()
@@ -334,7 +328,7 @@ impl NotebookExtras {
                 )
                 .child(button(
                     "cancel-recap",
-                    locale.pick("Cancel draft", "Annuler le brouillon").into(),
+                    locale.text("cancel-draft").into(),
                     Reader::cancel_notebook_recap,
                     cx,
                 ));
@@ -346,7 +340,7 @@ impl NotebookExtras {
             if remote.enabled {
                 panel = panel.child(super::remote_inference::assistant_notice(
                     remote,
-                    ("transcript excerpts, notes, moments and saved slide text", "des extraits de transcription, les notes, les moments et le texte des diapositives enregistrées"),
+                    "transcript-excerpts-notes-moments-and-saved-slide",
                     cx,
                 ));
             }
@@ -358,7 +352,7 @@ impl NotebookExtras {
                     .child(assistant.language_picker("recap-language", cx))
                     .child(button(
                         "generate-recap",
-                        locale.pick("Generate draft", "Générer le brouillon").into(),
+                        locale.text("generate-draft").into(),
                         Reader::generate_notebook_recap,
                         cx,
                     )),
@@ -366,18 +360,21 @@ impl NotebookExtras {
         }
         if self.annotations.drafts.is_empty() {
             if !assistant.enabled {
-                return panel
-                    .child(locale.pick("No saved drafts yet.", "Aucun brouillon enregistré."));
+                return panel.child(locale.text("no-saved-drafts-yet"));
             }
-            return panel.child(locale.pick("Make a draft from your notes, transcript, marked moments, and saved slide text.", "Créez un brouillon à partir de vos notes, de la transcription, des moments et du texte des diapositives."));
+            return panel.child(locale.text("make-a-draft-from-your-notes-transcript"));
         }
         let mut revisions = div().flex().flex_wrap().gap_2();
         for (index, draft) in self.annotations.drafts.iter().enumerate().rev() {
             let date = draft.created_utc.get(..10).unwrap_or(&draft.created_utc);
             let version = &draft.version_id;
-            let label = locale.pick(
-                format!("Draft {} · {date} · {version}", index + 1),
-                format!("Brouillon {} · {date} · {version}", index + 1),
+            let label = locale.message(
+                "draft",
+                &[
+                    ("value1", (index + 1).to_string()),
+                    ("date", (date).to_string()),
+                    ("version", (version).to_string()),
+                ],
             );
             revisions = revisions.child(button(
                 ("recap-revision", index),
@@ -398,23 +395,21 @@ impl NotebookExtras {
         panel = panel.child(revisions);
         if let Some(draft) = selected.and_then(|index| self.annotations.drafts.get(index)) {
             let (included, total) = (draft.included, draft.total);
-            panel = panel.child(locale.pick(
-                format!("Evidence used · {included} of {total} lines"),
-                format!("Sources utilisées · {included} lignes sur {total}"),
+            panel = panel.child(locale.message(
+                "evidence-used-of-lines",
+                &[
+                    ("included", (included).to_string()),
+                    ("total", (total).to_string()),
+                ],
             ));
             if draft.excerpted {
-                panel = panel.child(locale.pick(
-                    "Long notes or evidence were excerpted.",
-                    "Les notes ou sources longues ont été résumées par extraits.",
-                ));
+                panel = panel.child(locale.text("long-notes-or-evidence-were-excerpted"));
             }
             panel = panel.child(div().id("recap-content").child(draft.text.clone()));
             if job.is_none() && !setup.installing() {
                 panel = panel.child(button(
                     "use-draft",
-                    locale
-                        .pick("Review and append to notes", "Relire et ajouter aux notes")
-                        .into(),
+                    locale.text("review-and-append-to-notes").into(),
                     Reader::use_notebook_recap,
                     cx,
                 ));
@@ -426,10 +421,10 @@ impl NotebookExtras {
 
 pub(super) fn moment_action(kind: MomentKind, locale: Language) -> &'static str {
     match kind {
-        MomentKind::Decision => locale.pick("Save decision", "Enregistrer la décision"),
-        MomentKind::Question => locale.pick("Save question", "Enregistrer la question"),
-        MomentKind::Action => locale.pick("Save action", "Enregistrer l’action"),
-        MomentKind::Bookmark => locale.pick("Add bookmark", "Ajouter un signet"),
+        MomentKind::Decision => locale.text("save-decision"),
+        MomentKind::Question => locale.text("save-question"),
+        MomentKind::Action => locale.text("save-action"),
+        MomentKind::Bookmark => locale.text("add-bookmark"),
     }
 }
 
@@ -473,22 +468,17 @@ impl Reader {
                         time: cx.new(|cx| {
                             TextEntry::with_value(
                                 cx.focus_handle(),
-                                locale.pick("Recording time", "Temps dans l’enregistrement"),
+                                locale.text("recording-time"),
                                 timestamp_input(at),
                             )
                         }),
                         owner: cx.new(|cx| {
-                            TextEntry::localized(
-                                cx.focus_handle(),
-                                "Action owner (optional)",
-                                "Responsable de l’action (facultatif)",
-                            )
+                            TextEntry::localized(cx.focus_handle(), "action-owner-optional")
                         }),
                         text: cx.new(|cx| {
                             TextEntry::localized(
                                 cx.focus_handle(),
-                                "Decision, action, question, or bookmark",
-                                "Décision, action, question ou signet",
+                                "decision-action-question-or-bookmark",
                             )
                         }),
                     }
@@ -498,9 +488,9 @@ impl Reader {
                 self.notebook_extras = Some(NotebookExtras { annotations, view });
             }
             Err(error) => {
-                self.status = locale.pick(
-                    format!("Could not open the notebook. {error}"),
-                    format!("Impossible d’ouvrir le carnet. {error}"),
+                self.status = locale.message(
+                    "could-not-open-the-notebook",
+                    &[("error", (error).to_string())],
                 )
             }
         }
@@ -542,12 +532,7 @@ impl Reader {
         };
         let locale = language(cx);
         let Some(at) = parse_elapsed(time.read(cx).value()) else {
-            self.status = locale
-                .pick(
-                    "Enter a valid recording time.",
-                    "Saisissez un temps d’enregistrement valide.",
-                )
-                .into();
+            self.status = locale.text("enter-a-valid-recording-time").into();
             cx.notify();
             return;
         };
@@ -576,15 +561,15 @@ impl Reader {
                         Ok(annotations) => {
                             extras.annotations = annotations;
                             input.update(cx, |input, cx| input.clear(cx));
-                            reader.status = locale.pick(
-                                format!("Moment saved at {}.", timestamp(at)),
-                                format!("Moment enregistré à {}.", timestamp(at)),
+                            reader.status = locale.message(
+                                "moment-saved-at",
+                                &[("value1", (timestamp(at)).to_string())],
                             );
                         }
                         Err(error) => {
-                            reader.status = locale.pick(
-                                format!("Could not save this moment. {error}"),
-                                format!("Impossible d’enregistrer ce moment. {error}"),
+                            reader.status = locale.message(
+                                "could-not-save-this-moment",
+                                &[("error", (error).to_string())],
                             )
                         }
                     }
@@ -661,7 +646,7 @@ impl Reader {
         let requested_language = self.assistant.requested_language();
         let (handle, ticket) = self.assistant_queue.request();
         let flag = handle.flag();
-        let starting = locale.pick("Preparing the draft…", "Préparation du brouillon…");
+        let starting = locale.text("preparing-the-draft");
         let status = Arc::new(Mutex::new(starting.into()));
         *job = Some(DraftJob {
             handle,
@@ -671,53 +656,74 @@ impl Reader {
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let waiting_status = Arc::clone(&status);
-            let result = ticket.run(&reader, cx, move |waiting| {
-                *waiting_status.lock().unwrap_or_else(|error| error.into_inner()) =
-                    waiting.map_or(starting, |reason| reason.label(locale)).into();
-            }, move |cancelled| {
-                let local = matches!(&target, crate::remote_inference::AssistantTarget::Local(_));
-                let assistant = target.prepare(locale)?;
-                let previous_structure = path
-                    .parent()
-                    .filter(|parent| {
-                        local && parent.file_name().is_some_and(|name| name == "sessions")
-                    })
-                    .and_then(Path::parent)
-                    .and_then(|root| {
-                        Notebook::calendar_series_id(&path)
-                            .ok()
-                            .flatten()
-                            .map(|series_id| (root, series_id))
-                    })
-                    .map(|(root, series_id)| {
-                        previous_series_recap_structure(
-                            root,
-                            &book.id,
-                            book.started_at_utc.as_deref(),
-                            &series_id,
+            let result = ticket
+                .run(
+                    &reader,
+                    cx,
+                    move |waiting| {
+                        *waiting_status
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner()) = waiting
+                            .map_or(starting, |reason| reason.label(locale))
+                            .into();
+                    },
+                    move |cancelled| {
+                        let local =
+                            matches!(&target, crate::remote_inference::AssistantTarget::Local(_));
+                        let assistant = target.prepare(locale)?;
+                        let previous_structure = path
+                            .parent()
+                            .filter(|parent| {
+                                local && parent.file_name().is_some_and(|name| name == "sessions")
+                            })
+                            .and_then(Path::parent)
+                            .and_then(|root| {
+                                Notebook::calendar_series_id(&path)
+                                    .ok()
+                                    .flatten()
+                                    .map(|series_id| (root, series_id))
+                            })
+                            .map(|(root, series_id)| {
+                                previous_series_recap_structure(
+                                    root,
+                                    &book.id,
+                                    book.started_at_utc.as_deref(),
+                                    &series_id,
+                                )
+                            })
+                            .unwrap_or_default();
+                        generate_and_append(
+                            DraftRequest {
+                                session_dir: &path,
+                                notebook: &book,
+                                requested_language,
+                                model_path: &assistant.model,
+                                model_sha256: assistant.sha256,
+                                model_context: calibration::CONTEXT,
+                                previous_structure: &previous_structure,
+                            },
+                            &assistant.runtime,
+                            cancelled,
+                            |phase| {
+                                let message = match phase {
+                                    SummaryPhase::Generating => locale.text("writing-the-draft"),
+                                    SummaryPhase::Retrying => locale.text("trying-a-shorter-draft"),
+                                    other => summary_phase(other, locale),
+                                };
+                                *status.lock().unwrap_or_else(|error| error.into_inner()) =
+                                    message.into();
+                            },
                         )
-                    })
-                    .unwrap_or_default();
-                generate_and_append(DraftRequest {
-                    session_dir: &path,
-                    notebook: &book,
-                    requested_language,
-                    model_path: &assistant.model,
-                    model_sha256: assistant.sha256,
-                    model_context: calibration::CONTEXT,
-                    previous_structure: &previous_structure,
-                }, &assistant.runtime, cancelled, |phase| {
-                    let message = match phase {
-                        SummaryPhase::Generating => locale.pick("Writing the draft…", "Rédaction du brouillon…"),
-                        SummaryPhase::Retrying => locale.pick("Trying a shorter draft…", "Nouvelle tentative avec un brouillon plus court…"),
-                        other => summary_phase(other, locale),
-                    };
-                    *status.lock().unwrap_or_else(|error| error.into_inner()) = message.into();
-                })
-            }).await;
+                    },
+                )
+                .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.continue_speaker_detection(cx);
-                if let Some(NotebookExtras { view: View::Drafts { selected, job }, annotations }) = &mut reader.notebook_extras {
+                if let Some(NotebookExtras {
+                    view: View::Drafts { selected, job },
+                    annotations,
+                }) = &mut reader.notebook_extras
+                {
                     let Some(active) = job.as_ref() else { return };
                     if !active.handle.matches(&flag) {
                         return;
@@ -728,7 +734,8 @@ impl Reader {
                         Ok(draft) => {
                             *selected = Some(annotations.drafts.len());
                             annotations.drafts.push(draft);
-                            reader.status = locale.pick("Draft saved. Review it before adding it to your notes.", "Brouillon enregistré. Relisez-le avant de l’ajouter à vos notes.").into();
+                            reader.status =
+                                locale.text("draft-saved-review-it-before-adding-it").into();
                         }
                         Err(SummaryError::Cancelled) if was_interrupted => {
                             reader.status = interrupted_for_recording(locale).into();
@@ -738,7 +745,8 @@ impl Reader {
                     cx.notify();
                 }
             });
-        }).detach();
+        })
+        .detach();
         cx.spawn(async move |reader, cx| {
             loop {
                 cx.background_executor()

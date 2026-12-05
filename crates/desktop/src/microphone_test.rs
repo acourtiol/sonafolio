@@ -177,9 +177,7 @@ impl Reader {
                 .gap_2()
                 .child(button(
                     "start-microphone-test",
-                    locale
-                        .pick("Test microphone", "Tester le microphone")
-                        .into(),
+                    locale.text("test-microphone").into(),
                     Reader::start_default_microphone_test,
                     cx,
                 ));
@@ -190,42 +188,22 @@ impl Reader {
             .unwrap_or_else(|error| error.into_inner());
         let mut section = div().id("microphone-test").flex().flex_col().gap_2();
         let status: String = match progress.state {
-            State::Starting => locale
-                .pick("Opening the microphone…", "Ouverture du microphone…")
-                .into(),
-            State::Listening => locale
-                .pick(
-                    "Speak to check the live level. No audio is saved.",
-                    "Parlez pour vérifier le niveau en direct. Aucun son n’est enregistré.",
-                )
-                .into(),
-            State::Stopping => locale
-                .pick("Stopping microphone test…", "Arrêt du test micro…")
-                .into(),
+            State::Starting => locale.text("opening-the-microphone").into(),
+            State::Listening => locale.text("speak-to-check-the-live-level-no").into(),
+            State::Stopping => locale.text("stopping-microphone-test").into(),
             State::Finished => locale
-                .pick(
-                    "Microphone test finished. No audio was saved.",
-                    "Test terminé. Aucun son n’a été enregistré.",
-                )
+                .text("microphone-test-finished-no-audio-was-saved")
                 .into(),
-            State::Cancelled => locale
-                .pick("Microphone test stopped.", "Test du microphone arrêté.")
-                .into(),
+            State::Cancelled => locale.text("microphone-test-stopped").into(),
             State::TimedOut => locale
-                .pick(
-                    "Microphone test timed out. Waiting for the device to close.",
-                    "Le test du microphone a expiré. Fermeture du périphérique en cours.",
-                )
+                .text("microphone-test-timed-out-waiting-for-the")
                 .into(),
-            State::Failed => locale.pick(
-                format!(
-                    "Could not test the microphone. {}",
-                    progress.error.as_deref().unwrap_or("")
-                ),
-                format!(
-                    "Impossible de tester le microphone. {}",
-                    progress.error.as_deref().unwrap_or("")
-                ),
+            State::Failed => locale.message(
+                "could-not-test-the-microphone",
+                &[(
+                    "value1",
+                    (progress.error.as_deref().unwrap_or("")).to_string(),
+                )],
             ),
         };
         section = section.child(
@@ -242,20 +220,17 @@ impl Reader {
         );
         if let Some(device) = &progress.device {
             let device_note = if progress.fallback {
-                locale.pick(
-                    format!("Using {device} (the requested device was unavailable)."),
-                    format!("Utilisation de {device} (le périphérique demandé est indisponible)."),
+                locale.message(
+                    "using-the-requested-device-was-unavailable",
+                    &[("device", (device).to_string())],
                 )
             } else {
-                locale.pick(
-                    format!("Microphone: {device}"),
-                    format!("Microphone : {device}"),
-                )
+                locale.message("microphone", &[("device", (device).to_string())])
             };
             section = section.child(div().text_xs().child(device_note));
         }
         if progress.state == State::Listening {
-            let meter_label = locale.pick("Input level", "Niveau d’entrée");
+            let meter_label = locale.text("input-level");
             let palette = crate::appearance::colors(cx);
             section = section.child(
                 div()
@@ -285,14 +260,14 @@ impl Reader {
         if !job.worker_done.load(Ordering::Acquire) {
             section = section.child(button(
                 "stop-microphone-test",
-                locale.pick("Stop test", "Arrêter le test").into(),
+                locale.text("stop-test").into(),
                 Reader::stop_microphone_test,
                 cx,
             ));
         } else if job.worker_done.load(Ordering::Acquire) {
             section = section.child(button(
                 "restart-microphone-test",
-                locale.pick("Test again", "Tester à nouveau").into(),
+                locale.text("test-again").into(),
                 Reader::start_default_microphone_test,
                 cx,
             ));

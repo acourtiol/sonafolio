@@ -52,13 +52,10 @@ impl PartEditor {
 fn part_fields(index: usize, locale: super::Language) -> (String, String) {
     let number = index + 1;
     (
-        locale.pick(
-            format!("Text for part {number}"),
-            format!("Texte de la partie {number}"),
-        ),
-        locale.pick(
-            format!("Estimated start for part {number}"),
-            format!("Début estimé de la partie {number}"),
+        locale.message("text-for-part", &[("number", (number).to_string())]),
+        locale.message(
+            "estimated-start-for-part",
+            &[("number", (number).to_string())],
         ),
     )
 }
@@ -85,9 +82,7 @@ impl SplitEditor {
             let original = &self.expected[part.original_part_index];
             let title = match &part.speaker {
                 PartSpeakerEdit::Keep => original.label.clone(),
-                PartSpeakerEdit::Inherit => locale
-                    .pick("Original line speaker", "Intervenant de la ligne d’origine")
-                    .into(),
+                PartSpeakerEdit::Inherit => locale.text("original-line-speaker").into(),
                 PartSpeakerEdit::Participant(id) => book
                     .participants
                     .iter()
@@ -102,14 +97,11 @@ impl SplitEditor {
             let mut timing = div().flex().items_center().gap_2();
             if let Some(elapsed) = &part.elapsed {
                 timing = timing
-                    .child(locale.pick("Estimated start", "Début estimé"))
+                    .child(locale.text("estimated-start"))
                     .child(elapsed.clone());
             } else {
                 let stamp = timestamp(original.start_ms);
-                let text = locale.pick(
-                    format!("Original start · {stamp}"),
-                    format!("Début d’origine · {stamp}"),
-                );
+                let text = locale.message("original-start", &[("stamp", (stamp).to_string())]);
                 timing = timing.child(
                     div()
                         .id("split-original-start")
@@ -134,18 +126,13 @@ impl SplitEditor {
                         .gap_2()
                         .child(button(
                             ("split-part-again", index),
-                            locale
-                                .pick("Split this part", "Scinder cette partie")
-                                .into(),
+                            locale.text("split-this-part").into(),
                             move |reader, cx| reader.divide_split_part(index, cx),
                             cx,
                         ))
                         .child(button(
                             ("split-part-speaker", index),
-                            locale.pick(
-                                format!("Speaker · {title}"),
-                                format!("Intervenant · {title}"),
-                            ),
+                            locale.message("speaker", &[("title", (title).to_string())]),
                             move |reader, cx| reader.toggle_split_part_speaker(index, cx),
                             cx,
                         )),
@@ -164,21 +151,11 @@ fn speaker_choices(book: &Notebook, source: &str, index: usize, cx: &mut Context
     let mut list = div().flex().flex_wrap().gap_2();
     let mut choices = vec![
         (
-            locale
-                .pick(
-                    "Keep this part’s speaker",
-                    "Conserver l’intervenant de cette partie",
-                )
-                .to_owned(),
+            locale.text("keep-this-part-s-speaker").to_owned(),
             PartSpeakerEdit::Keep,
         ),
         (
-            locale
-                .pick(
-                    "Use original line speaker",
-                    "Utiliser l’intervenant de la ligne d’origine",
-                )
-                .to_owned(),
+            locale.text("use-original-line-speaker").to_owned(),
             PartSpeakerEdit::Inherit,
         ),
     ];
@@ -352,7 +329,7 @@ impl Reader {
             .zip(end)
             .and_then(|(start, end)| divide_part(text, cursor, start, end));
         let Some((before, after, estimated)) = result else {
-            self.status = locale.pick("This part needs text on both sides and room for another start time.", "Cette partie doit contenir du texte des deux côtés et laisser de la place pour un autre début.").into();
+            self.status = locale.text("this-part-needs-text-on-both-sides").into();
             cx.notify();
             return;
         };

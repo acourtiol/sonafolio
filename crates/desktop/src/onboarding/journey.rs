@@ -96,8 +96,7 @@ impl Reader {
         let input: Entity<TextEntry> = cx.new(|c| {
             TextEntry::localized_with_value(
                 c.focus_handle(),
-                "Your name",
-                "Votre nom",
+                "your-name",
                 initial.as_deref().unwrap_or(""),
             )
         });
@@ -151,13 +150,10 @@ impl Reader {
             .pt_4()
             .child(workspace::heading(
                 "onboarding-heading",
-                l.pick("Connections and name", "Connexions et nom"),
+                l.text("connections-and-name"),
             ))
             .child(self.google_connection_card(Scope::Calendar, true, cx));
-        let help = l.pick(
-            "Used for your speaker label and assigned actions. You can leave this blank.",
-            "Utilisé pour identifier votre voix et vos actions. Ce champ est facultatif.",
-        );
+        let help = l.text("used-for-your-speaker-label-and-assigned");
         let name = div()
             .pt_2()
             .flex()
@@ -166,13 +162,13 @@ impl Reader {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(l.pick("Your name", "Votre nom")),
+                    .child(l.text("your-name")),
             )
             .children(draft.name_input.clone())
             .child(div().text_sm().text_color(p.muted).child(help));
         let next = workspace::primary(
             "setup-device",
-            l.pick("Back to setup", "Retour à la configuration").into(),
+            l.text("back-to-setup").into(),
             |r, c| r.go_to_setup_step(Step::Device, c),
             cx,
         );

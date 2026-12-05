@@ -27,7 +27,7 @@ fn quoted_size(bytes: u64, locale: Language) -> String {
     format!(
         "{} · {bytes} {}",
         size_label(bytes, locale),
-        locale.pick("bytes", "octets")
+        locale.text("bytes")
     )
 }
 
@@ -63,15 +63,12 @@ impl Onboarding {
 
     fn setup_label(&self, bytes: u64, locale: Language) -> String {
         if bytes == 0 {
-            return locale.pick("Continue", "Continuer").into();
+            return locale.text("continue").into();
         }
         let label = if self.opens_sample_during_setup() {
-            locale.pick(
-                "Download and open sample",
-                "Télécharger et ouvrir l’exemple",
-            )
+            locale.text("download-and-open-sample")
         } else {
-            locale.pick("Download and continue", "Télécharger et continuer")
+            locale.text("download-and-continue")
         };
         format!("{label} · {}", size_label(bytes, locale))
     }
@@ -123,12 +120,13 @@ impl Reader {
             .gap_4()
             .child(crate::workspace::heading(
                 "onboarding-heading",
-                l.pick("Set up Sonafolio", "Configurer Sonafolio"),
+                l.text("set-up-sonafolio"),
             ))
-            .child(div().text_color(p.muted).child(l.pick(
-                "Let participants know before you record.",
-                "Prévenez les participants avant d’enregistrer.",
-            )))
+            .child(
+                div()
+                    .text_color(p.muted)
+                    .child(l.text("let-participants-know-before-you-record")),
+            )
             .child(
                 div()
                     .p_4()
@@ -140,36 +138,31 @@ impl Reader {
                     .flex_col()
                     .gap_3()
                     .child(match (draft.estimated_bytes, &draft.estimated_device) {
-                        (Some(0), _) => l.pick(
-                            "Your local setup is ready".into(),
-                            "Votre configuration locale est prête".into(),
-                        ),
-                        (Some(_), Some(device)) => l.pick(
-                            format!("Recommended for {device}"),
-                            format!("Recommandé pour {device}"),
-                        ),
-                        (Some(_), None) => l.pick(
-                            "Recommended for this device".into(),
-                            "Recommandé pour cet appareil".into(),
-                        ),
-                        (None, _) => l.pick(
-                            "Checking this device…".into(),
-                            "Vérification de cet appareil…".into(),
-                        ),
+                        (Some(0), _) => l.text("your-local-setup-is-ready").into(),
+                        (Some(_), Some(device)) => {
+                            l.message("recommended-for", &[("device", (device).to_string())])
+                        }
+                        (Some(_), None) => l.text("recommended-for-this-device").into(),
+                        (None, _) => l.text("checking-this-device").into(),
                     })
                     .when(draft.estimated_fastflowlm_runtime.is_some(), |card| {
-                        card.child(div().text_sm().text_color(p.muted).child(l.pick(
-                            "Uses FastFlowLM on the AMD XDNA2 NPU",
-                            "Utilise FastFlowLM sur le NPU AMD XDNA2",
-                        )))
+                        card.child(
+                            div()
+                                .text_sm()
+                                .text_color(p.muted)
+                                .child(l.text("uses-fastflowlm-on-the-amd-xdna2-npu")),
+                        )
                     })
-                    .when_some(draft.estimated_bytes.filter(|_| draft.advanced), |card, bytes| {
-                        card.child(self.onboarding_download_details(draft, bytes, l))
-                    })
-                    .child(div().text_sm().text_color(p.muted).child(l.pick(
-                        "Local transcription and an assistant for meeting prep, summaries, and questions.",
-                        "Transcription locale et assistant pour préparer les réunions, créer des résumés et poser des questions.",
-                    ))),
+                    .when_some(
+                        draft.estimated_bytes.filter(|_| draft.advanced),
+                        |card, bytes| card.child(self.onboarding_download_details(draft, bytes, l)),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(p.muted)
+                            .child(l.text("local-transcription-and-an-assistant-for-meeting")),
+                    ),
             )
             .child(
                 div()
@@ -185,13 +178,17 @@ impl Reader {
                         ))
                     })
                     .when(
-                        draft.return_to_workspace || draft.requested.is_some() || draft.estimated_bytes.is_none(),
-                        |actions| actions.child(secondary_button(
-                            "welcome-continue",
-                            l.pick("Set up later", "Configurer plus tard").into(),
-                            Reader::finish_onboarding,
-                            cx,
-                        )),
+                        draft.return_to_workspace
+                            || draft.requested.is_some()
+                            || draft.estimated_bytes.is_none(),
+                        |actions| {
+                            actions.child(secondary_button(
+                                "welcome-continue",
+                                l.text("set-up-later").into(),
+                                Reader::finish_onboarding,
+                                cx,
+                            ))
+                        },
                     ),
             )
             .child(
@@ -199,33 +196,41 @@ impl Reader {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .when(!draft.return_to_workspace && draft.requested.is_none(), |row| {
-                        row.child(secondary_button(
-                            "welcome-sample",
-                            l.pick("Try the sample", "Essayer l’exemple").into(),
-                            Reader::open_onboarding_sample,
-                            cx,
-                        ))
-                    })
+                    .when(
+                        !draft.return_to_workspace && draft.requested.is_none(),
+                        |row| {
+                            row.child(secondary_button(
+                                "welcome-sample",
+                                l.text("try-the-sample").into(),
+                                Reader::open_onboarding_sample,
+                                cx,
+                            ))
+                        },
+                    )
                     .child(secondary_button(
                         "welcome-connections",
-                        l.pick("Connections and name", "Connexions et nom").into(),
+                        l.text("connections-and-name").into(),
                         |reader, cx| reader.go_to_setup_step(Step::Connections, cx),
                         cx,
                     ))
-                    .child(secondary_button(
-                        "welcome-advanced-toggle",
-                        l.pick("Advanced options", "Options avancées").into(),
-                        |reader, cx| {
-                            if let Some(draft) = &mut reader.onboarding {
-                                draft.advanced = !draft.advanced;
-                                cx.notify();
-                            }
-                        },
-                        cx,
-                    ).aria_expanded(draft.advanced)),
+                    .child(
+                        secondary_button(
+                            "welcome-advanced-toggle",
+                            l.text("advanced-options").into(),
+                            |reader, cx| {
+                                if let Some(draft) = &mut reader.onboarding {
+                                    draft.advanced = !draft.advanced;
+                                    cx.notify();
+                                }
+                            },
+                            cx,
+                        )
+                        .aria_expanded(draft.advanced),
+                    ),
             )
-            .when(draft.advanced, |body| body.child(self.onboarding_advanced(draft, cx)));
+            .when(draft.advanced, |body| {
+                body.child(self.onboarding_advanced(draft, cx))
+            });
 
         div()
             .id("onboarding")
@@ -242,8 +247,8 @@ impl Reader {
 
     fn onboarding_advanced(&self, draft: &Onboarding, cx: &mut Context<Self>) -> gpui::Div {
         let l = language(cx);
-        let languages = l.pick("Recording languages", "Langues des enregistrements");
-        let priority = l.pick("Transcription preference", "Préférence de transcription");
+        let languages = l.text("transcription-language");
+        let priority = l.text("transcription-preference");
         div()
             .flex()
             .flex_col()
@@ -274,21 +279,9 @@ impl Reader {
                     priority,
                     Some(draft.priority),
                     vec![
-                        (
-                            Priority::Balanced,
-                            l.pick("Balanced", "Équilibré").into(),
-                            true,
-                        ),
-                        (
-                            Priority::Speed,
-                            l.pick("Faster", "Plus rapide").into(),
-                            true,
-                        ),
-                        (
-                            Priority::Detail,
-                            l.pick("More detail", "Plus détaillé").into(),
-                            true,
-                        ),
+                        (Priority::Balanced, l.text("balanced").into(), true),
+                        (Priority::Speed, l.text("faster").into(), true),
+                        (Priority::Detail, l.text("more-detail").into(), true),
                     ],
                     None,
                     |reader, choice, cx| {
@@ -320,15 +313,14 @@ impl Reader {
                     .flex_wrap()
                     .child(secondary_button(
                         "welcome-audio-now",
-                        l.pick("Record audio now", "Enregistrer l’audio maintenant")
-                            .into(),
+                        l.text("record-audio-now").into(),
                         Reader::onboarding_audio_now,
                         cx,
                     ))
                     .when(draft.estimated_bytes.is_none(), |actions| {
                         actions.child(secondary_button(
                             "welcome-recheck-device",
-                            l.pick("Recheck device", "Revérifier l’appareil").into(),
+                            l.text("recheck-device").into(),
                             Reader::start_onboarding_setup,
                             cx,
                         ))
@@ -342,15 +334,12 @@ impl Reader {
         bytes: u64,
         l: Language,
     ) -> gpui::Div {
-        let mut details = div().text_sm().flex().flex_col().gap_1().child(l.pick(
-            format!("Estimated download · {}", quoted_size(bytes, l)),
-            format!("Téléchargement estimé · {}", quoted_size(bytes, l)),
+        let mut details = div().text_sm().flex().flex_col().gap_1().child(l.message(
+            "estimated-download",
+            &[("value1", (quoted_size(bytes, l)).to_string())],
         ));
         if draft.estimated_fastflowlm_runtime.is_some() {
-            details = details.child(l.pick(
-                "AMD XDNA2 NPU · FastFlowLM and local Whisper",
-                "NPU AMD XDNA2 · FastFlowLM et Whisper local",
-            ));
+            details = details.child(l.text("amd-xdna2-npu-fastflowlm-and-local-whisper"));
         }
         for (stage, model) in draft.stages.iter().enumerate() {
             let Some(model) = model else {
@@ -362,16 +351,16 @@ impl Reader {
                 .and_then(|name| name.to_str())
                 .unwrap_or(model.family.label());
             let label = if stage == 0 {
-                l.pick("During the meeting", "Pendant la réunion")
+                l.text("during-the-meeting")
             } else {
-                l.pick("Final transcript", "Transcription finale")
+                l.text("final-transcript")
             };
             let detail = draft
                 .estimated_models
                 .iter()
                 .find(|file| file.path == model.path)
                 .map_or_else(
-                    || l.pick("installed", "installé").into(),
+                    || l.text("installed").into(),
                     |download| {
                         quoted_size(
                             crate::model_guide::speech_model_download_bytes(
@@ -424,9 +413,9 @@ impl Reader {
             self.consent_notice = previous_notice;
             self.local_identity.name = previous_name;
             self.onboarding = Some(draft);
-            self.status = language(cx).pick(
-                format!("Could not save your app settings. {error}"),
-                format!("Impossible d’enregistrer les paramètres de l’application. {error}"),
+            self.status = language(cx).message(
+                "could-not-save-your-app-settings",
+                &[("error", (error).to_string())],
             );
             cx.notify();
             return None;
@@ -477,10 +466,7 @@ impl Reader {
             .model_guide
             .set_initial_preferences(draft.language, draft.priority);
         self.status = language(cx)
-            .pick(
-                "Checking this computer for recommended local tools and models…",
-                "Recherche des outils et modèles locaux recommandés sur cet ordinateur…",
-            )
+            .text("checking-this-computer-for-recommended-local-tools")
             .into();
         self.scan_models(cx);
         self.refresh_local_setup(cx);

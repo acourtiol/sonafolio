@@ -28,11 +28,11 @@ impl Section {
 
     fn label(self, locale: super::appearance::Language) -> &'static str {
         match self {
-            Self::General => locale.pick("General", "Général"),
-            Self::Capture => locale.pick("Recording & presentations", "Capture et présentations"),
-            Self::Models => locale.pick("Models & hardware", "Modèles et matériel"),
-            Self::Library => locale.pick("Library & privacy", "Bibliothèque et confidentialité"),
-            Self::Connections => locale.pick("Connections", "Connexions"),
+            Self::General => locale.text("general"),
+            Self::Capture => locale.text("recording-presentations"),
+            Self::Models => locale.text("models-hardware"),
+            Self::Library => locale.text("library-privacy"),
+            Self::Connections => locale.text("connections"),
         }
     }
 }
@@ -70,10 +70,7 @@ impl Reader {
             .is_some_and(|editor| editor.is_dirty())
         {
             self.global_vocabulary_message = language(cx)
-                .pick(
-                    "Save or cancel the vocabulary edits before leaving Settings.",
-                    "Enregistrez ou annulez les modifications du vocabulaire avant de quitter les paramètres.",
-                )
+                .text("save-or-cancel-the-vocabulary-edits-before")
                 .into();
             cx.notify();
             return;
@@ -103,7 +100,7 @@ impl Reader {
                     .id("global-vocabulary-heading")
                     .role(Role::Heading)
                     .aria_level(3)
-                    .child(locale.pick("Vocabulary", "Vocabulaire")),
+                    .child(locale.text("vocabulary")),
             );
         if let Some(editor) = &self.global_vocabulary_editor {
             section = section.child(editor.render(cx));
@@ -116,34 +113,29 @@ impl Reader {
                         .text_sm()
                         .child(self.global_vocabulary_message.clone()),
                 );
-                section = section.when(!self.loading, |panel| panel.child(button(
-                    "reload-global-vocabulary",
-                    locale
-                        .pick(
-                            "Reload latest and discard unsaved edits",
-                            "Recharger la dernière version et annuler les modifications non enregistrées",
-                        )
-                        .into(),
-                    Reader::reload_global_vocabulary,
-                    cx,
-                )));
+                section = section.when(!self.loading, |panel| {
+                    panel.child(button(
+                        "reload-global-vocabulary",
+                        locale
+                            .text("reload-latest-and-discard-unsaved-edits")
+                            .into(),
+                        Reader::reload_global_vocabulary,
+                        cx,
+                    ))
+                });
             }
         } else {
-            section = section
-                .child(
-                    div()
-                        .text_sm()
-                        .child(locale.pick(
-                            "Names, expressions, and spelling corrections here apply to all recordings on this computer.",
-                            "Les noms, expressions et corrections orthographiques définis ici s’appliquent à tous les enregistrements sur cet ordinateur.",
-                        )),
-                )
-                .child(button(
-                    "edit-global-vocabulary",
-                    locale.pick("Edit vocabulary", "Modifier le vocabulaire").into(),
-                    Reader::edit_global_vocabulary,
-                    cx,
-                ));
+            section =
+                section
+                    .child(div().text_sm().child(
+                        locale.text("names-expressions-and-spelling-corrections-here-apply"),
+                    ))
+                    .child(button(
+                        "edit-global-vocabulary",
+                        locale.text("edit-vocabulary").into(),
+                        Reader::edit_global_vocabulary,
+                        cx,
+                    ));
             if !self.global_vocabulary_message.is_empty() {
                 section = section
                     .child(
@@ -156,7 +148,7 @@ impl Reader {
                     )
                     .child(button(
                         "retry-global-vocabulary-load",
-                        locale.pick("Try again", "Réessayer").into(),
+                        locale.text("try-again").into(),
                         Reader::retry_global_vocabulary_load,
                         cx,
                     ));
@@ -168,11 +160,8 @@ impl Reader {
     fn render_audio_retention(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
         let selected = self.recording.audio_retention();
-        let heading = locale.pick("Audio retention", "Conservation audio");
-        let explanation = locale.pick(
-            "Applies to new recordings and imports. Transcript only saves the transcript without a playback track.",
-            "S’applique aux nouveaux enregistrements et imports. Le mode transcription uniquement enregistre le texte sans piste audio de lecture.",
-        );
+        let heading = locale.text("audio-retention");
+        let explanation = locale.text("applies-to-new-recordings-and-imports-transcript");
         let mut choices = gpui_base::RadioGroup::new("audio-retention-options")
             .aria_label(heading)
             .axis(gpui::Axis::Horizontal)
@@ -180,23 +169,11 @@ impl Reader {
             .flex_wrap()
             .gap_2();
         for (index, (retention, label)) in [
-            (
-                AudioRetention::Flac,
-                locale.pick(
-                    "FLAC · lossless, smaller",
-                    "FLAC · sans perte, moins volumineux",
-                ),
-            ),
-            (
-                AudioRetention::Wav,
-                locale.pick(
-                    "WAV · lossless, larger",
-                    "WAV · sans perte, plus volumineux",
-                ),
-            ),
+            (AudioRetention::Flac, locale.text("flac-lossless-smaller")),
+            (AudioRetention::Wav, locale.text("wav-lossless-larger")),
             (
                 AudioRetention::TranscriptOnly,
-                locale.pick("Transcript only", "Transcription uniquement"),
+                locale.text("transcript-only"),
             ),
         ]
         .into_iter()
@@ -226,48 +203,45 @@ impl Reader {
             .child(div().text_sm().child(explanation))
             .child(choices)
             .when(selected == AudioRetention::TranscriptOnly, |section| {
-                section.child(div().text_sm().child(locale.pick(
-                    "Imports always keep the original file unchanged, even in Transcript only mode.",
-                    "Les imports conservent toujours le fichier original sans modification, même en mode transcription uniquement.",
-                )))
+                section.child(
+                    div()
+                        .text_sm()
+                        .child(locale.text("imports-always-keep-the-original-file-unchanged")),
+                )
             })
     }
 
     pub(super) fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = language(cx);
-        let t = |english, french| locale.pick(english, french);
-        let title = t("Settings", "Paramètres");
-        let system = t("Follow system", "Suivre le système");
-        let back = t("Back", "Retour").to_owned();
-        let language_title = t("Language", "Langue");
-        let appearance_title = t("Appearance", "Apparence");
-        let light = t("Light", "Clair");
-        let dark = t("Dark", "Sombre");
-        let mut languages = gpui_base::RadioGroup::new("language-options")
-            .aria_label(language_title)
-            .axis(gpui::Axis::Horizontal)
-            .flex()
-            .flex_wrap()
-            .gap_2();
-        for (index, (choice, label)) in [
-            (UiLanguage::System, system),
-            (UiLanguage::English, "English"),
-            (UiLanguage::French, "Français"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            languages = languages.child(crate::controls::radio(
-                ("ui-language", index),
-                label,
-                self.appearance.language == choice,
-                move |reader, cx| {
-                    reader.appearance.language = choice;
-                    reader.save_appearance(cx);
-                },
-                cx,
-            ));
-        }
+
+        let title = locale.text("settings");
+        let system = locale.text("follow-system");
+        let back = locale.text("back").to_owned();
+        let language_title = locale.text("language");
+        let appearance_title = locale.text("appearance");
+        let light = locale.text("light");
+        let dark = locale.text("dark");
+        let language_options = std::iter::once((UiLanguage::System, system.into(), true))
+            .chain(super::appearance::Language::published().map(|language| {
+                (
+                    UiLanguage::Explicit(language),
+                    language.text("locale-name").into(),
+                    true,
+                )
+            }))
+            .collect();
+        let languages = crate::controls::select(
+            "language-options",
+            language_title,
+            Some(self.appearance.language),
+            language_options,
+            None,
+            |reader, choice, cx| {
+                reader.appearance.language = choice;
+                reader.save_appearance(cx);
+            },
+            cx,
+        );
         let mut themes = gpui_base::RadioGroup::new("appearance-options")
             .aria_label(appearance_title)
             .axis(gpui::Axis::Horizontal)
@@ -436,17 +410,17 @@ impl Reader {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(t("Motion", "Animations"))
+                        .child(locale.text("motion"))
                         .child(
                             gpui_base::RadioGroup::new("motion-options")
-                                .aria_label(t("Motion", "Animations"))
+                                .aria_label(locale.text("motion"))
                                 .axis(gpui::Axis::Horizontal)
                                 .flex()
                                 .flex_wrap()
                                 .gap_2()
                                 .child(crate::controls::radio(
                                     ("motion", 0usize),
-                                    t("Follow system", "Suivre le système"),
+                                    locale.text("follow-system"),
                                     self.appearance.reduce_motion.is_none(),
                                     |reader, cx| {
                                         reader.appearance.reduce_motion = None;
@@ -456,7 +430,7 @@ impl Reader {
                                 ))
                                 .child(crate::controls::radio(
                                     ("motion", 1usize),
-                                    t("Animated", "Animées"),
+                                    locale.text("animated"),
                                     self.appearance.reduce_motion == Some(false),
                                     |reader, cx| {
                                         reader.appearance.reduce_motion = Some(false);
@@ -466,7 +440,7 @@ impl Reader {
                                 ))
                                 .child(crate::controls::radio(
                                     ("motion", 2usize),
-                                    t("Reduced motion", "Animations réduites"),
+                                    locale.text("reduced-motion"),
                                     self.appearance.reduce_motion == Some(true),
                                     |reader, cx| {
                                         reader.appearance.reduce_motion = Some(true);
@@ -478,7 +452,7 @@ impl Reader {
                 )
                 .child(button(
                     "general-device-setup",
-                    t("Reopen onboarding…", "Revoir la configuration initiale…").into(),
+                    locale.text("reopen-onboarding").into(),
                     Reader::reopen_onboarding,
                     cx,
                 ))
@@ -500,7 +474,7 @@ impl Reader {
                                 .id("recording-settings-heading")
                                 .role(Role::Heading)
                                 .aria_level(3)
-                                .child(language(cx).pick("Recording", "Enregistrement")),
+                                .child(language(cx).text("recording-recording")),
                         )
                         .child(self.recording.render_microphone(cx))
                         .child(self.render_microphone_test(cx))
@@ -517,10 +491,7 @@ impl Reader {
                         .child(self.recording.live_caption_option(cx))
                         .child(crate::controls::switch(
                             "toggle-automatic-speakers",
-                            t(
-                                "Automatic speaker detection",
-                                "Détection automatique des intervenants",
-                            ),
+                            locale.text("automatic-speaker-detection"),
                             self.speakers.automatic,
                             |reader, _, cx| reader.toggle_automatic_speakers(cx),
                             cx,
@@ -569,9 +540,9 @@ impl Reader {
                 div().flex().child(super::secondary_button(
                     "settings-advanced",
                     if advanced {
-                        t("Fewer settings", "Moins de réglages")
+                        locale.text("fewer-settings")
                     } else {
-                        t("More settings", "Plus de réglages")
+                        locale.text("more-settings")
                     }
                     .into(),
                     |r, c| {
@@ -611,18 +582,13 @@ impl Reader {
                 .gap_2()
                 .child(crate::workspace::primary(
                     "settings-recommended-setup",
-                    l.pick(
-                        "Review recommended setup",
-                        "Voir la configuration recommandée",
-                    )
-                    .into(),
+                    l.text("review-recommended-setup").into(),
                     Reader::review_device_setup,
                     cx,
                 ))
                 .child(button(
                     "open-model-library",
-                    l.pick("Open model library…", "Ouvrir la bibliothèque de modèles…")
-                        .into(),
+                    l.text("open-model-library").into(),
                     Reader::open_model_library,
                     cx,
                 )),
@@ -635,13 +601,13 @@ impl Reader {
                         .render_settings(recording.custom_whisper(), cx),
                 )
                 .child(crate::controls::field(
-                    l.pick("Transcription model", "Modèle de transcription"),
+                    l.text("transcription-model"),
                     recording.model_guide.render_model_picker(false, false, cx),
                 )),
         );
         let mut assistant = divider().child(crate::controls::switch(
             "toggle-assistant",
-            l.pick("Enable local assistant", "Activer l’assistant local"),
+            l.text("enable-local-assistant"),
             self.assistant.enabled,
             |reader, _, cx| reader.toggle_assistant(cx),
             cx,
@@ -665,12 +631,9 @@ impl Reader {
                 button(
                     "models-advanced-tools",
                     if tools_open {
-                        l.pick(
-                            "Hide model tests and tools",
-                            "Masquer les tests et outils des modèles",
-                        )
+                        l.text("hide-model-tests-and-tools")
                     } else {
-                        l.pick("Model tests and tools…", "Tests et outils des modèles…")
+                        l.text("model-tests-and-tools")
                     }
                     .into(),
                     |reader, cx| {
@@ -695,7 +658,7 @@ impl Reader {
                                     .id("media-settings-heading")
                                     .role(Role::Heading)
                                     .aria_level(3)
-                                    .child(l.pick("Media imports", "Imports multimédias")),
+                                    .child(l.text("media-imports")),
                             )
                             .child(setup.render_media(cx)),
                     )
@@ -713,7 +676,7 @@ impl Reader {
 
     fn render_transcript_timestamps(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = language(cx);
-        let title = locale.pick("Transcript timestamps", "Horodatage des transcriptions");
+        let title = locale.text("transcript-timestamps");
         let mut choices = gpui_base::RadioGroup::new("timestamp-options")
             .aria_label(title)
             .axis(gpui::Axis::Horizontal)
@@ -721,15 +684,9 @@ impl Reader {
             .flex_wrap()
             .gap_2();
         for (index, (style, label)) in [
-            (
-                TimestampStyle::Elapsed,
-                locale.pick("Elapsed time", "Temps écoulé"),
-            ),
-            (
-                TimestampStyle::Clock,
-                locale.pick("Time of day", "Heure de la journée"),
-            ),
-            (TimestampStyle::Hidden, locale.pick("Hidden", "Masqués")),
+            (TimestampStyle::Elapsed, locale.text("elapsed-time")),
+            (TimestampStyle::Clock, locale.text("time-of-day")),
+            (TimestampStyle::Hidden, locale.text("hidden")),
         ]
         .into_iter()
         .enumerate()
@@ -766,7 +723,7 @@ impl Reader {
             return None;
         }
         let locale = language(cx);
-        let heading = locale.pick("Screen sharing", "Partage d’écran");
+        let heading = locale.text("screen-sharing");
         let mut section = div().flex().flex_col().gap_2().child(
             div()
                 .id("capture-privacy-heading")
@@ -778,23 +735,21 @@ impl Reader {
         if crate::window_privacy::available() {
             section = section.child(crate::controls::switch(
                 "toggle-capture-privacy",
-                locale.pick(
-                    "Hide app windows during screen sharing",
-                    "Masquer les fenêtres pendant le partage d’écran",
-                ),
+                locale.text("hide-app-windows-during-screen-sharing"),
                 self.exclude_app_windows_from_capture,
                 |reader, _, cx| reader.toggle_capture_privacy(cx),
                 cx,
             ));
         } else {
             section = section
-                .child(div().text_sm().child(locale.pick(
-                    "Sharing your entire screen can show your notebook. Hide Sonafolio before sharing. You can still control recording from the menu bar.",
-                    "Le partage de tout l’écran peut afficher votre carnet. Masquez Sonafolio avant de partager. L’enregistrement reste accessible depuis la barre des menus.",
-                )))
+                .child(
+                    div()
+                        .text_sm()
+                        .child(locale.text("sharing-your-entire-screen-can-show-your")),
+                )
                 .child(button(
                     "hide-sonafolio",
-                    locale.pick("Hide Sonafolio (⌘H)", "Masquer Sonafolio (⌘H)").into(),
+                    locale.text("hide-sonafolio-h").into(),
                     |_, cx| cx.defer(|cx| cx.hide()),
                     cx,
                 ));
@@ -835,9 +790,9 @@ impl Reader {
         self.capture_privacy_message = result
             .err()
             .map(|error| {
-                language(cx).pick(
-                    format!("Could not change screen sharing protection. {error}"),
-                    format!("Impossible de modifier la protection du partage d’écran. {error}"),
+                language(cx).message(
+                    "could-not-change-screen-sharing-protection",
+                    &[("error", (error).to_string())],
                 )
             })
             .unwrap_or_default();
@@ -871,10 +826,9 @@ pub(super) fn option(
         div()
             .id(id)
             .role(Role::Status)
-            .aria_label(language(cx).pick(
-                format!("{label}, selected"),
-                format!("{label}, option sélectionnée"),
-            ))
+            .aria_label(
+                language(cx).message("settings-selected", &[("label", (label).to_string())]),
+            )
             .bg(colors(cx).selected)
             .rounded_md()
             .px_3()

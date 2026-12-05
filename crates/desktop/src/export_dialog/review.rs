@@ -19,14 +19,15 @@ pub(super) struct MinutesReview {
 impl MinutesReview {
     pub(super) fn render(&self, format: ExportKind, cx: &mut Context<Reader>) -> impl IntoElement {
         let l = language(cx);
-        let mut panel = div().flex().flex_col().gap_2().child(l.pick(
-            "Choose the material to include. The preview below is the outgoing text.",
-            "Sélectionnez le contenu à inclure. L’aperçu ci-dessous présente le texte à partager.",
-        ));
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(l.text("choose-the-material-to-include-the-preview"));
         if !self.summary.is_empty() {
             panel = panel.child(crate::controls::checkbox(
                 "minutes-summary",
-                l.pick("Transcript summary", "Résumé de la transcription"),
+                l.text("transcript-summary"),
                 self.selection.summary,
                 |r, cx| r.update_minutes(cx, |s| s.summary = !s.summary),
                 cx,
@@ -35,7 +36,7 @@ impl MinutesReview {
         if !self.annotations.notes.is_empty() {
             panel = panel.child(crate::controls::checkbox(
                 "minutes-private",
-                l.pick("Include my private notes", "Inclure mes notes privées"),
+                l.text("include-my-private-notes"),
                 self.selection.private_notes,
                 |r, cx| r.update_minutes(cx, |s| s.private_notes = !s.private_notes),
                 cx,
@@ -63,7 +64,7 @@ impl MinutesReview {
                 ("minutes-slide", i),
                 format!(
                     "{} · {}",
-                    l.pick("Slide text", "Texte de la diapositive"),
+                    l.text("slide-text-2"),
                     elapsed_stamp(slide.elapsed_ms)
                 ),
                 self.selection.slides.contains(&id),
@@ -72,7 +73,7 @@ impl MinutesReview {
             ));
         }
         let palette = crate::appearance::colors(cx);
-        let preview = l.pick("Outgoing preview", "Aperçu du partage");
+        let preview = l.text("outgoing-preview");
         panel = panel.child(
             div()
                 .flex()
@@ -92,7 +93,7 @@ impl MinutesReview {
                         .text_size(gpui::px(25.))
                         .child(preview),
                 )
-                .child(div().child(self.preview.text(l.pick(false, true)))),
+                .child(div().child(self.preview.text(l.is_french()))),
         );
         if self.preview.has_content() {
             let mut formats = div().flex().flex_wrap().gap_2();
@@ -120,26 +121,21 @@ impl MinutesReview {
                     .gap_2()
                     .child(crate::workspace::primary(
                         "minutes-copy",
-                        l.pick(
-                            "Copy for email or Google Docs",
-                            "Copier pour courriel ou Google Docs",
-                        )
-                        .into(),
+                        l.text("copy-for-email-or-google-docs").into(),
                         |r, cx| r.copy_reviewed_minutes(false, cx),
                         cx,
                     ))
                     .when(self.advanced, |s| {
                         s.child(button(
                             "minutes-ai",
-                            l.pick("Copy context for AI", "Copier le contexte pour une IA")
-                                .into(),
+                            l.text("copy-context-for-ai").into(),
                             |r, cx| r.copy_reviewed_minutes(true, cx),
                             cx,
                         ))
                     })
                     .child(button(
                         "minutes-export",
-                        l.pick("Save document…", "Enregistrer le document…").into(),
+                        l.text("save-document").into(),
                         Reader::save_export,
                         cx,
                     )),
@@ -147,26 +143,19 @@ impl MinutesReview {
             if self.advanced && self.writable && self.previous != Some(self.preview.revision) {
                 panel = panel.child(button(
                     "minutes-approve",
-                    l.pick(
-                        "Approve this copy for authorized MCP clients",
-                        "Approuver cette copie pour les clients MCP autorisés",
-                    )
-                    .into(),
+                    l.text("approve-this-copy-for-authorized-mcp-clients")
+                        .into(),
                     |r, cx| r.publish_minutes(false, cx),
                     cx,
                 ));
             }
         } else {
-            panel = panel.child(l.pick(
-                "Select a source, or add a decision or generate a meeting summary first.",
-                "Sélectionnez une source, ajoutez une décision ou générez un résumé de la réunion.",
-            ));
+            panel = panel.child(l.text("select-a-source-or-add-a-decision"));
         }
         if self.advanced && self.writable && self.previous.is_some() {
             panel = panel.child(button(
                 "minutes-withdraw",
-                l.pick("Withdraw approved copy", "Retirer la copie approuvée")
-                    .into(),
+                l.text("withdraw-approved-copy").into(),
                 |r, cx| r.publish_minutes(true, cx),
                 cx,
             ));
@@ -175,9 +164,9 @@ impl MinutesReview {
             .child(button(
                 "minutes-options",
                 if self.advanced {
-                    l.pick("Hide advanced sharing", "Masquer le partage avancé")
+                    l.text("hide-advanced-sharing")
                 } else {
-                    l.pick("Advanced sharing…", "Partage avancé…")
+                    l.text("advanced-sharing")
                 }
                 .into(),
                 |r, c| {
@@ -192,11 +181,7 @@ impl MinutesReview {
             .when(self.advanced, |s| {
                 s.child(button(
                     "minutes-all-exports",
-                    l.pick(
-                        "Export formats & notebook backup",
-                        "Formats d’export et sauvegarde du carnet",
-                    )
-                    .into(),
+                    l.text("export-formats-notebook-backup").into(),
                     Reader::show_export,
                     cx,
                 ))
@@ -205,11 +190,7 @@ impl MinutesReview {
                     |s| {
                         s.child(button(
                             "minutes-drive-backup",
-                            l.pick(
-                                "Back up notebook to Google Drive…",
-                                "Sauvegarder le carnet sur Google Drive…",
-                            )
-                            .into(),
+                            l.text("back-up-notebook-to-google-drive").into(),
                             Reader::drive_export,
                             cx,
                         ))
@@ -218,7 +199,7 @@ impl MinutesReview {
             });
         panel.child(button(
             "minutes-back",
-            l.pick("Back", "Retour").into(),
+            l.text("back").into(),
             Reader::close_export,
             cx,
         ))
@@ -318,7 +299,7 @@ impl Reader {
             return;
         };
         let l = language(cx);
-        let text = review.preview.text(l.pick(false, true));
+        let text = review.preview.text(l.is_french());
         #[cfg(any(windows, target_os = "macos"))]
         if !plain {
             let html = format!(
@@ -337,19 +318,14 @@ impl Reader {
                 .and_then(|mut clip| clip.set_html(html.as_str(), Some(text.as_str())))
                 .is_ok()
             {
-                self.status = l
-                    .pick(
-                        "Formatted minutes copied.",
-                        "Compte rendu mis en forme copié.",
-                    )
-                    .into();
+                self.status = l.text("formatted-minutes-copied").into();
                 cx.notify();
                 return;
             }
         }
         let _ = plain;
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.status = l.pick("Preview copied.", "Aperçu copié.").into();
+        self.status = l.text("preview-copied").into();
         cx.notify();
     }
 
@@ -369,25 +345,33 @@ impl Reader {
         cx.notify();
         let session_id = review.preview.session_id.clone();
         cx.spawn(async move |reader, cx| {
-            let result = cx.background_spawn(async move {
-                Minutes::replace(&path, prev, next.as_ref())?;
-                Ok::<_, io::Error>(next.map(|m| m.revision))
-            }).await;
+            let result = cx
+                .background_spawn(async move {
+                    Minutes::replace(&path, prev, next.as_ref())?;
+                    Ok::<_, io::Error>(next.map(|m| m.revision))
+                })
+                .await;
             _ = reader.update(cx, |r, cx| {
                 r.loading = false;
                 if let Some(review) = r.export_dialog.as_mut().and_then(|d| d.minutes.as_mut())
-                    && review.preview.session_id == session_id {
+                    && review.preview.session_id == session_id
+                {
                     match result {
                         Ok(revision) => {
                             review.previous = revision;
-                            r.status = if withdraw { language(cx).pick("Approved copy withdrawn.", "Copie approuvée retirée.") }
-                                else { language(cx).pick("Approved copy saved. Client permissions apply.", "Copie approuvée enregistrée. Les autorisations des clients s’appliquent.") }.into();
+                            r.status = if withdraw {
+                                language(cx).text("approved-copy-withdrawn")
+                            } else {
+                                language(cx).text("approved-copy-saved-client-permissions-apply")
+                            }
+                            .into();
                         }
                         Err(error) => r.status = error.to_string(),
                     }
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 }

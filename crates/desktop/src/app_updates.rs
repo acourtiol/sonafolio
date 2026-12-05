@@ -112,8 +112,8 @@ impl Reader {
         }
         let updates = &self.app_updates;
         let locale = language(cx);
-        let t = |english, french| locale.pick(english, french);
-        let heading = t("App updates", "Mises à jour de l’application");
+
+        let heading = locale.text("app-updates");
         let version = updates.version();
         let mut section = div()
             .id("app-updates-settings")
@@ -129,10 +129,8 @@ impl Reader {
                     .child(heading),
             )
             .child({
-                let version = locale.pick(
-                    format!("Current version {version}"),
-                    format!("Version actuelle {version}"),
-                );
+                let version =
+                    locale.message("current-version", &[("version", (version).to_string())]);
                 div()
                     .id("current-app-version")
                     .role(Role::Label)
@@ -141,22 +139,45 @@ impl Reader {
                     .child(version)
             });
         if let Some(editor) = &updates.editor {
-            return Some(section
-                .child(div().text_sm().child(t(
-                    "Choose a release folder or HTTPS address you trust to supply Sonafolio updates.",
-                    "Choisissez un dossier ou une adresse HTTPS de confiance pour les mises à jour de Sonafolio.",
-                )))
-                .child(editor.source.clone())
-                .child(editor.channel.clone())
-                .child(div().flex().flex_wrap().gap_2()
-                    .child(button("browse-app-feed", t("Browse for release folder…", "Parcourir les dossiers…").into(), Reader::choose_app_release_folder, cx))
-                    .child(button("save-app-feed", t("Save update source", "Enregistrer la source des mises à jour").into(), Reader::save_app_release_source, cx))
-                    .child(button("cancel-app-feed-edit", t("Cancel", "Annuler").into(), |reader, cx| {
-                        reader.app_updates.close_editor();
-                        cx.notify();
-                    }, cx)))
-                .child(self.render_update_status(cx))
-                .into_any_element());
+            return Some(
+                section
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(locale.text("choose-a-release-folder-or-https-address")),
+                    )
+                    .child(editor.source.clone())
+                    .child(editor.channel.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(button(
+                                "browse-app-feed",
+                                locale.text("browse-for-release-folder").into(),
+                                Reader::choose_app_release_folder,
+                                cx,
+                            ))
+                            .child(button(
+                                "save-app-feed",
+                                locale.text("save-update-source").into(),
+                                Reader::save_app_release_source,
+                                cx,
+                            ))
+                            .child(button(
+                                "cancel-app-feed-edit",
+                                locale.text("cancel").into(),
+                                |reader, cx| {
+                                    reader.app_updates.close_editor();
+                                    cx.notify();
+                                },
+                                cx,
+                            )),
+                    )
+                    .child(self.render_update_status(cx))
+                    .into_any_element(),
+            );
         }
 
         if updates.settings.source.is_empty() {
@@ -164,11 +185,7 @@ impl Reader {
                 section
                     .child(button(
                         "choose-app-feed",
-                        t(
-                            "Choose release source…",
-                            "Choisir la source des mises à jour…",
-                        )
-                        .into(),
+                        locale.text("choose-release-source").into(),
                         Reader::edit_app_release_source,
                         cx,
                     ))
@@ -177,7 +194,7 @@ impl Reader {
         }
 
         let channel = if updates.settings.channel.is_empty() {
-            t("Default channel", "Canal par défaut")
+            locale.text("default-channel")
         } else {
             &updates.settings.channel
         };
@@ -193,17 +210,13 @@ impl Reader {
                 .gap_2()
                 .child(button(
                     "check-app-update",
-                    t("Check for updates", "Rechercher des mises à jour").into(),
+                    locale.text("check-for-updates").into(),
                     Reader::check_app_updates,
                     cx,
                 ))
                 .child(button(
                     "edit-app-feed",
-                    t(
-                        "Edit release source…",
-                        "Modifier la source des mises à jour…",
-                    )
-                    .into(),
+                    locale.text("edit-release-source").into(),
                     Reader::edit_app_release_source,
                     cx,
                 ));
@@ -215,14 +228,14 @@ impl Reader {
                 actions = if result.staged {
                     actions.child(button(
                         "apply-app-update",
-                        t("Restart and apply", "Redémarrer et installer").into(),
+                        locale.text("restart-and-apply").into(),
                         Reader::apply_app_update,
                         cx,
                     ))
                 } else {
                     actions.child(button(
                         "download-app-update",
-                        t("Download update", "Télécharger la mise à jour").into(),
+                        locale.text("download-update").into(),
                         Reader::download_app_update,
                         cx,
                     ))
@@ -235,10 +248,7 @@ impl Reader {
                     .gap_2()
                     .child(crate::controls::switch(
                         "check-app-update-at-startup",
-                        t(
-                            "Check for updates at startup",
-                            "Rechercher les mises à jour au démarrage",
-                        ),
+                        locale.text("check-for-updates-at-startup"),
                         updates.settings.check_at_startup,
                         |reader, _, cx| reader.toggle_update_preference(false, cx),
                         cx,
@@ -246,10 +256,7 @@ impl Reader {
                     .when(updates.installed.is_some(), |panel| {
                         panel.child(crate::controls::switch(
                             "automatic-app-update-download",
-                            t(
-                                "Download updates automatically",
-                                "Télécharger les mises à jour automatiquement",
-                            ),
+                            locale.text("download-updates-automatically"),
                             updates.settings.download_automatically,
                             |reader, _, cx| reader.toggle_update_preference(true, cx),
                             cx,
@@ -259,7 +266,7 @@ impl Reader {
         } else {
             section = section.child(button(
                 "cancel-app-update-work",
-                t("Cancel", "Annuler").into(),
+                locale.text("cancel").into(),
                 |reader, cx| {
                     if let Some(job) = &reader.app_updates.job {
                         job.transfer.cancelled.store(true, Ordering::Relaxed);
@@ -282,13 +289,10 @@ impl Reader {
         let message = if let Some(job) = &updates.job {
             if job.applying {
                 locale
-                    .pick(
-                        "Verifying the update before restart…",
-                        "Vérification de la mise à jour avant redémarrage…",
-                    )
+                    .text("verifying-the-update-before-restart")
                     .to_owned()
             } else if job.transfer.cancelled.load(Ordering::Relaxed) {
-                locale.pick("Cancelling…", "Annulation…").to_owned()
+                locale.text("cancelling").to_owned()
             } else if let Some(total) = job.total_bytes {
                 let percent = job
                     .transfer
@@ -296,14 +300,9 @@ impl Reader {
                     .load(Ordering::Relaxed)
                     .saturating_mul(100)
                     / total.max(1);
-                locale.pick(
-                    format!("Downloading update… {percent}%"),
-                    format!("Téléchargement de la mise à jour… {percent} %"),
-                )
+                locale.message("downloading-update", &[("percent", (percent).to_string())])
             } else {
-                locale
-                    .pick("Checking for updates…", "Recherche de mises à jour…")
-                    .to_owned()
+                locale.text("checking-for-updates").to_owned()
             }
         } else if !updates.message.is_empty() {
             updates.message.clone()
@@ -311,31 +310,26 @@ impl Reader {
             match &result.offer {
                 Some(offer) if result.staged => {
                     let version = offer.version();
-                    locale.pick(
-                        format!("Sonafolio {version} is ready to install."),
-                        format!("Sonafolio {version} est prêt à être installé."),
+                    locale.message(
+                        "sonafolio-is-ready-to-install",
+                        &[("version", (version).to_string())],
                     )
                 }
                 Some(offer) if updates.installed.is_some() => {
                     let version = offer.version();
-                    locale.pick(
-                        format!("Sonafolio {version} is available."),
-                        format!("Sonafolio {version} est disponible."),
+                    locale.message(
+                        "sonafolio-is-available",
+                        &[("version", (version).to_string())],
                     )
                 }
                 Some(offer) => {
                     let version = offer.version();
-                    locale.pick(
-                        format!("Sonafolio {version} is available. Use the installer from this release source to update this copy."),
-                        format!("Sonafolio {version} est disponible. Utilisez le programme d’installation de cette source pour mettre à jour cette copie."),
+                    locale.message(
+                        "sonafolio-is-available-use-the-installer-from",
+                        &[("version", (version).to_string())],
                     )
                 }
-                None => locale
-                    .pick(
-                        "Sonafolio is up to date on this channel.",
-                        "Sonafolio est à jour sur ce canal.",
-                    )
-                    .to_owned(),
+                None => locale.text("sonafolio-is-up-to-date-on-this").to_owned(),
             }
         } else {
             String::new()
@@ -356,16 +350,14 @@ impl Reader {
         let source = cx.new(|cx| {
             TextEntry::localized_with_value(
                 cx.focus_handle(),
-                "HTTPS address or release folder",
-                "Adresse HTTPS ou dossier de mises à jour",
+                "https-address-or-release-folder",
                 &settings.source,
             )
         });
         let channel = cx.new(|cx| {
             TextEntry::localized_with_value(
                 cx.focus_handle(),
-                "Update channel (optional)",
-                "Canal de mise à jour (facultatif)",
+                "update-channel-optional",
                 &settings.channel,
             )
         });
@@ -383,14 +375,7 @@ impl Reader {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some(
-                language(cx)
-                    .pick(
-                        "Choose release folder",
-                        "Choisir le dossier de mises à jour",
-                    )
-                    .into(),
-            ),
+            prompt: Some(language(cx).text("choose-release-folder").into()),
         });
         cx.spawn(async move |reader, cx| {
             if let Ok(Ok(Some(paths))) = selection.await
@@ -458,13 +443,11 @@ impl Reader {
     fn set_update_error(&mut self, error: &io::Error, cx: &mut Context<Self>) {
         self.note_io_error(crate::diagnostics::Operation::AppUpdate, error);
         self.app_updates.message = if error.kind() == io::ErrorKind::Interrupted {
-            language(cx)
-                .pick("Update task cancelled.", "Tâche de mise à jour annulée.")
-                .into()
+            language(cx).text("update-task-cancelled").into()
         } else {
-            language(cx).pick(
-                format!("Could not complete the update task. {error}"),
-                format!("Impossible de terminer la tâche de mise à jour. {error}"),
+            language(cx).message(
+                "could-not-complete-the-update-task",
+                &[("error", (error).to_string())],
             )
         };
         cx.notify();
@@ -517,10 +500,9 @@ impl Reader {
             || self.remote_editor.is_some()
             || !self.can_close_recording(cx)
         {
-            self.app_updates.message = language(cx).pick(
-                "Finish or cancel recording, processing, and editing before restarting.",
-                "Terminez ou annulez les enregistrements, traitements et modifications avant le redémarrage.",
-            ).into();
+            self.app_updates.message = language(cx)
+                .text("finish-or-cancel-recording-processing-and-editing")
+                .into();
             cx.notify();
             return;
         }
