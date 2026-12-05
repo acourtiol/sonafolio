@@ -22,7 +22,7 @@ Google has verified Sonafolio’s branding. Public Calendar linking still needs 
 
 Select an event and choose **Prepare** to open its details. Choose **Prepare on this device** to create a brief with your local assistant. **Use in new recording** adds the event and brief to a new notebook. Disconnect Calendar from **Settings → Connections**. This clears the saved credential and unsaved Agenda data. [Calendar privacy details](https://sonafolio.acourtiol.com/privacy/#google-data)
 
-You can also choose **Use a calendar link** to subscribe with a private iCalendar address. Treat that link like a password.
+You can also choose **Use a calendar link** to subscribe with a private iCalendar address. Treat that link like a password. On **Today**, turn on **Remind me before meetings** to see a reminder in the ten minutes before a timed event while Sonafolio is open.
 
 ## Record
 
@@ -40,7 +40,9 @@ Open a completed notebook to read and correct the transcript. You can add or spl
 
 Use **Session details** to change the title or description. Use **People** to listen to a speaker sample and review proposed names. Choose **Remember this voice** to use a name in future meetings. [Speaker name checks](voice-qualification.md)
 
-**Notebook moments** keeps decisions, actions, questions, and bookmarks alongside their source. Enter a date or a phrase such as “tomorrow” when you set an action’s deadline. Sonafolio interprets relative dates from the meeting date and shows the original wording. **Today → Your commitments** lists open actions assigned to you, including actions in meetings outside a collection. In a recurring meeting’s Agenda details, **Open from earlier meetings** links to the original actions and questions.
+**Notebook moments** keeps decisions, actions, questions, and bookmarks alongside their source. Enter a date or a phrase such as “tomorrow” when you set an action’s deadline. Sonafolio interprets relative dates from the meeting date and shows the original wording. **Today → Your commitments** lists open actions assigned to you, including actions in meetings outside a collection. Turn on **Remind me about due commitments** on **Today** for a daily reminder while Sonafolio is open. In a recurring meeting’s Agenda details, **Open from earlier meetings** links to the original actions and questions.
+
+When a decision replaces an earlier one, open **Notebook moments** and choose **This replaces an earlier decision…**. Pick a decision from the same meeting series or collection. You can reopen its transcript from the link.
 
 Use **Import transcript** for timed SRT and WebVTT, text, Markdown, or supported transcript JSON. Select several files to see a result for each one. Open Granola CSV and iCalendar files individually to choose what to import. Media import saves the original file and prepares audio for playback and transcription.
 
@@ -52,7 +54,7 @@ For an OpenAI-compatible remote assistant, open **Settings → Remote assistant*
 
 You can configure a separate server for retained audio under **Settings → Remote re-transcription**. In **Re-transcribe**, select **Remote server** when you want to send audio to it. Recording, live captions, and related-passage search use local engines.
 
-**Related passages** and **Ask library** can search the current local library. In **Search meetings**, use **Import a document…** to add a text PDF, Markdown, or plain-text file. Search results open the matching page. Use **Save this search** to rerun the same words and filters. Search indexes and models stay on this computer. Collection access limits which recordings external MCP tools can read.
+**Related passages** and **Ask library** can search the current local library. In **Search meetings**, use **Import a document…** to add a text PDF, Markdown, or plain-text file. Search results open the matching page. Select up to six pages for a question, then enter it under **Ask about selected pages**. You can select pages across different searches and open the source page beside each answer. This uses the local assistant. Use **Save this search** to rerun the same words and filters. Search indexes and models stay on this computer. Collection access limits which recordings external MCP tools can read.
 
 ## Share and move notebooks
 
@@ -61,6 +63,8 @@ Choose **Share minutes** in a notebook to select a summary, marked moments, tran
 Use **Full notebook backup** and **Restore backup** to move a notebook with its retained media, transcript versions, notes, and revisions. The backup verifies file checksums and preserves the meeting ID.
 
 On Windows and macOS, choose a dedicated folder synced by Google Drive for desktop under **Settings → Shared notebooks**. Open a completed notebook, choose **Publish to shared folder**, then open the same folder on another computer and choose **Get a local working copy**. Check the folder's sharing permissions before publishing. Keep the active recording library on a local disk.
+
+Open a shared revision and use **Revision feedback** to leave a comment about that copy. Anyone with access to the shared folder can read it. Use **Refresh** to pick up new comments.
 
 Concurrent edits appear as separate shared revisions. Open the revision you want to keep and choose **Make this version current**. Sonafolio preserves the earlier branches.
 
