@@ -282,7 +282,11 @@ impl Reader {
         let revision_feedback_input = cx.new(|cx| {
             text_entry::multiline::MultilineTextInput::new(
                 cx.focus_handle(),
-                language(cx).text("feedback-for-this-revision"),
+                preferences
+                    .appearance
+                    .language
+                    .resolve()
+                    .text("feedback-for-this-revision"),
             )
             .with_height(px(96.))
         });
