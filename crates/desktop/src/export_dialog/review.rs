@@ -146,6 +146,7 @@ impl MinutesReview {
                 ExportKind::Pdf,
                 ExportKind::Markdown,
                 ExportKind::Text,
+                ExportKind::Html,
             ]
             .into_iter()
             .enumerate()

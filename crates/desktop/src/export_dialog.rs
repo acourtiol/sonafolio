@@ -100,6 +100,7 @@ impl ExportDialog {
                 ExportKind::Pdf => "PDF",
                 ExportKind::Markdown => "Markdown",
                 ExportKind::Text => locale.text("plain-text"),
+                ExportKind::Html => "HTML",
                 ExportKind::SessionArchive => locale.text("session-archive"),
             };
             (kind, format!("{name} · .{}", kind.extension()).into(), true)

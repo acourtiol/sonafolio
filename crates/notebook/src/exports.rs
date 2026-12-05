@@ -29,6 +29,7 @@ pub enum ExportKind {
     Pdf,
     Markdown,
     Text,
+    Html,
     SessionArchive,
 }
 
@@ -39,6 +40,7 @@ impl ExportKind {
             Self::Pdf => "pdf",
             Self::Markdown => "md",
             Self::Text => "txt",
+            Self::Html => "html",
             Self::SessionArchive => "zip",
         }
     }
@@ -49,6 +51,7 @@ impl ExportKind {
             Self::Pdf => "PDF",
             Self::Markdown => "Markdown",
             Self::Text => "Plain text",
+            Self::Html => "HTML",
             Self::SessionArchive => "Session archive",
         }
     }
@@ -420,6 +423,12 @@ pub fn export_session(
     cancelled: &AtomicBool,
 ) -> io::Result<()> {
     check_cancelled(cancelled)?;
+    if options.kind == ExportKind::Html {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "HTML is available for reviewed minutes only.",
+        ));
+    }
     let session = session.canonicalize()?;
     let parent = destination
         .parent()
@@ -478,6 +487,7 @@ pub fn export_session(
             ExportKind::Markdown | ExportKind::Text => {
                 write_reading_copy(temporary.as_file_mut(), &document, options.kind, cancelled)?;
             }
+            ExportKind::Html => unreachable!("reviewed HTML requires a minutes selection"),
             ExportKind::SessionArchive => {
                 unreachable!("archive is handled before building the document")
             }
@@ -547,6 +557,7 @@ pub fn export_minutes(
                 pdf::write_pdf(temporary.as_file_mut(), &doc, cancelled)?;
             }
         }
+        ExportKind::Html => write_reviewed_html(temporary.as_file_mut(), minutes, french)?,
         ExportKind::SessionArchive => unreachable!(),
     }
     temporary.as_file().sync_all()?;
@@ -555,6 +566,125 @@ pub fn export_minutes(
         .persist_noclobber(target)
         .map_err(|error| error.error)?;
     Ok(())
+}
+
+fn write_reviewed_html(
+    output: &mut impl Write,
+    minutes: &crate::minutes::Minutes,
+    french: bool,
+) -> io::Result<()> {
+    let lang = if french { "fr" } else { "en" };
+    write!(
+        output,
+        "<!doctype html>\n<html lang=\"{lang}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\"><title>{}</title><style>body{{max-width:48rem;margin:2rem auto;padding:0 1rem;color:#202124;background:#fff;font:1rem/1.6 system-ui,sans-serif}}main{{overflow-wrap:anywhere}}section{{margin-block:1.5rem}}figure{{margin:1rem 0;padding:0}}figcaption{{color:#4b5563;font-size:.95rem}}blockquote{{margin:.35rem 0;padding:.2rem 0 .2rem 1rem;border-left:3px solid #6b7280;white-space:pre-wrap}}p{{white-space:pre-wrap}}time{{font-variant-numeric:tabular-nums}}</style></head><body><main><article><header><h1>{}</h1></header>",
+        escape_html(&minutes.title),
+        escape_html(&minutes.title)
+    )?;
+    if !minutes.summary.trim().is_empty() {
+        writeln!(
+            output,
+            "<section><h2>{}</h2><p>{}</p></section>",
+            if french { "Résumé" } else { "Summary" },
+            escape_html(&minutes.summary)
+        )?;
+    }
+    if !minutes.selected_notes.trim().is_empty() {
+        writeln!(
+            output,
+            "<section><h2>{}</h2><p>{}</p></section>",
+            if french {
+                "Notes sélectionnées"
+            } else {
+                "Selected notes"
+            },
+            escape_html(&minutes.selected_notes)
+        )?;
+    }
+    if !minutes.transcript_quotes.is_empty() {
+        writeln!(
+            output,
+            "<section><h2>{}</h2>",
+            if french {
+                "Citations de la transcription"
+            } else {
+                "Transcript quotes"
+            }
+        )?;
+        for quote in &minutes.transcript_quotes {
+            let speaker = if quote.speaker.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", escape_html(&quote.speaker))
+            };
+            writeln!(
+                output,
+                "<figure><figcaption><time datetime=\"{}\">{}</time>{speaker}</figcaption><blockquote><p>{}</p></blockquote></figure>",
+                html_duration(quote.elapsed_ms),
+                html_elapsed_stamp(quote.elapsed_ms),
+                escape_html(&quote.text)
+            )?;
+        }
+        output.write_all(b"</section>")?;
+    }
+    if !minutes.items.is_empty() {
+        writeln!(
+            output,
+            "<section><h2>{}</h2><ol>",
+            if french {
+                "Décisions et notes"
+            } else {
+                "Decisions and notes"
+            }
+        )?;
+        for item in &minutes.items {
+            let owner = item
+                .owner
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+                .map(|name| format!(" · {}", escape_html(name)))
+                .unwrap_or_default();
+            let done = if item.completed { " ✓" } else { "" };
+            writeln!(
+                output,
+                "<li><time datetime=\"{}\">{}</time> · {}{owner}{done}<p>{}</p></li>",
+                html_duration(item.elapsed_ms),
+                html_elapsed_stamp(item.elapsed_ms),
+                escape_html(&item.kind),
+                escape_html(&item.text)
+            )?;
+        }
+        output.write_all(b"</ol></section>")?;
+    }
+    output.write_all(b"</article></main></body></html>\n")
+}
+
+fn escape_html(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            '\n' | '\r' | '\t' => escaped.push(character),
+            c if c.is_control() => {}
+            c => escaped.push(c),
+        }
+    }
+    escaped
+}
+
+fn html_duration(ms: u64) -> String {
+    let hours = ms / 3_600_000;
+    let minutes = ms / 60_000 % 60;
+    let seconds = ms / 1_000 % 60;
+    let milliseconds = ms % 1_000;
+    format!("PT{hours}H{minutes}M{seconds}.{milliseconds:03}S")
+}
+
+fn html_elapsed_stamp(ms: u64) -> String {
+    format!("{}.{:03}", elapsed_stamp(ms), ms % 1_000)
 }
 
 pub(super) fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
@@ -1388,6 +1518,81 @@ mod tests {
             assert!(text.contains("Le café ouvre vendredi."));
             assert!(!text.contains("Private notebook note"));
         }
+
+        let packet = crate::minutes::Minutes {
+            schema_version: 1,
+            revision: uuid::Uuid::new_v4(),
+            session_id: "excerpt-fixture".into(),
+            transcript_digest: String::new(),
+            transcript_version: "v1".into(),
+            title: "Planning <script>alert('x')</script>".into(),
+            summary: "Summary <img src=x onerror=alert(1)>".into(),
+            selected_notes: "Selected note <strong>text</strong>".into(),
+            transcript_quotes: vec![crate::minutes::TranscriptQuote {
+                id: "2:0".into(),
+                elapsed_ms: 2_250,
+                speaker: "Alex <admin> & team".into(),
+                text: "<script>run()</script> Keep Friday free.".into(),
+            }],
+            items: vec![crate::minutes::MinuteItem {
+                id: "entry-1".into(),
+                kind: "Action <svg>".into(),
+                elapsed_ms: 3_000,
+                text: "Review </p><script>send()</script>".into(),
+                owner: Some("Eve \"admin\"".into()),
+                completed: true,
+            }],
+        };
+        let packet_path = temp.path().join("reviewed.html");
+        export_minutes(
+            &session,
+            &packet,
+            &packet_path,
+            ExportKind::Html,
+            PaperSize::A4,
+            false,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let html = fs::read_to_string(packet_path).unwrap();
+        assert!(html.starts_with("<!doctype html>"));
+        assert!(html.contains("<time datetime=\"PT0H0M2.250S\">00:00:02.250</time>"));
+        assert!(html.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"));
+        assert!(html.contains("&lt;img src=x onerror=alert(1)&gt;"));
+        assert!(html.contains("Selected note &lt;strong&gt;text&lt;/strong&gt;"));
+        assert!(html.contains("Alex &lt;admin&gt; &amp; team"));
+        assert!(html.contains("&lt;script&gt;run()&lt;/script&gt; Keep Friday free."));
+        assert!(html.contains("Action &lt;svg&gt;"));
+        assert!(html.contains("Eve &quot;admin&quot;"));
+        assert!(html.contains("Review &lt;/p&gt;&lt;script&gt;send()&lt;/script&gt;"));
+        assert!(!html.contains("<script"));
+        assert!(!html.contains("<img"));
+        assert!(!html.contains("<svg"));
+        assert!(!html.contains("<link"));
+        assert!(!html.contains(" src=\""));
+        assert!(!html.contains("Private notebook note"));
+        assert!(!html.contains("Bonjour &amp; salut"));
+        assert!(!html.contains("A separate turn"));
+        assert!(!html.contains("The meeting finished."));
+
+        let unreviewed_html = temp.path().join("transcript.html");
+        assert_eq!(
+            export_session(
+                &session,
+                "v1",
+                &unreviewed_html,
+                ExportOptions {
+                    kind: ExportKind::Html,
+                    ..ExportOptions::default()
+                },
+                None,
+                &AtomicBool::new(false),
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert!(!unreviewed_html.exists());
     }
 
     #[test]
