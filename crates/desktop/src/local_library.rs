@@ -1,5 +1,6 @@
 mod commitments;
 mod today;
+mod weekly_review;
 
 use super::local_review::{self, ReviewItem, ReviewReason};
 use super::{OpenedFolder, Reader, assistant::SummaryOrigin, button};
@@ -49,6 +50,7 @@ struct LibraryView {
     commitment_collection: Option<String>,
     commitments_expanded: bool,
     commitments_filter_open: bool,
+    weekly_review_expanded: bool,
 }
 
 pub(super) struct LocalLibrary {
@@ -63,6 +65,8 @@ pub(super) struct LocalLibrary {
     commitments: Option<commitments::CommitmentList>,
     commitment_scan: Option<Arc<AtomicBool>>,
     commitment_saving: bool,
+    weekly_review: Option<weekly_review::WeeklyReview>,
+    weekly_review_scan: Option<Arc<AtomicBool>>,
     recovery: io::Result<RecoveryReport>,
 }
 
@@ -110,6 +114,8 @@ impl LocalLibrary {
             commitments: None,
             commitment_scan: None,
             commitment_saving: false,
+            weekly_review: None,
+            weekly_review_scan: None,
             recovery,
         })
     }

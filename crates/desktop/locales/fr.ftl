@@ -1922,3 +1922,15 @@ companion-audio-stalled = Signal interrompu
 companion-audio-quiet = Silencieux
 companion-audio-listening = En écoute
 companion-audio-waiting = En attente de son
+
+weekly-review-title = Votre semaine
+weekly-review-intro = Décisions des sept derniers jours et engagements encore ouverts.
+weekly-review-open = Voir ma semaine
+weekly-review-hide = Masquer la revue
+weekly-review-loading = Recherche dans les notes locales…
+weekly-review-empty = Aucune décision récente ni aucun engagement ouvert.
+weekly-review-decisions = Décisions récentes · { $value1 }
+weekly-review-commitments = Engagements ouverts · { $value1 }
+weekly-review-source = Ouvrir { $title } · { $timestamp }
+weekly-review-unavailable = Notes illisibles pour { $value1 } réunions.
+weekly-review-limited = Limite atteinte ; des éléments plus anciens peuvent manquer.

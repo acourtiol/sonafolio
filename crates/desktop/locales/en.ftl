@@ -1922,3 +1922,15 @@ companion-audio-stalled = Signal interrupted
 companion-audio-quiet = Quiet
 companion-audio-listening = Listening
 companion-audio-waiting = Waiting for audio
+
+weekly-review-title = Your week
+weekly-review-intro = Decisions from the past 7 days and commitments still open.
+weekly-review-open = Review this week
+weekly-review-hide = Hide review
+weekly-review-loading = Checking local meeting notes…
+weekly-review-empty = No recent decisions or open commitments found.
+weekly-review-decisions = Recent decisions · { $value1 }
+weekly-review-commitments = Open commitments · { $value1 }
+weekly-review-source = Open { $title } · { $timestamp }
+weekly-review-unavailable = Notes could not be read for { $value1 } meetings.
+weekly-review-limited = Review limit reached; older items may be missing.
