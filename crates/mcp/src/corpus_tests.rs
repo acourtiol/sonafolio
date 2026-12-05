@@ -349,7 +349,9 @@ fn profiles_snapshots_and_paged_approvals_remain_independent() {
         .replace("Transcript-only evidence", "Changed evidence");
     fs::write(path.join("transcript.jsonl"), edited).unwrap();
     assert!(claude.call("read_minutes", get(), &cancel).is_err());
+    let released = json!({"session_id":"alpha", "revision": revised.revision.to_string()});
     Minutes::replace(&path, Some(revised.revision), None).unwrap();
+    assert!(!claude.minutes_are_current(&released, &consent));
     assert!(Minutes::read(&path).unwrap().is_none());
     let logs = fs::read_dir(audit::directory(root))
         .unwrap()

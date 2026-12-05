@@ -393,6 +393,22 @@ impl Corpus {
         ))
     }
 
+    pub(crate) fn minutes_are_current(&self, result: &Value, consent: &Consent) -> bool {
+        let check = || -> Option<bool> {
+            let id = result["session_id"].as_str()?;
+            let entry = self.one(id, consent).ok()?;
+            let book = entry.transcript().ok()?;
+            let dir = ensure_child_dir(&entry.path, "notebook", false).ok()?;
+            use sonafolio_notebook::minutes::{FILE_NAME, MAX_BYTES, Minutes};
+            let minutes: Minutes = read_json(&dir.join(FILE_NAME), MAX_BYTES).ok()?;
+            Some(
+                result["revision"].as_str()? == minutes.revision.to_string()
+                    && minutes.matches_transcript(&book),
+            )
+        };
+        check().unwrap_or(false)
+    }
+
     fn list_collections(&self, consent: &Consent, cancelled: &AtomicBool) -> Reply {
         let catalog =
             Catalog::scan(&self.root, consent, cancelled).map_err(|_| UNAVAILABLE.to_owned())?;
@@ -541,6 +557,14 @@ impl ToolProvider for Corpus {
         let saved = audit::append(&self.root, &audit);
         if saved.is_err() && outcome.is_ok() {
             return Err("Could not write the Sonafolio access log.".into());
+        }
+        if name == "read_minutes"
+            && let Ok(value) = &outcome
+        {
+            let current = Consent::for_client(&self.root, self.client);
+            if current != consent || !self.minutes_are_current(value, &current) {
+                return Err("Notebook access changed. Run the request again.".into());
+            }
         }
         outcome
     }
