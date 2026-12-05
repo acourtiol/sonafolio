@@ -15,6 +15,7 @@ nav = [
   { "User guide" = "user-guide.md" },
   { "Documentation index" = "README.md" },
   { "Reference" = [
+    "local-engines.md",
     "voice-qualification.md",
     "accelerators/ryzen-ai-400-fastflowlm.md",
   ] },

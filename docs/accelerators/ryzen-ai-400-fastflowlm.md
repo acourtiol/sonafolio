@@ -2,13 +2,15 @@
 
 Sonafolio can run AMD FastFlowLM's Whisper model on supported XDNA2 NPUs. CPU and GPU transcription are available as fallbacks. The upstream developer kit contains the NPU backend sources and build instructions. [FastFlowLM developer kit](https://github.com/ROCm/FastFlowLM/blob/main/flm-dev-kit/README.md)
 
+For the engines Sonafolio can set up on other hardware, see [Local transcription engines](../local-engines.md#transcription).
+
 ## Requirements and downloads
 
 - Windows 11 x64 with an AMD `ComputeAccelerator` device and a FastFlowLM-ready XDNA2 (`aie2p`) stack. Eligibility comes from device and runtime probes.
 - AMD NPU driver 32.0.203.311 or newer, as required by FastFlowLM.
 - About 695 MB for the portable runtime and Whisper model on first setup. Inference is offline after setup.
 
-Sonafolio downloads the portable FastFlowLM 1.0.14 Windows ZIP from the [official release](https://github.com/ROCm/FastFlowLM/releases/tag/v1.0.14) and verifies its SHA-256 before extraction. It separately downloads the `Whisper-V3-Turbo-NPU2` model from the immutable Hugging Face revision `611f2e150c4d61fc52780c17cd2f1d2c1675fd74`, checking every file against pinned size and SHA-256 values. The model README is retained with the installed model.
+Initial setup downloads the portable FastFlowLM 1.0.14 Windows ZIP and verifies its SHA-256 before extraction. It separately downloads `Whisper-V3-Turbo-NPU2` from Hugging Face revision `611f2e150c4d61fc52780c17cd2f1d2c1675fd74`, checking each file against the pinned size and SHA-256. Sonafolio keeps the model README with the installed files. Runtime updates check FastFlowLM's releases for a compatible build. [FastFlowLM releases](https://github.com/ROCm/FastFlowLM/releases)
 
 The runtime and model are stored in Sonafolio's per-user runtime folder. Setup does not install FastFlowLM's MSI or a global service. The original runtime's `LICENSE_BINARY.txt`, `LICENSE_RUNTIME.txt`, and `THIRD_PARTY_NOTICES.txt` are kept next to its binaries.
 

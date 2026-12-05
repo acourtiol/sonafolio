@@ -27,7 +27,7 @@ Closing the app window keeps Sonafolio available in the notification area beside
 
 ### NVIDIA graphics
 
-Keep the NVIDIA driver current and restart Sonafolio after a driver update. Setup checks the installed driver and available GPU memory before offering CUDA transcription. Automatic includes CUDA when the driver exposes CUDA 12.4 or later and the GPU has at least 4 GiB of memory. It downloads the matched runtime with the engine. Sonafolio can use Vulkan or CPU when CUDA is unavailable. See the calibration results under **Settings → Advanced → Models & hardware**. [NVIDIA driver compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/)
+Sonafolio checks your NVIDIA driver and GPU memory before offering CUDA transcription. [CUDA requirements and other transcription engines](local-engines.md#transcription)
 
 ## Ubuntu and Fedora
 
@@ -46,7 +46,7 @@ Linux Calendar connections use Secret Service. Start and unlock a desktop keyrin
 
 ## First use
 
-On first launch, Sonafolio checks your computer and shows the combined download size for transcription and the local assistant. **Download and open sample** starts those downloads and opens a bilingual meeting while they run. Setup selects models for transcription, meeting preparation, summaries, and questions. Choose **Advanced options** to review individual downloads or adjust transcription settings. **Connections and name** is optional.
+On first launch, Sonafolio checks your computer and shows the combined download size for transcription and the local assistant. **Download and open sample** starts those downloads and opens a bilingual meeting while they run. Setup selects models for transcription, meeting preparation, summaries, and questions. Choose **Advanced options** to review individual downloads or adjust transcription settings. **Connections and name** is optional. [Local engines and models](local-engines.md)
 
 Choose **Try the sample** to explore the app without downloading models. When the sample opens, review the recording source before you record a real meeting. In **Settings**, choose English or French for the interface and light or dark appearance. Both follow your system by default.
 

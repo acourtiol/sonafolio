@@ -2,6 +2,8 @@
 
 Saved voices remain suggestions until a manually labelled evaluation passes. A qualification applies to its exact embedding model, method and saved-person pool. Adding, removing or changing enrollments requires evaluation again.
 
+For the models Sonafolio downloads for speaker detection and voice matching, see [Speaker detection and names](local-engines.md#speaker-detection-and-names).
+
 Run the app's local evaluation command with a JSON dataset and an output path.
 
 ```powershell
