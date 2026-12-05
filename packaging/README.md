@@ -16,13 +16,10 @@ SHA-256 before extraction and places the executable in the directory passed to
 <desktop binary parent>/runtimes/whisper/<metal|coreml|vulkan|rocm|npu|cpu>/whisper-cli[.exe]
 ```
 
-The Apple Silicon app bundle installs three transcription helpers in
-`Contents/Helpers`: Metal for GPU inference, Core ML for ANE-eligible encoder
-inference with CPU decoding, and a CPU-only helper for fallback. The matching
-Core ML encoder bundle is downloaded on demand from a commit-pinned,
-SHA-256-verified asset and stored beside its weights. It is not embedded in the
-app. The speaker libraries live in `Contents/Frameworks` and other models,
-license files, and manifests live in `Contents/Resources`.
+On Apple Silicon, Sonafolio downloads the Whisper executables for Metal, CPU,
+and Core ML into the user's runtime directory. Core ML also downloads the
+matching encoder on demand and uses CPU decoding. The Sonafolio app bundle
+contains the desktop application and its first-party adapters.
 
 Build the Apple Silicon Metal runtime on an Apple Silicon Mac:
 
@@ -48,7 +45,24 @@ runtime on the host.
 
 The app reads package metadata from each publisher. ggml.org supplies llama.cpp assistant binaries and Whisper CPU and CUDA builds. Unsloth supplies matched Windows Vulkan and ROCm Whisper packages. PyPI supplies Intel OpenVINO packages. FastFlowLM supplies eligible AMD NPU updates. BtbN and Martin Riedl supply Windows and macOS FFmpeg tools. Recording and inference use local files. The updater requests packages without sending meeting content. Before activating a Windows CUDA, ROCm or Vulkan build, Sonafolio runs a bundled sample through a local model and checks the requested GPU backend. A failed check leaves the current engine active.
 
-Windows release installers bundle the pinned Sherpa speaker models and native libraries. Recommended setup downloads missing speaker components on supported devices. Sonafolio pins the Sherpa C ABI and voice embedding model so previously enrolled speakers remain comparable. The macOS installer ships its configured Whisper engines and the small native Sherpa libraries signed for its hardened speaker helper.
+The Windows and Linux packages download their Sherpa SDK and speaker models as
+needed. Apple Silicon downloads a signed SDK pack and obtains the two speaker
+models from their publisher. The SDK and embedding identity are pinned to the
+supported native ABI and existing speaker profiles.
+
+The [macOS runtime workflow](../.github/workflows/macos-runtime-packs.yml)
+builds the missing compatible runtime packages from publisher sources and
+publishes them under the independent `runtime-macos-v1-*` prerelease channel.
+It signs the checksums in GitHub Actions. Sonafolio verifies the release
+artifact digests and the local Mach-O signatures. A Developer ID distribution
+requires runtime packs signed by the same team. The default ad-hoc app uses
+ad-hoc packs and retains its existing signing policy.
+
+The model library can check a downloaded single-file Whisper model for a new
+publisher revision. Sonafolio verifies the immutable artifact and runs local
+transcription before selecting it. The original weights remain available for
+paired accelerator models. Assistant, voice embeddings and multi-file
+accelerator models retain their qualified pins.
 
 **Settings → Models & hardware → Local runtime updates** controls runtime checks separately from desktop app updates. Automatic mode stages verified replacements while the app is idle, runs a local health check and switches versions after the check passes. Notification mode waits for the user's install command. Manual mode waits for an explicit check. Runtimes are stored in the user's local application data directory. Installing a component requires a network connection. Previously installed components work offline. Automatic mode can compare installed transcription engines with the built-in spoken sample and assistant engines with short test prompts. Measurements stay on the device and are keyed to the driver, executable and model.
 
@@ -60,7 +74,7 @@ Windows release installers bundle the pinned Sherpa speaker models and native li
 | Windows 11 x64 with NVIDIA graphics | CUDA transcription on a driver exposing CUDA 12.4+ with 4 GiB available VRAM, CUDA assistant when the model fits, Vulkan and CPU fallback | Both publisher CUDA packages were downloaded and verified. Driver rejection was exercised on Radeon hardware. Physical NVIDIA inference and throughput remain open |
 | Intel Core Ultra 200V | OpenVINO NPU or Intel GPU, Vulkan and CPU fallback | Native Windows adapter and model execution on CPU. Physical Intel NPU and GPU tests remain open |
 | Supported AMD XDNA2 laptops | FastFlowLM Whisper Turbo on the XDNA2 NPU, Radeon GPU and CPU | Pinned runtime and model verified. Positive device attribution requires a physical 400-series laptop |
-| Apple Silicon M2–M5 | Core ML encoder with CPU decoder, Metal GPU, standalone CPU | All three ARM64 helpers packaged. Physical Mac transcription, scheduling and thermal qualification remain open |
+| Apple Silicon M2–M5 | Core ML encoder with CPU decoder, Metal GPU, standalone CPU | Runtime packs use the independent macOS channel. Physical Mac transcription, scheduling and thermal qualification remain open |
 | Ubuntu 24.04 and Fedora 44 on x86-64 | CPU transcription and CPU assistant | Native Linux package installation and desktop startup qualified |
 
 On compatible Intel devices, recommended setup downloads a private CPython interpreter from Python.org and compatible OpenVINO wheels from PyPI. It discovers devices through installed drivers and requests one plugin explicitly during recognition. Intel Whisper graphs are downloaded with SHA-256 verification. A device missing from the probe or a failed inference leaves Sonafolio free to select the next verified backend. Selecting ROCm in Settings downloads Unsloth’s Whisper server and the matched GGML kernel package for the detected GPU. [Intel OpenVINO NPU support](https://docs.openvino.ai/nightly/openvino-workflow-generative/inference-with-genai/inference-with-genai-on-npu.html) · [AMD Windows hardware support](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/shared/hipsdk/reference/system-requirements.html)
@@ -90,9 +104,8 @@ Compatible AMD XDNA2 devices use FastFlowLM. Setup downloads about 695 MB for th
 
 ## Media imports and local assistant
 
-On Apple Silicon, recommended setup downloads a matched FFmpeg and ffprobe
-release from Martin Riedl’s build server. Media import also offers the install
-when the decoder is missing. Windows downloads the BtbN LGPL shared build.
+On Apple Silicon, media import offers a matched FFmpeg and ffprobe release from Martin Riedl’s
+build server when the decoder is missing. Windows downloads the BtbN LGPL shared build.
 Linux media import can use the tools provided by the system package manager.
 Assistant Settings downloads llama.cpp for Metal on Apple Silicon or CPU,
 Vulkan, CUDA, or ROCm on Windows x64.
@@ -126,4 +139,4 @@ The workflow uses standard GitHub-hosted runners. GitHub provides them free for 
 
 The default DMG carries a locally verifiable ad-hoc signature on its app. Windows Setup and the Linux packages use the signed release checksums for origin verification. Account-backed Developer ID and Authenticode identities are optional for downstream distributors with their own credentials. The preview packagers also support Ed25519 signatures for privately configured Velopack update feeds. The release checksum bundle covers the four downloadable installers.
 
-Dependabot checks Cargo and GitHub Actions weekly. The **Runtime publisher versions** workflow compares native build pins with 13 publisher indexes every Monday and writes the results to the run summary. Runtime providers also check publishers directly from the desktop according to the user's runtime update settings. Build-time pins stay reproducible until an updated archive and its compatibility have been verified.
+Dependabot checks Cargo and GitHub Actions weekly. The **Runtime publisher versions** workflow compares native build pins with publisher indexes every Monday and writes the results to the run summary. Runtime providers also check publishers directly from the desktop according to the user's runtime update settings. Build-time pins stay reproducible until an updated archive and its compatibility have been verified.
