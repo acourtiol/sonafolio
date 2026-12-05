@@ -1,10 +1,51 @@
 use super::*;
 use crate::appearance::Palette;
 use crate::workspace::{self, DISPLAY};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, Utc};
 use gpui::{AnyElement, FontWeight};
+use sha2::Digest;
 use sonafolio_notebook::{NotebookAnnotations, NotebookMoment};
-use std::{collections::HashSet, fs, sync::atomic::Ordering};
+use std::{collections::HashSet, fs, io, io::Write as _, sync::atomic::Ordering};
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct WeeklyReviewSettings {
+    pub(super) auto_show: bool,
+    last_shown_week: Option<String>,
+}
+
+fn settings_path(root: &Path) -> Option<PathBuf> {
+    let directory = sonafolio_notebook::vocabulary::store::user_settings_dir()?;
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let digest = hex::encode(sha2::Sha256::digest(
+        canonical.as_os_str().as_encoded_bytes(),
+    ));
+    Some(directory.join(format!("weekly-review-{digest}.json")))
+}
+
+pub(super) fn load_settings(root: &Path) -> WeeklyReviewSettings {
+    settings_path(root)
+        .and_then(|path| fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_settings(root: &Path, settings: &WeeklyReviewSettings) -> io::Result<()> {
+    let path = settings_path(root)
+        .ok_or_else(|| io::Error::other("Local settings folder is unavailable."))?;
+    let directory = path.parent().expect("settings path has parent");
+    fs::create_dir_all(directory)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    serde_json::to_writer(temporary.as_file_mut(), settings).map_err(io::Error::other)?;
+    temporary.flush()?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn current_week() -> String {
+    let week = Local::now().iso_week();
+    format!("{}-W{:02}", week.year(), week.week())
+}
 
 const SESSION_SCAN_LIMIT: usize = 500;
 const ANNOTATIONS_BYTE_LIMIT: u64 = 512 * 1024;
@@ -144,6 +185,45 @@ fn read_bounded_annotations(path: &Path) -> io::Result<NotebookAnnotations> {
 }
 
 impl Reader {
+    pub(crate) fn maybe_auto_open_weekly_review(&mut self, cx: &mut Context<Reader>) {
+        let Some(library) = &mut self.local_library else {
+            return;
+        };
+        let week = current_week();
+        if !library.weekly_review_settings.auto_show
+            || library.weekly_review_settings.last_shown_week.as_deref() == Some(&week)
+        {
+            return;
+        }
+        library.weekly_review_settings.last_shown_week = Some(week);
+        let settings = library.weekly_review_settings.clone();
+        let root = library.root.clone();
+        if let Err(error) = save_settings(&root, &settings) {
+            self.status = language(cx).message(
+                "could-not-update-weekly-review",
+                &[("error", error.to_string())],
+            );
+        }
+        self.retry_weekly_review(cx);
+    }
+
+    pub(crate) fn toggle_weekly_review_auto_show(&mut self, cx: &mut Context<Reader>) {
+        let Some(library) = &mut self.local_library else {
+            return;
+        };
+        library.weekly_review_settings.auto_show = !library.weekly_review_settings.auto_show;
+        let settings = library.weekly_review_settings.clone();
+        let root = library.root.clone();
+        if let Err(error) = save_settings(&root, &settings) {
+            library.weekly_review_settings.auto_show = !settings.auto_show;
+            self.status = language(cx).message(
+                "could-not-update-weekly-review",
+                &[("error", error.to_string())],
+            );
+        }
+        cx.notify();
+    }
+
     pub(crate) fn toggle_weekly_review(&mut self, cx: &mut Context<Reader>) {
         let Some(library) = &mut self.local_library else {
             return;
@@ -284,6 +364,13 @@ impl Reader {
                             locale.text("weekly-review-open").into()
                         },
                         Reader::toggle_weekly_review,
+                        cx,
+                    ))
+                    .child(crate::controls::checkbox(
+                        "today-weekly-review-auto-show",
+                        locale.text("weekly-review-auto-show"),
+                        library.weekly_review_settings.auto_show,
+                        Reader::toggle_weekly_review_auto_show,
                         cx,
                     )),
             );

@@ -67,6 +67,7 @@ pub(super) struct LocalLibrary {
     commitment_saving: bool,
     weekly_review: Option<weekly_review::WeeklyReview>,
     weekly_review_scan: Option<Arc<AtomicBool>>,
+    weekly_review_settings: weekly_review::WeeklyReviewSettings,
     recovery: io::Result<RecoveryReport>,
 }
 
@@ -102,6 +103,7 @@ impl LocalLibrary {
                 .then_with(|| a.0.cmp(&b.0))
         });
         let review_queue = local_review::collect(&sessions);
+        let weekly_review_settings = weekly_review::load_settings(&root);
         Ok(Self {
             root,
             sessions,
@@ -116,6 +118,7 @@ impl LocalLibrary {
             commitment_saving: false,
             weekly_review: None,
             weekly_review_scan: None,
+            weekly_review_settings,
             recovery,
         })
     }

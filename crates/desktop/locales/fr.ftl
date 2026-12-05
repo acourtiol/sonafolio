@@ -1964,3 +1964,6 @@ recap-template-default = Général
 recap-template-one-to-one = 1:1
 recap-template-project-sync = Point projet
 recap-template-interview = Entretien
+
+weekly-review-auto-show = Afficher automatiquement cette revue une fois par semaine
+could-not-update-weekly-review = Impossible d’enregistrer vos réglages du bilan hebdomadaire. { $error }

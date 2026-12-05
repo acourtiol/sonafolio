@@ -47,7 +47,12 @@ fn display_date(day: NaiveDate, l: Language) -> String {
 }
 
 impl Reader {
-    pub(crate) fn render_today(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_today(
+        &mut self,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        self.maybe_auto_open_weekly_review(cx);
         let l = language(cx);
         let p = colors(cx);
         let day = Local::now().date_naive();

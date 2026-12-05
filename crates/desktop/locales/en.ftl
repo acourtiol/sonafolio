@@ -1964,3 +1964,6 @@ recap-template-default = General
 recap-template-one-to-one = 1:1
 recap-template-project-sync = Project sync
 recap-template-interview = Interview
+
+weekly-review-auto-show = Show this review automatically once a week
+could-not-update-weekly-review = Could not save your weekly review settings. { $error }
