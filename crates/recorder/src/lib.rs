@@ -84,6 +84,7 @@ pub struct LocalIdentity {
 pub struct RecordingOptions {
     pub library: PathBuf,
     pub title: Option<String>,
+    pub calendar_series_id: Option<String>,
     pub remote: RemoteAudio,
     pub browser_companion: bool,
     pub microphone: Option<String>,
@@ -745,6 +746,7 @@ fn run(
         options.title,
         options.identity,
     )?;
+    writer.calendar_series_id = options.calendar_series_id;
     writer.set_remote(
         options.remote.target,
         options.remote.app.clone(),

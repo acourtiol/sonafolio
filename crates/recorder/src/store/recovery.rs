@@ -175,6 +175,7 @@ struct Checkpoint {
     #[serde(default)]
     utc_offset_minutes: i32,
     time_zone_id: Option<String>,
+    calendar_series_id: Option<String>,
     elapsed_ms: u64,
     remote_mode: String,
     remote_app: Option<String>,
@@ -231,6 +232,7 @@ impl CheckpointWriter {
             started_at_utc: utc(writer.started)?,
             utc_offset_minutes: i32::from(writer.clock.offset.whole_minutes()),
             time_zone_id: writer.clock.zone_id.clone(),
+            calendar_series_id: writer.calendar_series_id.clone(),
             elapsed_ms: millis(elapsed),
             remote_mode: writer.remote_mode.to_owned(),
             remote_app: writer.remote_app.clone(),
@@ -709,6 +711,12 @@ fn rebuild_stage(
             "The interrupted recording identifier or version is invalid.",
         ));
     }
+    if let Some(series) = checkpoint
+        .as_ref()
+        .and_then(|data| data.calendar_series_id.as_deref())
+    {
+        session["calendarSeriesId"] = json!(series);
+    }
     session["retainedAudioSources"] = json!(retained_sources);
     session["endedAtUtc"] = json!(utc(end)?);
     session["durationMs"] = json!(duration_ms);
@@ -984,11 +992,13 @@ mod tests {
     use std::{sync::atomic::AtomicBool, thread};
 
     #[test]
-    fn recovery_uses_the_zone_and_offset_saved_at_recording_start() {
+    fn recovery_preserves_the_calendar_series_zone_and_offset() {
         let root = tempfile::tempdir().unwrap();
         let mut writer = SessionWriter::new(root.path(), false, Vec::new()).unwrap();
         writer.clock.offset = time::UtcOffset::from_hms(5, 45, 0).unwrap();
         writer.clock.zone_id = Some("Asia/Kathmandu".into());
+        let series = "ab".repeat(32);
+        writer.calendar_series_id = Some(series.clone());
         add_audio(&mut writer, AudioSource::Microphone, 1600);
         writer.checkpoint(Duration::from_millis(100)).unwrap();
         drop(writer);
@@ -999,6 +1009,7 @@ mod tests {
                 .unwrap();
         assert_eq!(descriptor["timeZoneId"], "Asia/Kathmandu");
         assert_eq!(descriptor["utcOffsetMinutes"], 345);
+        assert_eq!(descriptor["calendarSeriesId"], series);
     }
 
     fn add_audio(writer: &mut SessionWriter, source: AudioSource, samples: usize) {

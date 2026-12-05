@@ -141,7 +141,6 @@ pub(super) struct RecordingPanel {
     setup_options: bool,
     saved_recording: Option<PathBuf>,
     pending_calendar_series_id: Option<String>,
-    active_calendar_series_id: Option<String>,
     pub(super) library: Option<PathBuf>,
     title_input: Option<Entity<TextEntry>>,
     collection_choices: Vec<MatterIndexEntry>,
@@ -3418,12 +3417,14 @@ impl Reader {
             self.start_import(library, path, decoder, speech, cx);
             return;
         }
+        let calendar_series_id = self.recording.pending_calendar_series_id.take();
         let mut options = RecordingOptions {
             library,
             title: self.recording.title_input.as_ref().and_then(|input| {
                 let title: String = input.read(cx).value().trim().chars().take(120).collect();
                 (!title.trim_end().is_empty()).then(|| title.trim_end().to_owned())
             }),
+            calendar_series_id: calendar_series_id.clone(),
             remote: RemoteAudio::default(),
             browser_companion: self.recording.browser_companion,
             microphone: self.recording.microphone.clone(),
@@ -3437,7 +3438,6 @@ impl Reader {
         let quick_start = std::mem::take(&mut self.recording.quick_start);
         let locale = language(cx);
         let accepted_system_audio = self.recording.accepted_system_audio;
-        let calendar_series_id = self.recording.pending_calendar_series_id.take();
         self.recording.playback_scan = None;
         self.recording.app_scan = None;
         let retention = self.recording.audio_retention;
@@ -3470,7 +3470,6 @@ impl Reader {
                 reader.recording.starting = false;
                 match result {
                     Ok((active, call_target, automatic)) => {
-                        reader.recording.active_calendar_series_id = calendar_series_id;
                         reader.recording.last_recording_audio = selected_preference;
                         reader.recording.accepted_system_audio = active.progress().remote.target == RemoteTarget::System;
                         reader.save_preferences();
@@ -3575,7 +3574,7 @@ impl Reader {
                     None => return,
                 }
             }
-            let Ok(Some((active, calendar_series_id))) = reader.update(cx, |reader, cx| {
+            let Ok(Some(active)) = reader.update(cx, |reader, cx| {
                 reader.end_meeting_watch(cx);
                 reader.meeting_mute.reset();
                 reader.recording.stopping = true;
@@ -3596,35 +3595,14 @@ impl Reader {
                     power.track(None);
                 }
                 cx.notify();
-                reader
-                    .recording
-                    .active
-                    .take()
-                    .map(|active| (active, reader.recording.active_calendar_series_id.take()))
+                reader.recording.active.take()
             }) else {
                 return;
             };
             let result = cx
                 .background_spawn(async move {
                     let finished = active.finish()?;
-                    let mut notice = finished.speech_failure;
-                    if let Some(series_id) = calendar_series_id {
-                        let series_notice = match Notebook::set_calendar_series_id(
-                            &finished.path,
-                            &series_id,
-                        ) {
-                            Ok(notice) => notice,
-                            Err(error) => Some(format!(
-                                "The recording was saved, but its recurring meeting link could not be saved. {error}"
-                            )),
-                        };
-                        if let Some(series_notice) = series_notice {
-                            notice = Some(match notice {
-                                Some(notice) => format!("{notice} {series_notice}"),
-                                None => series_notice,
-                            });
-                        }
-                    }
+                    let notice = finished.speech_failure;
                     let notebook = Notebook::open(&finished.path)?;
                     Ok::<_, std::io::Error>((finished.path, notebook, notice))
                 })

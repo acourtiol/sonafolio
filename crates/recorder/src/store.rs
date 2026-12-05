@@ -222,6 +222,7 @@ impl Track {
 }
 
 pub(crate) struct SessionWriter {
+    pub(crate) calendar_series_id: Option<String>,
     destination: PathBuf,
     pub(crate) stage: PathBuf,
     checkpoint: CheckpointWriter,
@@ -484,6 +485,7 @@ impl SessionWriter {
             stage,
             lease,
             checkpoint: CheckpointWriter::default(),
+            calendar_series_id: None,
             id,
             title,
             started,
@@ -1065,6 +1067,9 @@ impl SessionWriter {
         });
         if !self.remote_source_changes.is_empty() {
             session["remoteSourceChanges"] = json!(self.remote_source_changes);
+        }
+        if let Some(series) = self.calendar_series_id {
+            session["calendarSeriesId"] = json!(series);
         }
         write_json(&self.stage.join("session.json"), &session)?;
         let original = self
