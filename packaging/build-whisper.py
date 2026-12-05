@@ -19,13 +19,15 @@ import urllib.error
 import urllib.request
 
 
-UPSTREAM_VERSION = "1.9.6"
-UPSTREAM_COMMIT = "96ec4d9823e9d0211944172da35f9f29134af990"
-SOURCE_SHA256 = "4d46e659151f31535b3947e322a58b0c604d3cbe93dfb284294e989a19d25ad7"
-SOURCE_URL = (
-    "https://github.com/ggml-org/whisper.cpp/archive/"
-    f"{UPSTREAM_COMMIT}.tar.gz"
+UPSTREAM_VERSION = os.environ.get("SONAFOLIO_WHISPER_VERSION", "1.9.6")
+UPSTREAM_COMMIT = os.environ.get(
+    "SONAFOLIO_WHISPER_COMMIT", "96ec4d9823e9d0211944172da35f9f29134af990"
 )
+SOURCE_SHA256 = os.environ.get(
+    "SONAFOLIO_WHISPER_SOURCE_SHA256",
+    "4d46e659151f31535b3947e322a58b0c604d3cbe93dfb284294e989a19d25ad7",
+)
+SOURCE_URL = f"https://github.com/ggml-org/whisper.cpp/archive/{UPSTREAM_COMMIT}.tar.gz"
 
 
 def fail(message: str) -> NoReturn:

@@ -19,8 +19,9 @@ import sys
 root = Path(sys.argv[1])
 pins = json.loads((root / "build/SpeakerRuntime.json").read_text())
 files = {
-    "whisper_source_commit": "96ec4d9823e9d0211944172da35f9f29134af990",
-    "whisper_source_sha256": "4d46e659151f31535b3947e322a58b0c604d3cbe93dfb284294e989a19d25ad7",
+    "whisper_source_commit": __import__("os").environ["SONAFOLIO_WHISPER_COMMIT"],
+    "whisper_source_version": __import__("os").environ["SONAFOLIO_WHISPER_VERSION"],
+    "whisper_source_sha256": __import__("os").environ["SONAFOLIO_WHISPER_SOURCE_SHA256"],
     "speaker_runtime_version": pins["version"],
     "speaker_runtime_sha256": pins["runtimes"]["macos-arm64"]["sha256"],
     "speaker_model_campplus_sha256": pins["models"]["campplus"]["sha256"],
