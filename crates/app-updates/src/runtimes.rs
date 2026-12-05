@@ -2107,7 +2107,17 @@ mod tests {
             .unwrap_or_else(|| temporary.path().to_path_buf());
         let cancel = AtomicBool::new(false);
         let components = std::env::var("SONAFOLIO_TEST_LINUX_RUNTIMES").unwrap_or_else(|_| {
-            "speech-vulkan,assistant-vulkan,media-ffmpeg,speech-fastflowlm".into()
+            [
+                "speech-vulkan",
+                "speech-cuda",
+                "speech-rocm-gfx1150",
+                "assistant-vulkan",
+                "assistant-cuda",
+                "assistant-rocm",
+                "speech-fastflowlm",
+                "media-ffmpeg",
+            ]
+            .join(",")
         });
         for id in components.split(',') {
             let platform = RuntimePlatform::LinuxX86_64;

@@ -39,6 +39,15 @@ def build(repo, tag_pattern, asset_pattern):
                 and any(re.fullmatch(asset_pattern, asset["name"]) and asset["state"] == "uploaded"
                         and asset["digest"] for asset in row["assets"]))
 
+def standalone_python():
+    release = json_at("https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest")
+    asset_pattern = r"cpython-3\.15\.\d+\+\d{8}-x86_64-unknown-linux-gnu-install_only_stripped\.tar\.gz"
+    if not any(re.fullmatch(asset_pattern, asset["name"])
+               and asset["state"] == "uploaded" and asset["digest"]
+               for asset in release["assets"]):
+        raise ValueError("The current standalone Python release lacks the qualified Linux artifact")
+    return release["tag_name"]
+
 
 def numeric_latest(values):
     return max(values, key=lambda version: tuple(int(part) for part in version.split(".")))
@@ -93,9 +102,7 @@ def sources():
          lambda: build("unslothai/llama.cpp", r"b\d+-mix-[0-9a-f]+",
                        r"app-b\d+-mix-[0-9a-f]+-windows-x64-rocm-gfx120X\.zip")),
         ("OpenVINO GenAI", intel["version"].split("+")[0], lambda: json_at("https://pypi.org/pypi/openvino-genai/json")["info"]["version"]),
-        ("OpenVINO Linux standalone Python", standalone_python_tag,
-         lambda: build("astral-sh/python-build-standalone", r"\d{8}",
-                       r"cpython-3\.15\.\d+\+\d{8}-x86_64-unknown-linux-gnu-install_only_stripped\.tar\.gz")),
+        ("OpenVINO Linux standalone Python", standalone_python_tag, standalone_python),
         ("Python interpreter", intel["python"], lambda: numeric_latest(
             release["name"].removeprefix("Python ") for release in json_at(
                 "https://www.python.org/api/v2/downloads/release/?is_published=true")
