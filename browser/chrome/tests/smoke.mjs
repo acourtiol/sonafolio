@@ -10,7 +10,8 @@ import assert from "node:assert/strict";
 
 // Synthetic oscillators may be audible on the host despite a requested null device.
 // Never start an audio/browser process without an explicit operator gesture.
-if (!process.argv.includes("--allow-audio")) {
+const companionSilent = process.argv.includes("--companion-silent");
+if (!companionSilent && !process.argv.includes("--allow-audio")) {
   console.error("Not started. This test generates synthetic meeting tones that may be audible. Run silent unit tests instead, or explicitly pass --allow-audio when playback is authorized.");
   process.exit(2);
 }
@@ -85,7 +86,7 @@ async function waitFor(sessionId, expression, description, milliseconds = 10000)
     if (await evaluate(sessionId, expression)) return;
     await sleep(100);
   }
-  throw new Error("Timed out waiting for " + description + ": " + await evaluate(sessionId, "document.body.innerText"));
+  throw new Error("Timed out waiting for " + description + ": " + await evaluate(sessionId, "globalThis.document?.body?.innerText || ''"));
 }
 async function click(sessionId, selector) {
   const box = await evaluate(sessionId, `(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
@@ -106,7 +107,7 @@ async function callPage(url) {
   await cdp.call("Fetch.enable", { patterns: [{ urlPattern: "http*://*/*" }] }, sessionId);
   await cdp.call("Page.navigate", { url }, sessionId);
   await waitFor(sessionId, "Boolean(document.getElementById('stage'))", "synthetic call");
-  await click(sessionId, "#tone");
+  if (!companionSilent) await click(sessionId, "#tone");
   return { targetId, sessionId };
 }
 
@@ -116,6 +117,19 @@ async function companion(targetId) {
   const tabs = (await cdp.call("Target.getTargets", { filter: [{ type: "tab", exclude: false }] })).targetInfos;
   const tab = tabs.find(tab => tab.url === source.url);
   await cdp.call("Extensions.triggerAction", { id, targetId: tab?.targetId ?? targetId });
+  if (!companionSilent) {
+    for (let i = 0; i < 50; i++) {
+      const panel = (await targets()).find(target => target.url.includes("/companion.html"));
+      if (panel) {
+        const panelId = await attach(panel.targetId);
+        await waitFor(panelId, "!document.getElementById('legacy').hidden", "older host fallback");
+        await click(panelId, "#legacy");
+        break;
+      }
+      if ((await targets()).some(target => target.url.includes("/capture.html"))) break;
+      await sleep(100);
+    }
+  }
   for (let i = 0; i < 50; i++) {
     const target = (await targets()).find(target => target.url.startsWith(`chrome-extension://${id}/capture.html`));
     if (target) {
@@ -126,6 +140,69 @@ async function companion(targetId) {
     await sleep(100);
   }
   throw new Error("Extension action did not open a companion.");
+}
+
+async function openMeetingPanel(targetId) {
+  await cdp.call("Target.activateTarget", { targetId });
+  const source = (await targets()).find(target => target.targetId === targetId);
+  const tabs = (await cdp.call("Target.getTargets", { filter: [{ type: "tab", exclude: false }] })).targetInfos;
+  const tab = tabs.find(tab => tab.url === source.url);
+  await cdp.call("Extensions.triggerAction", { id, targetId: tab?.targetId ?? targetId });
+  for (let i = 0; i < 50; i++) {
+    const panel = (await targets()).find(target => target.url.startsWith(`chrome-extension://${id}/companion.html`));
+    if (panel) {
+      const sessionId = await attach(panel.targetId);
+      await waitFor(sessionId, "Boolean(document.getElementById('trust'))", "side panel document loaded");
+      return { targetId: panel.targetId, sessionId };
+    }
+    await sleep(100);
+  }
+  throw new Error("Toolbar did not open the meeting side panel: " + JSON.stringify(await targets()));
+}
+
+async function exerciseCompanion() {
+  await control("companion-silent");
+  const source = await callPage("https://meet.google.com/abc-defg-hij");
+  let panel = await openMeetingPanel(source.targetId);
+  await waitFor(panel.sessionId, "!document.getElementById('trust').hidden", "desktop trust action");
+  await click(panel.sessionId, "#trust");
+  await waitFor(panel.sessionId, "!document.getElementById('start-form').hidden", "ready to start");
+  await click(panel.sessionId, "#start");
+  await waitFor(panel.sessionId, "document.getElementById('recording-status').dataset.live === 'true' && document.getElementById('reconnect').hidden", "active tab audio capture");
+  await evaluate(panel.sessionId, `(()=>{const note=document.getElementById('note');note.value='Fixture private note';note.dispatchEvent(new Event('input'));})()`);
+  await waitFor(panel.sessionId, "document.getElementById('note-status').textContent.includes('Saved')", "private note acknowledgement");
+  await click(panel.sessionId, "#tab-summary");
+  await waitFor(panel.sessionId, "document.getElementById('recap').textContent.includes('Synthetic recap')", "local recap");
+  await click(panel.sessionId, ".citation");
+  await waitFor(panel.sessionId, "document.getElementById('transcript').textContent.includes('Synthetic speech')", "cited transcript");
+  const worker = (await targets()).find(target => target.type === "service_worker" && target.url === `chrome-extension://${id}/background.js`);
+  assert.ok(worker, "The meeting extension worker is running");
+  const workerSession = await attach(worker.targetId);
+  const tabId = await evaluate(workerSession, "(async()=> (await chrome.tabCapture.getCapturedTabs())[0]?.tabId)()");
+  assert.ok(Number.isInteger(tabId), "Chrome reports an active captured tab");
+  await evaluate(workerSession, `chrome.sidePanel.close({tabId:${tabId}})`);
+  await sleep(1500);
+  assert.equal(await evaluate(workerSession, "(async()=> (await chrome.tabCapture.getCapturedTabs())[0]?.status)()"), "active");
+  panel = await openMeetingPanel(source.targetId);
+  await waitFor(panel.sessionId, "document.getElementById('note')?.value === 'Fixture private note'", "restored private note");
+  await click(panel.sessionId, "#pause");
+  await waitFor(panel.sessionId, "document.getElementById('recording-status').textContent.includes('Paused')", "paused recording");
+  await waitFor(workerSession, "(async()=> !(await chrome.tabCapture.getCapturedTabs()).some(tab => ['active', 'pending'].includes(tab.status)) && !(await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT']})).length)()", "capture stopped");
+  await click(panel.sessionId, "#pause");
+
+  await waitFor(workerSession, "(async()=> (await chrome.tabCapture.getCapturedTabs()).some(tab => tab.status === 'active'))()", "tab captured after Resume");
+  await click(panel.sessionId, "#stop");
+  await waitFor(panel.sessionId, "!document.getElementById('open-notebook').hidden", "saved notebook");
+  await waitFor(workerSession, "(async()=> !(await chrome.tabCapture.getCapturedTabs()).some(tab => ['active', 'pending'].includes(tab.status)) && !(await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT']})).length)()", "capture stopped");
+  const zoom = await callPage("https://app.zoom.us/wc/123456789/join");
+  panel = await openMeetingPanel(zoom.targetId);
+  await waitFor(panel.sessionId, "!document.getElementById('start-form').hidden", "Zoom web start");
+  assert.ok(!(await evaluate(panel.sessionId, "document.body.innerText")).includes("Fixture private note"));
+  await click(panel.sessionId, "#start");
+  await waitFor(workerSession, "(async()=> (await chrome.tabCapture.getCapturedTabs()).some(tab => tab.status === 'active'))()", "Zoom web tab captured");
+  await cdp.call("Page.navigate", { url: "about:blank" }, zoom.sessionId);
+  await waitFor(workerSession, "(async()=> !(await chrome.tabCapture.getCapturedTabs()).some(tab => ['active', 'pending'].includes(tab.status)) && !(await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT']})).length)()", "navigation revoked capture");
+  console.log("Chrome companion passed silent fixture: trust, Start, notes, citations, close/reopen, pause, Resume, Stop, Zoom web and navigation revocation.");
 }
 
 async function selectCrop(sessionId) {
@@ -293,13 +370,15 @@ try {
   const chromeArgs = ["--enable-unsafe-extension-debugging", "--disable-background-networking", "--disable-component-update",
     "--host-resolver-rules=MAP * ~NOTFOUND", "--disable-background-timer-throttling", "--disable-renderer-backgrounding"];
   if (!privatePulse) chromeArgs.push("--alsa-output-device=null");
-  await ab("--profile", profile, "--extension", extension, "--args", chromeArgs.join(","), "open", "about:blank");
+  await ab(...(companionSilent ? ["--headed"] : []), "--profile", profile, "--extension", extension, "--args", chromeArgs.join(","), "open", "about:blank");
   const url = await ab("get", "cdp-url");
   cdp = new Protocol(url); await cdp.ready;
-  const fixtureHtml = await readFile(join(here, "call.html"), "utf8");
+  const fixtureHtml = companionSilent
+    ? '<!doctype html><meta charset="utf-8"><canvas id="stage"></canvas><button aria-label="Leave call">Leave call</button>'
+    : await readFile(join(here, "call.html"), "utf8");
   cdp.on("Fetch.requestPaused", async (event, sessionId) => {
     const requestUrl = new URL(event.request.url);
-    if (["meet.google.com", "teams.microsoft.com"].includes(requestUrl.hostname))
+    if (["meet.google.com", "teams.microsoft.com", "app.zoom.us"].includes(requestUrl.hostname))
       await cdp.call("Fetch.fulfillRequest", { requestId: event.requestId, responseCode: 200,
         responseHeaders: [{ name: "Content-Type", value: "text/html; charset=utf-8" }],
         body: Buffer.from(fixtureHtml).toString("base64") }, sessionId);
@@ -307,6 +386,7 @@ try {
   });
   const info = await cdp.call("Browser.getVersion");
   assert.ok((await cdp.call("Extensions.getExtensions")).extensions.some(extension => extension.id === id));
+  if (companionSilent) { await exerciseCompanion(); } else {
   await exercise("meet-slides", "https://meet.google.com/abc-defg-hij", "slides", "navigation");
   await exercise("teams-audio", "https://teams.microsoft.com/v2/", "slides-audio", "leave");
   await exercise("meet-paused", "https://meet.google.com/abc-defg-hij", "slides-audio", "pause");
@@ -314,6 +394,7 @@ try {
   await exercise("meet-audio-only", "https://meet.google.com/abc-defg-hij", "audio-only", "stop");
   await exercise("teams-audio-only", "https://teams.microsoft.com/v2/", "audio-only", "leave");
   await exercise("meet-audio-legacy", "https://meet.google.com/abc-defg-hij", "audio-only", "pause", true);
+  }
   console.log(JSON.stringify({ passed: true, browser: info.product, nativePeer: "synthetic profile-scoped Python fixture", measurements }, null, 2));
 } catch (error) {
   console.error(JSON.stringify({ passed: false, error: error.stack, measurements, fixtureDirectory: root }, null, 2));

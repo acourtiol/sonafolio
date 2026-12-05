@@ -2,6 +2,12 @@
 
 This page records synthetic browser results and the checks that still need a real client or device. It is not evidence from live calls.
 
+## In-call companion
+
+Chrome 158 on Linux passed the silent side-panel fixture. It opened from the toolbar, used the first-time trust action, started selected-tab PCM, acknowledged a private note, and navigated from a recap citation to the transcript. Closing and reopening the panel preserved the stream and note. Pause and Stop released the offscreen document. Resume reconnected the original tab. A separate Zoom Web App route fixture checked navigation revocation.
+
+The production native host also cold-launched the desktop app under Xvfb and received its trust-required response. The local recap and question smoke ran on CPU with llama.cpp and a Qwen3 4B model using synthetic meeting text. Real calls, physical headset routing, native overlay behavior and hour-long contention on pilot hardware remain separate qualification checks.
+
 ## Browser extension
 
 The runner creates synthetic Meet and Teams tabs with a native messaging fixture. It exercises extension permissions, `tabCapture`, WebAudio, native messaging and the capture UI. Use `--keep` to retain synthetic images, PCM and event logs for inspection. Run the tone smoke only after verifying that audio is routed to a private null sink. `--allow-audio` confirms awareness of generated tones. It does not make the audio route private.
@@ -18,7 +24,7 @@ The browser fixture and DOM tests cover English and French cues, shared accounts
 
 ## Open checks
 
-Validate the extension with current stable Chrome and real Meet or Teams calls. Check physical headset selection and removal, Windows audio endings, macOS accessibility, real Teams window discovery, and a long recording. The synthetic runs provide short-duration evidence. They do not establish performance during an hour-long meeting.
+Validate the extension with current stable Chrome and real Meet, Teams and Zoom calls. Check physical headset selection and removal, Windows audio endings, macOS accessibility, real Teams window discovery, and a long recording. The synthetic runs provide short-duration evidence. They do not establish performance during an hour-long meeting.
 
 The extension supports Chrome's **Developer mode → Load unpacked** flow. A Chrome Web Store release also requires the published extension ID to match the desktop native-host allow-list. See [store listing materials](../STORE.md).
 

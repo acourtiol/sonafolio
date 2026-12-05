@@ -1,27 +1,24 @@
-# Capture a meeting in Chrome
+# Use Sonafolio during a Chrome meeting
 
-Use the Sonafolio companion to capture slides or audio from one Google Meet or Microsoft Teams web tab. You choose the tab and approve each capture request in the desktop app.
+Sonafolio opens beside the call in Google Meet, Microsoft Teams web and Zoom Web App. The desktop app on the same computer records the selected tab and runs transcription and the assistant locally.
 
-## Install the companion
+## Set up the companion
 
-1. In Sonafolio, choose **Add to Chrome…** under **Settings → Connections**. This option is also available during setup and when you choose **Chrome meeting tab** as the recording source.
-2. If Sonafolio opens a Chrome Web Store listing, install the companion there and skip to capture. For the bundled extension, Sonafolio copies the folder path and opens the extensions page. You can also open `chrome://extensions` in Google Chrome.
-3. On the extensions page, turn on **Developer mode** and choose **Load unpacked**. In the folder picker, press **Ctrl+L** on Linux, **Alt+D** on Windows, or **⌘⇧G** on macOS. Paste the path and confirm. If you need the path again, choose **Copy folder path again** in Sonafolio. [Chrome's unpacked extension instructions](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
+1. In Sonafolio, open **Settings → Connections** and choose **Add to Chrome…**. This registers the native host that links Chrome to the desktop app.
+2. Install from the Chrome Web Store if Sonafolio opens a listing. For the bundled pilot, open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**. Select the folder Sonafolio copied to your clipboard. [Chrome's instructions for unpacked extensions](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
+3. On your meeting tab, open Sonafolio from Chrome's toolbar. The panel connects to the desktop app and starts it if needed. Choose **Connect Sonafolio** and approve this Chrome profile in the desktop app the first time.
+4. If you move the app, use **Add to Chrome…** again to repair the native host registration. To revoke trust, choose **Disconnect trusted Chrome profiles** in Connections.
 
-If you move Sonafolio to a different folder, choose **Add to Chrome…** again so Chrome can find it.
+## During a call
 
-## Capture slides or tab audio
+- Join the meeting, open the panel, check the selected capture mode and press **Start**. Tab audio and the configured microphone are the default for a fresh recording. Choose presentation capture if you also want to save slides. Sonafolio may open setup for missing permissions or ask you to confirm attaching to an existing recording.
+- Use **Notes** for private writing and **Prep** for a matching cached event and brief. To find a brief when the meeting link cannot be matched, open Agenda. **Transcript** shows the captured speech with timestamps. **Summary** updates while you view it. **Ask** uses the current meeting's transcript and links answers to it.
+- Close the side panel to give the call more space. The toolbar badge shows when tab capture is active. Reopen the panel for controls. **Hide content** keeps the controls visible while you prepare to share your screen. Sharing the meeting tab keeps Chrome's side panel outside the shared tab.
+- Use **Pause** or **Stop and save** from the panel or desktop. Leaving, navigating, reloading or closing the meeting tab also ends tab capture. When tab capture ends independently, check the recording state in Sonafolio. The microphone can keep recording, and only an explicit source change can widen capture to other computer audio.
+- Choose your headset under **Audio output** if the system output is wrong. Chrome may ask for temporary device access to list outputs. If the headset disconnects, tab capture stops unless you allowed the system default output to take over.
 
-If you want only the meeting tab's audio and your microphone, select **Chrome meeting tab** before you start recording. This keeps sounds from other tabs and apps out of the recording from the start.
+The transcript and assistant require installed local models. Follow the setup action if either is unavailable. You can continue taking notes while the recorder and the assistant catch up. Older compatible desktop builds open the classic capture window, where you approve each tab and keep that capture window open.
 
-1. Start a Sonafolio recording and open the companion on your Meet or Teams web tab.
-2. Choose slides, tab audio, or both. Approve the request in Sonafolio. Older versions can use a pairing code. The companion remembers the last capture mode that connected in this Chrome profile.
-3. For slides, preview the tab and confirm the area you want to capture. Save a frame manually or turn on automatic slide capture. For tab audio, choose the output you use for the meeting. Available outputs depend on Chrome permissions and your system. Windows can use its default output as a fallback if you allow it.
+## Access and storage
 
-Keep the companion window open during capture. It shows when tab audio is arriving, quiet, or stalled. If the meeting is audible and capture stays quiet, check the selected output or reconnect. Slide-only capture leaves audio routing as it was.
-
-Pausing the recording, reloading the tab, or closing the companion ends capture. After you resume, open the companion and approve a new request. When tab capture stops, Chrome restores its ordinary playback and Sonafolio keeps the microphone separate. To switch to system audio, choose it in the desktop app.
-
-## What the companion can read
-
-The companion can read the meeting tab you authorize. For slides, it sends only the area you confirm. Audio-only capture sends no images. The companion can use visible meeting controls as optional speaker and presentation hints. It does not read the meeting chat or transcript. Review suggested names in the saved notebook, especially if several people share a device.
+Chrome grants access to the meeting tab you chose. Sonafolio receives meeting audio and any confirmed presentation crop over the local native messaging connection. Optional visible cues can suggest speaker names and show device or presentation state. Review speaker suggestions in the notebook. The panel displays private notes on this device. When sharing an entire screen or browser window, hide the panel content or close it first.

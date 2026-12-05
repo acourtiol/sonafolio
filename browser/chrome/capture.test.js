@@ -37,7 +37,7 @@ test("only size-bounded JPEG payloads leave capture page", () => {
 test("manifest limits capture permission to explicit active-tab grants", () => {
   const manifest = JSON.parse(fs.readFileSync(new URL("manifest.json", import.meta.url)));
   assert.equal(manifest.manifest_version, 3);
-  assert.deepEqual(manifest.permissions.sort(), ["activeTab", "nativeMessaging", "scripting", "tabCapture"]);
+  assert.deepEqual(manifest.permissions.sort(), ["activeTab", "nativeMessaging", "offscreen", "scripting", "sidePanel", "storage", "tabCapture"]);
   assert.equal(manifest.host_permissions, undefined);
   assert.equal(manifest.content_scripts, undefined);
   const hash = createHash("sha256").update(Buffer.from(manifest.key, "base64")).digest("hex").slice(0, 32);

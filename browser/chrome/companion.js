@@ -1,0 +1,527 @@
+import { normalizedCrop } from "./capture-utils.js";
+
+const ui = Object.fromEntries([...document.querySelectorAll("[id]")].map(node => [node.id, node]));
+const fr = navigator.language.toLowerCase().startsWith("fr");
+const tr = (en, french) => fr ? french : en;
+if (fr) {
+  document.documentElement.lang = "fr";
+  for (const node of document.querySelectorAll("[data-fr]")) node.textContent = node.dataset.fr;
+  ui.tabs.setAttribute("aria-label", "Outils de réunion");
+}
+const statuses = {
+  "initializing": ["Sonafolio is opening…", "Sonafolio s’ouvre…"],
+  "app-unavailable": ["Looking for Sonafolio…", "Connexion à Sonafolio…"],
+  "trust-required": ["Allow this Chrome profile in Sonafolio.", "Autorisez ce profil Chrome dans Sonafolio."],
+  "setup-required": ["Finish recording setup in Sonafolio.", "Terminez la configuration dans Sonafolio."],
+  "join-first": ["Join the meeting first.", "Rejoignez d’abord la réunion."],
+  "approval-needed": ["Allow this tab in Sonafolio.", "Autorisez cet onglet dans Sonafolio."],
+  "another-meeting": ["Sonafolio is connected to another meeting.", "Sonafolio est connecté à une autre réunion."],
+  "tab-changed": ["Open Sonafolio again from the meeting tab.", "Rouvrez Sonafolio depuis l’onglet de réunion."],
+  "capture-unavailable": ["Tab capture is unavailable. Reconnect from this tab.", "La capture est indisponible. Reconnectez cet onglet."],
+  "capture-disconnected": ["Tab disconnected. Check the microphone recording in Sonafolio.", "Onglet déconnecté. Vérifiez le micro dans Sonafolio."],
+  "capture-ended": ["Tab capture stopped.", "Capture de l’onglet arrêtée."],
+  "headset-disconnected": ["Headset disconnected. Tab capture stopped.", "Casque déconnecté. Capture arrêtée."],
+  "tab-audio-active": ["Tab audio connected", "Audio de l’onglet connecté"],
+  "slides-active": ["Presentation capture connected", "Capture de présentation connectée"],
+  "connecting": ["Connecting the tab…", "Connexion de l’onglet…"],
+  "captions-live": ["Live transcript", "Transcription en direct"],
+  "captions-paused": ["Transcription paused", "Transcription en pause"],
+  "caption-gaps": ["Some speech is missing.", "Des passages manquent."],
+  "captions-unavailable": ["Live transcription is unavailable.", "La transcription en direct est indisponible."],
+  "companion-thinking": ["Working on this device…", "Traitement sur cet appareil…"],
+  "companion-model-unavailable": ["Local assistant setup is needed.", "Configurez l’assistant local."],
+  "companion-deferred": ["Waiting for transcription to catch up…", "En attente de la transcription…"],
+  "companion-model-failed": ["The local assistant could not finish.", "L’assistant local n’a pas pu terminer."],
+  "ask-unavailable": ["Wait for captured speech or for the current answer.", "Attendez la transcription ou la réponse en cours."],
+  "desktop-busy": ["Sonafolio is busy. Try again.", "Sonafolio est occupé. Réessayez."],
+  "waiting": ["Waiting for captured speech", "En attente de paroles transcrites"]
+};
+const status = code => {
+  if (!code) return "";
+  const pair = statuses[code];
+  if (pair) return pair[fr ? 1 : 0];
+  const split = code.indexOf(" / ");
+  return split >= 0 ? (fr ? code.slice(split + 3) : code.slice(0, split)) : code;
+};
+const clock = ms => {
+  const sec = Math.floor(ms / 1000);
+  return `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+};
+const port = chrome.runtime.connect({ name: "meeting-panel" });
+const pending = new Map();
+let sequence = 0;
+let connected = false;
+let linked = false;
+let showing = "prep";
+let cursor = [0, 0];
+let phase;
+let captureMode;
+let hidden = false;
+let following = true;
+let polling = false;
+let starting = false;
+let mediaActive = false;
+let noteBase = "";
+let noteRevision = 0;
+let noteReady = false;
+let notesSaving = false;
+let conflict = false;
+let questionPending = false;
+let answerStatus;
+let preview;
+let startPoint;
+let crop;
+let lastRecap;
+let lastAnswer;
+
+function call(kind, fields = {}, maxWait = 5000) {
+  return new Promise(resolve => {
+    const request = ++sequence;
+    const timer = setTimeout(() => {
+      pending.delete(request);
+      resolve({ ok: false, status: "app-unavailable" });
+    }, maxWait);
+    pending.set(request, reply => {
+      clearTimeout(timer);
+      resolve(reply);
+    });
+    try { port.postMessage({ request, kind, ...fields }); }
+    catch {
+      clearTimeout(timer);
+      pending.delete(request);
+      resolve({ ok: false, status: "tab-changed" });
+    }
+  });
+}
+
+port.onMessage.addListener(reply => {
+  if (reply.request) {
+    const resolve = pending.get(reply.request);
+    pending.delete(reply.request);
+    resolve?.(reply);
+  } else if (reply.kind === "activity") {
+    ui["audio-status"].textContent = status(reply.status);
+  } else if (reply.kind === "media-ended") {
+    mediaActive = false;
+    ui["audio-status"].textContent = status(reply.status);
+    controls();
+  } else if (reply.kind === "preview") {
+    const image = new Image();
+    image.onload = () => {
+      preview = image;
+      ui.preview.width = image.naturalWidth;
+      ui.preview.height = image.naturalHeight;
+      ui.preview.hidden = false;
+      crop = undefined;
+      ui["confirm-crop"].disabled = true;
+      drawCrop();
+    };
+    image.src = reply.src;
+  }
+});
+port.onDisconnect.addListener(() => {
+  for (const resolve of pending.values()) resolve({ ok: false, status: "tab-changed" });
+  pending.clear();
+  ui["setup-status"].textContent = status("tab-changed");
+  connected = linked = mediaActive = false;
+  ui.workspace.hidden = ui.controls.hidden = ui["start-form"].hidden = true;
+  if (ui.note.value !== noteBase) {
+    ui.workspace.hidden = false;
+    select("notes");
+    ui.note.readOnly = true;
+    ui["note-status"].textContent = tr("Copy your unsaved changes before closing.", "Copiez vos modifications avant de fermer.");
+  }
+});
+
+function select(view) {
+  showing = view;
+  for (const button of ui.tabs.querySelectorAll("button")) {
+    const active = button.dataset.view === view;
+    button.setAttribute("aria-selected", String(active));
+    button.tabIndex = active ? 0 : -1;
+    ui[button.dataset.view + "-panel"].hidden = !active;
+  }
+  if (view === "transcript" && following) jump();
+}
+select("prep");
+ui.tabs.addEventListener("click", event => {
+  const button = event.target.closest("[data-view]");
+  if (button) select(button.dataset.view);
+});
+ui.tabs.addEventListener("keydown", event => {
+  const tabs = [...ui.tabs.querySelectorAll("button")];
+  const index = tabs.indexOf(event.target);
+  if (index < 0 || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+  event.preventDefault();
+  const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+    : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+  select(tabs[next].dataset.view);
+  tabs[next].focus();
+});
+ui.privacy.addEventListener("click", () => {
+  hidden = !hidden;
+  ui.workspace.hidden = hidden;
+  ui.privacy.textContent = hidden ? tr("Show content", "Afficher le contenu") : tr("Hide content", "Masquer le contenu");
+});
+
+function controls() {
+  const live = ["recording", "paused"].includes(phase);
+  ui.controls.hidden = !live;
+  ui.pause.textContent = phase === "paused" ? tr("Resume", "Reprendre") : tr("Pause", "Pause");
+  ui.reconnect.hidden = !live || phase === "paused" || mediaActive || starting;
+  ui["audio-status"].hidden = !live;
+  ui["open-notebook"].hidden = phase !== "saved";
+  ui["new-meeting"].hidden = phase !== "saved";
+  ui["recording-status"].dataset.live = String(phase === "recording");
+  ui.cues.hidden = !live || !mediaActive;
+  ui.slides.hidden = !live || !mediaActive || captureMode === "audio-only";
+}
+
+async function hello() {
+  const reply = await call("hello");
+  connected = reply.ok;
+  ui.trust.hidden = reply.status !== "trust-required";
+  ui.legacy.hidden = reply.ok || reply.companion === 1;
+  ui.retry.hidden = reply.ok;
+  if (!reply.ok) {
+    ui["setup-status"].textContent = status(reply.status);
+    ui["start-form"].hidden = true;
+    return;
+  }
+  ui["setup-status"].textContent = "";
+  linked = reply.status === "connected";
+  const provider = reply.provider || "";
+  ui["recording-status"].textContent = provider;
+  ui["start-form"].hidden = linked;
+  ui["start"].textContent = reply.active ? tr("Connect to recording", "Connecter à l’enregistrement") : tr("Start", "Démarrer");
+  const existing = ui.mode.querySelector('[value="slides"]');
+  existing.disabled = !reply.active;
+  if (existing.selected && existing.disabled) ui.mode.value = "audio-only";
+  if (reply.prep || linked) {
+    ui.workspace.hidden = hidden;
+    ui.privacy.hidden = false;
+    ui.prep.textContent = reply.prep || tr("Choose a meeting in Agenda to see its preparation.", "Choisissez une réunion dans l’ordre du jour.");
+    disableUnavailableTabs(!linked);
+    if (!linked) select("prep");
+  }
+  if (linked && !noteReady) select(reply.view || "notes");
+}
+
+function disableUnavailableTabs(idle) {
+  for (const tab of ui.tabs.querySelectorAll("[data-view]")) tab.disabled = idle && tab.dataset.view !== "prep";
+}
+
+async function poll() {
+  if (polling) return;
+  polling = true;
+  try {
+    if (!linked) {
+      if (!starting) await hello();
+      return;
+    }
+    const reply = await call("snapshot", { cursor, summary: showing === "summary" && !hidden && !document.hidden, view: showing });
+    if (!reply.ok) {
+      ui["setup-status"].textContent = status(reply.status);
+      if (["session-needed", "trust-required"].includes(reply.status)) {
+        linked = false;
+        ui.workspace.hidden = true;
+        await hello();
+      }
+      return;
+    }
+    phase = reply.status;
+    mediaActive = !!reply.capturing;
+    captureMode = reply.mode || captureMode;
+    if (reply.media) ui["audio-status"].textContent = status(reply.media);
+    controls();
+    if (phase === "saved" || phase === "saving") {
+      ui["recording-status"].textContent = phase === "saved" ? tr("Saved on this device", "Enregistré sur cet appareil") : tr("Saving…", "Enregistrement…");
+      ui["start-form"].hidden = true;
+      disableUnavailableTabs(true);
+      ui.workspace.hidden = true;
+      ui.privacy.hidden = true;
+      return;
+    }
+    if (!Array.isArray(reply.rows)) return;
+    ui.workspace.hidden = hidden;
+    ui.privacy.hidden = false;
+    disableUnavailableTabs(false);
+    ui["recording-status"].textContent = (phase === "paused" ? tr("Paused", "En pause") : tr("Recording", "Enregistrement")) + " · " + clock(reply.elapsed);
+    ui["caption-status"].textContent = status(reply.captionStatus);
+    ui.prep.textContent = reply.prep || tr("Choose a meeting in Agenda to see its preparation.", "Choisissez une réunion dans l’ordre du jour.");
+    cursor = reply.cursor;
+    appendTranscript(reply.rows);
+    if (!noteReady || !notesSaving && !conflict && ui.note.value === noteBase
+      || !notesSaving && !conflict && ui.note.value === reply.notes) {
+      noteBase = reply.notes;
+      noteRevision = reply.revision;
+      if (ui.note.value !== reply.notes) ui.note.value = reply.notes;
+    }
+    if (!noteReady && reply.draft?.after !== undefined) {
+      ui.note.value = reply.draft.after;
+      if (reply.draft.before !== reply.notes || reply.draft.revision !== reply.revision) setConflict();
+      else if (ui.note.value !== reply.notes) queueMicrotask(() => void saveNote());
+    }
+    noteReady = true;
+    ui.note.readOnly = false;
+    renderAssistant(reply);
+  } finally { polling = false; }
+}
+
+function appendTranscript(rows) {
+  if (!rows.length) return;
+  for (const row of rows) {
+    const entry = document.createElement("li");
+    entry.dataset.at = row.atMs;
+    entry.tabIndex = -1;
+    const label = document.createElement("time");
+    label.textContent = clock(row.atMs) + " · " + (row.mic ? tr("Microphone", "Micro") : tr("Meeting", "Réunion"));
+    entry.append(label, document.createElement("br"), document.createTextNode(row.text));
+    const entries = ui.transcript.children;
+    let low = 0;
+    let high = entries.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (Number(entries[middle].dataset.at) <= row.atMs) low = middle + 1;
+      else high = middle;
+    }
+    ui.transcript.insertBefore(entry, entries[low] || null);
+  }
+  if (following && showing === "transcript") jump();
+}
+function jump() {
+  following = true;
+  ui.transcript.scrollTop = ui.transcript.scrollHeight;
+}
+ui.jump.addEventListener("click", jump);
+ui.transcript.addEventListener("scroll", () => {
+  following = ui.transcript.scrollHeight - ui.transcript.clientHeight - ui.transcript.scrollTop < 35;
+});
+
+function items(list, rows) {
+  const nodes = rows.map(row => {
+    const li = document.createElement("li");
+    li.textContent = row.text;
+    if (row.at_ms !== null) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "citation";
+      button.textContent = clock(row.at_ms);
+      button.addEventListener("click", () => {
+        following = false;
+        select("transcript");
+        const line = ui.transcript.querySelector(`[data-at="${Number(row.at_ms)}"]`);
+        line?.scrollIntoView({ block: "center" });
+        line?.focus({ preventScroll: true });
+      });
+      li.append(button);
+    }
+    return li;
+  });
+  list.replaceChildren(...nodes);
+}
+
+function renderAssistant(reply) {
+  const recap = JSON.stringify(reply.recap);
+  const answer = JSON.stringify(reply.answer);
+  if (recap !== lastRecap) { lastRecap = recap; items(ui.recap, reply.recap); }
+  if (answer !== lastAnswer) { lastAnswer = answer; items(ui.answer, reply.answer); }
+  const time = reply.recap.length ? tr("Captured through ", "Transcrit jusqu’à ") + clock(reply.through) : "";
+  ui["summary-status"].textContent = [time, status(reply.ai || (!time ? "waiting" : "")),
+    reply.captionStatus === "caption-gaps" ? status("caption-gaps") : ""].filter(Boolean).join(" · ");
+  if (reply.ai || reply.answered || reply.question) questionPending = !!reply.question || reply.ai === "companion-thinking";
+  ui["answer-status"].textContent = status(reply.ai || answerStatus)
+    || (reply.answered && !reply.answer.length ? tr("The captured speech does not answer this question.", "La transcription disponible ne permet pas de répondre.") : "");
+  ui.ask.disabled = questionPending;
+  ui["ask-settings"].hidden = ui["summary-settings"].hidden = reply.ai !== "companion-model-unavailable";
+}
+
+function setConflict() {
+  conflict = true;
+  ui["note-status"].textContent = tr("Notes changed elsewhere. Your text is still here.", "Les notes ont été modifiées ailleurs. Votre texte est toujours ici.");
+  ui["retry-note"].hidden = ui["use-saved"].hidden = false;
+}
+function clearConflict() {
+  conflict = false;
+  ui["retry-note"].hidden = ui["use-saved"].hidden = true;
+}
+async function saveNote() {
+  if (!noteReady || notesSaving || conflict || ui.note.value === noteBase) return;
+  notesSaving = true;
+  const after = ui.note.value;
+  const reply = await call("notes", { before: noteBase, after, revision: noteRevision });
+  notesSaving = false;
+  if (reply.ok) {
+    noteBase = after;
+    noteRevision = reply.revision;
+    ui["note-status"].textContent = tr("Saved on this device", "Enregistré sur cet appareil");
+    if (ui.note.value !== noteBase) void saveNote();
+  } else if (reply.status === "notes-conflict") {
+    setConflict();
+  } else {
+    ui["note-status"].textContent = tr("Unsaved. Keep the panel open to retry or copy your text.", "Non enregistré. Gardez le panneau ouvert pour réessayer ou copier votre texte.");
+    ui["retry-note"].hidden = false;
+  }
+}
+ui.note.addEventListener("input", () => {
+  if (!noteReady) return;
+  void call("draft", { before: noteBase, after: ui.note.value, revision: noteRevision });
+  void saveNote();
+});
+ui.note.addEventListener("blur", () => void saveNote());
+ui["retry-note"].addEventListener("click", async () => {
+  const reply = await call("snapshot", { cursor, summary: false });
+  if (!reply.ok || reply.notes === undefined) return;
+  noteBase = reply.notes;
+  noteRevision = reply.revision;
+  clearConflict();
+  await saveNote();
+});
+ui["use-saved"].addEventListener("click", async () => {
+  const reply = await call("snapshot", { cursor, summary: false });
+  if (!reply.ok || reply.notes === undefined) return;
+  noteBase = ui.note.value = reply.notes;
+  noteRevision = reply.revision;
+  clearConflict();
+  await call("drop-draft");
+  ui["note-status"].textContent = "";
+});
+
+async function start(kind) {
+  starting = true;
+  ui.start.disabled = ui.reconnect.disabled = true;
+  captureMode = ui.mode.value;
+  ui["setup-status"].textContent = status("connecting");
+  const reply = await call(kind, { mode: captureMode, output: ui.output.value, allowDefault: ui["allow-default"].checked }, 100000);
+  starting = false;
+  ui.start.disabled = ui.reconnect.disabled = false;
+  if (reply.ok) ui["setup-status"].textContent = "";
+  await hello();
+  if (!reply.ok) ui["setup-status"].textContent = status(reply.status);
+  await poll();
+}
+ui["start-form"].addEventListener("submit", event => {
+  event.preventDefault();
+  void start("start");
+});
+ui.reconnect.addEventListener("click", () => void start("reconnect"));
+ui.retry.addEventListener("click", () => void hello());
+ui.trust.addEventListener("click", async () => {
+  await call("trust");
+  ui["setup-status"].textContent = status("trust-required");
+});
+ui.legacy.addEventListener("click", () => void call("legacy"));
+ui.pause.addEventListener("click", async () => {
+  const resume = phase === "paused";
+  ui.pause.disabled = true;
+  const reply = await call(resume ? "resume" : "pause", {}, 20000);
+  ui.pause.disabled = false;
+  if (!reply.ok) ui["setup-status"].textContent = status(reply.status);
+  await poll();
+});
+ui.stop.addEventListener("click", async () => {
+  await saveNote();
+  if (notesSaving || ui.note.value !== noteBase) {
+    ui["note-status"].textContent = tr("Save or copy your draft before stopping.", "Enregistrez ou copiez votre brouillon avant d’arrêter.");
+    select("notes");
+    return;
+  }
+  const reply = await call("stop");
+  if (reply.ok) { phase = "saving"; controls(); }
+});
+ui["open-notebook"].addEventListener("click", () => void call("open-notebook"));
+ui["new-meeting"].addEventListener("click", async () => {
+  const reply = await call("new-meeting");
+  if (!reply.ok) return;
+  linked = noteReady = false;
+  phase = undefined;
+  cursor = [0, 0];
+  ui.transcript.replaceChildren();
+  lastRecap = lastAnswer = undefined;
+  ui.recap.replaceChildren();
+  ui.answer.replaceChildren();
+  ui.note.value = noteBase = "";
+  clearConflict();
+  controls();
+  await hello();
+});
+ui.agenda.addEventListener("click", () => void call("open-setup", { destination: "agenda" }));
+for (const control of [ui["summary-settings"], ui["ask-settings"]]) {
+  control.addEventListener("click", () => void call("open-setup", { destination: "settings" }));
+}
+ui["ask-form"].addEventListener("submit", async event => {
+  event.preventDefault();
+  if (questionPending) return;
+  questionPending = true;
+  ui.ask.disabled = true;
+  const reply = await call("ask", { question: ui.question.value });
+  if (reply.ok) { ui.question.value = ""; answerStatus = undefined; }
+  else {
+    answerStatus = reply.status;
+    questionPending = false;
+    ui.ask.disabled = false;
+    ui["answer-status"].textContent = status(reply.status);
+  }
+});
+ui["choose-output"].addEventListener("click", async () => {
+  try {
+    if (navigator.mediaDevices.selectAudioOutput) {
+      const d = await navigator.mediaDevices.selectAudioOutput();
+      ui.output.add(new Option(d.label, d.deviceId));
+      ui.output.value = d.deviceId;
+    } else {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach(track => track.stop());
+      for (const d of await navigator.mediaDevices.enumerateDevices()) {
+        if (d.kind === "audiooutput" && ![...ui.output.options].some(option => option.value === d.deviceId)) {
+          ui.output.add(new Option(d.label, d.deviceId));
+        }
+      }
+    }
+  } catch {
+    ui["setup-status"].textContent = tr("Output selection cancelled.", "Sélection de sortie annulée.");
+  }
+});
+ui["preview-button"].addEventListener("click", () => void call("slide-preview"));
+function point(event) {
+  const bounds = ui.preview.getBoundingClientRect();
+  return { x: (event.clientX - bounds.left) * ui.preview.width / bounds.width,
+    y: (event.clientY - bounds.top) * ui.preview.height / bounds.height };
+}
+function drawCrop() {
+  const ctx = ui.preview.getContext("2d");
+  ctx.drawImage(preview, 0, 0);
+  if (crop) {
+    ctx.strokeStyle = "#ff3636";
+    ctx.lineWidth = 5;
+    ctx.strokeRect(crop.x * ui.preview.width, crop.y * ui.preview.height, crop.width * ui.preview.width, crop.height * ui.preview.height);
+  }
+}
+ui.preview.addEventListener("pointerdown", event => {
+  startPoint = point(event);
+  ui.preview.setPointerCapture(event.pointerId);
+});
+function drag(event) {
+  if (!startPoint) return;
+  crop = normalizedCrop(startPoint, point(event), ui.preview.width, ui.preview.height);
+  ui["confirm-crop"].disabled = !crop;
+  drawCrop();
+}
+ui.preview.addEventListener("pointermove", drag);
+ui.preview.addEventListener("pointerup", event => { drag(event); startPoint = undefined; });
+ui.preview.addEventListener("pointercancel", () => { startPoint = undefined; });
+ui["confirm-crop"].addEventListener("click", async () => {
+  if (!crop) return;
+  const reply = await call("crop", { crop });
+  if (reply.ok) ui.pin.disabled = ui.auto.disabled = false;
+});
+ui.pin.addEventListener("click", () => void call("pin"));
+ui.auto.addEventListener("change", () => void call("auto-slides", { enabled: ui.auto.checked }));
+for (const toggle of [ui.hints, ui.speakers]) toggle.addEventListener("change", () => {
+  if (toggle === ui.speakers && ui.speakers.checked) ui.hints.checked = true;
+  if (!ui.hints.checked) ui.speakers.checked = false;
+  void call("hints", { hints: ui.hints.checked, speakers: ui.speakers.checked });
+});
+
+void poll();
+setInterval(() => void poll(), 800);

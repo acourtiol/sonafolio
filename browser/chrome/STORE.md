@@ -1,29 +1,30 @@
-# Sonafolio meeting capture
+# Sonafolio meeting companion
 
 ## Store description
 
-Bring the sound or slides from one Google Meet or Microsoft Teams web call into your Sonafolio meeting notebook. Choose tab audio to record the voices in that call while you listen through your usual headset. Choose presentation capture to save the region you select, whenever you pin a frame or a slide changes. You can also use both together.
+Keep Sonafolio beside your Google Meet, Microsoft Teams web or Zoom Web App call. Write private notes, read meeting preparation, see a live transcript and summary, and ask questions about the discussion. The companion requires the Sonafolio desktop app on the same computer and the appropriate local models.
 
-Start a recording in Sonafolio, open the extension on the meeting tab, choose what to capture, and approve that tab and mode in Sonafolio. Each saved slide has a timestamp so you can find that moment later. Pausing the recorder, navigating away or closing the capture window ends the connection. Reconnecting requires a new approval. Older versions offer a pairing-code fallback.
-
-Requires the Sonafolio desktop app on the same computer. The companion sends the selected material directly to that app. The app records your microphone separately.
+Connect your Chrome profile to Sonafolio once. Choose what to capture from the panel and start recording. The app records the configured microphone separately and processes the meeting locally. Closing the panel makes room for the call and keeps approved tab capture running. Reopen it to pause or stop. Meeting tab navigation, closure and leaving also stop tab capture.
 
 ## Permission explanations for the publisher
 
-The extension’s single purpose is to add user-selected audio and presentation images from one supported meeting tab to an active, local Sonafolio notebook.
+The extension’s single purpose is to pair the selected meeting tab with the local Sonafolio meeting notebook.
 
 | Chrome permission | Reason |
 | --- | --- |
-| `activeTab` | Read the URL of the tab on which the user invoked the extension and bind the local recording to that meeting. |
-| `tabCapture` | Preview the selected presentation, capture its confirmed crop, or record the chosen tab’s sound. The user selects the mode before capture starts. |
-| `scripting` | Show the capture indicator, detect leaving a call, and read visible status or speaker cues when the user enables them. |
-| `nativeMessaging` | Pair with the Sonafolio desktop app and send the selected media and enabled cues to its current recording on the same computer. |
+| `activeTab` | Read the URL of the selected meeting tab and scope the connection to it. |
+| `tabCapture` | Capture the user-selected tab’s audio or confirmed presentation crop. |
+| `scripting` | Show the capture indicator, detect active-call controls, and read optional visible cues. |
+| `nativeMessaging` | Connect to the desktop app on the same computer and exchange meeting data. |
+| `sidePanel` | Show the Sonafolio workspace beside the selected tab. |
+| `offscreen` | Maintain an approved tab stream and playback when the side panel is closed. |
+| `storage` | Store the random local Chrome profile credential used for one-time trust. |
 
-The extension remembers the last capture mode that connected in its Chrome profile. It does not save the tab URL, approval, token, headset choice or cue preference. Executable code and fonts ship in the ZIP. The extension has no persistent site permissions. The privacy notice describes meeting content, URLs, optional speaker names and local retention.
+Executable code and fonts ship in the ZIP. Tab access uses the browser's one-tab permission. See the accompanying privacy notice for data handling and retention.
 
 ## Screenshot
 
-Caption: After approving the selected meeting tab in Sonafolio, tab audio is active and the companion shows that sound is arriving. The screenshot uses a synthetic call and contains no participant data.
+Use a synthetic meeting with the Chrome side panel open to Summary or Notes. Show the meeting and the in-call recording controls in the same frame.
 
 ## First publication
 

@@ -66,11 +66,13 @@ Concurrent edits appear as separate shared revisions. Open the revision you want
 
 On Linux, save a full backup ZIP and transfer it with the Drive website in your browser. Restore the ZIP in Sonafolio. The app does not directly link a Google Drive account. [Drive setup](https://sonafolio.acourtiol.com/#drive)
 
-## Chrome companion
+## Meeting companion
 
-The Chrome companion can capture a selected Google Meet or Teams tab. In Sonafolio, choose **Add to Chrome…** and follow the extension setup steps. During a recording, open the companion on the meeting tab, choose audio or slides, and approve the displayed tab and capture mode in Sonafolio.
+Open **Meeting companion** from Agenda or from the live recording controls. Move the narrow window beside Zoom, Teams, or another call. Windows and macOS can keep the companion on top. On Linux, tile it with the meeting window. **Hide content** is useful when sharing an entire display.
 
-You can allow meeting labels to suggest speaker names or choose a Teams desktop window for audio and speaker cues. Review every proposed speaker name in the saved notebook. [Chrome companion setup](chrome-capture.md)
+Use **Notes**, **Prep**, **Transcript**, **Summary**, and **Ask** while the call is visible. The transcript and assistant run on your device. Summary catches up from captured speech and refreshes while you view it. Open a timestamp to see the source. Stop saves the meeting to your local library.
+
+In Chrome, use the Sonafolio side panel on Google Meet, Teams web, or Zoom Web App. Connect the Chrome profile once, then start from the panel in each meeting. Closing the panel leaves an approved capture running. [Chrome companion setup](chrome-capture.md)
 
 ## External tools
 

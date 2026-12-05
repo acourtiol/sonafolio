@@ -30,7 +30,53 @@ while True:
     control = json.loads((root / 'control.json').read_text())
     kind = request.get('kind')
     reply = {'ok': False, 'status': 'binding-expired'}
-    if kind == 'pair' and request.get('pairingCode') == 'ABCD1234':
+    if request.get('companion') == 1:
+        file = root / 'companion.json'
+        state = json.loads(file.read_text()) if file.exists() else {'phase': 'ready', 'revision': 0, 'notes': '', 'trusted': False}
+        phase = state['phase']
+        reply = {'companion': 1, 'ok': True, 'status': phase}
+        if kind == 'trust':
+            state['trusted'] = True
+        elif not state['trusted']:
+            reply = {'companion': 1, 'ok': False, 'status': 'trust-required'}
+        elif kind == 'hello':
+            if phase != 'ready' and state.get('document') == request['document']:
+                reply.update(status='connected', ticket='fixture-control-ticket')
+            else:
+                reply.update(status='ready', prep='Fixture agenda')
+        elif kind == 'start':
+            state.update(phase='recording', document=request['document'])
+            reply.update(status='starting', ticket='fixture-control-ticket')
+        elif request.get('ticket') != 'fixture-control-ticket' or state.get('document') != request['document']:
+            reply.update(ok=False, status='session-needed')
+        elif kind == 'bind':
+            reply.update(status='bind', approval='fixture-approval')
+        elif kind == 'snapshot' and phase != 'saved':
+            reply.update(notes=state['notes'], elapsed=12_000, revision=state['revision'],
+                         rows=([{'atMs': 1000, 'endMs': 1500, 'mic': False, 'text': 'Synthetic speech'}]
+                               if request['cursor'] == [0, 0] else []), cursor=[0, 1],
+                         prep='Fixture agenda', recap=[{'text': 'Synthetic recap', 'at_ms': 1000}], through=1500,
+                         answer=[], answered=False, captionStatus='captions-live')
+        elif kind == 'notes':
+            if state['revision'] != request['revision'] or state['notes'] != request['before']:
+                reply.update(ok=False, status='notes-conflict')
+            else:
+                state['notes'] = request['after']
+                state['revision'] += 1
+                reply['revision'] = state['revision']
+        elif kind == 'stop':
+            state['phase'] = 'saved'
+        elif kind == 'pause':
+            state['phase'] = 'paused'
+        elif kind == 'resume':
+            state['phase'] = 'recording'
+        file.write_text(json.dumps(state))
+    elif kind == 'pair-approved' and request.get('bindingToken') == 'fixture-approval':
+        token = 'fixture-token-' + str(time.monotonic_ns())
+        session = control['sessionId']
+        url = request['url']
+        reply = {'ok': True, 'status': 'paired', 'bindingToken': token, 'sessionId': session}
+    elif kind == 'pair' and request.get('pairingCode') == 'ABCD1234':
         token = 'fixture-token-' + str(time.monotonic_ns())
         session = control['sessionId']
         url = request['url']

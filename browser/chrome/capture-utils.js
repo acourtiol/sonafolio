@@ -7,6 +7,10 @@ export function providerFor(address) {
     if (url.hostname === "meet.google.com" && url.pathname.replace(/\/$/, "").length <= 129 && /^\/[a-z]+-[a-z]+-[a-z]+\/?$/i.test(url.pathname)) {
       return "Google Meet";
     }
+    if ((url.hostname === "zoom.us" || url.hostname.endsWith(".zoom.us"))
+        && /^\/wc\/(?:[0-9]{9,11}\/(?:join|start)|join\/[0-9]{9,11})\/?$/.test(url.pathname)) {
+      return "Zoom web";
+    }
     return ["teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft"].includes(url.hostname)
       ? "Teams web" : null;
   } catch { return null; }
@@ -98,8 +102,8 @@ export function meetingCue(showIndicator, includeHints, modeLabel, includeSpeake
   }
   const controls = [...document.querySelectorAll("button[aria-label]")].filter(visible);
   const labels = controls.map(button => button.getAttribute("aria-label") || "");
-  const inCall = controls.some(button => /^(?:call-hangup|hangup-button)$/.test(button.getAttribute("data-tid") || ""))
-    || labels.some(label => /leave (?:the )?call|quitt(?:er|ez).*appel|^leave(?:\s*\(|$)|^quitter(?:\s*\(|$)/i.test(label));
+  const inCall = controls.some(button => /^(?:call-hangup|hangup-button|leave-meeting)$/.test(button.getAttribute("data-tid") || ""))
+    || labels.some(label => /leave (?:the )?(?:call|meeting)|quitt(?:er|ez).*(?:appel|réunion)|^leave(?:\s*\(|$)|^quitter(?:\s*\(|$)/i.test(label));
 
   let speaker = null;
   if (inCall && includeSpeaker) {

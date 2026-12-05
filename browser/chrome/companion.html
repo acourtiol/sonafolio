@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sonafolio</title>
+  <link rel="stylesheet" href="capture.css">
+  <link rel="stylesheet" href="companion.css">
+  <script type="module" src="companion.js"></script>
+</head>
+<body>
+  <header>
+    <div class="topline">
+      <h1>Sonafolio</h1>
+      <button id="privacy" type="button" hidden>Hide content</button>
+    </div>
+    <p id="recording-status" role="status"></p>
+    <p id="audio-status" role="status" hidden></p>
+    <div id="controls" class="row" hidden>
+      <button id="pause" type="button"></button>
+      <button id="reconnect" type="button" data-fr="Reconnecter l’onglet" hidden>Reconnect tab</button>
+      <button id="stop" type="button" data-fr="Arrêter et enregistrer">Stop and save</button>
+    </div>
+  </header>
+
+  <section id="setup">
+    <p id="setup-status" role="status"></p>
+    <div id="setup-actions" class="row">
+      <button id="trust" type="button" data-fr="Connecter Sonafolio" hidden>Connect Sonafolio</button>
+      <button id="legacy" type="button" data-fr="Ouvrir la capture classique" hidden>Open capture window</button>
+      <button id="retry" type="button" data-fr="Réessayer" hidden>Retry</button>
+      <button id="new-meeting" type="button" data-fr="Nouvelle réunion" hidden>New meeting</button>
+      <button id="open-notebook" type="button" data-fr="Ouvrir le carnet" hidden>Open notebook</button>
+    </div>
+    <form id="start-form" hidden>
+      <label for="mode" data-fr="Source">Capture mode</label>
+      <select id="mode">
+        <option value="audio-only" data-fr="Audio de cet onglet + micro">This tab’s audio + microphone</option>
+        <option value="slides-audio" data-fr="Audio, micro et présentation">Tab audio, microphone and slides</option>
+        <option value="slides" data-fr="Présentation uniquement">Slides only</option>
+      </select>
+      <details id="output-settings">
+        <summary data-fr="Sortie audio">Audio output</summary>
+        <label for="output" data-fr="Appareil de sortie">Output device</label>
+        <select id="output"><option value="default" data-fr="Sortie par défaut">System default</option></select>
+        <button id="choose-output" type="button" data-fr="Choisir le casque">Choose headset</button>
+        <label class="option"><input id="allow-default" type="checkbox">
+          <span data-fr="Utiliser la sortie par défaut si le casque se déconnecte">Use the default output if the headset disconnects</span>
+        </label>
+      </details>
+      <button class="primary" id="start" type="submit" data-fr="Démarrer">Start</button>
+    </form>
+  </section>
+
+  <div id="workspace" hidden>
+    <nav id="tabs" role="tablist" aria-label="Meeting workspace">
+      <button id="tab-notes" type="button" role="tab" aria-controls="notes-panel" data-view="notes" data-fr="Notes">Notes</button>
+      <button id="tab-prep" type="button" role="tab" aria-controls="prep-panel" data-view="prep" data-fr="Préparation">Prep</button>
+      <button id="tab-transcript" type="button" role="tab" aria-controls="transcript-panel" data-view="transcript" data-fr="Transcription">Transcript</button>
+      <button id="tab-summary" type="button" role="tab" aria-controls="summary-panel" data-view="summary" data-fr="Résumé">Summary</button>
+      <button id="tab-ask" type="button" role="tab" aria-controls="ask-panel" data-view="ask" data-fr="Question">Ask</button>
+    </nav>
+
+    <section id="notes-panel" role="tabpanel" aria-labelledby="tab-notes">
+      <label for="note" data-fr="Notes privées">Private notes</label>
+      <textarea id="note" maxlength="100000" rows="12"></textarea>
+      <p id="note-status" role="status"></p>
+      <button id="retry-note" type="button" data-fr="Réappliquer mon texte" hidden>Reapply my draft</button>
+      <button id="use-saved" type="button" data-fr="Reprendre les notes enregistrées" hidden>Use saved notes</button>
+    </section>
+    <section id="prep-panel" role="tabpanel" aria-labelledby="tab-prep">
+      <p id="prep" class="plain"></p>
+      <button id="agenda" type="button" data-fr="Ouvrir l’ordre du jour">Open Agenda</button>
+    </section>
+    <section id="transcript-panel" role="tabpanel" aria-labelledby="tab-transcript">
+      <div class="row">
+        <p id="caption-status" role="status"></p>
+        <button id="jump" type="button" data-fr="Revenir au direct">Jump to live</button>
+      </div>
+      <ol id="transcript" tabindex="0"></ol>
+    </section>
+    <section id="summary-panel" role="tabpanel" aria-labelledby="tab-summary">
+      <h2 data-fr="Résumé jusqu’ici">Summary so far</h2>
+      <p id="summary-status" role="status"></p>
+      <ul id="recap"></ul>
+      <button id="summary-settings" type="button" data-fr="Configurer l’assistant local" hidden>Set up local assistant</button>
+    </section>
+    <section id="ask-panel" role="tabpanel" aria-labelledby="tab-ask">
+      <form id="ask-form">
+        <label for="question" data-fr="Question sur cette réunion">Ask about this meeting</label>
+        <input id="question" maxlength="450" required>
+        <button class="primary" id="ask" type="submit" data-fr="Envoyer">Ask</button>
+      </form>
+      <p id="answer-status" role="status"></p>
+      <ul id="answer"></ul>
+      <button id="ask-settings" type="button" data-fr="Configurer l’assistant local" hidden>Set up local assistant</button>
+    </section>
+    <details id="slides" hidden>
+      <summary data-fr="Capture de présentation">Presentation capture</summary>
+      <button id="preview-button" type="button" data-fr="Afficher l’aperçu">Show preview</button>
+      <canvas id="preview" hidden></canvas>
+      <div class="row">
+        <button id="confirm-crop" type="button" data-fr="Confirmer la zone" disabled>Confirm region</button>
+        <button id="pin" type="button" data-fr="Enregistrer une image" disabled>Save still</button>
+      </div>
+      <label class="option"><input id="auto" type="checkbox" disabled>
+        <span data-fr="Enregistrer les changements stables">Save stable changes</span>
+      </label>
+    </details>
+    <details id="cues" hidden>
+      <summary data-fr="Indices de réunion">Meeting cues</summary>
+      <label class="option"><input id="hints" type="checkbox"><span data-fr="Indices de micro et de présentation">Microphone and presentation cues</span></label>
+      <label class="option"><input id="speakers" type="checkbox"><span data-fr="Proposer des noms d’intervenants">Suggest speaker names</span></label>
+    </details>
+  </div>
+</body>
+</html>
