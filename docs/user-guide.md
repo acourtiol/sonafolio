@@ -40,23 +40,23 @@ Open a completed notebook to read and correct the transcript. You can add or spl
 
 Use **Session details** to change the title or description. Use **People** to listen to a speaker sample and review proposed names. Choose **Remember this voice** to use a name in future meetings. [Speaker name checks](voice-qualification.md)
 
-**Notebook moments** keeps decisions, actions, questions, and bookmarks alongside their source. **Today → Your commitments** brings together the open actions assigned to you. Collections group recordings and can limit which information external tools may read.
+**Notebook moments** keeps decisions, actions, questions, and bookmarks alongside their source. Enter a date or a phrase such as “tomorrow” when you set an action’s deadline. Sonafolio interprets relative dates from the meeting date and shows the original wording. **Today → Your commitments** lists open actions assigned to you, including actions in meetings outside a collection. In a recurring meeting’s Agenda details, **Open from earlier meetings** links to the original actions and questions.
 
-Use **Import transcript** for timed SRT and WebVTT, text, Markdown, supported transcript JSON, Granola CSV, or iCalendar events. A calendar import creates a notebook with event details and private notes. Media import saves the original file and prepares audio for playback and transcription.
+Use **Import transcript** for timed SRT and WebVTT, text, Markdown, or supported transcript JSON. Select several files to see a result for each one. Open Granola CSV and iCalendar files individually to choose what to import. Media import saves the original file and prepares audio for playback and transcription.
 
 ## Prepare, summarize, and search
 
-Sonafolio can prepare a brief from a Calendar event and selected local notebooks. The local assistant also answers questions about an open notebook or collection, drafts a recap, and writes summaries. You choose the local model in **Settings**. The assistant uses transcript and notebook content selected for each feature.
+Sonafolio can prepare a brief from a calendar event and selected local notebooks. With a local assistant installed, the app prepares a private recap after the transcript is ready. Open **Review drafts** to check a cited passage and mark it as an action, decision, or question. **Meeting timeline** brings speech, slides, and marked moments together. You can also ask questions about a notebook or collection and write summaries.
 
 For an OpenAI-compatible remote assistant, open **Settings → Remote assistant**, add the server address and optional model or key, then choose **Use remote assistant**. Sonafolio names the destination and notebook material before it sends a request. API keys stay in the operating system's credential store.
 
 You can configure a separate server for retained audio under **Settings → Remote re-transcription**. In **Re-transcribe**, select **Remote server** when you want to send audio to it. Recording, live captions, and related-passage search use local engines.
 
-**Related passages** and **Ask library** can search the current local library. Search indexes and models stay on this computer. Collection access limits which recordings external MCP tools can read.
+**Related passages** and **Ask library** can search the current local library. In **Search meetings**, use **Import a document…** to add a text PDF, Markdown, or plain-text file. Search results open the matching page. Use **Save this search** to rerun the same words and filters. Search indexes and models stay on this computer. Collection access limits which recordings external MCP tools can read.
 
 ## Share and move notebooks
 
-Choose **Share minutes** in a notebook to select a summary, marked moments, or slide text. Review the text before copying it or saving a Word, PDF, Markdown, or plain-text file. Private notes require a separate selection.
+Choose **Share minutes** in a notebook to select a summary, marked moments, transcript quotes, or slide text. The preview shows what goes into the clipboard or file. Choose HTML for a file the recipient can open in a browser, or use Word, PDF, Markdown, or plain text. If you have connected a shared folder, use **Advanced sharing → Save HTML to shared folder** to save one reviewed revision there. Include private notes only when you want the recipient to read them.
 
 Use **Full notebook backup** and **Restore backup** to move a notebook with its retained media, transcript versions, notes, and revisions. The backup verifies file checksums and preserves the meeting ID.
 

@@ -19,6 +19,8 @@ Sonafolio opens beside the call in Google Meet, Microsoft Teams web and Zoom Web
 
 The transcript and assistant require installed local models. Follow the setup action if either is unavailable. You can continue taking notes while the recorder and the assistant catch up. Older compatible desktop builds open the classic capture window, where you approve each tab and keep that capture window open.
 
+The panel shows separate statuses for your microphone and the meeting audio. If either signal is interrupted while people are speaking, check that source. Use **Reconnect tab** when Chrome loses access to the meeting audio.
+
 ## Access and storage
 
 Chrome grants access to the meeting tab you chose. Sonafolio receives meeting audio and any confirmed presentation crop over the local native messaging connection. Optional visible cues can suggest speaker names and show device or presentation state. Review speaker suggestions in the notebook. The panel displays private notes on this device. When sharing an entire screen or browser window, hide the panel content or close it first.
