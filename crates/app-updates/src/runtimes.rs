@@ -125,12 +125,17 @@ impl RuntimeUpdate {
             check_cancelled(cancelled)?;
             let archive_path = staging.join(&pin.name);
             download_asset(pin, &archive_path, cancelled)?;
-            if index == 1 && (self.id == "speech-vulkan" || self.id.starts_with("speech-rocm-")) {
+            if index == 1
+                && (self.id == "speech-vulkan"
+                    || self.id.starts_with("speech-rocm-")
+                    || (self.id == "speech-cuda" && self.platform == RuntimePlatform::LinuxX86_64))
+            {
                 unsloth::extract_ggml(
                     &archive_path,
                     staging,
                     &pin.name,
-                    self.id != "speech-vulkan",
+                    self.platform,
+                    &self.id,
                     cancelled,
                 )?;
             } else {
@@ -218,7 +223,10 @@ impl GithubRuntimeProvider {
                 continue;
             }
             let mut selected = Vec::new();
-            let expected_assets = if matches!(spec.assets, AssetPattern::FfmpegN91) {
+            let expected_assets = if matches!(
+                spec.assets,
+                AssetPattern::FfmpegN91 | AssetPattern::FfmpegLinux
+            ) {
                 release
                     .assets
                     .iter()
@@ -250,11 +258,18 @@ impl GithubRuntimeProvider {
                 }
                 let url = Url::parse(&asset.browser_download_url)
                     .map_err(|_| invalid("GitHub returned an invalid runtime download URL."))?;
+                let expected_path = format!(
+                    "/{}/{}/releases/download/{}/{}",
+                    spec.owner, spec.repo, release.tag_name, expected
+                );
                 if url.scheme() != "https"
                     || url.host_str() != Some("github.com")
                     || !url.username().is_empty()
                     || url.password().is_some()
                     || url.port().is_some()
+                    || url.path() != expected_path
+                    || url.query().is_some()
+                    || url.fragment().is_some()
                 {
                     selected.clear();
                     break;
@@ -709,13 +724,16 @@ struct Spec {
 enum AssetPattern {
     MacRuntime(&'static str),
     VersionedFastFlow,
+    LinuxFastFlow,
     FfmpegN91,
+    FfmpegLinux,
     LlamaCpu,
     LlamaVulkan,
     LlamaCuda,
     LlamaRocm,
     LlamaMac,
     LlamaLinux,
+    LlamaLinuxGpu(&'static str),
     WhisperCpu,
     WhisperLinuxCpu,
     WhisperCuda,
@@ -726,6 +744,7 @@ enum EntryPattern {
     LlamaMacServer,
     LlamaLinuxServer,
     FfmpegTools,
+    FfmpegLinuxTools,
 }
 impl Spec {
     fn assets_for(&self, tag: &str) -> Vec<String> {
@@ -739,6 +758,21 @@ impl Spec {
                 "fastflowlm_{}_windows_amd64.zip",
                 tag.trim_start_matches('v')
             )],
+            AssetPattern::LinuxFastFlow => vec![format!(
+                "fastflowlm_{}_linux.tar.gz",
+                tag.trim_start_matches('v')
+            )],
+            AssetPattern::LlamaLinuxGpu(backend) if Self::llama_revision(tag).is_some() => {
+                let name = format!("llama-{tag}-bin-ubuntu-{backend}-x64.tar.gz");
+                if backend == "cuda-12.8" {
+                    vec![
+                        name,
+                        format!("cudart-llama-{tag}-bin-ubuntu-cuda-12.8-x64.tar.gz"),
+                    ]
+                } else {
+                    vec![name]
+                }
+            }
             AssetPattern::LlamaCpu if Self::llama_revision(tag).is_some() => {
                 vec![format!("llama-{tag}-bin-win-cpu-x64.zip")]
             }
@@ -768,7 +802,14 @@ impl Spec {
                 vec!["whisper-bin-ubuntu-x64.tar.gz".to_owned()]
             }
             AssetPattern::WhisperUnsloth(_) if unsloth::revision(tag).is_some() => {
-                vec![unsloth::whisper_asset(tag)]
+                vec![unsloth::whisper_asset(
+                    tag,
+                    if matches!(self.entry, EntryPattern::Fixed("whisper-server")) {
+                        RuntimePlatform::LinuxX86_64
+                    } else {
+                        RuntimePlatform::WindowsX86_64
+                    },
+                )]
             }
             AssetPattern::WhisperCpu
             | AssetPattern::WhisperLinuxCpu
@@ -779,8 +820,11 @@ impl Spec {
             | AssetPattern::LlamaCuda
             | AssetPattern::LlamaRocm
             | AssetPattern::LlamaMac
-            | AssetPattern::LlamaLinux => Vec::new(),
-            AssetPattern::FfmpegN91 => vec![format!("ffmpeg-{tag}-win64-lgpl-shared-9.1.zip")],
+            | AssetPattern::LlamaLinux
+            | AssetPattern::LlamaLinuxGpu(_) => Vec::new(),
+            AssetPattern::FfmpegN91 | AssetPattern::FfmpegLinux => {
+                vec![format!("ffmpeg-{tag}{}", self.ffmpeg_suffix().unwrap())]
+            }
         }
     }
     fn revision_for(&self, tag: &str) -> Option<u64> {
@@ -796,12 +840,13 @@ impl Spec {
             | AssetPattern::LlamaCuda
             | AssetPattern::LlamaRocm
             | AssetPattern::LlamaMac
-            | AssetPattern::LlamaLinux => Self::llama_revision(tag),
+            | AssetPattern::LlamaLinux
+            | AssetPattern::LlamaLinuxGpu(_) => Self::llama_revision(tag),
             AssetPattern::WhisperCpu
             | AssetPattern::WhisperLinuxCpu
             | AssetPattern::WhisperCuda => Self::whisper_revision(tag),
             AssetPattern::WhisperUnsloth(_) => unsloth::revision(tag),
-            AssetPattern::VersionedFastFlow => {
+            AssetPattern::VersionedFastFlow | AssetPattern::LinuxFastFlow => {
                 let v = tag.strip_prefix('v').unwrap_or(tag);
                 let mut p = v.split('.');
                 let a = p.next()?.parse::<u64>().ok()?;
@@ -813,7 +858,7 @@ impl Spec {
                         .checked_add(c)?,
                 )
             }
-            AssetPattern::FfmpegN91 => None,
+            AssetPattern::FfmpegN91 | AssetPattern::FfmpegLinux => None,
         }
     }
     fn entry_for(&self, tag: &str) -> Option<PathBuf> {
@@ -830,16 +875,24 @@ impl Spec {
             EntryPattern::FfmpegTools if tag.starts_with("n9.1-") => {
                 Some(format!("ffmpeg-{tag}-win64-lgpl-shared-9.1/bin/ffmpeg.exe").into())
             }
-            EntryPattern::FfmpegTools => None,
+            EntryPattern::FfmpegLinuxTools if tag.starts_with("n9.1-") => {
+                Some(format!("ffmpeg-{tag}-linux64-lgpl-9.1/bin/ffmpeg").into())
+            }
+            EntryPattern::FfmpegTools | EntryPattern::FfmpegLinuxTools => None,
         }
     }
-    fn matches_asset(&self, name: &str) -> bool {
-        if !matches!(self.assets, AssetPattern::FfmpegN91) {
-            return false;
+    fn ffmpeg_suffix(&self) -> Option<&'static str> {
+        match self.assets {
+            AssetPattern::FfmpegN91 => Some("-win64-lgpl-shared-9.1.zip"),
+            AssetPattern::FfmpegLinux => Some("-linux64-lgpl-9.1.tar.xz"),
+            _ => None,
         }
-        let Some(version) = name
-            .strip_prefix("ffmpeg-")
-            .and_then(|n| n.strip_suffix("-win64-lgpl-shared-9.1.zip"))
+    }
+
+    fn matches_asset(&self, name: &str) -> bool {
+        let Some(version) = self
+            .ffmpeg_suffix()
+            .and_then(|suffix| name.strip_prefix("ffmpeg-")?.strip_suffix(suffix))
         else {
             return false;
         };
@@ -856,16 +909,17 @@ impl Spec {
             && commit.bytes().all(|c| c.is_ascii_hexdigit())
     }
     fn version_for(&self, release_tag: &str, assets: &[ArchivePin]) -> Option<String> {
-        match self.assets {
-            AssetPattern::FfmpegN91 => assets
+        if let Some(suffix) = self.ffmpeg_suffix() {
+            return assets
                 .first()?
                 .name
                 .strip_prefix("ffmpeg-")?
-                .strip_suffix("-win64-lgpl-shared-9.1.zip")
-                .map(str::to_owned),
-            _ => Some(release_tag.to_owned()),
+                .strip_suffix(suffix)
+                .map(str::to_owned);
         }
+        Some(release_tag.to_owned())
     }
+
     fn llama_revision(tag: &str) -> Option<u64> {
         if let Some(build) = tag.strip_prefix('b') {
             return build
@@ -908,6 +962,39 @@ fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
             }),
             entry: EntryPattern::Fixed("whisper-server.exe"),
         });
+    }
+    if platform == RuntimePlatform::LinuxX86_64 {
+        let accelerator = match id {
+            "speech-vulkan" => Some("vulkan"),
+            "speech-cuda" => Some("cuda12-portable"),
+            "speech-rocm-gfx1103" => Some("rocm-gfx110X"),
+            "speech-rocm-gfx1150" => Some("rocm-gfx1150"),
+            "speech-rocm-gfx1151" => Some("rocm-gfx1151"),
+            "speech-rocm-gfx1200" | "speech-rocm-gfx1201" => Some("rocm-gfx120X"),
+            _ => None,
+        };
+        if let Some(accelerator) = accelerator {
+            return Some(Spec {
+                owner: "unslothai",
+                repo: "whisper.cpp",
+                assets: AssetPattern::WhisperUnsloth(accelerator),
+                entry: EntryPattern::Fixed("whisper-server"),
+            });
+        }
+        let assistant = match id {
+            "assistant-vulkan" => Some("vulkan"),
+            "assistant-cuda" => Some("cuda-12.8"),
+            "assistant-rocm" => Some("rocm-10.0"),
+            _ => None,
+        };
+        if let Some(assistant) = assistant {
+            return Some(Spec {
+                owner: "ggml-org",
+                repo: "llama.cpp",
+                assets: AssetPattern::LlamaLinuxGpu(assistant),
+                entry: EntryPattern::LlamaLinuxServer,
+            });
+        }
     }
     if platform == RuntimePlatform::MacosAarch64 {
         let (component, entry) = match id {
@@ -992,6 +1079,18 @@ fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
             repo: "FastFlowLM",
             assets: AssetPattern::VersionedFastFlow,
             entry: EntryPattern::Fixed("flm.exe"),
+        }),
+        ("speech-fastflowlm", RuntimePlatform::LinuxX86_64) => Some(Spec {
+            owner: "ROCm",
+            repo: "FastFlowLM",
+            assets: AssetPattern::LinuxFastFlow,
+            entry: EntryPattern::Fixed("flm"),
+        }),
+        ("media-ffmpeg", RuntimePlatform::LinuxX86_64) => Some(Spec {
+            owner: "FFmpeg-Builds",
+            repo: "FFmpeg-Builds",
+            assets: AssetPattern::FfmpegLinux,
+            entry: EntryPattern::FfmpegLinuxTools,
         }),
         ("media-ffmpeg", RuntimePlatform::WindowsX86_64) => Some(Spec {
             owner: "FFmpeg-Builds",
@@ -1143,16 +1242,19 @@ fn validate_update(u: &RuntimeUpdate) -> io::Result<()> {
         expected.push(
             u.assets
                 .get(1)
-                .filter(|pin| unsloth::valid_ggml_asset(&pin.name, backend))
+                .filter(|pin| unsloth::valid_ggml_asset(&pin.name, backend, u.platform))
                 .ok_or_else(|| invalid("Missing paired GGML accelerator archive."))?
                 .name
                 .clone(),
         );
     }
     let expected_revision = spec.revision_for(&u.version).or_else(|| {
-        matches!(spec.assets, AssetPattern::FfmpegN91)
-            .then(|| u.assets.first().map(|a| a.id))
-            .flatten()
+        matches!(
+            spec.assets,
+            AssetPattern::FfmpegN91 | AssetPattern::FfmpegLinux
+        )
+        .then(|| u.assets.first().map(|a| a.id))
+        .flatten()
     });
     let assets_match = u.assets.len() == expected.len()
         && u.assets.iter().zip(expected).all(|(a, name)| {
@@ -1166,7 +1268,10 @@ fn validate_update(u: &RuntimeUpdate) -> io::Result<()> {
                             )
                         && a.url.query().is_none()
                         && a.url.fragment().is_none()))
-                && (!matches!(spec.assets, AssetPattern::FfmpegN91) || spec.matches_asset(&a.name))
+                && (!matches!(
+                    spec.assets,
+                    AssetPattern::FfmpegN91 | AssetPattern::FfmpegLinux
+                ) || spec.matches_asset(&a.name))
         });
     let repo_match = u.owner == spec.owner && u.repo == spec.repo;
     if !assets_match
@@ -1248,7 +1353,15 @@ fn extract_archive(
     cancel: &AtomicBool,
 ) -> io::Result<()> {
     if name.ends_with(".tar.gz") {
-        return extract_tar_gz(path, destination, cancel);
+        return extract_tar(
+            flate2::read::GzDecoder::new(File::open(path)?),
+            destination,
+            cancel,
+        );
+    }
+    if name.ends_with(".tar.xz") {
+        let input = lzma_rust2::XzReader::new_mem_limit(File::open(path)?, false, 288 * 1024);
+        return extract_tar(input, destination, cancel);
     }
     if !name.ends_with(".zip") {
         return Err(invalid("The upstream archive format is not supported."));
@@ -1312,9 +1425,7 @@ fn extract_archive(
     Ok(())
 }
 
-fn extract_tar_gz(path: &Path, destination: &Path, cancel: &AtomicBool) -> io::Result<()> {
-    let file = File::open(path)?;
-    let decoder = flate2::read::GzDecoder::new(file);
+fn extract_tar(decoder: impl Read, destination: &Path, cancel: &AtomicBool) -> io::Result<()> {
     let mut archive = tar::Archive::new(decoder);
     let entries = archive
         .entries()
@@ -1325,7 +1436,11 @@ fn extract_tar_gz(path: &Path, destination: &Path, cancel: &AtomicBool) -> io::R
     let mut pending_links = Vec::new();
     for entry in entries {
         check_cancelled(cancel)?;
-        let mut entry = entry.map_err(|_| invalid("Runtime archive contains an invalid entry."))?;
+        let mut entry = entry.map_err(|error| {
+            invalid(&format!(
+                "Runtime archive contains an invalid entry: {error}"
+            ))
+        })?;
         count += 1;
         if count > MAX_ENTRIES {
             return Err(invalid("Runtime archive contains too many files."));
@@ -1339,12 +1454,16 @@ fn extract_tar_gz(path: &Path, destination: &Path, cancel: &AtomicBool) -> io::R
             .path()
             .map_err(|_| invalid("Runtime archive contains an unsafe path."))?
             .into_owned();
-        validate_relative(&relative)?;
+        let relative = relative.strip_prefix(".").unwrap_or(&relative);
+        if relative.as_os_str().is_empty() && kind.is_dir() {
+            continue;
+        }
+        validate_relative(relative)?;
         let key = relative.to_string_lossy().to_lowercase();
         if !seen.insert(key) {
             return Err(invalid("Runtime archive contains colliding paths."));
         }
-        let out = destination.join(&relative);
+        let out = destination.join(relative);
         if kind.is_dir() {
             fs::create_dir_all(&out)?;
             continue;
@@ -1355,7 +1474,7 @@ fn extract_tar_gz(path: &Path, destination: &Path, cancel: &AtomicBool) -> io::R
                 .link_name()
                 .map_err(|_| invalid("Runtime archive contains an invalid link."))?
                 .ok_or_else(|| invalid("Runtime archive contains a link without a target."))?;
-            let target = safe_tar_link_target(&relative, &link, kind.is_hard_link())?;
+            let target = safe_tar_link_target(relative, &link, kind.is_hard_link())?;
             pending_links.push((out, destination.join(target)));
             continue;
         }
@@ -1941,11 +2060,19 @@ mod tests {
     }
 
     #[test]
-    fn speech_cuda_recipe_is_windows_only_and_never_uses_a_legacy_build() {
+    fn speech_cuda_packages_keep_their_platform_specific_format() {
         let windows = RuntimePlatform::WindowsX86_64;
         assert!(github_supported_components(windows).contains(&"speech-cuda"));
-        assert!(
-            !github_supported_components(RuntimePlatform::LinuxX86_64).contains(&"speech-cuda")
+        let linux = RuntimePlatform::LinuxX86_64;
+        assert!(github_supported_components(linux).contains(&"speech-cuda"));
+        let linux_spec = asset_spec("speech-cuda", linux).unwrap();
+        assert_eq!(
+            linux_spec.assets_for("v1.9.6-unsloth.8"),
+            ["whisper-v1.9.6-unsloth.8-linux-x64-slim.tar.gz"]
+        );
+        assert_eq!(
+            linux_spec.entry_for("v1.9.6-unsloth.8").unwrap(),
+            PathBuf::from("whisper-server")
         );
         assert_eq!(
             github_revision_for_version("speech-cuda", windows, "b5907"),
@@ -1968,6 +2095,57 @@ mod tests {
             spec.entry_for("b5907").unwrap(),
             PathBuf::from("Release/whisper-cli.exe")
         );
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[ignore = "downloads real Linux publisher packages over HTTPS"]
+    fn linux_publisher_install_smoke() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = std::env::var_os("SONAFOLIO_TEST_RUNTIME_OUTPUT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| temporary.path().to_path_buf());
+        let cancel = AtomicBool::new(false);
+        let components = std::env::var("SONAFOLIO_TEST_LINUX_RUNTIMES").unwrap_or_else(|_| {
+            "speech-vulkan,assistant-vulkan,media-ffmpeg,speech-fastflowlm".into()
+        });
+        for id in components.split(',') {
+            let platform = RuntimePlatform::LinuxX86_64;
+            let update = GithubRuntimeProvider
+                .discover(platform, id, None, &cancel)
+                .unwrap()
+                .unwrap_or_else(|| panic!("missing current Linux package for {id}"));
+            let active = GithubRuntimeProvider
+                .install(&root, &update, &cancel, |path| {
+                    let argument = match id {
+                        "media-ffmpeg" => "-version",
+                        "speech-fastflowlm" => "--version",
+                        _ => "--help",
+                    };
+                    let output = std::process::Command::new(path)
+                        .arg(argument)
+                        .env("FLM_DISABLE_UPDATE_CHECK", "1")
+                        .output()?;
+                    if !output.status.success() {
+                        return Err(io::Error::other(format!(
+                            "{id} could not load: {}",
+                            String::from_utf8_lossy(&output.stderr)
+                        )));
+                    }
+                    if id == "media-ffmpeg" {
+                        let output = std::process::Command::new(path.with_file_name("ffprobe"))
+                            .arg("-version")
+                            .output()?;
+                        if !output.status.success() {
+                            return Err(io::Error::other("FFprobe could not load."));
+                        }
+                    }
+                    Ok(())
+                })
+                .unwrap_or_else(|error| panic!("{id} package install: {error}"));
+            assert_eq!(latest_path(&root, id).unwrap().as_ref(), Some(&active));
+            println!("{id} {} staged and loaded", update.version());
+        }
     }
 
     #[test]

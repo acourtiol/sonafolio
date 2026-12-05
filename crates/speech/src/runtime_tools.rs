@@ -163,6 +163,77 @@ const LLAMA_LINUX_CPU: Package = Package {
     executables: SERVER,
     layout: Layout::LlamaLinux,
 };
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const LLAMA_LINUX_CUDART: PackageAsset = PackageAsset {
+    filename: "cudart-llama-b13017-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    bytes: 594_379_595,
+    sha256: "92fc1b623bfccbafd360ef5e445d67079741aada3c5539c3594192fa929715e9",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13017/cudart-llama-b13017-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    format: ArchiveFormat::TarGz,
+};
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const LLAMA_LINUX_VULKAN_ASSET: PackageAsset = PackageAsset {
+    filename: "llama-b13017-bin-ubuntu-vulkan-x64.tar.gz",
+    bytes: 36_588_173,
+    sha256: "e7d2f661681f629d55f9fbc4953cab5ca1382eaf8d787a6af858667ad00a87f9",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13017/llama-b13017-bin-ubuntu-vulkan-x64.tar.gz",
+    format: ArchiveFormat::TarGz,
+};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const LLAMA_LINUX_VULKAN: Package = Package {
+    id: "llama-vulkan-b13017-linux",
+    tool: Tool::Assistant,
+    backend: Compute::Vulkan,
+    version: "b13017",
+    bytes: LLAMA_LINUX_VULKAN_ASSET.bytes,
+    assets: &[LLAMA_LINUX_VULKAN_ASSET],
+    executable: "llama-server",
+    executables: SERVER,
+    layout: Layout::LlamaLinux,
+};
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const LLAMA_LINUX_CUDA_ASSET: PackageAsset = PackageAsset {
+    filename: "llama-b13017-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    bytes: 229_945_002,
+    sha256: "c321931ea8c9358e62d7f1680e900803c72370b9fc194bb61d879497825793e7",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13017/llama-b13017-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    format: ArchiveFormat::TarGz,
+};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const LLAMA_LINUX_CUDA: Package = Package {
+    id: "llama-cuda-12.8-b13017-linux",
+    tool: Tool::Assistant,
+    backend: Compute::Cuda,
+    version: "b13017",
+    bytes: LLAMA_LINUX_CUDA_ASSET.bytes + LLAMA_LINUX_CUDART.bytes,
+    assets: &[LLAMA_LINUX_CUDA_ASSET, LLAMA_LINUX_CUDART],
+    executable: "llama-server",
+    executables: SERVER,
+    layout: Layout::LlamaLinux,
+};
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const LLAMA_LINUX_ROCM_ASSET: PackageAsset = PackageAsset {
+    filename: "llama-b13017-bin-ubuntu-rocm-10.0-x64.tar.gz",
+    bytes: 306_080_620,
+    sha256: "3890bb2c05765e6cab7bfca4cd3bde52fcef5f919f7d759ecc8195ac5af2c469",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13017/llama-b13017-bin-ubuntu-rocm-10.0-x64.tar.gz",
+    format: ArchiveFormat::TarGz,
+};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const LLAMA_LINUX_ROCM: Package = Package {
+    id: "llama-rocm-10.0-b13017-linux",
+    tool: Tool::Assistant,
+    backend: Compute::Rocm,
+    version: "b13017",
+    bytes: LLAMA_LINUX_ROCM_ASSET.bytes,
+    assets: &[LLAMA_LINUX_ROCM_ASSET],
+    executable: "llama-server",
+    executables: SERVER,
+    layout: Layout::LlamaLinux,
+};
 const LLAMA_VULKAN: Package = Package {
     id: "llama-vulkan-b12963",
     tool: Tool::Assistant,
@@ -224,7 +295,12 @@ static PACKAGES: [&Package; 5] = [&LLAMA_CPU, &LLAMA_VULKAN, &LLAMA_CUDA, &LLAMA
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 static PACKAGES: [&Package; 1] = [&LLAMA_METAL];
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-static PACKAGES: [&Package; 1] = [&LLAMA_LINUX_CPU];
+static PACKAGES: [&Package; 4] = [
+    &LLAMA_LINUX_CPU,
+    &LLAMA_LINUX_VULKAN,
+    &LLAMA_LINUX_CUDA,
+    &LLAMA_LINUX_ROCM,
+];
 #[cfg(not(any(
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64"),

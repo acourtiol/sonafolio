@@ -54,6 +54,8 @@ def sources():
     whisper = pin("crates/speech/src/managed_runtime.rs", r'const VERSION: &str = "(b[0-9]+)"')
     media = pin("crates/speech/src/runtime_tools.rs", r'FFmpeg-Builds/releases/download/(autobuild-[^/]+)')
     intel = json.loads((ROOT / "build/OpenVinoRuntime.json").read_text())
+    intel_linux = json.loads((ROOT / "build/OpenVinoRuntimeLinux.json").read_text())
+    standalone_python_tag = intel_linux["packages"][0]["url"].split("/download/")[1].split("/")[0]
     return [
         ("Whisper source", "v" + pin("packaging/build-whisper.py", r'BASELINE_VERSION = "([\d.]+)"'),
          lambda: release("ggml-org/whisper.cpp")),
@@ -65,6 +67,21 @@ def sources():
         ("Unsloth Whisper Windows Vulkan companion", None,
          lambda: build("unslothai/whisper.cpp", r"v[\d.]+-unsloth\.\d+",
                        r"whisper-v[\d.]+-unsloth\.\d+-windows-x64-slim\.zip")),
+        ("Unsloth Whisper Linux server", None,
+         lambda: build("unslothai/whisper.cpp", r"v[\d.]+-unsloth\.\d+",
+                       r"whisper-v[\d.]+-unsloth\.\d+-linux-x64-slim\.tar\.gz")),
+        *[(f"Unsloth Linux GGML {backend}", None,
+           lambda backend=backend: build("unslothai/llama.cpp", r"b\d+-mix-[0-9a-f]+",
+                                         rf"app-b\d+-mix-[0-9a-f]+-linux-x64-{backend}\.tar\.gz"))
+          for backend in ("vulkan", "cuda12-portable", "rocm-gfx110X", "rocm-gfx1150", "rocm-gfx1151", "rocm-gfx120X")],
+        *[(f"llama.cpp Linux {backend}", None,
+           lambda backend=backend: build("ggml-org/llama.cpp", r"b\d+",
+                                         rf"llama-b\d+-bin-ubuntu-{re.escape(backend)}-x64\.tar\.gz"))
+          for backend in ("vulkan", "cuda-12.8", "rocm-10.0")],
+        ("FFmpeg Linux LGPL 9.1", None,
+         lambda: build("FFmpeg-Builds/FFmpeg-Builds", r"autobuild-[\d-]+", r"ffmpeg-n9\.1-[\w.\-]+-linux64-lgpl-9\.1\.tar\.xz")),
+        ("FastFlowLM Linux portable", None,
+         lambda: build("ROCm/FastFlowLM", r"v[\d.]+", r"fastflowlm_[\d.]+_linux\.tar\.gz")),
         ("llama.cpp binaries", llama, lambda: build("ggml-org/llama.cpp", r"b\d+", r"llama-b\d+-bin-macos-arm64.tar.gz")),
         ("FFmpeg macOS binaries", None, macos_ffmpeg),
         ("FFmpeg Windows binaries", media, lambda: build("BtbN/FFmpeg-Builds", r"autobuild-[\d-]+", r"ffmpeg-n[\w.\-]+-win64-lgpl-shared-[\d.]+.zip")),
@@ -76,6 +93,9 @@ def sources():
          lambda: build("unslothai/llama.cpp", r"b\d+-mix-[0-9a-f]+",
                        r"app-b\d+-mix-[0-9a-f]+-windows-x64-rocm-gfx120X\.zip")),
         ("OpenVINO GenAI", intel["version"].split("+")[0], lambda: json_at("https://pypi.org/pypi/openvino-genai/json")["info"]["version"]),
+        ("OpenVINO Linux standalone Python", standalone_python_tag,
+         lambda: build("astral-sh/python-build-standalone", r"\d{8}",
+                       r"cpython-3\.15\.\d+\+\d{8}-x86_64-unknown-linux-gnu-install_only_stripped\.tar\.gz")),
         ("Python interpreter", intel["python"], lambda: numeric_latest(
             release["name"].removeprefix("Python ") for release in json_at(
                 "https://www.python.org/api/v2/downloads/release/?is_published=true")

@@ -1,6 +1,5 @@
 use super::*;
 
-const ENTRY: &str = "whisper-server.exe";
 const MANIFEST_LIMIT: u64 = 128 * 1024;
 
 #[derive(Deserialize)]
@@ -37,8 +36,17 @@ pub(super) fn revision(tag: &str) -> Option<u64> {
     (version.split('.').count() == 3 && revision >= 1_009_006_008).then_some(revision)
 }
 
-pub(super) fn whisper_asset(tag: &str) -> String {
-    format!("whisper-{tag}-windows-x64-slim.zip")
+pub(super) fn whisper_asset(tag: &str, platform: RuntimePlatform) -> String {
+    let (platform, extension) = archive_format(platform);
+    format!("whisper-{tag}-{platform}-x64-slim.{extension}")
+}
+
+fn archive_format(platform: RuntimePlatform) -> (&'static str, &'static str) {
+    if platform == RuntimePlatform::LinuxX86_64 {
+        ("linux", "tar.gz")
+    } else {
+        ("windows", "zip")
+    }
 }
 
 fn valid_ggml_tag(tag: &str) -> bool {
@@ -51,9 +59,10 @@ fn valid_ggml_tag(tag: &str) -> bool {
         })
 }
 
-pub(super) fn valid_ggml_asset(name: &str, backend: &str) -> bool {
+pub(super) fn valid_ggml_asset(name: &str, backend: &str, platform: RuntimePlatform) -> bool {
+    let (platform, extension) = archive_format(platform);
     name.strip_prefix("app-")
-        .and_then(|name| name.strip_suffix(&format!("-windows-x64-{backend}.zip")))
+        .and_then(|name| name.strip_suffix(&format!("-{platform}-x64-{backend}.{extension}")))
         .is_some_and(valid_ggml_tag)
 }
 
@@ -109,7 +118,11 @@ pub(super) fn discover(
         .filter(|release| !release.draft && !release.prerelease)
         .filter_map(|release| {
             let revision = revision(&release.tag_name)?;
-            let pin = pinned_asset(release, spec.repo, &whisper_asset(&release.tag_name))?;
+            let pin = pinned_asset(
+                release,
+                spec.repo,
+                &whisper_asset(&release.tag_name, platform),
+            )?;
             (current_revision.is_none_or(|current| revision > current))
                 .then_some((revision, release, pin))
         })
@@ -146,12 +159,16 @@ pub(super) fn discover(
     if dependencies.draft || dependencies.tag_name != pair.paired_llama_tag {
         return Err(invalid("Unsloth returned a different GGML release."));
     }
+    let (os, extension) = archive_format(platform);
     let ggml = pinned_asset(
         &dependencies,
         "llama.cpp",
-        &format!("app-{}-windows-x64-{backend}.zip", pair.paired_llama_tag),
+        &format!(
+            "app-{}-{os}-x64-{backend}.{extension}",
+            pair.paired_llama_tag
+        ),
     )
-    .ok_or_else(|| invalid("Unsloth has no matching Windows accelerator archive."))?;
+    .ok_or_else(|| invalid("Unsloth has no matching accelerator archive for this platform."))?;
     let ggml_manifest: GgmlManifest = manifest(
         &dependencies,
         "llama.cpp",
@@ -173,7 +190,9 @@ pub(super) fn discover(
         owner: spec.owner,
         repo: spec.repo,
         assets: vec![whisper, ggml],
-        entry: ENTRY.into(),
+        entry: spec
+            .entry_for(&release.tag_name)
+            .ok_or_else(|| invalid("Missing Whisper entry point."))?,
     }))
 }
 
@@ -181,9 +200,12 @@ pub(super) fn extract_ggml(
     path: &Path,
     destination: &Path,
     name: &str,
-    rocm: bool,
+    platform: RuntimePlatform,
+    id: &str,
     cancel: &AtomicBool,
 ) -> io::Result<()> {
+    let rocm = id.starts_with("speech-rocm-");
+    let linux = platform == RuntimePlatform::LinuxX86_64;
     let payload = TempBuilder::new().prefix("ggml-").tempdir_in(destination)?;
     extract_archive(path, payload.path(), name, cancel)?;
     for item in fs::read_dir(payload.path())? {
@@ -199,7 +221,12 @@ pub(super) fn extract_ggml(
                 || (rocm && !name_text.starts_with("llama") && name_text != "mtmd.dll"));
         let kernels =
             rocm && kind.is_dir() && matches!(name_text.as_ref(), "hipblaslt" | "rocblas");
-        if dll || kernels {
+        let library = linux
+            && kind.is_file()
+            && (name_text.ends_with(".so") || name_text.contains(".so."))
+            && !name_text.starts_with("libllama")
+            && !name_text.starts_with("libmtmd");
+        if dll || kernels || library {
             let target = destination.join(name);
             if fs::symlink_metadata(&target).is_ok() {
                 return Err(invalid("Unsloth GGML and Whisper payloads overlap."));
@@ -207,18 +234,35 @@ pub(super) fn extract_ggml(
             fs::rename(item.path(), target)?;
         }
     }
-    let accelerator = if rocm {
-        "ggml-hip.dll"
+    if linux {
+        let accelerator = if rocm {
+            "libggml-hip.so"
+        } else if id == "speech-cuda" {
+            "libggml-cuda.so"
+        } else {
+            "libggml-vulkan.so"
+        };
+        for required in ["libggml.so.1", "libggml-base.so.1", accelerator] {
+            ensure_regular_file(&destination.join(required))?;
+        }
     } else {
-        "ggml-vulkan.dll"
-    };
-    for required in ["ggml.dll", "ggml-base.dll", accelerator] {
-        ensure_regular_file(&destination.join(required))?;
+        let accelerator = if rocm {
+            "ggml-hip.dll"
+        } else {
+            "ggml-vulkan.dll"
+        };
+        for required in ["ggml.dll", "ggml-base.dll", accelerator] {
+            ensure_regular_file(&destination.join(required))?;
+        }
     }
-    // The full ROCm app archives currently omit the companion license file.
+    // The full Linux app archives can put the license in the combined notices.
     let license = payload.path().join("LICENSE");
-    if !rocm || license.try_exists()? {
+    let notices = payload.path().join("THIRD_PARTY_LICENSES.txt");
+    if license.try_exists()? || (!rocm && !(linux && notices.is_file())) {
         fs::copy(license, destination.join("GGML-LICENSE"))?;
+    }
+    if linux && notices.is_file() {
+        fs::copy(notices, destination.join("GGML-THIRD-PARTY-NOTICES.txt"))?;
     }
     Ok(())
 }
@@ -234,11 +278,13 @@ mod tests {
         assert!(revision("v1.9.6.1-unsloth.8").is_none());
         assert!(valid_ggml_asset(
             "app-b12966-mix-e49c75f-windows-x64-vulkan.zip",
-            "vulkan"
+            "vulkan",
+            RuntimePlatform::WindowsX86_64
         ));
         assert!(!valid_ggml_asset(
             "app-b12966-mix-../etc-windows-x64-vulkan.zip",
-            "vulkan"
+            "vulkan",
+            RuntimePlatform::WindowsX86_64
         ));
     }
 }
