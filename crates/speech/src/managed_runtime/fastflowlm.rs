@@ -6,15 +6,31 @@
 //! TCP connection before writing any request bytes.
 
 use super::{Compute, RuntimeAsset};
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64"),
+    test
+))]
 use crate::download::check_cancelled;
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use crate::download::download_to_temp;
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 use crate::download::download_to_temp_with_offset;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 use std::sync::atomic::Ordering;
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64"),
+    test
+))]
 use std::{
     collections::HashSet,
     fs::{self, OpenOptions},
@@ -27,22 +43,73 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64},
 };
 
+const EXECUTABLE: &str = if cfg!(target_os = "linux") {
+    "flm"
+} else {
+    "flm.exe"
+};
 pub const VERSION: &str = "1.0.14";
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 const ARCHIVE: &str = "fastflowlm_1.0.14_windows_amd64.zip";
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const ARCHIVE: &str = "fastflowlm_1.0.14_linux.tar.gz";
+#[cfg(not(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+)))]
+const ARCHIVE: &str = "fastflowlm_1.0.14_windows_amd64.zip";
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 const ARCHIVE_BYTES: u64 = 41_525_674;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const ARCHIVE_BYTES: u64 = 50_608_062;
+#[cfg(not(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+)))]
+const ARCHIVE_BYTES: u64 = 41_525_674;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 const ARCHIVE_SHA256: &str = "c92d73f831a03e724cc9a3f2f7bd3d3baefb90ea1c0dd24823335fbb451fba3f";
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const ARCHIVE_SHA256: &str = "5b72ad4292e7348d6aa7170c26527aa5a5ea87a49557dd19290fadd4fbf3291c";
+#[cfg(not(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+)))]
+const ARCHIVE_SHA256: &str = "c92d73f831a03e724cc9a3f2f7bd3d3baefb90ea1c0dd24823335fbb451fba3f";
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const ARCHIVE_URL: &str = "https://github.com/ROCm/FastFlowLM/releases/download/v1.0.14/fastflowlm_1.0.14_windows_amd64.zip";
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const ARCHIVE_URL: &str =
+    "https://github.com/ROCm/FastFlowLM/releases/download/v1.0.14/fastflowlm_1.0.14_linux.tar.gz";
+#[cfg(not(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+)))]
 const ARCHIVE_URL: &str = "https://github.com/ROCm/FastFlowLM/releases/download/v1.0.14/fastflowlm_1.0.14_windows_amd64.zip";
 pub const MODEL_REVISION: &str = "611f2e150c4d61fc52780c17cd2f1d2c1675fd74";
 const MODEL_NAME: &str = "Whisper-V3-Turbo-NPU2";
 const MODEL_BYTES: u64 = 653_190_847;
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(test, not(all(target_os = "linux", target_arch = "x86_64")))
+))]
 const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64"),
+    test
+))]
 const MAX_ARCHIVE_MEMBERS: usize = 1024;
 const MANIFEST: &str = "sonafolio-fastflowlm.json";
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(any(all(any(windows, target_os = "linux"), target_arch = "x86_64"), test))]
 const UPDATED_RUNTIME_RECEIPT: &str = ".sonafolio-fastflowlm-runtime.json";
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64"),
+    test
+))]
 const MODEL_FILES: [ModelFile; 5] = [
     ModelFile {
         name: "README.md",
@@ -71,7 +138,11 @@ const MODEL_FILES: [ModelFile; 5] = [
     },
 ];
 
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64"),
+    test
+))]
 #[derive(Debug, Copy, Clone)]
 pub struct ModelFile {
     name: &'static str,
@@ -93,6 +164,7 @@ pub const ASSET: RuntimeAsset = RuntimeAsset {
 #[derive(Debug, Deserialize)]
 pub struct DeviceValidation {
     pub amd_device_found: bool,
+    #[serde(default)]
     pub npu_driver_ok: bool,
     pub npu_platform: String,
     pub platform: String,
@@ -102,6 +174,14 @@ pub struct DeviceValidation {
 }
 
 impl DeviceValidation {
+    pub fn supports_current_platform(&self) -> bool {
+        if cfg!(target_os = "linux") {
+            self.supports_linux_whisper_npu2()
+        } else {
+            self.supports_whisper_npu2()
+        }
+    }
+
     /// Whisper-V3-Turbo-NPU2 is supported only on a ready Windows XDNA2 stack.
     /// We intentionally do not infer eligibility from a CPU brand string.
     pub fn supports_whisper_npu2(&self) -> bool {
@@ -110,6 +190,37 @@ impl DeviceValidation {
             && self.npu_driver_ok
             && self.ready
             && self.npu_platform.eq_ignore_ascii_case("aie2p")
+            && !self.additional.values().any(contains_busy_device_flag)
+    }
+
+    /// Linux FastFlowLM reports the XDNA2 stack through the same JSON fields.
+    /// This is a prerequisite check only; actual transcripts still require
+    /// positive per-process server telemetry.
+    pub fn supports_linux_whisper_npu2(&self) -> bool {
+        self.platform.eq_ignore_ascii_case("linux")
+            && self.amd_device_found
+            && self.ready
+            && self.npu_platform.eq_ignore_ascii_case("aie2p")
+            && self
+                .additional
+                .get("all_fw_ok")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            && self
+                .additional
+                .get("enough_cols")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            && self
+                .additional
+                .get("kernel_ok")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            && self
+                .additional
+                .get("memlock_ok")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
             && !self.additional.values().any(contains_busy_device_flag)
     }
 }
@@ -124,7 +235,11 @@ fn contains_busy_device_flag(value: &serde_json::Value) -> bool {
     }
 }
 
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64"),
+    test
+))]
 fn parse_device_validation(bytes: &[u8]) -> io::Result<DeviceValidation> {
     serde_json::from_slice::<DeviceValidation>(bytes).map_err(|error| {
         io::Error::new(
@@ -137,6 +252,62 @@ fn parse_device_validation(bytes: &[u8]) -> io::Result<DeviceValidation> {
 /// Ask the pinned FastFlowLM runtime whether the current AMD NPU stack can run
 /// its XDNA2 Whisper model. This must run on a worker thread; it may take a few
 /// seconds while the publisher inspects the installed driver and firmware.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub fn probe_device(executable: &Path) -> io::Result<DeviceValidation> {
+    use std::{
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+
+    if executable.file_name().and_then(|name| name.to_str()) != Some("flm")
+        || !std::fs::symlink_metadata(executable).is_ok_and(|metadata| metadata.is_file())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "FastFlowLM executable is not a regular pinned binary.",
+        ));
+    }
+    let mut child = Command::new(executable)
+        .arg("validate")
+        .arg("--json")
+        .current_dir(executable.parent().unwrap_or_else(|| Path::new(".")))
+        .env("FLM_DISABLE_UPDATE_CHECK", "1")
+        .env(
+            "LD_LIBRARY_PATH",
+            executable
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("lib"),
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "FastFlowLM hardware validation exceeded 15 seconds.",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let output = child.wait_with_output()?;
+    let report = parse_device_validation(&output.stdout)?;
+    if !output.status.success() || !report.supports_linux_whisper_npu2() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "FastFlowLM did not report a ready Linux XDNA2 NPU stack.",
+        ));
+    }
+    Ok(report)
+}
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub fn probe_device(executable: &Path) -> io::Result<DeviceValidation> {
     use std::{
@@ -193,7 +364,7 @@ struct InstalledFile {
     sha256: String,
 }
 
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(any(all(any(windows, target_os = "linux"), target_arch = "x86_64"), test))]
 #[derive(Debug, Serialize, Deserialize)]
 struct UpdatedRuntimeReceipt {
     version: String,
@@ -237,15 +408,15 @@ pub fn installed_executable(root: &Path, asset: &RuntimeAsset) -> Option<PathBuf
         || receipt.model_revision != MODEL_REVISION
         || !receipt
             .flm_sha256
-            .eq_ignore_ascii_case(&hash_path(&directory.join("flm.exe")).ok()?)
+            .eq_ignore_ascii_case(&hash_path(&directory.join(EXECUTABLE)).ok()?)
         || !model_marked_ready(root)
     {
         return None;
     }
-    Some(directory.join("flm.exe"))
+    Some(directory.join(EXECUTABLE))
 }
 
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 fn verify_runtime_files(directory: &Path, cancelled: &AtomicBool) -> io::Result<()> {
     if !std::fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir())
         || !std::fs::symlink_metadata(directory.join(MANIFEST))
@@ -311,7 +482,10 @@ fn verify_runtime_files(directory: &Path, cancelled: &AtomicBool) -> io::Result<
 }
 
 fn model_marked_ready(root: &Path) -> bool {
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64")
+    ))]
     {
         let directory = model_directory(root);
         if !fs::symlink_metadata(&directory).is_ok_and(|metadata| metadata.is_dir())
@@ -341,7 +515,10 @@ fn model_marked_ready(root: &Path) -> bool {
                 .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.bytes)
         })
     }
-    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    #[cfg(not(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64")
+    )))]
     {
         let _ = root;
         false
@@ -364,13 +541,90 @@ pub fn install(
             "Unknown FastFlowLM runtime pin.",
         ));
     }
-    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    #[cfg(not(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64")
+    )))]
     {
         let _ = (root, archive_override, cancelled, received);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "FastFlowLM is available for Windows x64 only.",
+            "FastFlowLM requires x86-64 Windows or Linux.",
         ))
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        check_cancelled(cancelled)?;
+        let parent = base_dir(root);
+        fs::create_dir_all(&parent)?;
+        if !fs::symlink_metadata(&parent)?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "FastFlowLM install folder must be a regular directory.",
+            ));
+        }
+        let runtime = runtime_dir(root, asset);
+        if !runtime.exists() {
+            let stage = tempfile::Builder::new()
+                .prefix(".fastflowlm-stage-")
+                .tempdir_in(&parent)?;
+            let archive = if let Some(path) = archive_override {
+                let mut file = File::open(path)?;
+                crate::download::verify_contents_with_progress(
+                    &mut file,
+                    ARCHIVE_BYTES,
+                    ARCHIVE_SHA256,
+                    cancelled,
+                    Some(received),
+                )?;
+                file
+            } else {
+                download_to_temp(
+                    ARCHIVE_URL,
+                    ARCHIVE_BYTES,
+                    ARCHIVE_SHA256,
+                    stage.path(),
+                    cancelled,
+                    received,
+                )?
+                .reopen()?
+            };
+            let files = extract_runtime_linux(archive, stage.path(), cancelled)?;
+            let flm_sha256 = files
+                .iter()
+                .find(|file| file.name == "flm")
+                .map(|file| file.sha256.clone())
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "FastFlowLM archive did not include flm.",
+                    )
+                })?;
+            let receipt = InstallManifest {
+                version: VERSION.into(),
+                archive_sha256: ARCHIVE_SHA256.into(),
+                flm_sha256,
+                model_revision: MODEL_REVISION.into(),
+                files,
+            };
+            serde_json::to_writer(File::create(stage.path().join(MANIFEST))?, &receipt)
+                .map_err(io::Error::other)?;
+            check_cancelled(cancelled)?;
+            fs::rename(stage.keep(), &runtime)?;
+        }
+        let staged_executable = runtime.join(EXECUTABLE);
+        verify_runtime_files_linux(&runtime, cancelled)?;
+        probe_device(&staged_executable)?;
+        if !model_marked_ready(root) {
+            install_model(root, cancelled, received)?;
+        }
+        let executable = installed_executable(root, asset).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "FastFlowLM install verification failed.",
+            )
+        })?;
+        Ok(executable)
     }
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
@@ -577,7 +831,139 @@ fn extract_runtime(
     Ok(files)
 }
 
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn extract_runtime_linux(
+    archive_file: File,
+    destination: &Path,
+    cancelled: &AtomicBool,
+) -> io::Result<Vec<InstalledFile>> {
+    use std::os::unix::fs::PermissionsExt;
+    let decoder = flate2::read::GzDecoder::new(archive_file);
+    let mut archive = tar::Archive::new(decoder);
+    let mut files = Vec::new();
+    let mut seen = HashSet::new();
+    let mut expanded = 0u64;
+    for entry in archive.entries()? {
+        check_cancelled(cancelled)?;
+        let mut entry = entry?;
+        let path = entry.path()?.to_string_lossy().replace('\\', "/");
+        let is_dir = entry.header().entry_type().is_dir();
+        let name = safe_archive_name(&path, is_dir)?;
+        if !seen.insert(name.clone()) || seen.len() > MAX_ARCHIVE_MEMBERS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "FastFlowLM archive has duplicate entries or too many members.",
+            ));
+        }
+        let kind = entry.header().entry_type();
+        if is_dir {
+            fs::create_dir_all(destination.join(&name))?;
+            continue;
+        }
+        if !kind.is_file() || !extract_linux_member(&name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "FastFlowLM archive contains an unsupported file or link.",
+            ));
+        }
+        let size = entry.size();
+        expanded = expanded
+            .checked_add(size)
+            .filter(|total| *total <= MAX_ARCHIVE_BYTES)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "FastFlowLM archive exceeds its expanded-size limit.",
+                )
+            })?;
+        let target = destination.join(&name);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)?;
+        let mut digest = Sha256::new();
+        let copied = io::copy(
+            &mut entry,
+            &mut HashingWriter {
+                output: &mut output,
+                digest: &mut digest,
+            },
+        )?;
+        if copied != size {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "FastFlowLM archive member size mismatch.",
+            ));
+        }
+        output.sync_all()?;
+        if name == "flm" || name == "flm-real" {
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o755))?;
+        }
+        files.push(InstalledFile {
+            name,
+            bytes: copied,
+            sha256: hex::encode(digest.finalize()),
+        });
+    }
+    let has = |needle: &str| files.iter().any(|file| file.name == needle);
+    if !has("flm")
+        || !has("flm-real")
+        || !has("lib/libwhisper_npu.so")
+        || !has("LICENSE_BINARY.txt")
+        || !has("LICENSE_RUNTIME.txt")
+        || !has("THIRD_PARTY_NOTICES.txt")
+        || !files
+            .iter()
+            .any(|file| file.name.starts_with("xclbins/Whisper-V3-Turbo-NPU2/"))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "FastFlowLM archive is missing a required Whisper runtime or license file.",
+        ));
+    }
+    files.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(files)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+struct HashingWriter<'a, W> {
+    output: &'a mut W,
+    digest: &'a mut Sha256,
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+impl<W: Write> Write for HashingWriter<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let count = self.output.write(bytes)?;
+        self.digest.update(&bytes[..count]);
+        Ok(count)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.output.flush()
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn extract_linux_member(name: &str) -> bool {
+    name == "flm"
+        || name == "flm-real"
+        || name == "model_list.json"
+        || name == "model_info.json"
+        || name == "LICENSE_BINARY.txt"
+        || name == "LICENSE_RUNTIME.txt"
+        || name == "THIRD_PARTY_NOTICES.txt"
+        || name.starts_with("lib/")
+        || name.starts_with("xclbins/")
+}
+
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64"),
+    test
+))]
 fn safe_archive_name(raw: &str, directory: bool) -> io::Result<String> {
     if raw.is_empty()
         || raw.contains('\\')
@@ -645,7 +1031,10 @@ fn extract_member(name: &str) -> bool {
         || name.starts_with("xclbins/")
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 fn install_model(root: &Path, cancelled: &AtomicBool, received: &AtomicU64) -> io::Result<()> {
     let parent = base_dir(root).join("models");
     fs::create_dir_all(&parent)?;
@@ -712,7 +1101,11 @@ fn install_model(root: &Path, cancelled: &AtomicBool, received: &AtomicU64) -> i
     Ok(())
 }
 
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64"),
+    test
+))]
 fn verify_model_dir(directory: &Path) -> io::Result<()> {
     let parent = directory.parent().ok_or_else(|| {
         io::Error::new(
@@ -755,12 +1148,12 @@ fn verify_model_dir(directory: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Qualify a staged, signed-feed FastFlowLM archive before activation. The
+/// Qualify a staged, verified publisher archive before activation. The
 /// upstream installer has already verified the full archive digest; this
 /// routine verifies the existing pinned Whisper model and XDNA2 readiness,
 /// then writes a per-file digest receipt into the staged runtime folder.
 /// Session startup requires this receipt and rehashes the complete runtime.
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 pub fn qualify_updated_runtime(
     staged_executable: &Path,
     legacy_root: &Path,
@@ -768,12 +1161,12 @@ pub fn qualify_updated_runtime(
 ) -> io::Result<()> {
     check_cancelled(cancelled)?;
     if !staged_executable.is_absolute()
-        || staged_executable.file_name().and_then(|name| name.to_str()) != Some("flm.exe")
+        || staged_executable.file_name().and_then(|name| name.to_str()) != Some(EXECUTABLE)
         || !std::fs::symlink_metadata(staged_executable)?.is_file()
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "The staged FastFlowLM entrypoint is not a regular flm.exe file.",
+            "The staged FastFlowLM executable is not a regular file.",
         ));
     }
     verify_model_dir(&model_directory(legacy_root))?;
@@ -785,7 +1178,7 @@ pub fn qualify_updated_runtime(
         ));
     }
     check_cancelled(cancelled)?;
-    if !probe_device(staged_executable)?.supports_whisper_npu2() {
+    if !probe_device(staged_executable)?.supports_current_platform() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "FastFlowLM does not report a ready AMD XDNA2 NPU for Whisper.",
@@ -825,7 +1218,7 @@ pub fn qualify_updated_runtime(
     health
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 fn run_qualification_health(
     executable: &Path,
     legacy_root: &Path,
@@ -854,7 +1247,7 @@ fn run_qualification_health(
     Ok(())
 }
 
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(any(all(any(windows, target_os = "linux"), target_arch = "x86_64"), test))]
 fn compatible_model_runtime_version(version: &str) -> bool {
     let mut parts = version.split('.');
     let Some(major) = parts.next().and_then(|part| part.parse::<u64>().ok()) else {
@@ -874,18 +1267,22 @@ fn compatible_model_runtime_version(version: &str) -> bool {
     current.0 == 1 && current >= (1, 0, 14)
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 fn version_output(executable: &Path) -> io::Result<std::process::Output> {
-    use std::os::windows::process::CommandExt;
-    std::process::Command::new(executable)
+    let mut command = std::process::Command::new(executable);
+    command
         .current_dir(executable.parent().unwrap_or_else(|| Path::new(".")))
         .arg("--version")
-        .env("FLM_DISABLE_UPDATE_CHECK", "1")
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .output()
+        .env("FLM_DISABLE_UPDATE_CHECK", "1");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command.output()
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 fn publisher_version(executable: &Path) -> io::Result<String> {
     let output = version_output(executable)?;
     if !output.status.success() {
@@ -910,7 +1307,7 @@ fn publisher_version(executable: &Path) -> io::Result<String> {
     Ok(version)
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 fn qualification_wav() -> Vec<u8> {
     let samples = 16_000_u32 * 5;
     let data_bytes = samples * 2;
@@ -931,27 +1328,91 @@ fn qualification_wav() -> Vec<u8> {
     wav
 }
 
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 pub fn verify_runtime_for_execution(
     executable: &Path,
     model_directory: &Path,
     cancelled: &AtomicBool,
 ) -> io::Result<()> {
-    if executable
-        .parent()
-        .is_some_and(|directory| directory.join(MANIFEST).is_file())
+    check_cancelled(cancelled)?;
+    let directory = executable.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "FastFlowLM runtime folder is invalid.",
+        )
+    })?;
+    if executable.file_name().and_then(|name| name.to_str()) != Some(EXECUTABLE)
+        || !fs::symlink_metadata(executable)?.is_file()
     {
-        verify_runtime_files(
-            executable.parent().expect("runtime directory checked"),
-            cancelled,
-        )?;
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "FastFlowLM executable is not a regular file.",
+        ));
+    }
+    if directory.join(MANIFEST).is_file() {
+        #[cfg(target_os = "linux")]
+        verify_runtime_files_linux(directory, cancelled)?;
+        #[cfg(windows)]
+        verify_runtime_files(directory, cancelled)?;
     } else {
         verify_updated_runtime(executable, cancelled)?;
     }
     verify_model_dir(model_directory)
 }
 
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn verify_runtime_files_linux(directory: &Path, cancelled: &AtomicBool) -> io::Result<()> {
+    let receipt: InstallManifest =
+        serde_json::from_reader(File::open(directory.join(MANIFEST))?).map_err(io::Error::other)?;
+    if receipt.version != VERSION
+        || receipt.archive_sha256 != ARCHIVE_SHA256
+        || receipt.model_revision != MODEL_REVISION
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "FastFlowLM runtime receipt does not match the publisher pin.",
+        ));
+    }
+    let mut seen = HashSet::new();
+    let mut has_flm = false;
+    let mut has_whisper = false;
+    for file in receipt.files {
+        check_cancelled(cancelled)?;
+        if safe_archive_name(&file.name, false)? != file.name || !seen.insert(file.name.clone()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "FastFlowLM runtime receipt contains an unsafe or duplicate file.",
+            ));
+        }
+        let path = directory.join(&file.name);
+        let metadata = fs::symlink_metadata(&path)?;
+        if !metadata.is_file()
+            || metadata.len() != file.bytes
+            || !hash_path(&path)?.eq_ignore_ascii_case(&file.sha256)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("FastFlowLM runtime file {} failed verification.", file.name),
+            ));
+        }
+        if file.name == "flm" {
+            has_flm = file.sha256.eq_ignore_ascii_case(&receipt.flm_sha256);
+        }
+        if file.name == "lib/libwhisper_npu.so" {
+            has_whisper = true;
+        }
+    }
+    if !has_flm || !has_whisper || !seen.contains("xclbins/Whisper-V3-Turbo-NPU2/encoder_mm.xclbin")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "FastFlowLM runtime receipt is incomplete.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(all(any(windows, target_os = "linux"), target_arch = "x86_64"), test))]
 fn verify_updated_runtime(executable: &Path, cancelled: &AtomicBool) -> io::Result<()> {
     let directory = executable.parent().ok_or_else(|| {
         io::Error::new(
@@ -960,7 +1421,7 @@ fn verify_updated_runtime(executable: &Path, cancelled: &AtomicBool) -> io::Resu
         )
     })?;
     let receipt_path = directory.join(UPDATED_RUNTIME_RECEIPT);
-    if executable.file_name().and_then(|name| name.to_str()) != Some("flm.exe")
+    if executable.file_name().and_then(|name| name.to_str()) != Some(EXECUTABLE)
         || !std::fs::symlink_metadata(executable)?.is_file()
         || !std::fs::symlink_metadata(&receipt_path)?.is_file()
     {
@@ -980,12 +1441,22 @@ fn verify_updated_runtime(executable: &Path, cancelled: &AtomicBool) -> io::Resu
         ));
     }
     let observed = collect_runtime_files(directory, cancelled)?;
+    let required = if cfg!(target_os = "linux") {
+        [
+            "flm",
+            "flm-real",
+            "lib/libwhisper_npu.so",
+            "model_info.json",
+            "model_list.json",
+        ]
+        .as_slice()
+    } else {
+        ["flm.exe", "whisper_npu.dll"].as_slice()
+    };
     if observed != receipt.files
-        || !receipt.files.iter().any(|file| file.name == "flm.exe")
-        || !receipt
-            .files
+        || !required
             .iter()
-            .any(|file| file.name == "whisper_npu.dll")
+            .all(|name| receipt.files.iter().any(|file| file.name == *name))
         || !receipt.files.iter().any(|file| {
             file.name
                 .eq_ignore_ascii_case("xclbins/whisper-v3-turbo-npu2/encoder_mm.xclbin")
@@ -999,7 +1470,7 @@ fn verify_updated_runtime(executable: &Path, cancelled: &AtomicBool) -> io::Resu
     Ok(())
 }
 
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(any(all(any(windows, target_os = "linux"), target_arch = "x86_64"), test))]
 fn collect_runtime_files(
     directory: &Path,
     cancelled: &AtomicBool,
@@ -1093,11 +1564,11 @@ fn zip_error(error: zip::result::ZipError) -> io::Error {
 /// A persistent child owned by one speech worker. It never connects to the
 /// conventional FastFlowLM port and is killed when its transcriber is dropped.
 pub struct Session {
-    #[cfg(windows)]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     child: std::process::Child,
-    #[cfg(windows)]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     port: u16,
-    #[cfg(windows)]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     telemetry_confirmed: std::sync::Arc<AtomicBool>,
 }
 
@@ -1115,19 +1586,25 @@ impl Session {
         startup_timeout: std::time::Duration,
         cancelled: &AtomicBool,
     ) -> io::Result<Self> {
-        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        #[cfg(not(any(
+            all(target_os = "windows", target_arch = "x86_64"),
+            all(target_os = "linux", target_arch = "x86_64")
+        )))]
         {
             let _ = (executable, model_directory, startup_timeout, cancelled);
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "FastFlowLM NPU transcription is available for Windows x64 only.",
+                "FastFlowLM NPU transcription requires x86-64 Windows or Linux.",
             ))
         }
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        #[cfg(any(
+            all(target_os = "windows", target_arch = "x86_64"),
+            all(target_os = "linux", target_arch = "x86_64")
+        ))]
         {
             if !executable.is_absolute()
                 || !executable.is_file()
-                || executable.file_name().and_then(|name| name.to_str()) != Some("flm.exe")
+                || executable.file_name().and_then(|name| name.to_str()) != Some(EXECUTABLE)
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -1142,10 +1619,9 @@ impl Session {
             })?;
             verify_runtime_for_execution(executable, model_directory, cancelled)?;
             let port = reserve_loopback_port()?;
-            use std::os::windows::process::CommandExt;
             use std::process::{Command, Stdio};
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let mut child = Command::new(executable)
+            let mut command = Command::new(executable);
+            command
                 .args([
                     "serve",
                     "-a",
@@ -1164,9 +1640,21 @@ impl Session {
                 .env("FLM_LOG_RAW_OUTPUT", "0")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()?;
+                .stderr(Stdio::null());
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+            #[cfg(target_os = "linux")]
+            command.env(
+                "LD_LIBRARY_PATH",
+                executable
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("lib"),
+            );
+            let mut child = command.spawn()?;
             let pid = child.id();
             let deadline = std::time::Instant::now()
                 + startup_timeout.min(std::time::Duration::from_secs(180));
@@ -1292,7 +1780,10 @@ impl Session {
             prompt,
             timeout,
         } = options;
-        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        #[cfg(not(any(
+            all(target_os = "windows", target_arch = "x86_64"),
+            all(target_os = "linux", target_arch = "x86_64")
+        )))]
         {
             let _ = (
                 path,
@@ -1305,10 +1796,13 @@ impl Session {
             );
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "FastFlowLM NPU transcription is available for Windows x64 only.",
+                "FastFlowLM NPU transcription requires x86-64 Windows or Linux.",
             ))
         }
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        #[cfg(any(
+            all(target_os = "windows", target_arch = "x86_64"),
+            all(target_os = "linux", target_arch = "x86_64")
+        ))]
         {
             if timeout.is_zero() {
                 return Err(io::Error::new(
@@ -1422,7 +1916,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        #[cfg(windows)]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
             let _ = self.child.kill();
             let _ = self.child.wait();
@@ -1430,14 +1924,20 @@ impl Drop for Session {
     }
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 #[derive(Deserialize)]
 struct FlmTranscript {
     text: String,
     language: Option<String>,
     segments: Option<Vec<FlmSegment>>,
 }
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 #[derive(Deserialize)]
 struct FlmSegment {
     start: f64,
@@ -1445,7 +1945,10 @@ struct FlmSegment {
     text: String,
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 fn seconds_to_ms(seconds: f64) -> io::Result<u64> {
     if !seconds.is_finite() || seconds < 0.0 || seconds > u64::MAX as f64 / 1000.0 {
         return Err(io::Error::new(
@@ -1456,7 +1959,11 @@ fn seconds_to_ms(seconds: f64) -> io::Result<u64> {
     Ok((seconds * 1000.0).round() as u64)
 }
 
-#[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64"),
+    test
+))]
 fn device_report_confirms_npu(body: &[u8]) -> bool {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
         return false;
@@ -1476,13 +1983,19 @@ fn device_report_confirms_npu(body: &[u8]) -> bool {
     busy && owned > 0.0
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 pub(crate) fn reserve_loopback_port() -> io::Result<u16> {
     let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
     Ok(listener.local_addr()?.port())
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 pub(crate) fn request_multipart(
     port: u16,
     pid: u32,
@@ -1561,7 +2074,10 @@ pub(crate) fn request_multipart(
     read_http_response(stream, deadline, cancelled)
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 fn append_field(output: &mut Vec<u8>, boundary: &str, name: &str, value: &str) -> io::Result<()> {
     if value.contains(['\r', '\n', '\0']) {
         return Err(io::Error::new(
@@ -1578,7 +2094,10 @@ fn append_field(output: &mut Vec<u8>, boundary: &str, name: &str, value: &str) -
     Ok(())
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 pub(crate) fn request(
     port: u16,
     pid: u32,
@@ -1604,7 +2123,10 @@ pub(crate) fn request(
     read_http_response(stream, deadline, cancelled)
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 fn connect_verified(
     port: u16,
     pid: u32,
@@ -1619,16 +2141,21 @@ fn connect_verified(
             .min(std::time::Duration::from_secs(2)),
     )?;
     let peer = stream.peer_addr()?;
-    if peer.ip() != IpAddr::V4(Ipv4Addr::LOCALHOST) || peer.port() != port {
+    if !peer.ip().is_loopback() || peer.port() != port {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "Local speech connection escaped loopback.",
         ));
     }
+    #[cfg(windows)]
     let local_port = stream.local_addr()?.port();
     let check_until = std::time::Instant::now() + std::time::Duration::from_millis(500);
     loop {
-        if tcp_connection_owned_by(pid, port, local_port)? {
+        #[cfg(windows)]
+        let owned = tcp_connection_owned_by(pid, port, local_port)?;
+        #[cfg(target_os = "linux")]
+        let owned = crate::linux_process_socket::child_owns_connection(pid, &stream);
+        if owned {
             return Ok(stream);
         }
         if std::time::Instant::now() >= check_until || std::time::Instant::now() >= deadline {
@@ -1733,7 +2260,10 @@ fn tcp_connection_owned_by(pid: u32, server_port: u16, client_port: u16) -> io::
     Ok(false)
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 fn read_http_response(
     mut stream: std::net::TcpStream,
     deadline: std::time::Instant,
@@ -1789,7 +2319,10 @@ fn read_http_response(
     Ok((status, response[split + 4..].to_vec()))
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 fn check_deadline(deadline: std::time::Instant) -> io::Result<()> {
     if std::time::Instant::now() >= deadline {
         Err(io::Error::new(
@@ -1827,6 +2360,22 @@ mod tests {
         assert!(parse_device_validation(br#"{"ready":true}"#).is_err());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_validation_requires_kernel_firmware_columns_and_detected_npu() {
+        let valid = parse_device_validation(br#"{"all_fw_ok":true,"amd_device_found":true,"devices":[{"device":"/dev/accel/accel0"}],"enough_cols":true,"kernel_ok":true,"memlock_ok":true,"npu_platform":"aie2p","object":"npu_stack_validation","platform":"linux","ready":true}"#).unwrap();
+        assert!(valid.supports_linux_whisper_npu2());
+        for invalid in [
+            br#"{"all_fw_ok":true,"amd_device_found":false,"enough_cols":true,"kernel_ok":true,"npu_platform":"aie2p","platform":"linux","ready":false}"#.as_slice(),
+            br#"{"all_fw_ok":false,"amd_device_found":true,"enough_cols":true,"kernel_ok":true,"npu_platform":"aie2p","platform":"linux","ready":false}"#,
+            br#"{"all_fw_ok":true,"amd_device_found":true,"enough_cols":false,"kernel_ok":true,"npu_platform":"aie2p","platform":"linux","ready":false}"#,
+            br#"{"all_fw_ok":true,"amd_device_found":true,"enough_cols":true,"kernel_ok":false,"npu_platform":"aie2p","platform":"linux","ready":false}"#,
+            br#"{"all_fw_ok":true,"amd_device_found":true,"enough_cols":true,"kernel_ok":true,"memlock_ok":false,"npu_platform":"aie2p","platform":"linux","ready":false}"#,
+        ] {
+            assert!(!parse_device_validation(invalid).unwrap().supports_linux_whisper_npu2());
+        }
+    }
+
     #[test]
     fn model_runtime_version_check_accepts_compatible_v1_updates() {
         assert!(compatible_model_runtime_version("1.0.14"));
@@ -1839,8 +2388,18 @@ mod tests {
     #[test]
     fn updated_runtime_receipt_detects_missing_changed_and_unlisted_files() {
         let directory = tempfile::tempdir().unwrap();
-        let executable = directory.path().join("flm.exe");
-        let npu = directory.path().join("whisper_npu.dll");
+        let executable = directory.path().join(EXECUTABLE);
+        let npu = directory.path().join(if cfg!(target_os = "linux") {
+            "lib/libwhisper_npu.so"
+        } else {
+            "whisper_npu.dll"
+        });
+        if cfg!(target_os = "linux") {
+            fs::create_dir(directory.path().join("lib")).unwrap();
+            for name in ["flm-real", "model_info.json", "model_list.json"] {
+                fs::write(directory.path().join(name), b"runtime dependency").unwrap();
+            }
+        }
         let xclbin = directory
             .path()
             .join("xclbins/Whisper-V3-Turbo-NPU2/encoder_mm.xclbin");
@@ -1891,7 +2450,10 @@ mod tests {
     fn runtime_and_model_are_independently_pinned_and_estimated() {
         assert_eq!(ASSET.backend, Compute::FastFlowLmNpu);
         assert_eq!(ASSET.version, "1.0.14");
+        #[cfg(target_os = "windows")]
         assert_eq!(ASSET.bytes, 694_716_521);
+        #[cfg(target_os = "linux")]
+        assert_eq!(ASSET.bytes, 703_798_909);
         assert_eq!(MODEL_REVISION, "611f2e150c4d61fc52780c17cd2f1d2c1675fd74");
         assert_eq!(
             MODEL_FILES.iter().map(|file| file.bytes).sum::<u64>(),
@@ -1933,7 +2495,14 @@ mod tests {
             Ok(_) => panic!("FastFlowLM session unexpectedly started outside Windows x64."),
             Err(error) => error,
         };
-        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(
+            error.kind(),
+            if cfg!(target_os = "linux") {
+                io::ErrorKind::InvalidInput
+            } else {
+                io::ErrorKind::Unsupported
+            }
+        );
     }
 
     #[test]

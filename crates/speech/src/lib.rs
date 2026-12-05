@@ -4,6 +4,8 @@ mod calibration_profiles;
 mod calibration_usage;
 pub mod catalog;
 mod download;
+#[cfg(target_os = "linux")]
+mod linux_process_socket;
 pub mod managed_runtime;
 pub mod model_storage;
 pub mod openvino;
@@ -33,7 +35,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 mod whisper_server;
 
 pub const PARAKEET_MODEL_ID: &str = "parakeet-tdt-0.6b-v3";
@@ -525,12 +527,15 @@ fn transcribe_once(
     if started.elapsed() >= config.timeout {
         return Err(timeout(&config.runtime));
     }
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     if matches!(config.runtime, Runtime::WhisperCpp { .. })
-        && config
-            .executable
-            .file_name()
-            .is_some_and(|name| name == "whisper-server.exe")
+        && config.executable.file_name().is_some_and(|name| {
+            name == if cfg!(windows) {
+                "whisper-server.exe"
+            } else {
+                "whisper-server"
+            }
+        })
     {
         return whisper_server::transcribe(config, input, cancelled, started, calibration);
     }

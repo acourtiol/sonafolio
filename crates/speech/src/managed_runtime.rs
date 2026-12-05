@@ -97,7 +97,8 @@ const CUDA: RuntimeAsset = RuntimeAsset {
 };
 static ASSETS: OnceLock<Vec<RuntimeAsset>> = OnceLock::new();
 
-/// Available managed packages for this host. Windows x64 has CPU, CUDA 12.4 and FastFlowLM.
+/// Available managed packages for this host. Linux x64 currently exposes FastFlowLM;
+/// whisper.cpp runtime packages are provisioned by the runtime provider.
 pub fn available() -> &'static [RuntimeAsset] {
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
@@ -106,7 +107,15 @@ pub fn available() -> &'static [RuntimeAsset] {
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     {
         let _ = &ASSETS;
-        &[]
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            static FASTFLOW: OnceLock<Vec<RuntimeAsset>> = OnceLock::new();
+            FASTFLOW.get_or_init(|| vec![fastflowlm::ASSET])
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            &[]
+        }
     }
 }
 

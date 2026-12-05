@@ -2,6 +2,7 @@ use super::*;
 use managed_runtime::fastflowlm::{
     TranscriptOptions, request, request_multipart, reserve_loopback_port,
 };
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
 struct ChildGuard(std::process::Child);
@@ -73,11 +74,14 @@ pub(super) fn transcribe(
     let deadline = started + config.timeout;
     let cpu_only = matches!(config.runtime, Runtime::WhisperCpp { cpu_only: true });
     let folder = executable.parent().unwrap_or_else(|| Path::new("."));
-    let target_backend = if folder.join("ggml-hip.dll").is_file() {
-        "rocm"
-    } else {
-        "vulkan"
-    };
+    let target_backend =
+        if folder.join("ggml-hip.dll").is_file() || folder.join("libggml-hip.so").is_file() {
+            "rocm"
+        } else if folder.join("libggml-cuda.so").is_file() {
+            "cuda"
+        } else {
+            "vulkan"
+        };
     let mut command = Command::new(&executable);
     command.current_dir(folder);
     command
@@ -89,8 +93,9 @@ pub(super) fn transcribe(
         .arg(public)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::from(File::create_new(&diagnostics)?))
-        .creation_flags(0x0800_0000);
+        .stderr(Stdio::from(File::create_new(&diagnostics)?));
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
     if cpu_only {
         command.arg("--no-gpu");
     }
@@ -186,4 +191,41 @@ pub(super) fn transcribe(
         weights_file,
         model,
     })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a publisher Whisper server and an installed Whisper model"]
+    fn linux_whisper_server_transcribes_through_verified_loopback() {
+        let config = Configuration {
+            executable: std::env::var_os("SONAFOLIO_TEST_WHISPER_SERVER")
+                .expect("set SONAFOLIO_TEST_WHISPER_SERVER")
+                .into(),
+            model: std::env::var_os("SONAFOLIO_TEST_WHISPER_MODEL")
+                .expect("set SONAFOLIO_TEST_WHISPER_MODEL")
+                .into(),
+            language: Some("en".into()),
+            prompt: None,
+            runtime: Runtime::WhisperCpp { cpu_only: true },
+            fallbacks: Vec::new(),
+            timeout: Duration::from_secs(90),
+        };
+        let wav = fs::read(
+            std::env::var_os("SONAFOLIO_TEST_WHISPER_WAV").expect("set SONAFOLIO_TEST_WHISPER_WAV"),
+        )
+        .unwrap();
+        let transcript = crate::Transcriber::new(&config)
+            .transcribe_wav_bytes(wav, &AtomicBool::new(false))
+            .unwrap();
+        assert_eq!(transcript.backend, "cpu");
+        assert!(
+            transcript
+                .segments
+                .iter()
+                .any(|segment| segment.text.chars().any(char::is_alphanumeric))
+        );
+    }
 }
