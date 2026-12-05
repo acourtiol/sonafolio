@@ -1994,3 +1994,15 @@ remind-me-before-meetings = Me prévenir avant les réunions
 remind-me-about-due-commitments = Me rappeler mes tâches à échéance
 reminder-meeting-starts-soon = Une réunion de votre agenda Sonafolio commence dans les 10 prochaines minutes.
 reminder-commitments-are-due = Vous avez des tâches à faire aujourd’hui ou en retard. Retrouvez-les dans Aujourd’hui.
+
+document-ask-heading = Poser une question sur les pages sélectionnées
+document-ask-local-only = Sélectionnez jusqu’à six pages dans les résultats. Le modèle les lit sur cet appareil.
+document-ask-button = Poser la question
+document-ask-working = Lecture des pages et préparation de la réponse…
+document-ask-select-up-to-six = Sélectionnez jusqu’à six pages.
+document-ask-select-page = Sélectionner « { $title } » pour une question
+document-ask-remove-page = Retirer « { $title } » des pages sélectionnées
+document-ask-question = Que souhaitez-vous savoir sur ces pages ?
+document-ask-question-limit = Saisissez une question courte sur les pages sélectionnées.
+document-ask-no-evidence = Aucune réponse trouvée dans les pages sélectionnées.
+document-ask-failed = Impossible de répondre à la question : { $error }

@@ -1994,3 +1994,15 @@ remind-me-before-meetings = Remind me before meetings
 remind-me-about-due-commitments = Remind me about due commitments
 reminder-meeting-starts-soon = A meeting on your Sonafolio agenda starts in the next 10 minutes.
 reminder-commitments-are-due = You have commitments due today or overdue. See them in Today.
+
+document-ask-heading = Ask about selected pages
+document-ask-local-only = Choose up to six pages from search results. The model reads them on this device.
+document-ask-button = Ask
+document-ask-working = Reading selected pages and preparing an answer…
+document-ask-select-up-to-six = Select up to six pages.
+document-ask-select-page = Select { $title } for a question
+document-ask-remove-page = Remove { $title } from the selected pages
+document-ask-question = What would you like to know about these pages?
+document-ask-question-limit = Enter a short question about the selected pages.
+document-ask-no-evidence = I couldn’t find an answer in the selected pages.
+document-ask-failed = Could not answer the question: { $error }

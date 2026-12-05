@@ -1,9 +1,11 @@
 //! Local-library search and shared notebook navigation for library tools.
+mod document_ask;
 mod saved_searches;
 mod search_filters;
 
 use super::{
-    Reader, button, collections::CollectionTool, preferences::preference_file, semantic_search,
+    Reader, assistant_queue::JobHandle, button, collections::CollectionTool,
+    preferences::preference_file, semantic_search,
 };
 use crate::appearance::language;
 use crate::text_entry::TextEntry;
@@ -43,6 +45,8 @@ pub(super) struct SearchTool {
     documents: Vec<DocumentMatch>,
     document_page: Option<(String, String)>,
     document_generation: u64,
+    document_ask: document_ask::Ask,
+    document_ask_job: Option<JobHandle>,
 }
 
 #[derive(Default)]
@@ -121,6 +125,8 @@ impl Reader {
             documents: Vec::new(),
             document_page: None,
             document_generation: 0,
+            document_ask: document_ask::Ask::new(cx),
+            document_ask_job: None,
             needs_focus: true,
             generation: 0,
             related: Related::default(),
@@ -357,24 +363,11 @@ impl Reader {
                     .child(l.text("matching-document-pages")),
             );
             for (index, hit) in tool.documents.iter().enumerate() {
-                let id = hit.document_id.clone();
-                let page = hit.page_number;
-                let title = l.message(
-                    "document-page-label",
-                    &[("name", hit.title.clone()), ("page", page.to_string())],
-                );
-                let heading = title.clone();
-                hits_view = hits_view.child(button(
-                    ("document-hit", index),
-                    format!(
-                        "{title}
-{}",
-                        hit.text
-                    ),
-                    move |r, cx| r.open_search_document_page(id.clone(), page, heading.clone(), cx),
-                    cx,
-                ));
+                hits_view = hits_view.child(document_ask::document_hit(tool, index, hit, cx));
             }
+        }
+        if !tool.documents.is_empty() || tool.document_ask.has_selected_pages() {
+            hits_view = hits_view.child(document_ask::render(tool, cx));
         }
         if self.local_setup.semantic_enabled() && !tool.results.is_empty() {
             hits_view = hits_view.child(
