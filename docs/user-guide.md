@@ -66,7 +66,7 @@ On Linux, save a full backup ZIP and transfer it with the Drive website in your 
 
 The Chrome companion can capture a selected Google Meet or Teams tab. In Sonafolio, choose **Add to Chrome…** and follow the extension setup steps. During a recording, open the companion on the meeting tab, choose audio or slides, and approve the displayed tab and capture mode in Sonafolio.
 
-You can allow meeting labels to suggest speaker names or choose a Teams desktop window for audio and speaker cues. Review every proposed speaker name in the saved notebook. [Chrome companion setup](https://github.com/acourtiol/sonafolio/blob/main/browser/chrome/README.md)
+You can allow meeting labels to suggest speaker names or choose a Teams desktop window for audio and speaker cues. Review every proposed speaker name in the saved notebook. [Chrome companion setup](chrome-capture.md)
 
 ## External tools
 

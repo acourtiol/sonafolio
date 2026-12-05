@@ -83,7 +83,7 @@ if ($LASTEXITCODE -eq 0) {
 }
 ```
 
-[Chrome companion setup](https://github.com/acourtiol/sonafolio/blob/main/browser/chrome/README.md)
+[Chrome companion setup](chrome-capture.md) · [Extension internals and tests](https://github.com/acourtiol/sonafolio/tree/main/browser/chrome#verification)
 
 ## Shared notebook and MCP commands
 

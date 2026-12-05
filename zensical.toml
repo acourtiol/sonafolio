@@ -13,6 +13,7 @@ nav = [
   { "Back to Sonafolio" = "https://sonafolio.acourtiol.com/" },
   { "Install" = "install.md" },
   { "User guide" = "user-guide.md" },
+  { "Chrome capture" = "chrome-capture.md" },
   { "Documentation index" = "README.md" },
   { "Reference" = [
     "local-engines.md",
@@ -20,7 +21,6 @@ nav = [
   { "Development" = [
     "development.md",
     { "Packaging and release" = "https://github.com/acourtiol/sonafolio/blob/main/packaging/README.md" },
-    { "Chrome capture" = "https://github.com/acourtiol/sonafolio/blob/main/browser/chrome/README.md" },
   ] },
   { "Engineering notes" = [
     "reviews/README.md",
