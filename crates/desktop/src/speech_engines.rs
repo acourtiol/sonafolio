@@ -814,7 +814,7 @@ fn backend_label(backend: Compute, locale: Language) -> &'static str {
         Compute::Metal => "Metal",
         Compute::CoreMl => "Core ML encoder · CPU decoder",
 
-        Compute::FastFlowLmNpu => "AMD XDNA2 NPU · FastFlowLM experimental",
+        Compute::FastFlowLmNpu => "AMD XDNA2 NPU · FastFlowLM",
         Compute::OpenVinoNpu => "Intel OpenVINO NPU",
         Compute::OpenVinoGpu => "OpenVINO GPU",
     }

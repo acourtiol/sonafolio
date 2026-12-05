@@ -159,8 +159,8 @@ impl Reader {
                     })
                     .when(draft.estimated_fastflowlm_runtime.is_some(), |card| {
                         card.child(div().text_sm().text_color(p.muted).child(l.pick(
-                            "Uses experimental AMD XDNA2 acceleration",
-                            "Utilise l’accélération AMD XDNA2 expérimentale",
+                            "Uses FastFlowLM on the AMD XDNA2 NPU",
+                            "Utilise FastFlowLM sur le NPU AMD XDNA2",
                         )))
                     })
                     .when_some(draft.estimated_bytes.filter(|_| draft.advanced), |card, bytes| {
@@ -363,8 +363,8 @@ impl Reader {
         ));
         if draft.estimated_fastflowlm_runtime.is_some() {
             details = details.child(l.pick(
-                "Experimental AMD XDNA2 NPU · FastFlowLM and local Whisper",
-                "NPU AMD XDNA2 expérimental · FastFlowLM et Whisper local",
+                "AMD XDNA2 NPU · FastFlowLM and local Whisper",
+                "NPU AMD XDNA2 · FastFlowLM et Whisper local",
             ));
         }
         for (stage, model) in draft.stages.iter().enumerate() {

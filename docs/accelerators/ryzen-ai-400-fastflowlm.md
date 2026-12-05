@@ -1,6 +1,6 @@
-# AMD XDNA2 transcription (experimental)
+# AMD XDNA2 transcription
 
-Sonafolio can run AMD FastFlowLM's Whisper model on supported XDNA2 NPUs. This experimental path keeps the CPU and GPU transcription routes available as fallbacks.
+Sonafolio can run AMD FastFlowLM's Whisper model on supported XDNA2 NPUs. CPU and GPU transcription are available as fallbacks. The upstream developer kit contains the NPU backend sources and build instructions. [FastFlowLM developer kit](https://github.com/ROCm/FastFlowLM/blob/main/flm-dev-kit/README.md)
 
 ## Requirements and downloads
 
@@ -22,6 +22,6 @@ Sonafolio reports the backend as `npu` only when FastFlowLM reports positive *ow
 
 Setup discovers Windows ComputeAccelerator devices and recommends FastFlowLM on AMD devices. Before downloading the model, `flm validate --json` must report an AMD device, a working NPU driver, `ready: true`, Windows and the XDNA2 platform (`aie2p`). The staged package then runs a synthetic audio health request through Whisper before activation. Compatible future processors can qualify through the same probes. On engine refresh, Sonafolio checks for driver or runtime changes and falls back to CPU or GPU if results are negative or ambiguous.
 
-Without an AMD ComputeAccelerator device, FastFlowLM reports `amd_device_found: false` and `ready: false`. Qualify transcription on supported XDNA2 hardware before release.
+Without an AMD ComputeAccelerator device, FastFlowLM reports `amd_device_found: false` and `ready: false`. End-to-end transcription with confirmed NPU use still needs verification on supported Windows XDNA2 hardware.
 
 Primary references: [FastFlowLM hardware and driver support](https://github.com/ROCm/FastFlowLM), [FastFlowLM server/loopback and device telemetry documentation](https://github.com/ROCm/FastFlowLM/blob/main/docs/docs/instructions/server/index.md), [FastFlowLM CLI/model download documentation](https://github.com/ROCm/FastFlowLM/blob/main/docs/docs/instructions/cli.md).
