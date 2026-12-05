@@ -518,6 +518,28 @@ fn drive_upload_is_resumable_and_marks_the_immutable_automatic_backup_identity()
             Some("bytes 0-11/12")
         );
         assert_eq!(request_body(&upload_request), b"PK synthetic");
+        respond(&mut upload, 503, &[], b"");
+        let (mut status, _) = listener.accept().unwrap();
+        let request = read_request(&mut status);
+        assert_eq!(
+            request_header(&request, "Content-Range").as_deref(),
+            Some("bytes */12")
+        );
+        respond(&mut status, 503, &[], b"");
+        let (mut status, _) = listener.accept().unwrap();
+        let request = read_request(&mut status);
+        assert_eq!(
+            request_header(&request, "Content-Range").as_deref(),
+            Some("bytes */12")
+        );
+        respond(&mut status, 308, &[("Range", "bytes=0-5")], b"");
+        let (mut upload, _) = listener.accept().unwrap();
+        let request = read_request(&mut upload);
+        assert_eq!(
+            request_header(&request, "Content-Range").as_deref(),
+            Some("bytes 6-11/12")
+        );
+        assert_eq!(request_body(&request), b"thetic");
         let response = serde_json::to_vec(&drive_file("backup-123", b"PK synthetic")).unwrap();
         respond(
             &mut upload,

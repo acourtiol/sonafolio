@@ -40,7 +40,7 @@ const MAX_EVENT_TEXT_BYTES: usize = 4 * 1024;
 const MAX_ATTENDEES: usize = 100;
 const MAX_PAGES: usize = 100;
 const MAX_EVENTS: usize = 50_000;
-const MAX_DRIVE_BACKUP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub const MAX_DRIVE_BACKUP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -737,10 +737,30 @@ impl GoogleClient {
                 .body(chunk)
                 .send();
             let response = match response {
-                Ok(response) => response,
-                Err(_) if retries < 3 => {
-                    retries += 1;
-                    match self.query_upload_session(session_url, auth, size)? {
+                Ok(response) if !response.status().is_server_error() => response,
+                _ => {
+                    let recovered = loop {
+                        check_cancelled(cancelled)?;
+                        if retries >= 3 {
+                            return Err(Error::Transport("Drive"));
+                        }
+                        retries += 1;
+                        for _ in 0..(5 << (retries - 1)) {
+                            check_cancelled(cancelled)?;
+                            std::thread::sleep(POLL_INTERVAL);
+                        }
+                        check_cancelled(cancelled)?;
+                        match self.query_upload_session(session_url, auth, size) {
+                            Err(Error::Transport(_)) => continue,
+                            Err(Error::HttpStatus { status, .. })
+                                if (500..600).contains(&status) =>
+                            {
+                                continue;
+                            }
+                            result => break result?,
+                        }
+                    };
+                    match recovered {
                         UploadSessionState::Complete(value) => {
                             let backup = parse_drive_backup(&value)?.ok_or(Error::Protocol(
                                 "Google Drive returned invalid backup metadata.",
@@ -753,12 +773,14 @@ impl GoogleClient {
                             return Ok(backup);
                         }
                         UploadSessionState::Incomplete(acknowledged) => {
+                            if acknowledged > offset {
+                                retries = 0;
+                            }
                             offset = acknowledged;
                             continue;
                         }
                     }
                 }
-                Err(_) => return Err(Error::Transport("Drive")),
             };
             let status = response.status();
             if status == StatusCode::PERMANENT_REDIRECT {
