@@ -1900,3 +1900,11 @@ agenda-open-from-last-time = Open from earlier meetings
 preparing-private-recap = Preparing your recap on this device…
 private-recap-draft = Private recap draft
 review-recap-drafts = Review drafts
+
+transcript-import-batch-completed = Batch import results
+transcript-import-batch-summary = Imported { $value1 } of { $value2 } selected files.
+transcript-import-batch-imported = Created “{ $value1 }”.
+transcript-import-batch-duplicate = Duplicate of { $value1 }; skipped.
+transcript-import-batch-special-file = Open this file by itself to use its specialized importer.
+transcript-import-batch-failed = Import failed: { $value1 }
+choose-transcript-files = Choose transcript files

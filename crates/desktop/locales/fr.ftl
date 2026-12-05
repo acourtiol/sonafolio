@@ -1900,3 +1900,11 @@ agenda-open-from-last-time = Points ouverts des réunions précédentes
 preparing-private-recap = Préparation du compte rendu sur cet appareil…
 private-recap-draft = Brouillon de compte rendu privé
 review-recap-drafts = Relire les brouillons
+
+transcript-import-batch-completed = Résultats de l’import groupé
+transcript-import-batch-summary = Importations réussies : { $value1 } sur { $value2 } fichiers sélectionnés.
+transcript-import-batch-imported = « { $value1 } » a été créé.
+transcript-import-batch-duplicate = Copie de { $value1 } ; ignorée.
+transcript-import-batch-special-file = Ouvrez ce fichier seul pour utiliser son importateur dédié.
+transcript-import-batch-failed = Échec de l’import : { $value1 }
+choose-transcript-files = Choisir des fichiers de transcription
