@@ -32,9 +32,8 @@ staging=$(mktemp -d "$(dirname -- "$bundle")/.sonafolio-bundle.XXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
 app="$staging/Sonafolio.app"
 helpers="$app/Contents/Helpers"
-frameworks="$app/Contents/Frameworks"
 resources="$app/Contents/Resources"
-mkdir -p "$app/Contents/MacOS" "$helpers" "$frameworks" "$resources"
+mkdir -p "$app/Contents/MacOS" "$helpers" "$resources"
 cp -- "$script_dir/Info.plist" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $release_version" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $release_version" "$app/Contents/Info.plist"
@@ -64,45 +63,6 @@ install -m 755 "$mcp_source" "$app/Contents/MacOS/sonafolio-mcp"
 sign_code "$app/Contents/MacOS/sonafolio-mcp"
 python3 "$script_dir/../build-mcpb.py" --binary "$app/Contents/MacOS/sonafolio-mcp" \
     --platform darwin --version "$release_version" --output "$resources/sonafolio-claude.mcpb"
-runtime_source=$(dirname -- "$binary")/runtimes/whisper/metal
-runtime_binary="$runtime_source/whisper-cli"
-if [ ! -x "$runtime_binary" ]; then
-    printf '%s\n' "Missing executable Metal runtime: $runtime_binary" >&2
-    printf '%s\n' 'Build it with packaging/build-whisper.py --backend metal before bundling.' >&2
-    exit 1
-fi
-install -m 755 "$runtime_binary" "$helpers/whisper-cli"
-sign_code "$helpers/whisper-cli"
-coreml_runtime_source=$(dirname -- "$binary")/runtimes/whisper/coreml
-coreml_runtime_binary="$coreml_runtime_source/whisper-cli"
-if [ ! -x "$coreml_runtime_binary" ]; then
-    printf '%s\n' "Missing executable Core ML runtime: $coreml_runtime_binary" >&2
-    printf '%s\n' 'Build it with packaging/build-whisper.py --backend coreml before bundling.' >&2
-    exit 1
-fi
-install -m 755 "$coreml_runtime_binary" "$helpers/whisper-cli-coreml"
-sign_code "$helpers/whisper-cli-coreml"
-cpu_runtime_source=$(dirname -- "$binary")/runtimes/whisper/cpu
-cpu_runtime_binary="$cpu_runtime_source/whisper-cli"
-if [ ! -x "$cpu_runtime_binary" ]; then
-    printf '%s\n' "Missing executable CPU whisper runtime: $cpu_runtime_binary" >&2
-    printf '%s\n' 'Build it with packaging/build-whisper.py --backend cpu before bundling.' >&2
-    exit 1
-fi
-install -m 755 "$cpu_runtime_binary" "$helpers/whisper-cli-cpu"
-sign_code "$helpers/whisper-cli-cpu"
-mkdir -p "$resources/whisper"
-cp -- "$runtime_source/whisper.cpp-LICENSE" "$resources/whisper/"
-cp -- "$coreml_runtime_source/whisper.cpp-LICENSE" "$resources/whisper/"
-speakers_source=$(dirname -- "$binary")/runtimes/speakers
-# Hardened macOS helpers load libraries signed with the app's team identity.
-# The large speaker models are provisioned directly from their publisher on first setup.
-mkdir -p "$resources/sherpa-onnx"
-cp -- "$speakers_source/licenses/Apache-2.0.txt" "$resources/sherpa-onnx/"
-for library in libonnxruntime.dylib libsherpa-onnx-c-api.dylib; do
-    cp -- "$speakers_source/lib/$library" "$frameworks/"
-    sign_code "$frameworks/$library"
-done
 if [ "$#" -eq 3 ]; then
     host="$app/Contents/MacOS/sonafolio-browser-host"
     install -m 755 "$3" "$host"
