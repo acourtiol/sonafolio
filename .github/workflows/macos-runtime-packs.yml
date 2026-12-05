@@ -28,17 +28,19 @@ jobs:
           python-version: '3.15'
       - name: Build and verify runtime packs
         run: sh packaging/macos/runtime-packs.sh target/macos-runtimes
+        env:
+          SONAFOLIO_MAC_SIGN_IDENTITY: ${{ secrets.SONAFOLIO_MAC_SIGN_IDENTITY }}
       - name: Detect unchanged packs
         id: changed
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          latest=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isPrerelease --jq '[.[] | select(.isPrerelease and (.tagName | startswith("runtime-macos-v1-")))][0].tagName // empty')
+          latest=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isPrerelease --jq '[.[] | select(.isPrerelease and (.tagName | test("^runtime-macos-v1-[0-9]+$"))) | .tagName] | sort_by(.[(rindex("-")+1):] | tonumber) | last // empty')
           if [ -n "$latest" ]; then
             mkdir -p target/previous
-            gh release download "$latest" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir target/previous
+            gh release download "$latest" --repo "$GITHUB_REPOSITORY" --pattern INPUTS.sha256 --dir target/previous
           fi
-          if [ -f target/previous/SHA256SUMS ] && cmp -s target/previous/SHA256SUMS target/macos-runtimes/SHA256SUMS; then
+          if [ -f target/previous/INPUTS.sha256 ] && cmp -s target/previous/INPUTS.sha256 target/macos-runtimes/INPUTS.sha256; then
             echo 'changed=false' >> "$GITHUB_OUTPUT"
           else
             echo 'changed=true' >> "$GITHUB_OUTPUT"
@@ -62,4 +64,4 @@ jobs:
         run: |
           revision=${GITHUB_RUN_NUMBER}
           tag="runtime-macos-v1-$revision"
-          gh release create "$tag" target/macos-runtimes/sonafolio-*-macos-arm64.tar.gz target/macos-runtimes/SHA256SUMS target/macos-runtimes/SHA256SUMS.sigstore.json --repo "$GITHUB_REPOSITORY" --prerelease --title "Sonafolio macOS runtimes $revision" --notes "Publisher-pinned Apple Silicon runtime packs. Verify SHA256SUMS with its Sigstore bundle before installation."
+          gh release create "$tag" target/macos-runtimes/sonafolio-*-macos-arm64.tar.gz target/macos-runtimes/INPUTS.sha256 target/macos-runtimes/SHA256SUMS target/macos-runtimes/SHA256SUMS.sigstore.json --repo "$GITHUB_REPOSITORY" --prerelease --title "Sonafolio macOS runtimes $revision" --notes "Publisher-pinned Apple Silicon runtime packs. Verify SHA256SUMS with its Sigstore bundle before installation."

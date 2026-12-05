@@ -10,6 +10,26 @@ mkdir -p "$output"
 source_cache=$(mktemp -d)
 stage=$(mktemp -d)
 trap 'rm -rf "$source_cache" "$stage"' EXIT
+python3 - "$root" "$output/INPUTS.sha256" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+pins = json.loads((root / "build/SpeakerRuntime.json").read_text())
+files = {
+    "whisper_source_commit": "96ec4d9823e9d0211944172da35f9f29134af990",
+    "whisper_source_sha256": "4d46e659151f31535b3947e322a58b0c604d3cbe93dfb284294e989a19d25ad7",
+    "speaker_runtime_version": pins["version"],
+    "speaker_runtime_sha256": pins["runtimes"]["macos-arm64"]["sha256"],
+    "speaker_model_campplus_sha256": pins["models"]["campplus"]["sha256"],
+    "speaker_model_segmentation_sha256": pins["models"]["segmentation_archive"]["sha256"],
+}
+for path in ("packaging/build-whisper.py", "packaging/build-speakers.py", "build/SpeakerRuntime.json"):
+    files[path] = hashlib.sha256((root / path).read_bytes()).hexdigest()
+Path(sys.argv[2]).write_text("".join(f"{files[name]}  {name}\n" for name in sorted(files)))
+PY
 for backend in metal coreml cpu; do
     id="speech-$backend"
     runtime="$stage/$id"
@@ -29,6 +49,9 @@ python3 "$root/packaging/build-speakers.py" --platform macos-arm64 --output "$st
 speaker="$stage/speakers"
 mkdir -p "$speaker/lib"
 for library in libonnxruntime.dylib libsherpa-onnx-c-api.dylib; do
+    if ! otool -l "$speaker/lib/$library" | grep -A2 LC_RPATH | grep -Fq '@loader_path'; then
+        install_name_tool -add_rpath @loader_path "$speaker/lib/$library"
+    fi
     codesign --force --options runtime --timestamp --sign "${SONAFOLIO_MAC_SIGN_IDENTITY:--}" \
         "$speaker/lib/$library"
     codesign --verify --strict "$speaker/lib/$library"
