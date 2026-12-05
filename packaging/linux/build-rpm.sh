@@ -8,11 +8,22 @@ cd "$repo_root"
 cache_root="${SONAFOLIO_CACHE_ROOT:-$HOME/.cache/sonafolio-linux-build}"
 mkdir -p "$cache_root"
 cache="$(mktemp -d "$cache_root/rpm.XXXXXX")"
+rpm_tmp=
+cleanup() {
+    rm -r -- "$cache"
+    if [[ -n "$rpm_tmp" && -e "$rpm_tmp" ]]; then
+        rm -- "$rpm_tmp"
+    fi
+}
+trap cleanup EXIT
 mkdir -p "$out"
 SONAFOLIO_BUILD_DIR="$cache" packaging/linux/package.sh "$version" "$out"
-docker run --rm --volume "$cache/rpmbuild:/rpmbuild" fedora:44 sh -euxc '
-  dnf install -y rpm-build tar gzip
-  rpmbuild -bb --define "_topdir /rpmbuild" --define "debug_package %{nil}" /rpmbuild/SPECS/sonafolio.spec
+docker run --rm --volume "$cache/rpmbuild:/rpmbuild" \
+  --env "BUILD_UID=$(id -u)" --env "BUILD_GID=$(id -g)" fedora:44 sh -euxc '
+  dnf install -y rpm-build tar gzip util-linux
+  install -d -o "$BUILD_UID" -g "$BUILD_GID" -m 755 /tmp/rpm-home
+  setpriv --reuid="$BUILD_UID" --regid="$BUILD_GID" --clear-groups env HOME=/tmp/rpm-home \
+    rpmbuild -bb --define "_topdir /rpmbuild" --define "debug_package %{nil}" /rpmbuild/SPECS/sonafolio.spec
 '
 rpm_source="$(find "$cache/rpmbuild/RPMS" -type f -name "sonafolio-${version}-1*.rpm" -print -quit)"
 test -n "$rpm_source"
