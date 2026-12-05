@@ -284,6 +284,23 @@ pub fn quote_id(row: &crate::TranscriptRow) -> String {
     format!("{}:{}", row.seq, row.part_index)
 }
 
+/// Includes the projected words and attribution so an edit to an existing version also expires the grant.
+fn digest(book: &Notebook) -> String {
+    let mut hash = Sha256::new();
+    for row in &book.transcript {
+        hash.update(row.seq.to_le_bytes());
+        hash.update(row.part_index.to_le_bytes());
+        hash.update(row.start_ms.to_le_bytes());
+        hash.update(row.end_ms.to_le_bytes());
+        hash.update([u8::from(row.marker), u8::from(row.timing_unavailable)]);
+        for value in [&row.source, &row.label, &row.text] {
+            hash.update((value.len() as u64).to_le_bytes());
+            hash.update(value.as_bytes());
+        }
+    }
+    hex::encode(hash.finalize())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,21 +390,4 @@ mod tests {
         tampered.transcript_quotes[0].text = "Words absent from the source".into();
         assert!(!tampered.matches_transcript(&book));
     }
-}
-
-/// Includes the projected words and attribution so an edit to an existing version also expires the grant.
-fn digest(book: &Notebook) -> String {
-    let mut hash = Sha256::new();
-    for row in &book.transcript {
-        hash.update(row.seq.to_le_bytes());
-        hash.update(row.part_index.to_le_bytes());
-        hash.update(row.start_ms.to_le_bytes());
-        hash.update(row.end_ms.to_le_bytes());
-        hash.update([u8::from(row.marker), u8::from(row.timing_unavailable)]);
-        for value in [&row.source, &row.label, &row.text] {
-            hash.update((value.len() as u64).to_le_bytes());
-            hash.update(value.as_bytes());
-        }
-    }
-    hex::encode(hash.finalize())
 }
