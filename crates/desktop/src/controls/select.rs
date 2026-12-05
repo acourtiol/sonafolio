@@ -20,6 +20,9 @@ struct State {
     open: bool,
 }
 
+type OpenSelect = Rc<dyn Fn(&mut App)>;
+type SelectValue<T> = Rc<dyn Fn(T, &mut App)>;
+
 #[derive(IntoElement)]
 pub(crate) struct Select<T: Clone + Eq + 'static> {
     id: ElementId,
@@ -29,8 +32,8 @@ pub(crate) struct Select<T: Clone + Eq + 'static> {
     options: Vec<(T, SharedString, bool)>,
     leading_icon: Option<AnyElement>,
     palette: Palette,
-    on_open: Option<Rc<dyn Fn(&mut App)>>,
-    on_select: Rc<dyn Fn(T, &mut App)>,
+    on_open: Option<OpenSelect>,
+    on_select: SelectValue<T>,
 }
 
 pub(crate) fn select<T: Clone + Eq + 'static>(

@@ -135,12 +135,10 @@ impl FollowUp {
         if !self.selected.is_empty() {
             view = view.child(button(
                 "follow-up-review-selection",
-                locale
-                    .pick(
-                        format!("Review {} selected moments…", self.selected.len()),
-                        format!("Relire les {} moments sélectionnés…", self.selected.len()),
-                    )
-                    .into(),
+                locale.pick(
+                    format!("Review {} selected moments…", self.selected.len()),
+                    format!("Relire les {} moments sélectionnés…", self.selected.len()),
+                ),
                 Reader::review_follow_up_moments,
                 cx,
             ));
@@ -252,10 +250,9 @@ impl FollowUp {
                     .aria_label(heading)
                     .child(heading),
             );
-        let mut index = 0usize;
         let reviewed = self.review_clips.as_deref().unwrap_or_default();
         let mut current_meeting = None::<PathBuf>;
-        for clip_data in reviewed {
+        for (index, clip_data) in reviewed.iter().enumerate() {
             if current_meeting.as_deref() != Some(clip_data.session_path()) {
                 current_meeting = Some(clip_data.session_path().to_path_buf());
                 content = content.child(
@@ -346,7 +343,6 @@ impl FollowUp {
             }
             clip = clip.child(context);
             content = content.child(clip);
-            index += 1;
         }
         let mut footer = div()
             .flex()
@@ -499,14 +495,17 @@ impl Reader {
             .meetings
             .iter()
             .flat_map(|meeting| {
-                meeting.moments.iter().filter_map(|entry| {
-                    view.selected
-                        .contains(&(meeting.path.clone(), entry.moment.id.clone()))
-                        .then(|| MomentSelection {
-                            session: meeting.path.clone(),
-                            moment_id: entry.moment.id.clone(),
-                        })
-                })
+                meeting
+                    .moments
+                    .iter()
+                    .filter(|entry| {
+                        view.selected
+                            .contains(&(meeting.path.clone(), entry.moment.id.clone()))
+                    })
+                    .map(|entry| MomentSelection {
+                        session: meeting.path.clone(),
+                        moment_id: entry.moment.id.clone(),
+                    })
             })
             .collect::<Vec<_>>();
         let job = uuid::Uuid::new_v4();

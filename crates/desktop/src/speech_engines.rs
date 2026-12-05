@@ -690,7 +690,7 @@ impl SpeechEngines {
             ));
         }
         if let Some(asset) = managed_runtime::available()
-            .into_iter()
+            .iter()
             .find(|asset| asset.backend == self.preference && self.engine(asset.backend).is_none())
             && (self.recommended_asset() != Some(asset) || self.resolve(external).is_some())
         {

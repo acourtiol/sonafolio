@@ -833,30 +833,28 @@ impl LocalSetup {
                     .aria_label(text.clone())
                     .child(text),
             );
-        } else if !busy {
-            if let Some(package) = self.recommended_engine() {
-                let size = size_label(package.bytes, locale);
-                let backend = if self.compute == Compute::Cpu {
-                    Compute::Cpu
-                } else {
-                    package.backend
-                };
-                panel = panel.child(button(
-                    "assistant-install-engine",
-                    locale.pick(
-                        format!(
-                            "Install assistant engine · {} · {size}",
-                            backend_label(backend, locale)
-                        ),
-                        format!(
-                            "Installer le moteur de l’assistant · {} · {size}",
-                            backend_label(backend, locale)
-                        ),
+        } else if !busy && let Some(package) = self.recommended_engine() {
+            let size = size_label(package.bytes, locale);
+            let backend = if self.compute == Compute::Cpu {
+                Compute::Cpu
+            } else {
+                package.backend
+            };
+            panel = panel.child(button(
+                "assistant-install-engine",
+                locale.pick(
+                    format!(
+                        "Install assistant engine · {} · {size}",
+                        backend_label(backend, locale)
                     ),
-                    move |reader, cx| reader.install_local(Resource::Package(package), cx),
-                    cx,
-                ));
-            }
+                    format!(
+                        "Installer le moteur de l’assistant · {} · {size}",
+                        backend_label(backend, locale)
+                    ),
+                ),
+                move |reader, cx| reader.install_local(Resource::Package(package), cx),
+                cx,
+            ));
         }
         if let Some((choice, path)) = model {
             let name = choice.map_or_else(
