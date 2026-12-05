@@ -47,6 +47,18 @@ pub struct SessionCatalog {
     pub pending_items: usize,
 }
 
+/// A plain-text comment attached to one immutable shared revision.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RevisionFeedback {
+    pub id: Uuid,
+    pub revision_id: Uuid,
+    pub created_at_unix_ms: u64,
+    pub text: String,
+}
+
+const MAX_FEEDBACK_BYTES: usize = 16 * 1024;
+const MAX_FEEDBACK_JSON_BYTES: usize = 6 * MAX_FEEDBACK_BYTES + 1024;
+
 #[derive(Serialize, Deserialize)]
 struct SharedCopy {
     item_id: Uuid,
@@ -454,6 +466,125 @@ impl Library {
             ));
         }
         Ok(directory.join(format!("{revision}.html")))
+    }
+
+    /// Attach plain-text feedback to the exact immutable revision. Feedback is local to this
+    /// shared folder; Sonafolio does not run an upload or sync operation for this write.
+    pub fn add_revision_feedback(
+        &self,
+        item: Uuid,
+        revision: Uuid,
+        text: &str,
+    ) -> io::Result<RevisionFeedback> {
+        let text = text.trim();
+        if text.is_empty() || text.len() > MAX_FEEDBACK_BYTES || text.contains('\0') {
+            return Err(invalid(
+                "feedback must contain 1 to 16384 bytes of plain text",
+            ));
+        }
+        self.read_revision(item, revision)?;
+        let directory = self.feedback_revision_directory(revision, true)?;
+        let feedback = RevisionFeedback {
+            id: Uuid::new_v4(),
+            revision_id: revision,
+            created_at_unix_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_millis()
+                .try_into()
+                .unwrap_or(u64::MAX),
+            text: text.to_owned(),
+        };
+        let path = directory.join(format!("{}.json", feedback.id));
+        let mut staged = tempfile::NamedTempFile::new_in(&directory)?;
+        serde_json::to_writer(&mut staged, &feedback).map_err(io::Error::other)?;
+        staged.as_file().sync_all()?;
+        staged
+            .persist_noclobber(path)
+            .map_err(|error| error.error)?;
+        Ok(feedback)
+    }
+
+    /// Read only feedback stored under this immutable revision. Malformed entries fail closed.
+    pub fn revision_feedback(&self, revision: Uuid) -> io::Result<Vec<RevisionFeedback>> {
+        let directory = match self.feedback_revision_directory(revision, false) {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut feedback = Vec::new();
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().is_none_or(|extension| extension != "json") {
+                continue;
+            }
+            if feedback.len() >= 512 {
+                return Err(invalid("too many feedback entries on this revision"));
+            }
+            let metadata = fs::symlink_metadata(&path)?;
+            if !metadata.file_type().is_file() || metadata.len() as usize > MAX_FEEDBACK_JSON_BYTES
+            {
+                return Err(invalid("feedback entry is not a bounded regular file"));
+            }
+            let file = File::open(&path)?;
+            let mut bytes = Vec::new();
+            file.take((MAX_FEEDBACK_JSON_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > MAX_FEEDBACK_JSON_BYTES {
+                return Err(invalid("feedback entry exceeded its size limit"));
+            }
+            let item: RevisionFeedback =
+                serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+            if item.revision_id != revision
+                || item.text.trim().is_empty()
+                || item.text.len() > MAX_FEEDBACK_BYTES
+                || item.text.contains('\0')
+                || entry.file_name() != std::ffi::OsStr::new(&format!("{}.json", item.id))
+            {
+                return Err(invalid(
+                    "feedback entry does not match its revision or filename",
+                ));
+            }
+            feedback.push(item);
+        }
+        feedback.sort_by_key(|item| (item.created_at_unix_ms, item.id));
+        Ok(feedback)
+    }
+
+    fn feedback_revision_directory(&self, revision: Uuid, create: bool) -> io::Result<PathBuf> {
+        let root = self.root.canonicalize()?;
+        let base = root.join("review-feedback");
+        if create {
+            match fs::create_dir(&base) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let metadata = fs::symlink_metadata(&base)?;
+        if !metadata.file_type().is_dir() || base.canonicalize()?.parent() != Some(&root) {
+            return Err(invalid(
+                "feedback folder must be inside the connected library",
+            ));
+        }
+        let directory = base.join(revision.to_string());
+        if create {
+            match fs::create_dir(&directory) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let metadata = fs::symlink_metadata(&directory)?;
+        if !metadata.file_type().is_dir()
+            || directory.canonicalize()?.parent() != Some(&base.canonicalize()?)
+        {
+            return Err(invalid(
+                "revision feedback folder must be confined to the shared library",
+            ));
+        }
+        Ok(directory)
     }
 
     /// Connect a user-selected sync folder. A new marker is created only in a dedicated empty
@@ -1072,6 +1203,66 @@ mod tests {
         fs::remove_dir(path.parent().unwrap()).unwrap();
         fs::write(path.parent().unwrap(), b"Unexpected file").unwrap();
         assert!(library.reviewed_minutes_destination(revision).is_err());
+    }
+
+    #[test]
+    fn revision_feedback_is_scoped_to_exact_revision() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = Library::initialize(temp.path()).unwrap();
+        let item = Uuid::new_v4();
+        let source_root = tempfile::tempdir().unwrap();
+        write_session(source_root.path(), "meeting", "first");
+        let first = library
+            .publish(item, None, source_root.path())
+            .unwrap()
+            .revision_id;
+        write_session(source_root.path(), "meeting", "second");
+        let second = library
+            .publish(item, Some(first), source_root.path())
+            .unwrap()
+            .revision_id;
+        let text = format!("Please check this paragraph.\n{}", "\t".repeat(12_000)) + "End";
+        let saved = library.add_revision_feedback(item, first, &text).unwrap();
+        assert_eq!(saved.text, text);
+        assert!(
+            library
+                .add_revision_feedback(item, Uuid::new_v4(), "Missing")
+                .is_err()
+        );
+        assert_eq!(saved.revision_id, first);
+        assert_eq!(library.revision_feedback(first).unwrap(), vec![saved]);
+        assert!(library.revision_feedback(second).unwrap().is_empty());
+    }
+
+    #[test]
+    fn malformed_revision_feedback_fails_closed() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = Library::initialize(temp.path()).unwrap();
+        let revision = Uuid::new_v4();
+        let directory = library.feedback_revision_directory(revision, true).unwrap();
+        fs::write(
+            directory.join(format!("{}.json", Uuid::new_v4())),
+            b"not-json",
+        )
+        .unwrap();
+        assert_eq!(
+            library.revision_feedback(revision).unwrap_err().kind(),
+            io::ErrorKind::Other
+        );
+        assert!(
+            library
+                .add_revision_feedback(Uuid::new_v4(), revision, " \n ")
+                .is_err()
+        );
+        assert!(
+            library
+                .add_revision_feedback(
+                    Uuid::new_v4(),
+                    revision,
+                    &"x".repeat(MAX_FEEDBACK_BYTES + 1)
+                )
+                .is_err()
+        );
     }
 
     #[test]

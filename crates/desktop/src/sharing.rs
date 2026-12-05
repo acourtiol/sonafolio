@@ -122,6 +122,94 @@ impl PublishDialog {
 }
 
 impl Reader {
+    pub(super) fn save_revision_feedback(&mut self, cx: &mut Context<Self>) {
+        let (Some(shared), Some(revision)) = (&self.library, &self.shared_revision) else {
+            return;
+        };
+        if self.loading {
+            return;
+        }
+        let folder = shared.folder.clone();
+        let (item_id, revision_id) = (revision.item_id, revision.revision_id);
+        let text = self.revision_feedback_input.read(cx).value().to_owned();
+        if text.trim().is_empty() {
+            return;
+        }
+        self.loading = true;
+        let locale = language(cx);
+        self.status = locale.text("saving-revision-feedback").into();
+        cx.notify();
+        cx.spawn(async move |reader, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let library = folder.open()?;
+                    library.add_revision_feedback(item_id, revision_id, &text)
+                })
+                .await;
+            _ = reader.update(cx, |reader, cx| {
+                reader.loading = false;
+                match result {
+                    Ok(feedback) => {
+                        reader.revision_feedback.push(feedback);
+                        reader
+                            .revision_feedback_input
+                            .update(cx, |input, cx| input.clear(cx));
+                        reader.status = language(cx).text("revision-feedback-saved").into();
+                    }
+                    Err(error) => {
+                        reader.status = language(cx).message(
+                            "could-not-save-revision-feedback",
+                            &[("error", error.to_string())],
+                        )
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn update_revision_feedback(
+        &mut self,
+        feedback: io::Result<Vec<sonafolio_library_sync::RevisionFeedback>>,
+        cx: &mut Context<Self>,
+    ) {
+        match feedback {
+            Ok(feedback) => self.revision_feedback = feedback,
+            Err(error) => {
+                self.status = language(cx).message(
+                    "could-not-read-revision-feedback",
+                    &[("error", error.to_string())],
+                );
+            }
+        }
+    }
+
+    fn refresh_revision_feedback(&mut self, cx: &mut Context<Self>) {
+        let (Some(shared), Some(revision)) = (&self.library, &self.shared_revision) else {
+            return;
+        };
+        if self.loading {
+            return;
+        }
+        let folder = shared.folder.clone();
+        let revision = revision.revision_id;
+        self.loading = true;
+        cx.spawn(async move |reader, cx| {
+            let feedback = cx
+                .background_spawn(async move { folder.open()?.revision_feedback(revision) })
+                .await;
+            _ = reader.update(cx, |reader, cx| {
+                reader.loading = false;
+                reader.status.clear();
+                reader.update_revision_feedback(feedback, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn render_shared_folder_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = language(cx);
         let mut actions = div().flex().flex_wrap().gap_2();
@@ -432,6 +520,59 @@ impl Reader {
         })
         .detach();
     }
+}
+
+pub(super) fn render_revision_feedback(
+    reader: &Reader,
+    cx: &mut Context<Reader>,
+) -> impl IntoElement {
+    let locale = language(cx);
+    let mut list = div().flex().flex_col().gap_2();
+    for item in &reader.revision_feedback {
+        list = list.child(div().text_sm().child(item.text.clone()));
+    }
+    div()
+        .id("shared-revision-feedback")
+        .flex()
+        .flex_col()
+        .gap_2()
+        .mt_4()
+        .child(
+            div()
+                .id("shared-revision-feedback-heading")
+                .role(Role::Heading)
+                .aria_level(3)
+                .child(locale.text("revision-feedback")),
+        )
+        .child(
+            div()
+                .text_sm()
+                .child(locale.text("revision-feedback-shared-with-folder")),
+        )
+        .child(reader.revision_feedback_input.clone())
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(button(
+                    "save-revision-feedback",
+                    locale.text("save-feedback").into(),
+                    Reader::save_revision_feedback,
+                    cx,
+                ))
+                .child(button(
+                    "refresh-revision-feedback",
+                    locale.text("refresh").into(),
+                    Reader::refresh_revision_feedback,
+                    cx,
+                )),
+        )
+        .child(
+            list.max_h(gpui::px(180.))
+                .id("shared-revision-feedback-list")
+                .overflow_y_scroll(),
+        )
 }
 
 fn shared_folder_path(label: &str, path: &Path) -> impl IntoElement {

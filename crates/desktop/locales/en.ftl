@@ -1979,3 +1979,12 @@ choose-earlier-decision = This replaces an earlier decision…
 open-earlier-decision = Open earlier decision
 clear-earlier-decision = Remove decision link
 no-earlier-decisions-in-scope = No earlier decisions in this meeting series or collection.
+
+feedback-for-this-revision = Feedback for this revision
+revision-feedback = Revision feedback
+save-feedback = Save feedback
+saving-revision-feedback = Saving feedback…
+revision-feedback-saved = Feedback saved in the shared folder.
+could-not-save-revision-feedback = Could not save feedback: { $error }
+could-not-read-revision-feedback = Could not read feedback: { $error }
+revision-feedback-shared-with-folder = Anyone with access to this shared folder can read your feedback.

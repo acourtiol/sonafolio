@@ -1979,3 +1979,12 @@ choose-earlier-decision = Cette décision en remplace une autre…
 open-earlier-decision = Ouvrir la décision précédente
 clear-earlier-decision = Retirer le lien entre les décisions
 no-earlier-decisions-in-scope = Aucune décision antérieure dans cette série ou collection.
+
+feedback-for-this-revision = Commentaire sur cette version
+revision-feedback = Commentaires sur cette version
+save-feedback = Enregistrer le commentaire
+saving-revision-feedback = Enregistrement du commentaire…
+revision-feedback-saved = Commentaire enregistré dans le dossier partagé.
+could-not-save-revision-feedback = Impossible d’enregistrer le commentaire : { $error }
+could-not-read-revision-feedback = Impossible de lire les commentaires : { $error }
+revision-feedback-shared-with-folder = Toute personne ayant accès à ce dossier partagé peut lire vos commentaires.

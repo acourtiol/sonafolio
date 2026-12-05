@@ -168,6 +168,8 @@ struct Reader {
     shared_publish: Option<sharing::PublishDialog>,
     snapshot: Option<TempDir>,
     shared_revision: Option<SessionRevision>,
+    revision_feedback: Vec<sonafolio_library_sync::RevisionFeedback>,
+    revision_feedback_input: gpui::Entity<text_entry::multiline::MultilineTextInput>,
     recording: recording::RecordingPanel,
     microphone_test: microphone_test::MicrophoneTest,
     recording_indicator: recording_indicator::IndicatorHost,
@@ -274,6 +276,13 @@ impl Reader {
         });
         let library_filter_input =
             cx.new(|cx| text_entry::TextEntry::localized(cx.focus_handle(), "filter-recordings"));
+        let revision_feedback_input = cx.new(|cx| {
+            text_entry::multiline::MultilineTextInput::new(
+                cx.focus_handle(),
+                language(cx).text("feedback-for-this-revision"),
+            )
+            .with_height(px(96.))
+        });
         let observe_library_filter = cx.observe(&library_filter_input, |reader, _, cx| {
             reader.search_local_library(cx);
         });
@@ -359,6 +368,8 @@ impl Reader {
             shared_publish: None,
             snapshot: None,
             shared_revision: None,
+            revision_feedback: Vec::new(),
+            revision_feedback_input,
             recording: recording::RecordingPanel::from_preferences(&preferences),
             microphone_test: Default::default(),
             companion: companion::Companion::with_trust(preferences.chrome_companion_trust.clone()),
@@ -678,18 +689,25 @@ impl Reader {
                 .background_spawn(async move {
                     let staging = tempfile::tempdir()?;
                     let path = staging.path().join("notebook");
-                    folder.open()?.materialize(item, revision_id, &path)?;
+                    let library = folder.open()?;
+                    library.materialize(item, revision_id, &path)?;
                     let notebook = Notebook::open(&path)?;
-                    Ok::<_, io::Error>((staging, notebook))
+                    let feedback = library.revision_feedback(revision_id);
+                    Ok::<_, io::Error>((staging, notebook, feedback))
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
                 match result {
-                    Ok((staging, notebook)) => {
+                    Ok((staging, notebook, feedback)) => {
                         reader.show_notebook(notebook);
                         reader.snapshot = Some(staging);
                         reader.shared_revision = Some(revision);
+                        reader.revision_feedback.clear();
+                        reader.update_revision_feedback(feedback, cx);
+                        reader
+                            .revision_feedback_input
+                            .update(cx, |input, cx| input.clear(cx));
                     }
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
                         reader.status = language(cx)
@@ -1134,6 +1152,9 @@ impl Render for Reader {
                 );
             }
             body = body.child(controls);
+            if self.shared_revision.is_some() {
+                body = body.child(sharing::render_revision_feedback(self, cx));
+            }
             if !editing && tab == workspace::NotebookTab::Transcript {
                 if book.transcript.is_empty() {
                     body = body.child(
