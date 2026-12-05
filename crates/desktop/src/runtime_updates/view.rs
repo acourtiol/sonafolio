@@ -229,6 +229,8 @@ fn name(id: &str) -> &str {
         "speakers" => "Sherpa-ONNX",
         "speech-openvino" => "Intel OpenVINO",
         "speech-cpu" => "Whisper CPU",
+        "speech-metal" => "Whisper Metal",
+        "speech-coreml" => "Whisper Core ML",
         "speech-vulkan" => "Whisper Vulkan (Unsloth)",
         id if id.starts_with("speech-rocm-") => "Whisper ROCm (Unsloth)",
         "speech-cuda" => "Whisper CUDA",

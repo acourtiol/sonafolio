@@ -31,6 +31,10 @@ pub(super) fn verify(
                 .parent()
                 .and_then(Path::parent)
                 .ok_or_else(|| failure("Missing speaker runtime directory"))?;
+            #[cfg(target_os = "macos")]
+            for name in ["libsherpa-onnx-c-api.dylib", "libonnxruntime.dylib"] {
+                sonafolio_app_updates::runtimes::verify_macos_code(&root.join("lib").join(name))?;
+            }
             run(Command::new(helper).arg("--probe").arg(root), cancel)?;
         }
         "speech-openvino" => {
@@ -75,39 +79,69 @@ pub(super) fn verify(
             };
             let transcript = sonafolio_speech::Transcriber::new(&config)
                 .transcribe_wav_bytes(sample.full_wav_bytes().to_vec(), cancel)?;
-            if !transcript
-                .segments
-                .iter()
-                .any(|segment| segment.text.chars().any(char::is_alphanumeric))
-            {
-                return Err(failure(
-                    "OpenVINO did not transcribe the health sample on the selected device.",
-                ));
-            }
-        }
-        "speech-cpu" => {
-            let model = local_whisper_model(cancel)?
-                .ok_or_else(|| failure("Install a Whisper model to qualify the CPU runtime."))?;
-            let sample = crate::model_guide::calibration::bundled_pilot_sample(cancel)?;
-            let config = sonafolio_speech::Configuration {
-                executable: path.to_owned(),
-                model,
-                language: Some("en".into()),
-                prompt: None,
-                runtime: sonafolio_speech::Runtime::WhisperCpp { cpu_only: true },
-                fallbacks: Vec::new(),
-                timeout: Duration::from_secs(60),
+            let expected = if device == "NPU" {
+                sonafolio_speech::OpenVinoDevice::Npu
+            } else {
+                sonafolio_speech::OpenVinoDevice::Gpu
             };
-            let transcript = sonafolio_speech::Transcriber::new(&config)
-                .transcribe_wav_bytes(sample.full_wav_bytes().to_vec(), cancel)?;
-            if transcript.backend != "cpu"
+            if transcript.backend != expected.backend()
                 || !transcript
                     .segments
                     .iter()
                     .any(|segment| segment.text.chars().any(char::is_alphanumeric))
             {
                 return Err(failure(
-                    "The publisher CPU engine did not transcribe the health sample.",
+                    "OpenVINO did not transcribe the health sample on the selected device.",
+                ));
+            }
+        }
+        "speech-cpu" | "speech-metal" | "speech-coreml" => {
+            use sonafolio_speech::Runtime;
+            #[cfg(target_os = "macos")]
+            sonafolio_app_updates::runtimes::verify_macos_code(path)?;
+            let (model, runtime, backend) = match id {
+                "speech-coreml" => {
+                    let model = local_whisper_candidates()?
+                        .into_iter()
+                        .find(|model| sonafolio_speech::has_coreml_encoder(&model.path))
+                        .ok_or_else(|| {
+                            failure("Install a matching Core ML encoder to qualify this runtime.")
+                        })?;
+                    sonafolio_speech::verify_speech_model(&model, cancel)?;
+                    (model.path, Runtime::WhisperCppCoreMl, "coreml")
+                }
+                id => {
+                    let model = local_whisper_model(cancel)?.ok_or_else(|| {
+                        failure("Install a Whisper model to qualify this runtime.")
+                    })?;
+                    let cpu_only = id == "speech-cpu";
+                    (
+                        model,
+                        Runtime::WhisperCpp { cpu_only },
+                        if cpu_only { "cpu" } else { "metal" },
+                    )
+                }
+            };
+            let sample = crate::model_guide::calibration::bundled_pilot_sample(cancel)?;
+            let config = sonafolio_speech::Configuration {
+                executable: path.to_owned(),
+                model,
+                language: Some("en".into()),
+                prompt: None,
+                runtime,
+                fallbacks: Vec::new(),
+                timeout: Duration::from_secs(60),
+            };
+            let transcript = sonafolio_speech::Transcriber::new(&config)
+                .transcribe_wav_bytes(sample.full_wav_bytes().to_vec(), cancel)?;
+            if transcript.backend != backend
+                || !transcript
+                    .segments
+                    .iter()
+                    .any(|segment| segment.text.chars().any(char::is_alphanumeric))
+            {
+                return Err(failure(
+                    "Whisper did not transcribe the health sample on the expected backend.",
                 ));
             }
         }

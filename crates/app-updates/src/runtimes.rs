@@ -63,6 +63,8 @@ pub fn github_supported_components(platform: RuntimePlatform) -> Vec<&'static st
         "assistant-cuda",
         "assistant-rocm",
         "speech-cpu",
+        "speech-metal",
+        "speech-coreml",
         "speech-vulkan",
         "speech-rocm-gfx1103",
         "speech-rocm-gfx1150",
@@ -110,6 +112,42 @@ pub struct RuntimeUpdate {
     entry: PathBuf,
 }
 impl RuntimeUpdate {
+    pub(crate) fn asset_digests(&self) -> BTreeMap<String, String> {
+        self.assets
+            .iter()
+            .map(|pin| (pin.url.to_string(), hex::encode(pin.sha256)))
+            .collect()
+    }
+
+    pub(crate) fn prepare(&self, staging: &Path, cancelled: &AtomicBool) -> io::Result<()> {
+        validate_update(self)?;
+        for (index, pin) in self.assets.iter().enumerate() {
+            check_cancelled(cancelled)?;
+            let archive_path = staging.join(&pin.name);
+            download_asset(pin, &archive_path, cancelled)?;
+            if index == 1 && (self.id == "speech-vulkan" || self.id.starts_with("speech-rocm-")) {
+                unsloth::extract_ggml(
+                    &archive_path,
+                    staging,
+                    &pin.name,
+                    self.id != "speech-vulkan",
+                    cancelled,
+                )?;
+            } else {
+                extract_archive(&archive_path, staging, &pin.name, cancelled)?;
+            }
+            fs::remove_file(archive_path)?;
+        }
+        #[cfg(target_os = "macos")]
+        if self.platform == RuntimePlatform::MacosAarch64 && self.repo == "sonafolio" {
+            verify_macos_code(&staging.join(&self.entry))?;
+            if self.id == "speakers-native" {
+                verify_macos_code(&staging.join("lib/libonnxruntime.dylib"))?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -172,7 +210,11 @@ impl GithubRuntimeProvider {
                         | AssetPattern::WhisperLinuxCpu
                         | AssetPattern::WhisperCuda
                 ) && Spec::whisper_revision(&release.tag_name).is_some());
-            if release.draft || (release.prerelease && !nightly_build) {
+            let runtime_pack = matches!(spec.assets, AssetPattern::MacRuntime(_));
+            if release.draft
+                || (runtime_pack && !release.prerelease)
+                || (release.prerelease && !nightly_build && !runtime_pack)
+            {
                 continue;
             }
             let mut selected = Vec::new();
@@ -312,24 +354,7 @@ impl GithubRuntimeProvider {
         let staging = TempBuilder::new()
             .prefix(".stage-")
             .tempdir_in(&component)?;
-        for (index, pin) in update.assets.iter().enumerate() {
-            check_cancelled(cancelled)?;
-            let archive_path = staging.path().join(&pin.name);
-            download_asset(pin, &archive_path, cancelled)?;
-            if index == 1 && (update.id == "speech-vulkan" || update.id.starts_with("speech-rocm-"))
-            {
-                unsloth::extract_ggml(
-                    &archive_path,
-                    staging.path(),
-                    &pin.name,
-                    update.id != "speech-vulkan",
-                    cancelled,
-                )?;
-            } else {
-                extract_archive(&archive_path, staging.path(), &pin.name, cancelled)?;
-            }
-            fs::remove_file(archive_path)?;
-        }
+        update.prepare(staging.path(), cancelled)?;
         check_cancelled(cancelled)?;
         let executable = staging.path().join(&update.entry);
         ensure_regular_file(&executable)?;
@@ -682,6 +707,7 @@ struct Spec {
     entry: EntryPattern,
 }
 enum AssetPattern {
+    MacRuntime(&'static str),
     VersionedFastFlow,
     FfmpegN91,
     LlamaCpu,
@@ -704,6 +730,11 @@ enum EntryPattern {
 impl Spec {
     fn assets_for(&self, tag: &str) -> Vec<String> {
         match self.assets {
+            AssetPattern::MacRuntime(component) => self
+                .revision_for(tag)
+                .map(|_| format!("sonafolio-{component}-macos-arm64.tar.gz"))
+                .into_iter()
+                .collect(),
             AssetPattern::VersionedFastFlow => vec![format!(
                 "fastflowlm_{}_windows_amd64.zip",
                 tag.trim_start_matches('v')
@@ -754,6 +785,12 @@ impl Spec {
     }
     fn revision_for(&self, tag: &str) -> Option<u64> {
         match self.assets {
+            AssetPattern::MacRuntime(_) => tag
+                .strip_prefix("runtime-macos-v1-")?
+                .parse::<u64>()
+                .ok()
+                .filter(|revision| *revision > 0),
+
             AssetPattern::LlamaCpu
             | AssetPattern::LlamaVulkan
             | AssetPattern::LlamaCuda
@@ -871,6 +908,23 @@ fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
             }),
             entry: EntryPattern::Fixed("whisper-server.exe"),
         });
+    }
+    if platform == RuntimePlatform::MacosAarch64 {
+        let (component, entry) = match id {
+            "speech-cpu" => ("speech-cpu", "bin/whisper-cli"),
+            "speech-metal" => ("speech-metal", "bin/whisper-cli"),
+            "speech-coreml" => ("speech-coreml", "bin/whisper-cli"),
+            "speakers-native" => ("speakers", "lib/libsherpa-onnx-c-api.dylib"),
+            _ => ("", ""),
+        };
+        if !component.is_empty() {
+            return Some(Spec {
+                owner: "acourtiol",
+                repo: "sonafolio",
+                assets: AssetPattern::MacRuntime(component),
+                entry: EntryPattern::Fixed(entry),
+            });
+        }
     }
     match (id, platform) {
         ("assistant-cpu", RuntimePlatform::WindowsX86_64) => Some(Spec {
@@ -1103,6 +1157,15 @@ fn validate_update(u: &RuntimeUpdate) -> io::Result<()> {
     let assets_match = u.assets.len() == expected.len()
         && u.assets.iter().zip(expected).all(|(a, name)| {
             a.name == name
+                && (!matches!(spec.assets, AssetPattern::MacRuntime(_))
+                    || (a.url.host_str() == Some("github.com")
+                        && a.url.path()
+                            == format!(
+                                "/{}/{}/releases/download/{}/{}",
+                                spec.owner, spec.repo, u.version, name
+                            )
+                        && a.url.query().is_none()
+                        && a.url.fragment().is_none()))
                 && (!matches!(spec.assets, AssetPattern::FfmpegN91) || spec.matches_asset(&a.name))
         });
     let repo_match = u.owner == spec.owner && u.repo == spec.repo;
@@ -1114,6 +1177,48 @@ fn validate_update(u: &RuntimeUpdate) -> io::Result<()> {
             .any(|a| a.size == 0 || a.size > ASSET_MAX || !allowed_download_url(&a.url))
     {
         return Err(invalid("The selected runtime release is invalid."));
+    }
+    Ok(())
+}
+
+/// Verify downloaded native code before starting a process or loading a library.
+#[cfg(target_os = "macos")]
+pub fn verify_macos_code(path: &Path) -> io::Result<()> {
+    use std::process::Command;
+
+    fn team(path: &Path) -> io::Result<Option<String>> {
+        ensure_regular_file(path)?;
+        let output = Command::new("/usr/bin/codesign")
+            .args(["--display", "--verbose=4"])
+            .arg(path)
+            .output()?;
+        if !output.status.success() {
+            return Err(invalid("Cannot read the macOS code signing identity."));
+        }
+        let info = String::from_utf8_lossy(&output.stderr);
+        if let Some(team) = info
+            .lines()
+            .find_map(|line| line.strip_prefix("TeamIdentifier="))
+            .filter(|value| *value != "not set" && !value.is_empty())
+        {
+            return Ok(Some(team.to_owned()));
+        }
+        if info.lines().any(|line| line == "Signature=adhoc") {
+            return Ok(None);
+        }
+        Err(invalid("The macOS code signing identity is missing."))
+    }
+
+    if !Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict"])
+        .arg(path)
+        .status()?
+        .success()
+        || team(path)? != team(&std::env::current_exe()?)?
+    {
+        return Err(invalid(
+            "The macOS runtime signature does not match Sonafolio.",
+        ));
     }
     Ok(())
 }

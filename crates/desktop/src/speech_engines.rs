@@ -421,7 +421,7 @@ impl SpeechEngines {
         if cfg!(all(
             any(windows, target_os = "linux"),
             target_arch = "x86_64"
-        )) && self.engine(Compute::Cpu).is_none()
+        )) || sonafolio_speech::supports_mlx()
         {
             candidates.push(Compute::Cpu);
         }
@@ -435,7 +435,12 @@ impl SpeechEngines {
             candidates.push(Compute::Cuda);
         }
         if sonafolio_speech::supports_mlx() {
-            candidates.extend([Compute::CoreMl, Compute::Metal]);
+            if matches!(self.preference, Compute::Automatic | Compute::Metal) {
+                candidates.push(Compute::Metal);
+            }
+            if self.preference == Compute::CoreMl {
+                candidates.push(Compute::CoreMl);
+            }
         }
         if self.amd_npu_present {
             candidates.push(Compute::FastFlowLmNpu);
@@ -652,6 +657,8 @@ impl SpeechEngines {
             let available = matches!(backend, Compute::Automatic | Compute::Cpu)
                 || self.asset_for_backend(backend).is_some()
                 || (backend == Compute::Rocm && self.rocm_runtime_id().is_some())
+                || (sonafolio_speech::supports_mlx()
+                    && matches!(backend, Compute::Metal | Compute::CoreMl))
                 || self.engine(backend).is_some();
             if !available && backend != self.preference {
                 continue;
@@ -889,7 +896,8 @@ fn bundled_executable(backend: Compute) -> Option<PathBuf> {
         match backend {
             Compute::Cpu => "whisper-cli-cpu",
             Compute::CoreMl => "whisper-cli-coreml",
-            _ => cli_name(),
+            Compute::Metal => cli_name(),
+            _ => return None,
         },
     ) {
         return Some(path);
@@ -1175,6 +1183,18 @@ impl Reader {
         self.status.clear();
         if backend == Compute::Rocm {
             self.request_rocm_runtime_check(cx);
+        } else if sonafolio_speech::supports_mlx() {
+            let component = match backend {
+                Compute::Metal => Some("speech-metal"),
+                Compute::CoreMl => Some("speech-coreml"),
+                Compute::Cpu => Some("speech-cpu"),
+                _ => None,
+            };
+            if let Some(component) = component
+                && crate::runtime_updates::active_path(component).is_none()
+            {
+                self.request_runtime_component(component, cx);
+            }
         }
         if self.recording.visible || self.settings_open {
             self.scan_models(cx);

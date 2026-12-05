@@ -1084,14 +1084,15 @@ impl Reader {
         onboarding: bool,
         cx: &mut Context<Self>,
     ) {
-        let accelerator = match self
+        let backend = self
             .recording
             .engines
             .resolve(self.recording.custom_whisper())
             .map(|engine| engine.backend)
-        {
-            Some(Compute::CoreMl) => Some(SpeechAccelerator::CoreMl),
-            Some(Compute::OpenVinoNpu | Compute::OpenVinoGpu) => Some(SpeechAccelerator::OpenVino),
+            .unwrap_or(self.recording.engines.preference);
+        let accelerator = match backend {
+            Compute::CoreMl => Some(SpeechAccelerator::CoreMl),
+            Compute::OpenVinoNpu | Compute::OpenVinoGpu => Some(SpeechAccelerator::OpenVino),
             _ => None,
         };
         let model_bytes = model.download_bytes().unwrap_or_default();

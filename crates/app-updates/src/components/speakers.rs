@@ -1,5 +1,5 @@
 use super::{Asset, Component, Recipe, fetch, invalid};
-use crate::runtimes::RuntimePlatform;
+use crate::runtimes::{GithubRuntimeProvider, RuntimePlatform, RuntimeUpdate};
 use bzip2::read::BzDecoder;
 use reqwest::blocking::Client;
 use serde::Deserialize;
@@ -28,6 +28,7 @@ struct Named {
 #[derive(Clone, Debug)]
 pub(super) struct Pack {
     sdk: Option<Asset>,
+    signed_sdk: Option<RuntimeUpdate>,
     files: BTreeMap<String, String>,
     embedding: Asset,
     segmentation: Asset,
@@ -53,6 +54,7 @@ pub(super) fn discover(platform: RuntimePlatform) -> io::Result<Component> {
             RuntimePlatform::WindowsX86_64 | RuntimePlatform::LinuxX86_64
         )
         .then(|| pins.runtimes[key].clone()),
+        signed_sdk: None,
         files: pins.runtime_files[key].clone(),
         embedding: pins.models["campplus"].clone(),
         segmentation: pins.models["segmentation_archive"].clone(),
@@ -67,9 +69,38 @@ pub(super) fn discover(platform: RuntimePlatform) -> io::Result<Component> {
     })
 }
 
+/// Keep the native SDK and speaker models in the same transactional installation.
+pub(super) fn discover_macos(
+    current: Option<u64>,
+    cancel: &AtomicBool,
+) -> io::Result<Option<Component>> {
+    const MAC_PACK_BASE: u64 = 3_000_000;
+    let Some(sdk) = GithubRuntimeProvider.discover(
+        RuntimePlatform::MacosAarch64,
+        "speakers-native",
+        current.and_then(|number| number.checked_sub(MAC_PACK_BASE)),
+        cancel,
+    )?
+    else {
+        return Ok(None);
+    };
+    let mut component = discover(RuntimePlatform::MacosAarch64)?;
+    component.revision = sdk
+        .revision()
+        .checked_add(MAC_PACK_BASE)
+        .ok_or_else(|| invalid("Invalid macOS speaker pack revision"))?;
+    component.version = format!("{} · {}", component.version, sdk.version());
+    let Recipe::Speakers(pack) = &mut component.recipe else {
+        unreachable!("speaker discovery always returns a speaker pack");
+    };
+    pack.signed_sdk = Some(sdk);
+    Ok(Some(component))
+}
+
 impl Pack {
     pub(super) fn bytes(&self) -> u64 {
         self.sdk.as_ref().map_or(0, |sdk| sdk.bytes)
+            + self.signed_sdk.as_ref().map_or(0, RuntimeUpdate::bytes)
             + self.embedding.bytes
             + self.segmentation.bytes
             + self.licenses.iter().map(|l| l.asset.bytes).sum::<u64>()
@@ -80,6 +111,11 @@ impl Pack {
             .chain([&self.embedding, &self.segmentation])
             .chain(self.licenses.iter().map(|license| &license.asset))
             .map(|asset| (asset.url.clone(), asset.sha256.clone()))
+            .chain(
+                self.signed_sdk
+                    .iter()
+                    .flat_map(RuntimeUpdate::asset_digests),
+            )
             .collect()
     }
 
@@ -94,6 +130,9 @@ impl Pack {
             let sdk = temp.path().join("sdk.tar.bz2");
             fetch::download(client, asset, &sdk, cancel)?;
             unpack(&sdk, stage, &self.files, cancel)?;
+        }
+        if let Some(sdk) = &self.signed_sdk {
+            sdk.prepare(stage, cancel)?;
         }
         let models = stage.join("models");
         fs::create_dir_all(&models)?;

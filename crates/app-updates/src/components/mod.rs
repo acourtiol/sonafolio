@@ -111,6 +111,9 @@ pub fn discover(
     cancel: &AtomicBool,
 ) -> io::Result<Option<Component>> {
     fetch::check(cancel)?;
+    if id == "speakers" && platform == RuntimePlatform::MacosAarch64 {
+        return speakers::discover_macos(current, cancel);
+    }
     let pack = match id {
         "speech-openvino" if platform == RuntimePlatform::WindowsX86_64 => {
             match openvino::discover(cancel) {

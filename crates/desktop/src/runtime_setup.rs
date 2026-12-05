@@ -135,18 +135,32 @@ impl Resource {
         }
     }
 
-    fn install(self, transfer: &Transfer) -> io::Result<PathBuf> {
+    fn install(
+        self,
+        transfer: &Transfer,
+        health_model: Option<&(PathBuf, &'static str)>,
+    ) -> io::Result<PathBuf> {
         let cancelled = &transfer.cancelled;
         let received = &transfer.received;
         let missing_folder = || io::Error::other("The local app folder is unavailable.");
         match self {
-            Self::Package(package) => runtime_tools::install(
-                &runtime_root().ok_or_else(missing_folder)?,
-                package,
-                None,
-                cancelled,
-                received,
-            ),
+            Self::Package(package) => {
+                if let Some(path) = crate::runtime_updates::install_first(
+                    &runtime_component_id(package),
+                    health_model,
+                    None,
+                    cancelled,
+                )? {
+                    return Ok(path);
+                }
+                runtime_tools::install(
+                    &runtime_root().ok_or_else(missing_folder)?,
+                    package,
+                    None,
+                    cancelled,
+                    received,
+                )
+            }
             Self::WhisperRuntime(asset) => sonafolio_speech::managed_runtime::install(
                 &runtime_root().ok_or_else(missing_folder)?,
                 asset,
@@ -347,15 +361,15 @@ impl LocalSetup {
             .into_iter()
             .map(Resource::WhisperRuntime)
             .collect();
-        if self.engine().is_none()
-            && let Some(package) = self.recommended_engine()
-        {
-            resources.push(Resource::Package(package));
-        }
         if self.model().is_none()
             && let Some(model) = self.model_order().into_iter().next()
         {
             resources.push(Resource::Model(model));
+        }
+        if self.engine().is_none()
+            && let Some(package) = self.recommended_engine()
+        {
+            resources.push(Resource::Package(package));
         }
         if self.semantic.enabled
             && self.embedding_model().is_none()
@@ -1518,6 +1532,7 @@ impl Reader {
             return;
         }
         let locale = language(cx);
+        let health_model = self.local_setup.health_model();
         let transfer = Arc::new(Transfer {
             resource,
             cancelled: AtomicBool::new(false),
@@ -1528,7 +1543,7 @@ impl Reader {
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let result = cx
-                .background_spawn(async move { resource.install(&transfer) })
+                .background_spawn(async move { resource.install(&transfer, health_model.as_ref()) })
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.local_setup.transfer = None;

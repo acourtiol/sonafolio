@@ -220,6 +220,8 @@ const COMPONENTS: &[&str] = &[
     "assistant-vulkan",
     "assistant-cuda",
     "speech-cpu",
+    "speech-metal",
+    "speech-coreml",
     "speech-vulkan",
     "speech-cuda",
     "assistant-rocm",
@@ -301,6 +303,49 @@ fn include_managed_cuda(
     Some(revision)
 }
 
+fn discover_offer(
+    platform: RuntimePlatform,
+    id: &str,
+    revision: Option<u64>,
+    cancel: &AtomicBool,
+) -> io::Result<Option<Offer>> {
+    match id {
+        "speakers" | "speech-openvino" => {
+            components::discover(platform, id, revision, cancel).map(|p| p.map(Offer::Component))
+        }
+        "media-ffmpeg" if platform == RuntimePlatform::MacosAarch64 => {
+            components::discover(platform, id, revision, cancel).map(|p| p.map(Offer::Component))
+        }
+        _ => GithubRuntimeProvider
+            .discover(platform, id, revision, cancel)
+            .map(|p| p.map(Offer::Github)),
+    }
+}
+
+/// Install from the same publisher recipe used by background updates. A missing
+/// offer permits the caller to use its qualified bootstrap package.
+pub(super) fn install_first(
+    id: &str,
+    model: Option<&(PathBuf, &'static str)>,
+    legacy_root: Option<&Path>,
+    cancel: &AtomicBool,
+) -> io::Result<Option<PathBuf>> {
+    let Some((root, platform)) = cache_root().zip(RuntimePlatform::current()) else {
+        return Ok(None);
+    };
+    if let Some(path) = runtimes::latest_path(&root, id)? {
+        return Ok(Some(path));
+    }
+    let offer = match discover_offer(platform, id, None, cancel) {
+        Ok(offer) => offer,
+        Err(_) if !cancel.load(Ordering::Acquire) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    offer
+        .map(|offer| offer.install(&root, model, legacy_root, cancel))
+        .transpose()
+}
+
 fn discover(
     root: &Path,
     platform: RuntimePlatform,
@@ -324,12 +369,26 @@ fn discover(
             break;
         }
         let offer = (|| {
-            #[cfg(all(windows, target_arch = "x86_64"))]
-            if (matches!(id.as_str(), "speech-vulkan" | "speech-cuda")
-                || id.starts_with("speech-rocm-"))
-                && health::local_whisper_candidates()?.is_empty()
+            if matches!(
+                id.as_str(),
+                "speech-cpu"
+                    | "speech-metal"
+                    | "speech-coreml"
+                    | "speech-openvino"
+                    | "speech-vulkan"
+                    | "speech-cuda"
+            ) || id.starts_with("speech-rocm-")
             {
-                return Ok(None);
+                let models = health::local_whisper_candidates()?;
+                if !models.iter().any(|model| match id.as_str() {
+                    "speech-coreml" => sonafolio_speech::has_coreml_encoder(&model.path),
+                    "speech-openvino" => {
+                        sonafolio_speech::openvino::model_name(&model.path).is_ok()
+                    }
+                    _ => true,
+                }) {
+                    return Ok(None);
+                }
             }
             let active = installed(root, &id)?;
             let revision = active.map(|(revision, _)| revision).or_else(|| {
@@ -340,19 +399,7 @@ fn discover(
                 }
             });
             let revision = revision.max(held.get(&id).copied());
-            match id.as_str() {
-                "media-ffmpeg" if platform == RuntimePlatform::MacosAarch64 => {
-                    components::discover(platform, &id, revision, cancel)
-                        .map(|p| p.map(Offer::Component))
-                }
-                "speakers" | "speech-openvino" => {
-                    components::discover(platform, &id, revision, cancel)
-                        .map(|p| p.map(Offer::Component))
-                }
-                _ => GithubRuntimeProvider
-                    .discover(platform, &id, revision, cancel)
-                    .map(|p| p.map(Offer::Github)),
-            }
+            discover_offer(platform, &id, revision, cancel)
         })();
         match offer {
             Ok(Some(offer)) => result.offers.push(offer),
@@ -388,16 +435,17 @@ impl Reader {
         if self.speakers.automatic && sonafolio_speakers::LocalSpeakers::discover().is_err() {
             ids.push("speakers");
         }
-        if RuntimePlatform::current() == Some(RuntimePlatform::MacosAarch64)
-            && active_path("media-ffmpeg").is_none()
-        {
-            ids.push("media-ffmpeg");
-        }
         if self.recording.engines.onboarding_cuda_asset().is_some() {
             ids.push("speech-cuda");
         }
         let suggested = self.recording.engines.suggested_runtime_pack_ids();
-        for id in ["speech-cpu", "speech-vulkan", "speech-openvino"] {
+        for id in [
+            "speech-cpu",
+            "speech-metal",
+            "speech-coreml",
+            "speech-vulkan",
+            "speech-openvino",
+        ] {
             if suggested.iter().any(|candidate| candidate == id) {
                 ids.push(id);
             }
@@ -408,12 +456,26 @@ impl Reader {
     pub(super) fn rescan_after_speech_model_download(&mut self) {
         let rocm_selected =
             self.recording.engines.preference == sonafolio_speech::managed_runtime::Compute::Rocm;
-        let auto_setup = self.runtime_updates.settings.recommended
-            && self
-                .recommended_components()
-                .iter()
-                .any(|id| matches!(*id, "speech-cuda" | "speech-vulkan"));
-        if self.runtime_updates.settings.mode == Mode::Automatic && (rocm_selected || auto_setup) {
+        let recommended = self.runtime_updates.settings.recommended;
+        if recommended {
+            let ids = self.recommended_components().into_iter().map(str::to_owned);
+            self.runtime_updates
+                .authorize_scan
+                .get_or_insert_with(BTreeSet::new)
+                .extend(ids);
+            self.runtime_updates.retry_after = 0;
+            self.runtime_updates.scan_requested = true;
+        } else if rocm_selected && self.runtime_updates.settings.mode == Mode::Automatic {
+            self.runtime_updates.scan_requested = true;
+        } else if sonafolio_speech::supports_mlx()
+            && self.recording.engines.preference
+                == sonafolio_speech::managed_runtime::Compute::CoreMl
+            && active_path("speech-coreml").is_none()
+        {
+            self.runtime_updates
+                .authorize_scan
+                .get_or_insert_with(BTreeSet::new)
+                .insert("speech-coreml".into());
             self.runtime_updates.scan_requested = true;
         }
     }
@@ -450,8 +512,15 @@ impl Reader {
         self.request_runtime_component("speakers", cx);
     }
 
-    fn request_runtime_component(&mut self, component: &'static str, cx: &mut Context<Self>) {
-        self.runtime_updates.authorize_scan = Some([component.to_owned()].into());
+    pub(super) fn request_runtime_component(
+        &mut self,
+        component: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        self.runtime_updates
+            .authorize_scan
+            .get_or_insert_with(BTreeSet::new)
+            .insert(component.to_owned());
         self.runtime_updates.retry_after = 0;
         self.runtime_updates.scan_requested = true;
         self.start_runtime_updates(cx);
