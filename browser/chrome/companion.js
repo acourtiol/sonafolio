@@ -222,6 +222,7 @@ async function poll() {
     const reply = await call("snapshot", { cursor, summary: showing === "summary" && !hidden && !document.hidden, view: showing });
     if (!reply.ok) {
       ui["setup-status"].textContent = status(reply.status);
+      ui["capture-input-status"].hidden = true;
       if (["session-needed", "trust-required"].includes(reply.status)) {
         linked = false;
         ui.workspace.hidden = true;
@@ -234,6 +235,22 @@ async function poll() {
     captureMode = reply.mode || captureMode;
     if (reply.media) ui["audio-status"].textContent = status(reply.media);
     controls();
+    const audio = ui["capture-input-status"];
+    const states = reply.audioState;
+    audio.hidden = !Array.isArray(states) || states.length !== 2;
+    if (!audio.hidden) {
+      const label = (state) => ({
+        paused: tr("Paused", "En pause"),
+        mute: tr("Muted", "Coupé"),
+        stalled: tr("Signal interrupted", "Signal interrompu"),
+        quiet: tr("Quiet", "Silencieux"),
+        listening: tr("Listening", "En écoute"),
+        waiting: tr("Waiting for audio", "En attente de son"),
+      })[state] ?? tr("Unknown", "Inconnu");
+      const message = tr("Microphone", "Micro") + " · " + label(states[0])
+        + "    " + tr("Meeting audio", "Son de la réunion") + " · " + label(states[1]);
+      if (audio.textContent !== message) audio.textContent = message;
+    }
     if (phase === "saved" || phase === "saving") {
       ui["recording-status"].textContent = phase === "saved" ? tr("Saved on this device", "Enregistré sur cet appareil") : tr("Saving…", "Enregistrement…");
       ui["start-form"].hidden = true;

@@ -1915,3 +1915,10 @@ transcript-quote = Transcript quote
 meeting-timeline = Meeting timeline
 timeline-action = Action
 show-more-timeline = Show more of the timeline
+
+companion-audio-inputs = Microphone · { $mic }    Meeting audio · { $meeting }
+companion-audio-muted = Muted
+companion-audio-stalled = Signal interrupted
+companion-audio-quiet = Quiet
+companion-audio-listening = Listening
+companion-audio-waiting = Waiting for audio

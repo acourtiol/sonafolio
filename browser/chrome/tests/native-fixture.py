@@ -56,7 +56,8 @@ while True:
                          rows=([{'atMs': 1000, 'endMs': 1500, 'mic': False, 'text': 'Synthetic speech'}]
                                if request['cursor'] == [0, 0] else []), cursor=[0, 1],
                          prep='Fixture agenda', recap=[{'text': 'Synthetic recap', 'at_ms': 1000}], through=1500,
-                         answer=[], answered=False, captionStatus='captions-live')
+                         answer=[], answered=False, captionStatus='captions-live',
+                         audioState=['listening', 'quiet'])
         elif kind == 'notes':
             if state['revision'] != request['revision'] or state['notes'] != request['before']:
                 reply.update(ok=False, status='notes-conflict')

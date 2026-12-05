@@ -170,6 +170,7 @@ async function exerciseCompanion() {
   await click(panel.sessionId, "#start");
   await waitFor(panel.sessionId, "document.getElementById('recording-status').dataset.live === 'true' && document.getElementById('reconnect').hidden", "active tab audio capture");
   await evaluate(panel.sessionId, `(()=>{const note=document.getElementById('note');note.value='Fixture private note';note.dispatchEvent(new Event('input'));})()`);
+  await waitFor(panel.sessionId, "!document.getElementById('capture-input-status').hidden && document.getElementById('capture-input-status').textContent.includes('Meeting audio · Quiet')", "separate microphone and meeting audio status");
   await waitFor(panel.sessionId, "document.getElementById('note-status').textContent.includes('Saved')", "private note acknowledgement");
   await click(panel.sessionId, "#tab-summary");
   await waitFor(panel.sessionId, "document.getElementById('recap').textContent.includes('Synthetic recap')", "local recap");

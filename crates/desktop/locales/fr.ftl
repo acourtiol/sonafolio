@@ -1915,3 +1915,10 @@ transcript-quote = Citation de la transcription
 meeting-timeline = Chronologie de la réunion
 timeline-action = Action
 show-more-timeline = Afficher la suite
+
+companion-audio-inputs = Micro · { $mic }    Son de la réunion · { $meeting }
+companion-audio-muted = Coupé
+companion-audio-stalled = Signal interrompu
+companion-audio-quiet = Silencieux
+companion-audio-listening = En écoute
+companion-audio-waiting = En attente de son

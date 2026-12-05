@@ -112,6 +112,32 @@ fn ok(status: &'static str) -> Value {
     json!({"ok": true, "status": status, "companion": 1})
 }
 
+fn companion_audio_state(progress: &sonafolio_recorder::Progress) -> [&'static str; 2] {
+    let health = progress.capture_health;
+    if progress.phase == Phase::Paused {
+        return ["paused", "paused"];
+    }
+    let microphone = if progress.microphone_muted || progress.microphone_device_muted {
+        "mute"
+    } else if health.microphone_stalled {
+        "stalled"
+    } else if health.microphone_silent || health.microphone_near_zero {
+        "quiet"
+    } else {
+        "listening"
+    };
+    let meeting = if health.meeting_stalled {
+        "stalled"
+    } else if health.meeting_silent || health.meeting_near_zero {
+        "quiet"
+    } else if progress.levels.meeting.is_some() {
+        "listening"
+    } else {
+        "waiting"
+    };
+    [microphone, meeting]
+}
+
 impl Reader {
     pub(super) fn monitor_companion(
         &self,
@@ -350,6 +376,7 @@ impl Reader {
                     "recap": live.recap, "through": live.through,
                     "answer": live.answer, "answered": live.answer_ready, "question": live.question,
                     "ai": live.status, "captionStatus": self.companion_caption_status(),
+                    "audioState": companion_audio_state(&progress),
                 })
             }
             Command::Notes {

@@ -398,6 +398,26 @@ impl Render for CompanionWindow {
             header = header
                 .child(timestamp(progress.elapsed.as_millis() as u64))
                 .child(crate::recording::companion_source_label(progress, l));
+            if matches!(phase, Some(Phase::Recording | Phase::Paused)) {
+                let [microphone, meeting] = super::companion_audio_state(progress);
+                let label = |state| {
+                    l.text(match state {
+                        "paused" => "paused",
+                        "mute" => "companion-audio-muted",
+                        "stalled" => "companion-audio-stalled",
+                        "quiet" => "companion-audio-quiet",
+                        "listening" => "companion-audio-listening",
+                        _ => "companion-audio-waiting",
+                    })
+                };
+                header = header.child(div().text_sm().text_color(p.muted).child(l.message(
+                    "companion-audio-inputs",
+                    &[
+                        ("mic", label(microphone).to_owned()),
+                        ("meeting", label(meeting).to_owned()),
+                    ],
+                )));
+            }
         }
         if matches!(phase, Some(Phase::Recording | Phase::Paused)) {
             header = header
