@@ -59,6 +59,7 @@ enum Status {
     Working,
     Ready(usize, usize),
     Cleared,
+    ClearFailed,
     Unavailable,
 }
 
@@ -170,6 +171,7 @@ impl Monitor {
                     let result = (|| -> io::Result<Status> {
                         let mut index = LibraryIndex::open(&folder)?;
                         if op == Operation::Clear {
+                            watcher = None;
                             index.clear()?;
                             return Ok(Status::Cleared);
                         }
@@ -201,7 +203,11 @@ impl Monitor {
                         Ok(Status::Ready(coverage.indexed, listings.len()))
                     })();
                     if op == Operation::Clear || !worker.cancel.load(Ordering::Acquire) {
-                        worker.set_status(result.unwrap_or(Status::Unavailable));
+                        worker.set_status(result.unwrap_or(if op == Operation::Clear {
+                            Status::ClearFailed
+                        } else {
+                            Status::Unavailable
+                        }));
                     }
                 }
             })
@@ -394,6 +400,7 @@ impl Reader {
                     "Index effacé. La recherche lit directement les carnets.",
                 )
                 .into(),
+            Status::ClearFailed => locale.pick("Could not clear the search index. Close any clients using it and try again.", "Impossible d’effacer l’index. Fermez les clients qui l’utilisent et réessayez.").into(),
             Status::Unavailable => locale
                 .pick(
                     "Search is reading the notebooks directly.",

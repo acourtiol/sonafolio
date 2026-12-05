@@ -687,6 +687,18 @@ impl LibraryIndex {
             .map_err(sql_error)?;
         transaction.commit().map_err(sql_error)?;
         self.freshness.clear();
+        self.connection.execute_batch("VACUUM").map_err(sql_error)?;
+        let busy: i64 = self
+            .connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .map_err(sql_error)?;
+        if busy != 0 {
+            return Err(io::Error::new(
+                ErrorKind::WouldBlock,
+                "The search index is in use. Try clearing it again.",
+            ));
+        }
+
         let directory = self.root.join(".sonafolio-index");
         if let Ok(entries) = fs::read_dir(directory) {
             for entry in entries.flatten() {
@@ -695,7 +707,11 @@ impl LibraryIndex {
                     .to_string_lossy()
                     .starts_with("index.sqlite3.corrupt-")
                 {
-                    let _ = fs::remove_file(entry.path());
+                    match fs::remove_file(entry.path()) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == ErrorKind::NotFound => {}
+                        Err(error) => return Err(error),
+                    }
                 }
             }
         }
@@ -2128,6 +2144,34 @@ mod tests {
         let report = index.reconcile(&listings, &AtomicBool::new(false)).unwrap();
         assert_eq!(report.failed, 0);
         (index, listings)
+    }
+
+    #[test]
+    fn clear_reclaims_private_text_from_database_and_wal() {
+        let directory = tempfile::tempdir().unwrap();
+        let private = "synthetic note for the index clear regression";
+        meeting(
+            directory.path(),
+            "meeting",
+            "meeting",
+            "Sample transcript",
+            None,
+            private,
+        );
+        let (mut index, _) = open_index(directory.path());
+        index.clear().unwrap();
+        assert_eq!(index.counts().unwrap(), (0, 0));
+        drop(index);
+
+        let cache = directory.path().join(".sonafolio-index");
+        let text = private.as_bytes();
+        for name in ["index.sqlite3", "index.sqlite3-wal"] {
+            match fs::read(cache.join(name)) {
+                Ok(bytes) => assert!(!bytes.windows(text.len()).any(|part| part == text)),
+                Err(error) if name.ends_with("-wal") && error.kind() == ErrorKind::NotFound => {}
+                Err(error) => panic!("Could not read {name}: {error}"),
+            }
+        }
     }
 
     #[test]
