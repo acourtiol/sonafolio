@@ -69,14 +69,6 @@ try {
     Copy-Item -LiteralPath (Join-Path $release 'sonafolio-speaker-helper.exe') -Destination $app
     Copy-Item -LiteralPath (Join-Path $release 'sonafolio-browser-host.exe') -Destination $app
     Copy-Item -LiteralPath (Join-Path $release 'sonafolio-mcp.exe') -Destination $app
-    $speakerRuntime = Join-Path $release 'runtimes\speakers'
-    if (Test-Path -LiteralPath $speakerRuntime -PathType Container) {
-        $stagedRuntime = Join-Path $app 'runtimes\speakers'
-        New-Item -ItemType Directory -Path (Split-Path -Parent $stagedRuntime) -Force | Out-Null
-        Copy-Item -LiteralPath $speakerRuntime -Destination $stagedRuntime -Recurse
-        & (Join-Path $app 'sonafolio-speaker-helper.exe') --probe $stagedRuntime
-        if ($LASTEXITCODE -ne 0) { throw "Packaged speaker runtime probe failed with exit code $LASTEXITCODE" }
-    }
     & python (Join-Path $PSScriptRoot '..\build-mcpb.py') --binary (Join-Path $app 'sonafolio-mcp.exe') --platform win32 --version $ReleaseVersion --output (Join-Path $app 'sonafolio-claude.mcpb')
     if ($LASTEXITCODE -ne 0) { throw "MCP extension packaging failed with exit code $LASTEXITCODE" }
 
