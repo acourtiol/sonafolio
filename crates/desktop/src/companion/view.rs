@@ -704,7 +704,7 @@ fn pin(window: &Window, pinned: bool) -> bool {
             HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
         },
     };
-    let Ok(handle) = window.window_handle() else {
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return false;
     };
     let RawWindowHandle::Win32(raw) = handle.as_raw() else {
@@ -728,7 +728,7 @@ fn pin(window: &Window, pinned: bool) -> bool {
 fn pin(window: &Window, pinned: bool) -> bool {
     use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel, NSView};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let Ok(handle) = window.window_handle() else {
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return false;
     };
     let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
