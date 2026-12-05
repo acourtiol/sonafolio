@@ -316,7 +316,7 @@ pub(super) fn prepare(
     let download_dir = tempfile::tempdir_in(stage)?;
     let mut expanded = 0u64;
     let mut seen = HashSet::new();
-    let mut python_links = Vec::new();
+    let mut python_links = BTreeMap::new();
     let linux = assets
         .first()
         .is_some_and(|asset| asset.url.ends_with(".tar.gz"));
@@ -327,8 +327,11 @@ pub(super) fn prepare(
         if i == 0 && asset.url.ends_with(".tar.gz") {
             let decoder = flate2::read::GzDecoder::new(fs::File::open(archive)?);
             let mut tar = tar::Archive::new(decoder);
-            for entry in tar.entries()? {
+            for (index, entry) in tar.entries()?.enumerate() {
                 fetch::check(cancel)?;
+                if index >= 75_000 {
+                    return Err(invalid("Too many runtime archive members"));
+                }
                 let mut item = entry?;
                 let path = item.path()?.into_owned();
                 let name = path
@@ -344,30 +347,6 @@ pub(super) fn prepare(
                     let target = item
                         .link_name()?
                         .ok_or_else(|| invalid("Python archive symlink has no target"))?;
-                    let mut depth = path.parent().map_or(0, |parent| {
-                        parent
-                            .components()
-                            .filter(|part| matches!(part, std::path::Component::Normal(_)))
-                            .count()
-                    });
-                    let escapes = target.is_absolute()
-                        || target.components().any(|part| match part {
-                            std::path::Component::Normal(_) => {
-                                depth += 1;
-                                false
-                            }
-                            std::path::Component::CurDir => false,
-                            std::path::Component::ParentDir if depth > 0 => {
-                                depth -= 1;
-                                false
-                            }
-                            std::path::Component::ParentDir
-                            | std::path::Component::RootDir
-                            | std::path::Component::Prefix(_) => true,
-                        });
-                    if escapes {
-                        return Err(invalid("Unsafe Python archive symlink"));
-                    }
                     let mut resolved = path.parent().unwrap_or_else(|| Path::new("")).to_owned();
                     for part in target.components() {
                         match part {
@@ -383,7 +362,7 @@ pub(super) fn prepare(
                             }
                         }
                     }
-                    python_links.push((stage.join(path), stage.join(resolved)));
+                    python_links.insert(stage.join(path), stage.join(resolved));
                 } else if !(entry_type.is_file() || entry_type.is_dir()) {
                     return Err(invalid("Unsupported Python archive member type"));
                 }
@@ -457,16 +436,29 @@ pub(super) fn prepare(
             fetch::copy_item(&mut item, &stage.join(relative), size, cancel)?;
         }
     }
-    for (link, source) in python_links {
-        let metadata = fs::symlink_metadata(&source)?;
+    for (link, mut source) in &python_links {
+        fetch::check(cancel)?;
+        let mut visited = HashSet::new();
+        while let Some(next) = python_links.get(source) {
+            if !visited.insert(source) || visited.len() > 40 {
+                return Err(invalid("Python archive contains an invalid symlink chain"));
+            }
+            source = next;
+        }
+        let metadata = fs::symlink_metadata(source)?;
         if !metadata.file_type().is_file() {
             return Err(invalid("Python archive link target is not a regular file"));
         }
         if let Some(parent) = link.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::copy(&source, &link)?;
-        fs::set_permissions(&link, metadata.permissions())?;
+        expanded = expanded
+            .checked_add(metadata.len())
+            .filter(|size| *size <= 1536 * 1024 * 1024)
+            .ok_or_else(|| invalid("OpenVINO runtime exceeds the installed size limit"))?;
+        let mut original = fs::File::open(source)?;
+        fetch::copy_item(&mut original, link, metadata.len(), cancel)?;
+        fs::set_permissions(link, metadata.permissions())?;
     }
     if linux {
         if !stage.join("python/bin/python3.15").is_file() {
