@@ -41,14 +41,17 @@ struct SeenMeetings(Vec<(i64, [u8; 32])>);
 impl SeenMeetings {
     fn mark(&mut self, now: i64, events: impl IntoIterator<Item = (i64, [u8; 32])>) -> bool {
         self.0.retain(|(start, _)| *start > now);
-        let Some(event) = events.into_iter().find(|event| !self.0.contains(event)) else {
-            return false;
-        };
-        if self.0.len() >= 128 {
-            return false;
+        let mut added = false;
+        for event in events {
+            if self.0.len() >= 128 {
+                break;
+            }
+            if !self.0.contains(&event) {
+                self.0.push(event);
+                added = true;
+            }
         }
-        self.0.push(event);
-        true
+        added
     }
 }
 
@@ -59,6 +62,15 @@ enum Kind {
 }
 
 impl Kind {
+    const ALL: [Self; 2] = [Self::Calendar, Self::Deadline];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Calendar => 0,
+            Self::Deadline => 1,
+        }
+    }
+
     fn preference(self) -> &'static str {
         match self {
             Self::Calendar => "remind-me-before-meetings",
@@ -78,8 +90,8 @@ impl Kind {
 pub(super) struct Reminders {
     pub settings: Settings,
     seen_meetings: SeenMeetings,
-    notice: Option<(Kind, Instant)>,
-    popup: Option<WindowHandle<ReminderPopup>>,
+    notices: [Option<Instant>; 2],
+    popup: Option<(Kind, Instant, WindowHandle<ReminderPopup>)>,
 }
 
 impl Reminders {
@@ -105,57 +117,73 @@ impl Reader {
     }
 
     fn check_reminders(&mut self, cx: &mut Context<Self>) {
-        if self
-            .reminders
-            .notice
-            .is_some_and(|(_, shown)| shown.elapsed() >= SHOW_FOR)
-        {
-            self.dismiss_reminder(cx);
-        }
         if self.onboarding.is_some() {
             return;
         }
 
         let now = Utc::now().timestamp();
         let today = Local::now().date_naive();
-        let kind = if self.reminders.settings.calendar
+        let calendar_notice = &mut self.reminders.notices[Kind::Calendar.index()];
+        if calendar_notice.is_some_and(|shown| shown.elapsed() >= SHOW_FOR) {
+            self.dismiss_reminder(Kind::Calendar, cx);
+        }
+        if self.reminders.notices[Kind::Deadline.index()].is_some()
+            && self.reminders.settings.last_deadlines != Some(today)
+        {
+            self.dismiss_reminder(Kind::Deadline, cx);
+        }
+
+        let deadlines = self.reminders.settings.deadlines
+            && self
+                .reminders
+                .settings
+                .mark_deadlines(today, self.has_due_commitments(today));
+        let calendar = self.reminders.settings.calendar
             && self.reminders.seen_meetings.mark(
                 now,
                 self.agenda
                     .imminent_meetings(now)
                     .map(|(start, id)| (start, Sha256::digest(id.as_bytes()).into())),
-            ) {
-            Kind::Calendar
-        } else if self.reminders.notice.is_none()
-            && self.reminders.settings.deadlines
-            && self
-                .reminders
-                .settings
-                .mark_deadlines(today, self.has_due_commitments(today))
-        {
-            Kind::Deadline
-        } else {
+            );
+        if !calendar && !deadlines {
             return;
-        };
-        self.dismiss_reminder(cx);
-        if kind == Kind::Deadline {
-            self.save_preferences();
         }
         let shown = Instant::now();
-        self.reminders.notice = Some((kind, shown));
+        if deadlines {
+            self.reminders.notices[Kind::Deadline.index()] = Some(shown);
+            self.save_preferences();
+        }
+        if calendar {
+            self.reminders.notices[Kind::Calendar.index()] = Some(shown);
+        }
         let active = self.main_window.update(cx, |_, window, _| {
             recording_indicator_native::is_foreground(window)
         });
         if !active.unwrap_or(false) {
-            self.reminders.popup = open_popup(kind, self.exclude_app_windows_from_capture, cx);
-            if self.reminders.popup.is_some() {
+            let kind = if calendar {
+                Kind::Calendar
+            } else {
+                Kind::Deadline
+            };
+            self.close_reminder_popup(cx);
+            if let Some(window) = open_popup(kind, self.exclude_app_windows_from_capture, cx) {
+                self.reminders.popup = Some((kind, shown, window));
                 cx.spawn(async move |reader, cx| {
                     cx.background_executor().timer(POPUP_FOR).await;
-                    _ = reader.update(cx, |reader, cx| {
-                        if reader.reminders.notice == Some((kind, shown)) {
-                            reader.close_reminder_popup(cx);
-                        }
-                    });
+                    if reader
+                        .update(cx, |reader, cx| {
+                            if reader
+                                .reminders
+                                .popup
+                                .is_some_and(|(_, opened, _)| opened == shown)
+                            {
+                                reader.close_reminder_popup(cx);
+                            }
+                        })
+                        .is_err()
+                    {
+                        _ = window.update(cx, |_, window, _| window.remove_window());
+                    }
                 })
                 .detach();
             }
@@ -164,51 +192,65 @@ impl Reader {
     }
 
     fn close_reminder_popup(&mut self, cx: &mut Context<Self>) {
-        if let Some(window) = self.reminders.popup.take() {
+        if let Some((_, _, window)) = self.reminders.popup.take() {
             cx.defer(move |cx| {
                 _ = window.update(cx, |_, window, _| window.remove_window());
             });
         }
     }
 
-    fn dismiss_reminder(&mut self, cx: &mut Context<Self>) {
-        self.close_reminder_popup(cx);
-        if self.reminders.notice.take().is_some() {
+    fn dismiss_reminder(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        if self
+            .reminders
+            .popup
+            .is_some_and(|(active, _, _)| active == kind)
+        {
+            self.close_reminder_popup(cx);
+        }
+        if self.reminders.notices[kind.index()].take().is_some() {
             cx.notify();
         }
     }
 
     pub fn render_reminder(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (kind, _) = self.reminders.notice?;
+        if self.reminders.notices.iter().all(Option::is_none) {
+            return None;
+        }
         let locale = language(cx);
         let palette = colors(cx);
-        Some(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .rounded_md()
-                .bg(palette.surface)
-                .border_1()
-                .border_color(palette.accent)
-                .p_2()
-                .child(
-                    div()
-                        .id("today-reminder")
-                        .role(Role::Status)
-                        .text_sm()
-                        .child(locale.text(kind.notice())),
-                )
-                .child(button(
-                    "dismiss-today-reminder",
-                    locale.text("dismiss").to_owned(),
-                    Reader::dismiss_reminder,
-                    cx,
-                ))
-                .into_any_element(),
-        )
+        let mut stack = div().flex().flex_col().gap_1();
+        for kind in Kind::ALL {
+            if self.reminders.notices[kind.index()].is_none() {
+                continue;
+            }
+            stack = stack.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .rounded_md()
+                    .bg(palette.surface)
+                    .border_1()
+                    .border_color(palette.accent)
+                    .p_2()
+                    .child(
+                        div()
+                            .id(("today-reminder", kind.index()))
+                            .role(Role::Status)
+                            .text_sm()
+                            .child(locale.text(kind.notice())),
+                    )
+                    .child(button(
+                        ("dismiss-today-reminder", kind.index()),
+                        locale.text("dismiss").to_owned(),
+                        move |reader, cx| reader.dismiss_reminder(kind, cx),
+                        cx,
+                    )),
+            );
+        }
+        Some(stack.into_any_element())
     }
 
     pub fn render_reminder_settings(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -227,13 +269,8 @@ impl Reader {
                         Kind::Calendar => reader.reminders.settings.calendar = enabled,
                         Kind::Deadline => reader.reminders.settings.deadlines = enabled,
                     }
-                    if !enabled
-                        && reader
-                            .reminders
-                            .notice
-                            .is_some_and(|(active, _)| active == kind)
-                    {
-                        reader.dismiss_reminder(cx);
+                    if !enabled {
+                        reader.dismiss_reminder(kind, cx);
                     }
                     reader.save_preferences();
                     cx.notify();
@@ -266,6 +303,8 @@ impl Render for ReminderPopup {
             .flex()
             .items_center()
             .bg(palette.surface)
+            .border_1()
+            .border_color(palette.accent)
             .text_color(palette.text)
             .px_4()
             .child(language(cx).text(self.kind.notice()))
@@ -277,9 +316,12 @@ fn open_popup(
     exclude: bool,
     cx: &mut Context<Reader>,
 ) -> Option<WindowHandle<ReminderPopup>> {
+    if exclude && !crate::window_privacy::available() {
+        return None;
+    }
     let display = cx.primary_display()?;
     let area = display.visible_bounds();
-    let dimensions = size(px(400.).min(area.size.width), px(76.).min(area.size.height));
+    let dimensions = size(px(400.).min(area.size.width), px(92.).min(area.size.height));
     let offset = point(
         (area.size.width - dimensions.width - px(18.)).max(px(0.)),
         (area.size.height - dimensions.height - px(18.)).max(px(0.)),
@@ -302,11 +344,7 @@ fn open_popup(
                 ..WindowOptions::default()
             },
             |window, cx| {
-                configured = recording_indicator_native::configure(
-                    window,
-                    crate::window_privacy::available() && exclude,
-                )
-                .is_ok();
+                configured = recording_indicator_native::configure(window, exclude).is_ok();
                 cx.new(|cx| ReminderPopup {
                     kind,
                     _style: observe_style(cx),
@@ -315,7 +353,9 @@ fn open_popup(
         )
         .ok()?;
     if !configured {
-        _ = popup.update(cx, |_, window, _| window.remove_window());
+        cx.defer(move |cx| {
+            _ = popup.update(cx, |_, window, _| window.remove_window());
+        });
         return None;
     }
     Some(popup)
@@ -344,9 +384,8 @@ mod tests {
         let event = (150, [1; 32]);
         let rescheduled = (151, [1; 32]);
         let mut seen = SeenMeetings::default();
-        assert!(seen.mark(100, [event]));
-        assert!(!seen.mark(110, [event]));
-        assert!(seen.mark(110, [event, rescheduled]));
+        assert!(seen.mark(100, [event, rescheduled]));
+        assert!(!seen.mark(110, [event, rescheduled]));
         assert!(!seen.mark(150, []));
         assert_eq!(seen.0, [rescheduled]);
         assert!(SeenMeetings::default().mark(110, [event]));

@@ -1991,9 +1991,9 @@ revision-feedback-shared-with-folder = Toute personne ayant accès à ce dossier
 
 reminders-while-open = Rappels quand Sonafolio est ouvert
 remind-me-before-meetings = Me prévenir avant les réunions
-remind-me-about-due-commitments = Me rappeler mes tâches à échéance
+remind-me-about-due-commitments = Me rappeler mes engagements à échéance
 reminder-meeting-starts-soon = Une réunion de votre agenda Sonafolio commence dans les 10 prochaines minutes.
-reminder-commitments-are-due = Vous avez des tâches à faire aujourd’hui ou en retard. Retrouvez-les dans Aujourd’hui.
+reminder-commitments-are-due = Vous avez des engagements à tenir aujourd’hui ou en retard. Retrouvez-les dans Aujourd’hui.
 
 document-ask-heading = Poser une question sur les pages sélectionnées
 document-ask-local-only = Sélectionnez jusqu’à six pages dans les résultats. Le modèle les lit sur cet appareil.
