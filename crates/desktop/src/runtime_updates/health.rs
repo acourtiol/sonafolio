@@ -19,7 +19,7 @@ pub(super) fn verify(
     legacy_root: Option<&Path>,
     cancel: &AtomicBool,
 ) -> io::Result<()> {
-    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    #[cfg(not(all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
     let _ = legacy_root;
     match id {
         "speakers" => {
@@ -145,12 +145,16 @@ pub(super) fn verify(
                 ));
             }
         }
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        component if component == "speech-vulkan" || component.starts_with("speech-rocm-") => {
-            let backend = if component == "speech-vulkan" {
-                "vulkan"
-            } else {
-                "rocm"
+        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+        component
+            if component == "speech-vulkan"
+                || component.starts_with("speech-rocm-")
+                || (cfg!(target_os = "linux") && component == "speech-cuda") =>
+        {
+            let backend = match component {
+                "speech-vulkan" => "vulkan",
+                "speech-cuda" => "cuda",
+                _ => "rocm",
             };
             let model = local_whisper_model(cancel)?
                 .ok_or_else(|| failure("Install a Whisper model to qualify the GPU runtime."))?;
@@ -203,7 +207,7 @@ pub(super) fn verify(
                 &fs::read_to_string(transcript.with_extension("txt"))?,
             )?;
         }
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
         "speech-fastflowlm" => {
             let root = legacy_root.ok_or_else(|| failure("Missing AMD NPU model location"))?;
             sonafolio_speech::managed_runtime::fastflowlm::qualify_updated_runtime(

@@ -2659,6 +2659,12 @@ impl Reader {
             self.recording.library = fallback_library(self.local_recordings_path());
         }
         self.recording.teams_slides.reset(cx);
+        if cfg!(all(target_os = "linux", target_arch = "x86_64"))
+            && matches!(setup, AudioSetup::Import)
+            && self.local_setup.decoder().is_none()
+        {
+            self.request_media_runtime(cx);
+        }
         self.recording.visible = true;
         self.recording.setup_options = false;
         self.recording.quick_start = false;

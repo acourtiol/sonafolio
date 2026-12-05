@@ -46,6 +46,9 @@ const BUNDLED: [Compute; 7] = [
     Compute::FastFlowLmNpu,
 ];
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod linux_hardware;
+
 #[derive(Default, Debug)]
 struct Graphics {
     available: Option<u64>,
@@ -126,7 +129,9 @@ impl SpeechEngines {
         self.hardware_probe_request = self.hardware_probe_request.wrapping_add(1);
         let hardware_request = self.hardware_probe_request;
         #[cfg(not(all(windows, target_arch = "x86_64")))]
-        let _ = (cx, request, hardware_request, amd_probe);
+        let _ = amd_probe;
+        #[cfg(not(all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
+        let _ = (cx, request, hardware_request);
         let managed = runtime_root();
         let mut installed = Vec::new();
         for backend in BUNDLED {
@@ -168,7 +173,7 @@ impl SpeechEngines {
             })
             .detach();
         }
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
         if self.amd_npu_present
             && let Some(runtime) = self.engine(Compute::FastFlowLmNpu)
         {
@@ -177,7 +182,7 @@ impl SpeechEngines {
                 let result = cx
                     .background_spawn(async move {
                         sonafolio_speech::managed_runtime::fastflowlm::probe_device(&executable)
-                            .map(|report| report.supports_whisper_npu2())
+                            .map(|report| report.supports_current_platform())
                     })
                     .await;
                 _ = reader.update(cx, |reader, cx| {
@@ -192,7 +197,7 @@ impl SpeechEngines {
             })
             .detach();
         }
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
         if let Some(python) = openvino_python() {
             let probe_python = python.clone();
             cx.spawn(async move |reader, cx| {
@@ -453,14 +458,19 @@ impl SpeechEngines {
         {
             candidates.push(Compute::Cpu);
         }
-        if cfg!(all(windows, target_arch = "x86_64"))
-            && matches!(self.preference, Compute::Automatic | Compute::Vulkan)
+        if cfg!(all(
+            any(windows, target_os = "linux"),
+            target_arch = "x86_64"
+        )) && matches!(self.preference, Compute::Automatic | Compute::Vulkan)
             && self.graphics.available.is_some()
         {
             candidates.push(Compute::Vulkan);
         }
         if self.graphics.nvidia.is_some() {
             candidates.push(Compute::Cuda);
+        }
+        if cfg!(target_os = "linux") && self.rocm_runtime_id().is_some() {
+            candidates.push(Compute::Rocm);
         }
         if sonafolio_speech::supports_mlx() {
             if matches!(self.preference, Compute::Automatic | Compute::Metal) {
@@ -564,9 +574,12 @@ impl SpeechEngines {
     }
 
     pub(super) fn rocm_runtime_id(&self) -> Option<String> {
-        cfg!(all(windows, target_arch = "x86_64"))
-            .then(|| runtime_update_id(Compute::Rocm, &self.graphics))
-            .flatten()
+        cfg!(all(
+            any(windows, target_os = "linux"),
+            target_arch = "x86_64"
+        ))
+        .then(|| runtime_update_id(Compute::Rocm, &self.graphics))
+        .flatten()
     }
 
     fn asset_for_backend(&self, backend: Compute) -> Option<&'static RuntimeAsset> {
@@ -681,6 +694,9 @@ impl SpeechEngines {
                 || self.asset_for_backend(backend).is_some()
                 || (backend == Compute::Rocm && self.rocm_runtime_id().is_some())
                 || (backend == Compute::Vulkan && self.graphics.available.is_some())
+                || (backend == Compute::Cuda && self.graphics.nvidia.is_some())
+                || (backend == Compute::OpenVinoNpu && self.intel_npu_present)
+                || (backend == Compute::OpenVinoGpu && self.graphics.intel.is_some())
                 || (sonafolio_speech::supports_mlx()
                     && matches!(backend, Compute::Metal | Compute::CoreMl))
                 || self.engine(backend).is_some();
@@ -901,14 +917,19 @@ fn runtime_update_id(backend: Compute, graphics: &Graphics) -> Option<String> {
     Some(id)
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 fn openvino_python() -> Option<PathBuf> {
     if let Some(path) = crate::runtime_updates::active_path("speech-openvino") {
         return Some(path);
     }
-    let executable = std::env::current_exe().ok()?;
-    let path = executable.parent()?.join("runtimes/openvino/python.exe");
-    path.is_file().then_some(path)
+    #[cfg(windows)]
+    {
+        let executable = std::env::current_exe().ok()?;
+        let path = executable.parent()?.join("runtimes/openvino/python.exe");
+        path.is_file().then_some(path)
+    }
+    #[cfg(target_os = "linux")]
+    None
 }
 
 fn bundled_executable(backend: Compute) -> Option<PathBuf> {
@@ -953,13 +974,24 @@ fn external_whisper() -> Option<PathBuf> {
 }
 
 fn detect_amd_npu_device() -> bool {
-    detect_compute_accelerator(is_amd_manufacturer)
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    return linux_hardware::npu_present("0x1022");
+    #[cfg(windows)]
+    return detect_compute_accelerator(is_amd_manufacturer);
+    #[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
+    false
 }
 
 fn detect_intel_npu_device() -> bool {
-    detect_compute_accelerator(is_intel_manufacturer)
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    return linux_hardware::npu_present("0x8086");
+    #[cfg(windows)]
+    return detect_compute_accelerator(is_intel_manufacturer);
+    #[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
+    false
 }
 
+#[cfg(windows)]
 fn detect_compute_accelerator(matches_manufacturer: fn(&str) -> bool) -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -1015,11 +1047,6 @@ fn detect_compute_accelerator(matches_manufacturer: fn(&str) -> bool) -> bool {
         let _ = unsafe { SetupDiDestroyDeviceInfoList(devices) };
         found
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = matches_manufacturer;
-        false
-    }
 }
 
 #[cfg(any(windows, test))]
@@ -1034,11 +1061,13 @@ fn property_string(bytes: &[u8]) -> Option<String> {
     (!value.is_empty()).then(|| String::from_utf16_lossy(&value))
 }
 
+#[cfg(any(windows, test))]
 fn is_amd_manufacturer(value: &str) -> bool {
     let value = value.trim().to_ascii_lowercase();
     value == "amd" || value == "amd inc." || value.starts_with("advanced micro devices")
 }
 
+#[cfg(any(windows, test))]
 fn is_intel_manufacturer(value: &str) -> bool {
     let value = value.trim().to_ascii_lowercase();
     value == "intel" || value.starts_with("intel corporation")
@@ -1184,7 +1213,12 @@ fn graphics() -> Graphics {
     hardware
 }
 
-#[cfg(not(windows))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn graphics() -> Graphics {
+    linux_hardware::detect()
+}
+
+#[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
 fn graphics() -> Graphics {
     Graphics::default()
 }
@@ -1204,7 +1238,13 @@ impl Reader {
         }
         self.recording.engines.preference = backend;
         self.status.clear();
-        if backend == Compute::Rocm {
+        if cfg!(all(target_os = "linux", target_arch = "x86_64"))
+            && backend != Compute::FastFlowLmNpu
+            && self.recording.engines.engine(backend).is_none()
+            && let Some(component) = runtime_update_id(backend, &self.recording.engines.graphics)
+        {
+            self.request_runtime_component(&component, cx);
+        } else if backend == Compute::Rocm {
             self.request_rocm_runtime_check(cx);
         } else if backend == Compute::Vulkan
             && self.recording.engines.graphics.available.is_some()

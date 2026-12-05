@@ -55,6 +55,8 @@ uuid = { version = "1", features = ["serde", "v4"] }
 zip = { version = "=9.9.0", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ash = "0.38"
+libloading = "0.9.1"
 futures-lite = "2.7.0"
 oo7 = { version = "0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
 

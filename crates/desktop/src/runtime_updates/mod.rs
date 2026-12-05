@@ -423,6 +423,8 @@ impl Reader {
                 } else {
                     9_168_428
                 }),
+                "speech-vulkan" if platform == RuntimePlatform::LinuxX86_64 => Some(30_981_577),
+                "speech-cuda" if platform == RuntimePlatform::LinuxX86_64 => Some(512_313_289),
                 "speech-vulkan" => Some(26_500_000),
                 "speech-cuda" => Some(735_571_214),
                 "media-ffmpeg" if platform == RuntimePlatform::MacosAarch64 => Some(57_164_381),
@@ -440,7 +442,9 @@ impl Reader {
         if suggested.iter().any(|id| id == "speech-cpu") {
             ids.push("speech-cpu");
         }
-        let accelerator = if cuda {
+        let accelerator = if cuda
+            || (cfg!(target_os = "linux") && suggested.iter().any(|id| id == "speech-cuda"))
+        {
             Some("speech-cuda")
         } else {
             [
@@ -515,11 +519,7 @@ impl Reader {
         self.request_runtime_component("speakers", cx);
     }
 
-    pub(super) fn request_runtime_component(
-        &mut self,
-        component: &'static str,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn request_runtime_component(&mut self, component: &str, cx: &mut Context<Self>) {
         self.runtime_updates
             .authorize_scan
             .get_or_insert_with(BTreeSet::new)

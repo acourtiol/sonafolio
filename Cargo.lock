@@ -6592,6 +6592,7 @@ name = "sonafolio-desktop"
 version = "0.1.7"
 dependencies = [
  "arboard",
+ "ash",
  "block2 0.6.2",
  "chrono",
  "chrono-tz",

@@ -150,6 +150,11 @@ impl Resource {
                 )? {
                     return Ok(path);
                 }
+                if cfg!(target_os = "linux") && package.backend != Compute::Cpu {
+                    return Err(io::Error::other(
+                        "The verified Linux assistant runtime is unavailable.",
+                    ));
+                }
                 runtime_tools::install(
                     &runtime_root().ok_or_else(missing_folder)?,
                     package,
@@ -366,6 +371,14 @@ impl LocalSetup {
         if self.engine().is_none()
             && let Some(package) = self.recommended_engine()
         {
+            if cfg!(target_os = "linux")
+                && package.backend != Compute::Cpu
+                && self.installed_engine(Compute::Cpu).is_none()
+                && let Some(cpu) =
+                    runtime_tools::available(Tool::Assistant).find(|p| p.backend == Compute::Cpu)
+            {
+                resources.push(Resource::Package(cpu));
+            }
             resources.push(Resource::Package(package));
         }
         if self.semantic.enabled
@@ -1017,7 +1030,9 @@ impl LocalSetup {
             panel = panel.child(locale.text("media-decoder-ready"));
         } else if self.scanning {
             panel = panel.child(locale.text("checking-for-the-media-decoder"));
-        } else if sonafolio_speech::supports_mlx() {
+        } else if sonafolio_speech::supports_mlx()
+            || cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        {
             panel = panel.child(button(
                 "media-install-publisher",
                 locale.text("install-media-decoder").into(),
