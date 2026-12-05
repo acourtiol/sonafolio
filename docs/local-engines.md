@@ -2,6 +2,8 @@
 
 Choose the recommended setup on first launch. Sonafolio checks your hardware and drivers, then shows the size of the transcription and assistant downloads before you start. Optional engines and models download separately from the desktop app. Local features work offline once their downloads are complete. [First launch](install.md#first-use)
 
+For transcription and assistant inference, Automatic prefers a compatible NPU route, then a fitting GPU, then CPU. Calibration chooses between eligible engines within a device tier. Explicit engine and model settings guide the selection. Most local assistant packages currently support GPU and CPU.
+
 Open **Settings → Models & hardware** to change engines or manage downloads. Use **Model tests and tools…** to see how transcription runs on your computer. After a driver update, restart Sonafolio and run the test again.
 
 ## Transcription

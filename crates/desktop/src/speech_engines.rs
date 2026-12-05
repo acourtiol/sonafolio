@@ -309,12 +309,15 @@ impl SpeechEngines {
         external: Option<&Path>,
         model: &Path,
         language: Option<&str>,
+        allow_fastflow: bool,
     ) -> Option<Engine> {
-        let primary = self.resolve(external);
-        if let Some(engine) = primary.as_ref().filter(|engine| {
-            engine_supports_model(engine.backend, model)
+        let supports = |engine: &Engine| {
+            (allow_fastflow || engine.backend != Compute::FastFlowLmNpu)
+                && engine_supports_model(engine.backend, model)
                 && engine_supports_language(engine.backend, language)
-        }) {
+        };
+        let primary = self.resolve(external);
+        if let Some(engine) = primary.as_ref().filter(|engine| supports(engine)) {
             return Some(engine.clone());
         }
         automatic_order(
@@ -330,18 +333,8 @@ impl SpeechEngines {
                 .as_ref()
                 .is_none_or(|engine| engine.backend != *backend)
         })
-        .find_map(|backend| {
-            self.engine(backend).filter(|engine| {
-                engine_supports_model(engine.backend, model)
-                    && engine_supports_language(engine.backend, language)
-            })
-        })
-        .or_else(|| {
-            self.cpu_engine().filter(|engine| {
-                engine_supports_model(engine.backend, model)
-                    && engine_supports_language(engine.backend, language)
-            })
-        })
+        .find_map(|backend| self.engine(backend).filter(supports))
+        .or_else(|| self.cpu_engine().filter(supports))
     }
 
     pub fn calibration_engines(&self, external: Option<&Path>) -> Vec<Engine> {
@@ -1451,7 +1444,7 @@ mod tests {
             ],
             ..SpeechEngines::default()
         };
-        let resolved = engines.resolve_for_model(None, &model, None).unwrap();
+        let resolved = engines.resolve_for_model(None, &model, None, true).unwrap();
         assert_eq!(resolved.backend, Compute::Cpu);
         assert_eq!(resolved.path, cpu);
     }
