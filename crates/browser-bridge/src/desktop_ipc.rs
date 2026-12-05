@@ -21,7 +21,11 @@ fn write_packet(stream: &mut impl std::io::Write, bytes: &[u8]) -> std::io::Resu
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
-    stream.write_all(bytes)
+    // Darwin can reject a single stream write larger than its socket buffer.
+    for block in bytes.chunks(16 * 1024) {
+        stream.write_all(block)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
