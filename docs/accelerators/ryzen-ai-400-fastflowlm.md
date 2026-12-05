@@ -22,6 +22,6 @@ Sonafolio reports the backend as `npu` only when FastFlowLM reports positive *ow
 
 Setup discovers present Windows ComputeAccelerator devices and recommends the FastFlowLM pack only for AMD devices. Before the large model download, `flm validate --json` must report an AMD device, a working NPU driver, `ready: true`, Windows, and the XDNA2 platform (`aie2p`). The staged package then runs a local synthetic audio health request through Whisper before activation. This lets compatible future processors qualify without adding model numbers while avoiding downloads on PCs with no AMD NPU. Driver/runtime changes are rechecked on engine refresh; a negative or ambiguous result falls back to GPU/CPU.
 
-Qualify transcription on a supported XDNA2 device before release.
+On a machine without an AMD ComputeAccelerator device, FastFlowLM reports `amd_device_found: false` and `ready: false`. Qualify transcription on a supported XDNA2 device before release.
 
 Primary references: [FastFlowLM hardware and driver support](https://github.com/ROCm/FastFlowLM), [FastFlowLM server/loopback and device telemetry documentation](https://github.com/ROCm/FastFlowLM/blob/main/docs/docs/instructions/server/index.md), [FastFlowLM CLI/model download documentation](https://github.com/ROCm/FastFlowLM/blob/main/docs/docs/instructions/cli.md).
