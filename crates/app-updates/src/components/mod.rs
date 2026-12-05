@@ -4,7 +4,7 @@ mod macos_media;
 mod openvino;
 mod speakers;
 
-use crate::runtimes::{RuntimePlatform, stage_recipe};
+use crate::runtimes::{RuntimePlatform, stage_recipe_with_assets};
 use serde::Deserialize;
 use std::{
     io,
@@ -59,14 +59,22 @@ impl Component {
         &self,
         root: &Path,
         cancel: &AtomicBool,
-        health: impl FnOnce(&Path) -> io::Result<()>,
+        health: impl FnMut(&Path) -> io::Result<()>,
     ) -> io::Result<PathBuf> {
-        stage_recipe(
+        let assets = match &self.recipe {
+            Recipe::OpenVino(assets) | Recipe::MacosMedia(assets) => assets
+                .iter()
+                .map(|asset| (asset.url.clone(), asset.sha256.clone()))
+                .collect(),
+            Recipe::Speakers(pack) => pack.asset_digests(),
+        };
+        stage_recipe_with_assets(
             root,
             self.id,
             self.revision,
             &self.version,
             Path::new(self.entry),
+            assets,
             cancel,
             |stage| {
                 let client = fetch::client()?;

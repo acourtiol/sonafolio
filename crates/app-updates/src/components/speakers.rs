@@ -74,6 +74,15 @@ impl Pack {
             + self.segmentation.bytes
             + self.licenses.iter().map(|l| l.asset.bytes).sum::<u64>()
     }
+    pub(super) fn asset_digests(&self) -> BTreeMap<String, String> {
+        self.sdk
+            .iter()
+            .chain([&self.embedding, &self.segmentation])
+            .chain(self.licenses.iter().map(|license| &license.asset))
+            .map(|asset| (asset.url.clone(), asset.sha256.clone()))
+            .collect()
+    }
+
     pub(super) fn prepare(
         &self,
         client: &Client,

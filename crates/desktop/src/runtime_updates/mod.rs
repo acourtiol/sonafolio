@@ -246,6 +246,17 @@ fn installed(root: &Path, id: &str) -> io::Result<Option<(u64, Installed)>> {
     )))
 }
 
+fn known_installed(root: &Path, platform: RuntimePlatform) -> Vec<Installed> {
+    COMPONENTS
+        .iter()
+        .copied()
+        .chain(runtimes::github_supported_components(platform))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|id| installed(root, id).ok().flatten().map(|(_, item)| item))
+        .collect()
+}
+
 fn legacy_revision(platform: RuntimePlatform, id: &str) -> Option<u64> {
     use sonafolio_speech::{
         managed_runtime::fastflowlm,
@@ -299,7 +310,7 @@ fn discover(
 ) -> Inventory {
     let mut result = Inventory {
         offers: Vec::new(),
-        installed: Vec::new(),
+        installed: known_installed(root, platform),
         errors: Vec::new(),
     };
     // Onboarding and offline installs predate the versioned background-update store.
@@ -321,18 +332,13 @@ fn discover(
                 return Ok(None);
             }
             let active = installed(root, &id)?;
-            let revision = active
-                .map(|(revision, item)| {
-                    result.installed.push(item);
-                    revision
-                })
-                .or_else(|| {
-                    if id == "speech-cuda" {
-                        cuda_revision
-                    } else {
-                        legacy_revision(platform, &id)
-                    }
-                });
+            let revision = active.map(|(revision, _)| revision).or_else(|| {
+                if id == "speech-cuda" {
+                    cuda_revision
+                } else {
+                    legacy_revision(platform, &id)
+                }
+            });
             let revision = revision.max(held.get(&id).copied());
             match id.as_str() {
                 "media-ffmpeg" if platform == RuntimePlatform::MacosAarch64 => {
@@ -454,19 +460,17 @@ impl Reader {
     }
 
     pub(super) fn start_runtime_updates(&mut self, cx: &mut Context<Self>) {
-        if self.runtime_updates.started || RuntimePlatform::current().is_none() {
+        let Some(platform) = RuntimePlatform::current() else {
+            return;
+        };
+        if self.runtime_updates.started {
             return;
         }
         self.runtime_updates.started = true;
         if let Some(root) = cache_root() {
             cx.spawn(async move |reader, cx| {
                 let versions = cx
-                    .background_spawn(async move {
-                        COMPONENTS
-                            .iter()
-                            .filter_map(|id| installed(&root, id).ok().flatten().map(|(_, i)| i))
-                            .collect()
-                    })
+                    .background_spawn(async move { known_installed(&root, platform) })
                     .await;
                 _ = reader.update(cx, |reader, cx| {
                     if reader.runtime_updates.installed.is_empty() {
@@ -797,12 +801,12 @@ impl Reader {
                         updates.errors.push(format!("{} · {e}", offer.id()));
                         updates.offers.retain(|p| p.id() != offer.id());
                         updates.retry_after = now() + 300;
+                        updates.settings.pending = !updates.offers.is_empty();
+                        reader.save_preferences();
                     }
                 }
                 cx.notify();
             });
-                        updates.settings.pending = !updates.offers.is_empty();
-                        reader.save_preferences();
         })
         .detach();
     }
@@ -860,10 +864,6 @@ mod tests {
     }
 
     #[test]
-    fn one_offline_publisher_does_not_block_known_updates_or_spin() {
-        let mut manager = Manager::new(Settings::default());
-        let today = DAY * 10;
-    #[test]
     fn install_approval_applies_only_to_the_requested_revision() {
         for mode in [Mode::Notify, Mode::Manual] {
             let mut manager = Manager::new(Settings {
@@ -879,6 +879,10 @@ mod tests {
         }
     }
 
+    #[test]
+    fn one_offline_publisher_does_not_block_known_updates_or_spin() {
+        let mut manager = Manager::new(Settings::default());
+        let today = DAY * 10;
         manager.next_discovery = today + 3600;
         assert_eq!(manager.next_work(today, true), Some(Work::Install));
         manager.settings.mode = Mode::Notify;

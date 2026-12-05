@@ -4,7 +4,7 @@ use crate::catalog::{
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
@@ -329,7 +329,17 @@ fn install_coreml_archive(
                 .write(true)
                 .create_new(true)
                 .open(&destination)?;
-            let copied = io::copy(&mut entry, &mut output)?;
+            let mut copied = 0u64;
+            let mut buffer = [0; 64 * 1024];
+            loop {
+                check_cancelled(cancelled)?;
+                let count = entry.read(&mut buffer)?;
+                if count == 0 {
+                    break;
+                }
+                output.write_all(&buffer[..count])?;
+                copied += count as u64;
+            }
             if copied != metadata {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -339,6 +349,7 @@ fn install_coreml_archive(
             found = true;
         }
     }
+    check_cancelled(cancelled)?;
     let staged_model = stage.path().join(&output_name);
     if !found
         || !staged_model.is_dir()

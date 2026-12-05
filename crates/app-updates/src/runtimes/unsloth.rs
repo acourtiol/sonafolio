@@ -182,10 +182,12 @@ pub(super) fn extract_ggml(
     destination: &Path,
     name: &str,
     rocm: bool,
+    cancel: &AtomicBool,
 ) -> io::Result<()> {
     let payload = TempBuilder::new().prefix("ggml-").tempdir_in(destination)?;
-    extract_archive(path, payload.path(), name)?;
+    extract_archive(path, payload.path(), name, cancel)?;
     for item in fs::read_dir(payload.path())? {
+        check_cancelled(cancel)?;
         let item = item?;
         let name = item.file_name();
         let name_text = name.to_string_lossy();

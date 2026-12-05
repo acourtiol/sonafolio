@@ -8,9 +8,9 @@ use reqwest::StatusCode;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     sync::atomic::AtomicBool,
     thread,
@@ -263,12 +263,11 @@ impl GithubRuntimeProvider {
         root: &Path,
         update: &RuntimeUpdate,
         cancelled: &AtomicBool,
-        health: F,
+        mut health: F,
     ) -> io::Result<PathBuf>
     where
-        F: FnOnce(&Path) -> io::Result<()>,
+        F: FnMut(&Path) -> io::Result<()>,
     {
-        let mut health = Some(health);
         validate_update(update)?;
         let id = validate_id(&update.id)?;
         let component = root.join(id);
@@ -281,22 +280,34 @@ impl GithubRuntimeProvider {
                 "This runtime revision is no longer newer than the active version.",
             ));
         }
-        if let Some(existing) =
-            find_matching_version(&component, update.revision, &update.version, &update.entry)?
-        {
+        let assets: BTreeMap<_, _> = update
+            .assets
+            .iter()
+            .map(|pin| (pin.name.clone(), hex::encode(pin.sha256)))
+            .collect();
+        if let Some(existing) = find_matching_version(
+            &component,
+            update.revision,
+            &update.version,
+            &update.entry,
+            &assets,
+            cancelled,
+        )? {
             let executable = existing.path.join(&update.entry);
-            ensure_regular_file(&executable)?;
-            health.take().expect("health callback is used once")(&executable)?;
-            write_active(
-                &component,
-                &ActiveRecord {
-                    revision: update.revision,
-                    version: update.version.clone(),
-                    directory: existing.name,
-                    entry: update.entry.clone(),
-                },
-            )?;
-            return Ok(executable);
+            if health(&executable).is_ok() {
+                check_cancelled(cancelled)?;
+                write_active(
+                    &component,
+                    &ActiveRecord {
+                        revision: update.revision,
+                        version: update.version.clone(),
+                        directory: existing.name,
+                        entry: update.entry.clone(),
+                    },
+                )?;
+                return Ok(executable);
+            }
+            check_cancelled(cancelled)?;
         }
         let staging = TempBuilder::new()
             .prefix(".stage-")
@@ -312,16 +323,17 @@ impl GithubRuntimeProvider {
                     staging.path(),
                     &pin.name,
                     update.id != "speech-vulkan",
+                    cancelled,
                 )?;
             } else {
-                extract_archive(&archive_path, staging.path(), &pin.name)?;
+                extract_archive(&archive_path, staging.path(), &pin.name, cancelled)?;
             }
             fs::remove_file(archive_path)?;
         }
         check_cancelled(cancelled)?;
         let executable = staging.path().join(&update.entry);
         ensure_regular_file(&executable)?;
-        health.take().expect("health callback is used once")(&executable)?;
+        health(&executable)?;
         check_cancelled(cancelled)?;
         write_version_metadata(
             staging.path(),
@@ -329,6 +341,8 @@ impl GithubRuntimeProvider {
                 revision: update.revision,
                 version: update.version.clone(),
                 entry: update.entry.clone(),
+                assets,
+                payload: Some(payload_digests(staging.path(), cancelled)?),
             },
         )?;
         let versions = component.join("versions");
@@ -341,6 +355,7 @@ impl GithubRuntimeProvider {
         );
         let final_dir = versions.join(&dirname);
         fs::rename(staging.path(), &final_dir)?;
+        check_cancelled(cancelled)?;
         write_active(
             &component,
             &ActiveRecord {
@@ -370,7 +385,36 @@ pub fn stage_recipe<P, H>(
 ) -> io::Result<PathBuf>
 where
     P: FnOnce(&Path) -> io::Result<()>,
-    H: FnOnce(&Path) -> io::Result<()>,
+    H: FnMut(&Path) -> io::Result<()>,
+{
+    stage_recipe_with_assets(
+        root,
+        id,
+        revision,
+        version,
+        entry,
+        BTreeMap::new(),
+        cancel,
+        prepare,
+        health,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stage_recipe_with_assets<P, H>(
+    root: &Path,
+    id: &str,
+    revision: u64,
+    version: &str,
+    entry: &Path,
+    assets: BTreeMap<String, String>,
+    cancel: &AtomicBool,
+    prepare: P,
+    mut health: H,
+) -> io::Result<PathBuf>
+where
+    P: FnOnce(&Path) -> io::Result<()>,
+    H: FnMut(&Path) -> io::Result<()>,
 {
     let id = validate_id(id)?;
     if revision == 0
@@ -392,20 +436,24 @@ where
             "This runtime revision is no longer newer than the active version.",
         ));
     }
-    if let Some(existing) = find_matching_version(&component, revision, version, entry)? {
+    if let Some(existing) =
+        find_matching_version(&component, revision, version, entry, &assets, cancel)?
+    {
         let executable = existing.path.join(entry);
-        ensure_regular_file(&executable)?;
-        health(&executable)?;
-        write_active(
-            &component,
-            &ActiveRecord {
-                revision,
-                version: version.into(),
-                directory: existing.name,
-                entry: entry.into(),
-            },
-        )?;
-        return Ok(executable);
+        if health(&executable).is_ok() {
+            check_cancelled(cancel)?;
+            write_active(
+                &component,
+                &ActiveRecord {
+                    revision,
+                    version: version.into(),
+                    directory: existing.name,
+                    entry: entry.into(),
+                },
+            )?;
+            return Ok(executable);
+        }
+        check_cancelled(cancel)?;
     }
     let staging = TempBuilder::new()
         .prefix(".stage-")
@@ -422,6 +470,8 @@ where
             revision,
             version: version.into(),
             entry: entry.into(),
+            assets,
+            payload: Some(payload_digests(staging.path(), cancel)?),
         },
     )?;
     let versions = component.join("versions");
@@ -434,6 +484,7 @@ where
     );
     let final_dir = versions.join(&dirname);
     fs::rename(staging.path(), &final_dir)?;
+    check_cancelled(cancel)?;
     write_active(
         &component,
         &ActiveRecord {
@@ -1067,9 +1118,32 @@ fn validate_update(u: &RuntimeUpdate) -> io::Result<()> {
     Ok(())
 }
 
-fn extract_archive(path: &Path, destination: &Path, name: &str) -> io::Result<()> {
+fn copy_runtime_file(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    cancel: &AtomicBool,
+) -> io::Result<u64> {
+    let mut buffer = [0; 64 * 1024];
+    let mut total = 0;
+    loop {
+        check_cancelled(cancel)?;
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(total);
+        }
+        output.write_all(&buffer[..count])?;
+        total += count as u64;
+    }
+}
+
+fn extract_archive(
+    path: &Path,
+    destination: &Path,
+    name: &str,
+    cancel: &AtomicBool,
+) -> io::Result<()> {
     if name.ends_with(".tar.gz") {
-        return extract_tar_gz(path, destination);
+        return extract_tar_gz(path, destination, cancel);
     }
     if !name.ends_with(".zip") {
         return Err(invalid("The upstream archive format is not supported."));
@@ -1083,6 +1157,7 @@ fn extract_archive(path: &Path, destination: &Path, name: &str) -> io::Result<()
     let mut total = 0u64;
     let mut seen = HashSet::new();
     for i in 0..zip.len() {
+        check_cancelled(cancel)?;
         let mut item = zip
             .by_index(i)
             .map_err(|_| invalid("Runtime archive contains an invalid entry."))?;
@@ -1114,7 +1189,7 @@ fn extract_archive(path: &Path, destination: &Path, name: &str) -> io::Result<()
             fs::create_dir_all(p)?;
         }
         let mut f = OpenOptions::new().write(true).create_new(true).open(&out)?;
-        let copied = io::copy(&mut item, &mut f)?;
+        let copied = copy_runtime_file(&mut item, &mut f, cancel)?;
         if copied != item.size() {
             return Err(invalid("Runtime archive entry had an unexpected size."));
         }
@@ -1132,7 +1207,7 @@ fn extract_archive(path: &Path, destination: &Path, name: &str) -> io::Result<()
     Ok(())
 }
 
-fn extract_tar_gz(path: &Path, destination: &Path) -> io::Result<()> {
+fn extract_tar_gz(path: &Path, destination: &Path, cancel: &AtomicBool) -> io::Result<()> {
     let file = File::open(path)?;
     let decoder = flate2::read::GzDecoder::new(file);
     let mut archive = tar::Archive::new(decoder);
@@ -1144,6 +1219,7 @@ fn extract_tar_gz(path: &Path, destination: &Path) -> io::Result<()> {
     let mut seen = HashSet::new();
     let mut pending_links = Vec::new();
     for entry in entries {
+        check_cancelled(cancel)?;
         let mut entry = entry.map_err(|_| invalid("Runtime archive contains an invalid entry."))?;
         count += 1;
         if count > MAX_ENTRIES {
@@ -1189,7 +1265,7 @@ fn extract_tar_gz(path: &Path, destination: &Path) -> io::Result<()> {
             fs::create_dir_all(parent)?;
         }
         let mut output = OpenOptions::new().write(true).create_new(true).open(&out)?;
-        let copied = io::copy(&mut entry, &mut output)?;
+        let copied = copy_runtime_file(&mut entry, &mut output, cancel)?;
         if copied != size {
             return Err(invalid("Runtime archive entry had an unexpected size."));
         }
@@ -1227,7 +1303,12 @@ fn extract_tar_gz(path: &Path, destination: &Path) -> io::Result<()> {
             if let Some(parent) = out.parent() {
                 fs::create_dir_all(parent)?;
             }
-            fs::copy(source, &out)?;
+            check_cancelled(cancel)?;
+            let mode = fs::metadata(&source)?.permissions();
+            let mut output = OpenOptions::new().write(true).create_new(true).open(&out)?;
+            copy_runtime_file(&mut File::open(source)?, &mut output, cancel)?;
+            fs::set_permissions(&out, mode)?;
+            output.sync_all()?;
         }
         if next.len() == before {
             return Err(invalid("Runtime archive link target is missing or cyclic."));
@@ -1332,6 +1413,10 @@ struct VersionMetadata {
     revision: u64,
     version: String,
     entry: PathBuf,
+    #[serde(default)]
+    assets: BTreeMap<String, String>,
+    #[serde(default)]
+    payload: Option<BTreeMap<PathBuf, String>>,
 }
 fn read_version_metadata(dir: &Path) -> io::Result<VersionMetadata> {
     serde_json::from_slice(&fs::read(dir.join(".runtime.json"))?)
@@ -1341,11 +1426,50 @@ struct VersionDirectory {
     path: PathBuf,
     name: String,
 }
+fn payload_digests(root: &Path, cancel: &AtomicBool) -> io::Result<BTreeMap<PathBuf, String>> {
+    let mut result = BTreeMap::new();
+    let mut directories = vec![root.to_owned()];
+    let mut buffer = [0; 64 * 1024];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(directory)? {
+            check_cancelled(cancel)?;
+            let entry = entry?;
+            let path = entry.path();
+            let relative = path.strip_prefix(root).map_err(io::Error::other)?;
+            if relative == Path::new(".runtime.json") {
+                continue;
+            }
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                directories.push(path);
+                continue;
+            }
+            if !kind.is_file() {
+                return Err(invalid("The runtime contains an unsupported file type."));
+            }
+            let mut file = File::open(&path)?;
+            let mut hash = Sha256::new();
+            loop {
+                check_cancelled(cancel)?;
+                let count = file.read(&mut buffer)?;
+                if count == 0 {
+                    break;
+                }
+                hash.update(&buffer[..count]);
+            }
+            result.insert(relative.to_owned(), hex::encode(hash.finalize()));
+        }
+    }
+    Ok(result)
+}
+
 fn find_matching_version(
     component: &Path,
     revision: u64,
     version: &str,
     entry: &Path,
+    assets: &BTreeMap<String, String>,
+    cancel: &AtomicBool,
 ) -> io::Result<Option<VersionDirectory>> {
     let versions = component.join("versions");
     let read = match fs::read_dir(versions) {
@@ -1362,13 +1486,21 @@ fn find_matching_version(
         let Ok(meta) = read_version_metadata(&path) else {
             continue;
         };
-        if meta.revision == revision && meta.version == version && meta.entry == entry {
+        if meta.revision == revision
+            && meta.version == version
+            && meta.entry == entry
+            && &meta.assets == assets
+            && let Some(expected) = &meta.payload
+            && expected.contains_key(entry)
+            && payload_digests(&path, cancel).is_ok_and(|actual| &actual == expected)
+        {
             return Ok(Some(VersionDirectory {
                 path,
                 name: item.file_name().to_string_lossy().into_owned(),
             }));
         }
     }
+    check_cancelled(cancel)?;
     Ok(None)
 }
 fn staging_suffix(path: &Path) -> String {
@@ -1709,6 +1841,8 @@ mod tests {
                 revision: 3,
                 version: "3.0".into(),
                 entry: PathBuf::from("helper"),
+                assets: BTreeMap::new(),
+                payload: Some(payload_digests(&orphan, &AtomicBool::new(false)).unwrap()),
             },
         )
         .unwrap();
@@ -1732,6 +1866,57 @@ mod tests {
             active_version(temp.path(), "speakers").unwrap(),
             Some((3, "3.0".into()))
         );
+    }
+
+    #[test]
+    fn invalid_orphan_is_restaged_without_replacing_the_active_runtime_on_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let entry = Path::new("helper");
+        let active = stage_recipe(
+            temp.path(),
+            "speakers",
+            1,
+            "1.0",
+            entry,
+            &cancel,
+            |dir| fs::write(dir.join(entry), b"known-good"),
+            |_| Ok(()),
+        )
+        .unwrap();
+
+        let orphan = temp.path().join("speakers/versions/2-interrupted");
+        fs::create_dir_all(&orphan).unwrap();
+        fs::write(orphan.join(entry), b"verified").unwrap();
+        write_version_metadata(
+            &orphan,
+            &VersionMetadata {
+                revision: 2,
+                version: "2.0".into(),
+                entry: entry.to_owned(),
+                assets: BTreeMap::new(),
+                payload: Some(payload_digests(&orphan, &cancel).unwrap()),
+            },
+        )
+        .unwrap();
+        fs::write(orphan.join(entry), b"corrupted").unwrap();
+
+        let error = stage_recipe(
+            temp.path(),
+            "speakers",
+            2,
+            "2.0",
+            entry,
+            &cancel,
+            |dir| fs::write(dir.join(entry), b"fresh"),
+            |path| {
+                assert_eq!(fs::read(path)?, b"fresh");
+                Err(io::Error::other("health check failed"))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "health check failed");
+        assert_eq!(latest_path(temp.path(), "speakers").unwrap(), Some(active));
     }
 
     #[test]
@@ -1798,7 +1983,9 @@ mod tests {
             .unwrap();
         writer.write_all(b"escape").unwrap();
         writer.finish().unwrap();
-        assert!(extract_archive(&archive, temp.path(), "unsafe.zip").is_err());
+        assert!(
+            extract_archive(&archive, temp.path(), "unsafe.zip", &AtomicBool::new(false)).is_err()
+        );
         assert!(!temp.path().parent().unwrap().join("escape.txt").exists());
     }
 
