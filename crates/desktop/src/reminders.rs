@@ -22,37 +22,32 @@ pub(super) struct Settings {
     calendar: bool,
     deadlines: bool,
     last_deadlines: Option<NaiveDate>,
-    recent_meetings: Vec<(i64, [u8; 32])>,
 }
 
 impl Settings {
-    fn mark_meeting(
-        &mut self,
-        now: i64,
-        events: impl IntoIterator<Item = (i64, [u8; 32])>,
-    ) -> bool {
-        if !self.calendar {
-            return false;
-        }
-        self.recent_meetings.retain(|(start, _)| *start > now);
-        let Some(event) = events
-            .into_iter()
-            .find(|event| !self.recent_meetings.contains(event))
-        else {
-            return false;
-        };
-        if self.recent_meetings.len() >= 128 {
-            return false;
-        }
-        self.recent_meetings.push(event);
-        true
-    }
-
     fn mark_deadlines(&mut self, today: NaiveDate, pending: bool) -> bool {
         if !self.deadlines || !pending || self.last_deadlines.is_some_and(|last| last >= today) {
             return false;
         }
         self.last_deadlines = Some(today);
+        true
+    }
+}
+
+// Calendar API event data is scoped to the current app session.
+#[derive(Default)]
+struct SeenMeetings(Vec<(i64, [u8; 32])>);
+
+impl SeenMeetings {
+    fn mark(&mut self, now: i64, events: impl IntoIterator<Item = (i64, [u8; 32])>) -> bool {
+        self.0.retain(|(start, _)| *start > now);
+        let Some(event) = events.into_iter().find(|event| !self.0.contains(event)) else {
+            return false;
+        };
+        if self.0.len() >= 128 {
+            return false;
+        }
+        self.0.push(event);
         true
     }
 }
@@ -82,6 +77,7 @@ impl Kind {
 #[derive(Default)]
 pub(super) struct Reminders {
     pub settings: Settings,
+    seen_meetings: SeenMeetings,
     notice: Option<(Kind, Instant)>,
     popup: Option<WindowHandle<ReminderPopup>>,
 }
@@ -123,7 +119,7 @@ impl Reader {
         let now = Utc::now().timestamp();
         let today = Local::now().date_naive();
         let kind = if self.reminders.settings.calendar
-            && self.reminders.settings.mark_meeting(
+            && self.reminders.seen_meetings.mark(
                 now,
                 self.agenda
                     .imminent_meetings(now)
@@ -142,7 +138,9 @@ impl Reader {
             return;
         };
         self.dismiss_reminder(cx);
-        self.save_preferences();
+        if kind == Kind::Deadline {
+            self.save_preferences();
+        }
         let shown = Instant::now();
         self.reminders.notice = Some((kind, shown));
         let active = self.main_window.update(cx, |_, window, _| {
@@ -328,22 +326,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reminders_require_consent_and_do_not_repeat_after_reload() {
+    fn deadlines_require_consent_and_do_not_repeat_after_reload() {
         let day = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
-        let event = (150, [1; 32]);
         let mut settings = Settings::default();
-        assert!(!settings.mark_meeting(100, [event]));
         assert!(!settings.mark_deadlines(day, true));
-        settings.calendar = true;
         settings.deadlines = true;
-        assert!(settings.mark_meeting(100, [event]));
         assert!(!settings.mark_deadlines(day, false));
         assert!(settings.mark_deadlines(day, true));
         let mut restored: Settings =
             serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
-        assert!(!restored.mark_meeting(110, [event]));
-        assert!(restored.mark_meeting(110, [event, (151, [2; 32])]));
         assert!(!restored.mark_deadlines(day, true));
         assert!(restored.mark_deadlines(day.succ_opt().unwrap(), true));
+    }
+
+    #[test]
+    fn calendar_deduplicates_an_occurrence_only_in_the_current_app_session() {
+        let event = (150, [1; 32]);
+        let rescheduled = (151, [1; 32]);
+        let mut seen = SeenMeetings::default();
+        assert!(seen.mark(100, [event]));
+        assert!(!seen.mark(110, [event]));
+        assert!(seen.mark(110, [event, rescheduled]));
+        assert!(!seen.mark(150, []));
+        assert_eq!(seen.0, [rescheduled]);
+        assert!(SeenMeetings::default().mark(110, [event]));
     }
 }
