@@ -40,6 +40,14 @@ impl Reader {
                     .text_color(crate::appearance::colors(cx).muted)
                     .child(locale.text("optional-capture-only-the-meet-or-teams")),
             );
+        let panel = panel.when(!self.companion.trusted.is_empty(), |panel| {
+            panel.child(button(
+                "chrome-revoke",
+                locale.text("companion-revoke").into(),
+                Reader::revoke_companion,
+                cx,
+            ))
+        });
         let panel = match &self.chrome_setup {
             ChromeSetup::Idle => panel,
             ChromeSetup::Registering => panel.child(

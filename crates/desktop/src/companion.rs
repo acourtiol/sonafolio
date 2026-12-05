@@ -1,0 +1,670 @@
+use crate::{Reader, appearance::language, runtime_setup::AssistantTask};
+use gpui::{AppContext, Context};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sonafolio_assistant::{TranscriptLine, live};
+use sonafolio_browser_bridge::{
+    companion::{Command, ENDPOINT, Envelope},
+    companion_origin_allowed, desktop_ipc,
+};
+use sonafolio_recorder::{CaptionSource, CaptionStatus, Phase};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+mod view;
+
+type Message = (Envelope, Instant, mpsc::SyncSender<Value>);
+
+pub(super) fn listen() -> (Option<desktop_ipc::Service>, mpsc::Receiver<Message>) {
+    let (send, receive) = mpsc::sync_channel(8);
+    let listener = desktop_ipc::Service::bind_rpc(ENDPOINT, move |bytes| {
+        let reply = serde_json::from_slice::<Envelope>(bytes)
+            .ok()
+            .and_then(|request| {
+                let (reply, responses) = mpsc::sync_channel(1);
+                let deadline = Instant::now() + Duration::from_millis(650);
+                send.try_send((request, deadline, reply)).ok()?;
+                responses.recv_timeout(Duration::from_millis(650)).ok()
+            })
+            .unwrap_or_else(|| error("desktop-busy"));
+        serde_json::to_vec(&reply).unwrap_or_default()
+    })
+    .ok();
+    (listener, receive)
+}
+
+#[derive(Default)]
+pub(super) struct Companion {
+    pub trusted: Vec<String>,
+    trust_request: Option<(String, Instant)>,
+    connection: Option<Connection>,
+    attach_request: Option<(Connection, Instant)>,
+    saved_session: Option<String>,
+    live: Live,
+    pub edits_notes: bool,
+    window: Option<gpui::WindowHandle<view::CompanionWindow>>,
+    desktop_summary: bool,
+    desktop_tab: Option<view::Tab>,
+    selected_prep: Option<String>,
+}
+
+struct Connection {
+    owner: String,
+    document: String,
+    url: String,
+    ticket: String,
+    mode: String,
+    session: Option<String>,
+    opened: Instant,
+    last_contact: Instant,
+    created_here: bool,
+    bound_once: bool,
+    cancelled: bool,
+    last_summary_view: Option<Instant>,
+}
+
+#[derive(Default)]
+struct Live {
+    session: String,
+    notes: String,
+    note_revision: u64,
+    cursor: [usize; 2],
+    rows: Vec<TranscriptLine>,
+    recap_offset: usize,
+    recap: Vec<live::Item>,
+    recap_at: Option<Instant>,
+    through: u64,
+    question: Option<String>,
+    answer: Vec<live::Item>,
+    answer_ready: bool,
+    job: Option<(bool, Arc<AtomicBool>)>,
+    status: Option<&'static str>,
+}
+
+impl Companion {
+    pub fn with_trust(trusted: Vec<String>) -> Self {
+        Self {
+            trusted,
+            ..Self::default()
+        }
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        if let Some((_, cancel)) = &self.job {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+}
+
+fn error(status: &'static str) -> Value {
+    json!({"ok": false, "status": status, "companion": 1})
+}
+
+fn ok(status: &'static str) -> Value {
+    json!({"ok": true, "status": status, "companion": 1})
+}
+
+impl Reader {
+    pub(super) fn monitor_companion(
+        &self,
+        receiver: mpsc::Receiver<Message>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |entity, cx| {
+            loop {
+                if entity
+                    .update(cx, |reader, cx| {
+                        for (request, deadline, reply) in receiver.try_iter().take(8) {
+                            if Instant::now() <= deadline {
+                                let _ = reply.try_send(reader.companion_request(request, cx));
+                            }
+                        }
+                        reader.update_companion(cx);
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    fn companion_request(&mut self, envelope: Envelope, cx: &mut Context<Self>) -> Value {
+        let request = envelope.request;
+        if !companion_origin_allowed(&envelope.origin) || !request.valid() {
+            return error("unsupported-page");
+        }
+        let owner = hex::encode(Sha256::digest(format!(
+            "{}\0{}",
+            envelope.origin, request.profile
+        )));
+        let trusted = self.companion.trusted.contains(&owner);
+        let owns = |connection: &Connection| {
+            connection.owner == owner
+                && connection.document == request.document
+                && connection.url == request.url
+        };
+        let authorized = self
+            .companion
+            .connection
+            .as_ref()
+            .is_some_and(|connection| {
+                owns(connection) && request.ticket.as_deref() == Some(&connection.ticket)
+            });
+        if matches!(request.command, Command::Hello) {
+            if !trusted {
+                return error("trust-required");
+            }
+            if let Some(connection) = self
+                .companion
+                .connection
+                .as_ref()
+                .filter(|connection| owns(connection))
+            {
+                return json!({"ok": true, "companion": 1, "status": "connected", "ticket": connection.ticket});
+            }
+            if self.loading {
+                return error("initializing");
+            }
+            let mut response = ok("ready");
+            response["active"] = json!(self.recording.active.is_some());
+            response["prep"] = json!(self.agenda.companion_prep(Some(&request.url), language(cx)));
+            return response;
+        }
+        if matches!(request.command, Command::Trust) {
+            if trusted {
+                return ok("ready");
+            }
+            if self
+                .companion
+                .trust_request
+                .as_ref()
+                .is_none_or(|(key, until)| key == &owner || *until <= Instant::now())
+            {
+                self.companion.trust_request =
+                    Some((owner, Instant::now() + Duration::from_secs(90)));
+                self.show_companion_setup(cx);
+            }
+            return error("trust-required");
+        }
+        if !trusted {
+            return error("trust-required");
+        }
+        if let Command::OpenSetup { destination } = &request.command {
+            match destination.as_deref() {
+                Some("agenda") => self.show_agenda(cx),
+                Some("settings") => {
+                    self.show_settings(cx);
+                    self.settings_section = crate::settings::Section::Models;
+                }
+                _ => {}
+            }
+            self.show_companion_setup(cx);
+            return ok("opened");
+        }
+        if let Command::Start { mode } = &request.command {
+            if !matches!(mode.as_str(), "audio-only" | "slides-audio" | "slides") {
+                return error("unsupported-mode");
+            }
+            if self.companion.connection.as_ref().is_some_and(&owns) {
+                return ok("pending");
+            }
+            if self.companion.connection.is_some() && self.recording.busy_with_audio() {
+                return error("another-meeting");
+            }
+            let connection = Connection {
+                owner,
+                url: request.url,
+                document: request.document,
+                mode: mode.clone(),
+                ticket: uuid::Uuid::new_v4().simple().to_string(),
+                opened: Instant::now(),
+                last_contact: Instant::now(),
+                created_here: self.recording.active.is_none(),
+                bound_once: false,
+                cancelled: false,
+                session: self
+                    .recording
+                    .active
+                    .as_ref()
+                    .map(|recording| recording.session_id().to_owned()),
+                last_summary_view: None,
+            };
+            if self.recording.active.is_some() {
+                if self
+                    .companion
+                    .attach_request
+                    .as_ref()
+                    .is_none_or(|(_, until)| *until <= Instant::now())
+                {
+                    self.companion.attach_request =
+                        Some((connection, Instant::now() + Duration::from_secs(90)));
+                    self.show_companion_setup(cx);
+                }
+                return ok("pending");
+            }
+            if mode == "slides" || !self.start_chrome_companion(cx) {
+                self.show_companion_setup(cx);
+                return error("setup-required");
+            }
+            let ticket = connection.ticket.clone();
+            self.companion.connection = Some(connection);
+            return json!({"ok": true, "companion": 1, "status": "starting", "ticket": ticket});
+        }
+        if !authorized {
+            return error("session-needed");
+        }
+
+        let can_open_saved = self.can_open_saved_recording();
+        let connection = self
+            .companion
+            .connection
+            .as_mut()
+            .expect("checked connection");
+        connection.last_contact = Instant::now();
+        if matches!(request.command, Command::Detach) {
+            if connection.session.is_none() {
+                connection.cancelled = true;
+                return ok("detached");
+            }
+            let cancel_start = connection.created_here && !connection.bound_once;
+            self.companion.connection = None;
+            self.companion.selected_prep = None;
+            if let Some(active) = &self.recording.active {
+                active.revoke_companion_capture();
+                if cancel_start {
+                    self.stop_from_companion(cx);
+                }
+            }
+            return ok("detached");
+        }
+        let Some(recording) = self
+            .recording
+            .active
+            .as_ref()
+            .filter(|active| connection.session.as_deref() == Some(active.session_id()))
+        else {
+            if matches!(request.command, Command::OpenNotebook)
+                && connection.session == self.companion.saved_session
+                && can_open_saved
+            {
+                self.open_saved_recording(cx);
+                self.show_companion_setup(cx);
+                return ok("opened");
+            }
+            return if self.recording.busy_with_audio() {
+                ok("saving")
+            } else if connection.session.is_some()
+                && connection.session == self.companion.saved_session
+            {
+                ok("saved")
+            } else {
+                error("session-needed")
+            };
+        };
+
+        let progress = recording.progress();
+        if matches!(progress.phase, Phase::Finalizing | Phase::Transcribing) {
+            return ok("saving");
+        }
+        match request.command {
+            Command::Heartbeat => ok("connected"),
+            Command::Bind => {
+                let Some(ticket) =
+                    recording.approve_companion_capture(&connection.url, &connection.mode)
+                else {
+                    return error("capture-unavailable");
+                };
+                connection.bound_once = true;
+                json!({"ok": true, "companion": 1, "status": "bind", "approval": ticket})
+            }
+            Command::Snapshot { cursor, summary } => {
+                connection.last_summary_view = summary.then(Instant::now);
+                let (rows, next) = recording.live_caption_page(cursor);
+                let rows: Vec<_> = rows.into_iter().map(|row| {
+                    json!({"atMs": row.start_ms, "endMs": row.end_ms, "mic": row.source == CaptionSource::Microphone, "text": row.text})
+                }).collect();
+                let (notes, revision) = self.companion_notes(cx);
+                let live = &self.companion.live;
+                json!({
+                    "ok": true, "companion": 1, "status": if progress.phase == Phase::Paused { "paused" } else { "recording" },
+                    "elapsed": progress.elapsed.as_millis() as u64,
+                    "notes": notes, "revision": revision, "rows": rows, "cursor": next,
+                    "prep": self.companion.selected_prep.clone()
+                        .or_else(|| self.agenda.companion_prep(Some(&request.url), language(cx))),
+                    "recap": live.recap, "through": live.through,
+                    "answer": live.answer, "answered": live.answer_ready, "question": live.question,
+                    "ai": live.status, "captionStatus": self.companion_caption_status(),
+                })
+            }
+            Command::Notes {
+                before,
+                after,
+                revision,
+            } => {
+                let (current, actual_revision) = self.companion_notes(cx);
+                if current != before
+                    || revision != actual_revision
+                    || !self.apply_companion_note(&before, &after, cx)
+                {
+                    return error("notes-conflict");
+                }
+                let (_, revision) = self.companion_notes(cx);
+                json!({"ok": true, "companion": 1, "status": "saved", "revision": revision})
+            }
+            Command::Ask { question } => {
+                if self.ask_live(question, cx) {
+                    ok("queued")
+                } else {
+                    error("ask-unavailable")
+                }
+            }
+            Command::Pause if progress.phase == Phase::Recording => {
+                self.pause_or_resume(cx);
+                ok("paused")
+            }
+            Command::Resume if progress.phase == Phase::Paused => {
+                self.pause_or_resume(cx);
+                ok("resuming")
+            }
+            Command::Stop => {
+                self.stop_from_companion(cx);
+                ok("saving")
+            }
+            _ => error("unsupported-command"),
+        }
+    }
+
+    fn show_companion_setup(&self, cx: &mut Context<Self>) {
+        let main = self.main_window;
+        cx.defer(move |cx| crate::tray_integration::activate_main_window(main, cx));
+        cx.notify();
+    }
+
+    pub(super) fn revoke_companion(&mut self, cx: &mut Context<Self>) {
+        if let Some(active) = &self.recording.active {
+            active.revoke_companion_capture();
+        }
+        self.companion.connection = None;
+        self.companion.trusted.clear();
+        self.companion.trust_request = None;
+        self.companion.attach_request = None;
+        self.save_preferences();
+        cx.notify();
+    }
+
+    fn companion_notes(&mut self, cx: &Context<Self>) -> (String, u64) {
+        let current = self
+            .companion_note_input()
+            .map(|input| input.read(cx).value().to_owned())
+            .unwrap_or_default();
+        let live = &mut self.companion.live;
+        if live.notes != current {
+            live.notes.clone_from(&current);
+            live.note_revision = live.note_revision.saturating_add(1);
+        }
+        (current, live.note_revision)
+    }
+
+    fn companion_caption_status(&self) -> &'static str {
+        match self
+            .recording
+            .active
+            .as_ref()
+            .and_then(|active| active.captions())
+            .map(|snapshot| snapshot.status)
+        {
+            Some(CaptionStatus::Degraded) => "caption-gaps",
+            Some(CaptionStatus::Paused) => "captions-paused",
+            Some(_) => "captions-live",
+            None => "captions-unavailable",
+        }
+    }
+
+    pub(crate) fn can_use_companion_prep(&self) -> bool {
+        self.companion.connection.is_some() && self.recording.has_recording_controls()
+    }
+
+    pub(crate) fn use_selected_companion_prep(&mut self, cx: &mut Context<Self>) {
+        if self.can_use_companion_prep() {
+            self.companion.selected_prep = self.agenda.companion_prep(None, language(cx));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn mark_companion_saved(&mut self, id: &str) {
+        self.companion.saved_session = Some(id.to_owned());
+        self.companion.selected_prep = None;
+        self.companion.desktop_tab = None;
+    }
+
+    fn update_companion(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = self.recording.active.as_ref() else {
+            if !self.recording.busy_with_audio() {
+                if self.companion.connection.as_ref().is_some_and(|conn| {
+                    conn.session.is_none() && conn.opened.elapsed() > Duration::from_secs(5)
+                }) {
+                    self.companion.connection = None;
+                }
+                if !self.companion.live.session.is_empty() {
+                    self.companion.live = Live::default();
+                    cx.notify();
+                }
+            }
+            return;
+        };
+        if self
+            .companion
+            .connection
+            .as_ref()
+            .is_some_and(|connection| {
+                connection.session.as_deref() == Some(active.session_id())
+                    && connection.last_contact.elapsed() > Duration::from_secs(18)
+            })
+        {
+            active.revoke_companion_capture();
+            self.companion.connection = None;
+        }
+        let id = active.session_id();
+        if self.companion.live.session != id {
+            self.companion.live = Live::default();
+            self.companion.live.session = id.to_owned();
+        }
+        if let Some(connection) = self
+            .companion
+            .connection
+            .as_mut()
+            .filter(|connection| connection.session.is_none())
+        {
+            connection.session = Some(id.to_owned());
+            if connection.cancelled {
+                self.companion.connection = None;
+                self.stop_from_companion(cx);
+                return;
+            }
+        }
+        if self.companion.window.is_none()
+            && self.companion.connection.is_none()
+            && self.companion.live.job.is_none()
+        {
+            return;
+        }
+        let assistant_busy = self.assistant_queue.running() || self.speaker_detection_running();
+        let live = &mut self.companion.live;
+        let (rows, next) = active.live_caption_page(live.cursor);
+        if next != live.cursor {
+            live.cursor = next;
+            live.rows.extend(rows.into_iter().map(|row| TranscriptLine {
+                at_ms: row.start_ms,
+                speaker: String::new(),
+                text: row.text,
+                marker: false,
+            }));
+            cx.notify();
+        }
+        let show_summary = self.companion.desktop_summary
+            || self
+                .companion
+                .connection
+                .as_ref()
+                .and_then(|conn| conn.last_summary_view)
+                .is_some_and(|last| last.elapsed() < Duration::from_secs(3));
+        let progress = active.progress();
+        let backlog = active.pending_live_caption_windows() > 1;
+        if let Some((question, cancel)) = &live.job {
+            if backlog
+                || progress.phase != Phase::Recording
+                || (!question && (!show_summary || live.question.is_some()))
+            {
+                cancel.store(true, Ordering::Release);
+            }
+            return;
+        }
+        if progress.phase != Phase::Recording || backlog || live.rows.is_empty() || assistant_busy {
+            return;
+        }
+        let ask = live.question.is_some();
+        if !ask
+            && (!show_summary
+                || live.rows.len() == live.recap_offset
+                || live
+                    .recap_at
+                    .is_some_and(|last| last.elapsed() < Duration::from_secs(45)))
+        {
+            return;
+        }
+        self.run_live_assistant(cx);
+    }
+
+    fn ask_live(&mut self, question: String, cx: &mut Context<Self>) -> bool {
+        let live = &mut self.companion.live;
+        if question.trim().is_empty()
+            || question.len() > 900
+            || live.rows.is_empty()
+            || live.question.is_some()
+            || live.job.as_ref().is_some_and(|(ask, _)| *ask)
+        {
+            return false;
+        }
+        live.question = Some(question);
+        live.answer.clear();
+        live.answer_ready = false;
+        cx.notify();
+        true
+    }
+
+    fn run_live_assistant(&mut self, cx: &mut Context<Self>) {
+        let live = &mut self.companion.live;
+        let question = live.question.take();
+        let is_question = question.is_some();
+        if !is_question {
+            live.recap_at = Some(Instant::now());
+        }
+        let task = if is_question {
+            AssistantTask::Question
+        } else {
+            AssistantTask::Summary
+        };
+        let Some(mut engine) = self
+            .local_setup
+            .assistant(task)
+            .filter(|_| self.assistant.enabled)
+        else {
+            live.status = Some("companion-model-unavailable");
+            cx.notify();
+            return;
+        };
+        engine.runtime.job_timeout = Duration::from_secs(40);
+        engine.runtime.attempt_timeout = Duration::from_secs(22);
+        let cancel = Arc::new(AtomicBool::new(false));
+        live.job = Some((is_question, cancel.clone()));
+        live.status = Some("companion-thinking");
+        let end = if is_question {
+            live.rows.len()
+        } else {
+            (live.recap_offset + 24).min(live.rows.len())
+        };
+        let rows = if is_question {
+            live.rows.clone()
+        } else {
+            live.rows[live.recap_offset..end].to_vec()
+        };
+        let prior = if is_question {
+            Vec::new()
+        } else {
+            live.recap.clone()
+        };
+        let language = self.assistant.requested_language();
+        let session = live.session.clone();
+        let work_cancel = cancel.clone();
+        let pending_question = question.clone();
+        cx.spawn(async move |reader, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    live::generate(
+                        live::Request {
+                            transcript: &rows,
+                            prior: &prior,
+                            question: question.as_deref(),
+                            language,
+                            model: &engine.model,
+                            sha256: engine.sha256,
+                            context: sonafolio_assistant::calibration::CONTEXT,
+                        },
+                        &engine.runtime,
+                        work_cancel,
+                    )
+                })
+                .await;
+            let _ = reader.update(cx, |reader, cx| {
+                let live = &mut reader.companion.live;
+                if live.session != session
+                    || live
+                        .job
+                        .as_ref()
+                        .is_none_or(|(_, current)| !Arc::ptr_eq(current, &cancel))
+                {
+                    return;
+                }
+                live.job = None;
+                live.status = None;
+                if cancel.load(Ordering::Acquire) {
+                    if is_question && reader.recording.has_recording_controls() {
+                        live.question = pending_question;
+                        live.status = Some("companion-deferred");
+                    }
+                } else {
+                    match result {
+                        Ok(output) if is_question => {
+                            live.answer = output.items;
+                            live.answer_ready = true;
+                        }
+                        Ok(output) => {
+                            if !output.items.is_empty() {
+                                live.recap = output.items;
+                            }
+                            live.through = live.through.max(output.through_ms);
+                            live.recap_offset += output.consumed_rows;
+                        }
+                        Err(_) => live.status = Some("companion-model-failed"),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}

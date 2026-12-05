@@ -192,6 +192,7 @@ pub struct CalendarEvent {
     pub status: String,
     pub transparency: Option<String>,
     pub description: Option<String>,
+    pub join_url: Option<String>,
     pub attendees: Vec<CalendarAttendee>,
     pub recurring_event_id: Option<String>,
     pub original_start_time: Option<String>,
@@ -541,7 +542,7 @@ impl GoogleClient {
                     ("orderBy", "startTime"),
                     ("showDeleted", "false"),
                     ("maxResults", "2500"),
-                    ("fields", "nextPageToken,items(id,summary,start,end,status,transparency,description,attendees(displayName,email,responseStatus,self),recurringEventId,originalStartTime)"),
+                    ("fields", "nextPageToken,items(id,summary,start,end,status,transparency,description,hangoutLink,attendees(displayName,email,responseStatus,self),recurringEventId,originalStartTime)"),
                 ]);
             if let Some(token) = page_token.as_ref() {
                 request = request.query(&[("pageToken", token)]);
@@ -1791,6 +1792,7 @@ fn parse_calendar_event(value: &Value) -> Result<Option<CalendarEvent>> {
             value.get("description").and_then(Value::as_str),
             MAX_DESCRIPTION_BYTES,
         ),
+        join_url: bounded_optional(value.get("hangoutLink").and_then(Value::as_str), 4096),
         attendees,
         recurring_event_id: bounded_optional(
             value.get("recurringEventId").and_then(Value::as_str),
@@ -1811,6 +1813,7 @@ fn calendar_event_size(event: &CalendarEvent) -> usize {
         + event.end.len()
         + event.time_zone.as_ref().map_or(0, String::len)
         + event.description.as_ref().map_or(0, String::len)
+        + event.join_url.as_ref().map_or(0, String::len)
         + event
             .attendees
             .iter()

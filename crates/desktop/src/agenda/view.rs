@@ -332,12 +332,21 @@ impl Reader {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(workspace::heading("agenda-title", l.text("agenda")));
+            .child(workspace::heading("agenda-title", l.text("agenda")))
+            .child(self.companion_button(cx));
         if self.agenda.cache.calendar.is_some() && self.agenda.calendar_op.is_none() {
             title = title.child(button(
                 "agenda-refresh",
                 l.text("refresh-calendar").into(),
                 Reader::refresh_calendar,
+                cx,
+            ));
+        }
+        if self.agenda.event().is_some() && self.can_use_companion_prep() {
+            title = title.child(button(
+                "agenda-use-companion-prep",
+                l.text("companion-use-prep").into(),
+                Reader::use_selected_companion_prep,
                 cx,
             ));
         }

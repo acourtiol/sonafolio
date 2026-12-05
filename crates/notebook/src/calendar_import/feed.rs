@@ -21,6 +21,8 @@ pub struct Meeting {
     pub all_day: bool,
     pub time_zone: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_url: Option<String>,
     pub attendees: Vec<String>,
     /// Opaque stable identity shared by occurrences of a recurring event.
     /// Provider identifiers are hashed before persistence to avoid retaining raw calendar IDs.
@@ -486,6 +488,8 @@ pub fn window(
                         all_day,
                         time_zone: at.timezone().name().into(),
                         description: field("DESCRIPTION").chars().take(4000).collect(),
+                        join_url: (!field("URL").is_empty() && field("URL").len() <= 4096)
+                            .then(|| field("URL").to_owned()),
                         attendees,
                         series_id,
                     },

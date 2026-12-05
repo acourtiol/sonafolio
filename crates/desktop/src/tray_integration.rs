@@ -91,6 +91,7 @@ impl Reader {
                     self.expand_recording_console(cx);
                     activate_main_window(handle, cx);
                 }
+                TrayAction::Companion => self.open_companion(cx),
                 TrayAction::Start => {
                     activate_main_window(handle, cx);
                     if self.onboarding.is_none()

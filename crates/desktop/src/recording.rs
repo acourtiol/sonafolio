@@ -1238,6 +1238,7 @@ impl RecordingPanel {
                         Reader::stop_recording,
                         cx,
                     ));
+                buttons = buttons.child(reader.companion_button(cx));
                 if crate::recording_indicator::supports_compact_console() {
                     buttons = buttons.child(button(
                         "capture-compact-console",
@@ -1424,7 +1425,11 @@ impl RecordingPanel {
                 }
             }
             if !self.stopping && matches!(progress.phase, Phase::Recording | Phase::Paused) {
-                panel = if let Some(pad) = &self.notepad {
+                panel = if let Some(pad) = self
+                    .notepad
+                    .as_ref()
+                    .filter(|_| !reader.companion.edits_notes)
+                {
                     panel.child(pad.render(note_actions, marker_editor, cx))
                 } else {
                     panel.children(note_actions).children(marker_editor)
@@ -1650,9 +1655,12 @@ impl RecordingPanel {
                     |s| s.children(reader.render_chrome_setup(cx)),
                 )
                 .child(self.render_audio_setup_actions(cx))
-                .when_some(self.notepad.as_ref(), |s, pad| {
-                    s.child(pad.render(None, None, cx))
-                })
+                .when_some(
+                    self.notepad
+                        .as_ref()
+                        .filter(|_| !reader.companion.edits_notes),
+                    |s, pad| s.child(pad.render(None, None, cx)),
+                )
                 .child(div().flex().child(button(
                     "capture-options",
                     options.into(),
@@ -2191,6 +2199,13 @@ fn wav_filename(path: &std::path::Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
 }
 
+pub(super) fn companion_source_label(
+    progress: &sonafolio_recorder::Progress,
+    locale: Language,
+) -> String {
+    meeting_audio::source_name(&progress.remote, None, locale)
+}
+
 impl Reader {
     pub(super) fn render_chrome_pairing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.recording.stopping {
@@ -2302,7 +2317,8 @@ impl Reader {
                 locale.text("open-recording").into(),
                 Reader::show_recording_controls,
                 cx,
-            ));
+            ))
+            .child(self.companion_button(cx));
         if matches!(progress.phase, Phase::Recording | Phase::Paused) && !self.recording.stopping {
             bar = bar
                 .when(!progress.microphone_mute_pending, |bar| {
@@ -2511,6 +2527,33 @@ impl Reader {
             self.recording.quick_start = true;
             self.start_recording(cx);
         }
+    }
+
+    pub(super) fn stop_from_companion(&mut self, cx: &mut Context<Self>) {
+        self.recording.keep_workspace = true;
+        self.stop_recording(cx);
+    }
+
+    pub(super) fn start_chrome_companion(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.loading
+            || self.recording.busy_with_audio()
+            || self.editing_notebook()
+            || self.onboarding.is_some()
+        {
+            return false;
+        }
+        self.show_recording_setup(cx);
+        if !self.recording.is_configuring() {
+            return false;
+        }
+        self.recording
+            .set_meeting_audio(MeetingAudio::Preferred(AudioPreference::Browser));
+        self.recording.quick_start = true;
+        self.start_recording(cx);
+        if self.recording.starting {
+            self.recording.keep_workspace = true;
+        }
+        self.recording.starting
     }
 
     pub(super) fn show_recording_from_link(&mut self, name: Option<&str>, cx: &mut Context<Self>) {
@@ -3424,6 +3467,7 @@ impl Reader {
                 let keep_workspace = std::mem::take(&mut reader.recording.keep_workspace);
                 match result {
                     Ok((path, notebook, notice)) => {
+                        reader.mark_companion_saved(&notebook.id);
                         reader.refresh_drive_backup_jobs(cx);
                         reader.finish_capture_notes(
                             &notebook.notes,

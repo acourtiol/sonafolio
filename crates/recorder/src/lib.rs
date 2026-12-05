@@ -402,6 +402,13 @@ impl Recording {
         })
     }
 
+    pub fn pending_live_caption_windows(&self) -> usize {
+        self.captions
+            .as_ref()
+            .and_then(|feed| feed.as_ref().ok())
+            .map_or(0, LiveFeed::pending_windows)
+    }
+
     pub fn live_caption_page(&self, cursor: [usize; 2]) -> (Vec<Caption>, [usize; 2]) {
         let Some(Ok(feed)) = self.captions.as_ref().filter(|_| self.show_captions) else {
             return (Vec::new(), cursor);

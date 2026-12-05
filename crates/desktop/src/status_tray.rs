@@ -13,6 +13,7 @@ use sonafolio_recorder::Phase;
 )]
 pub(super) enum TrayAction {
     Open,
+    Companion,
     Start,
     PauseResume,
     Stop,
@@ -31,6 +32,7 @@ mod native {
     use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
     const OPEN: &str = "sonafolio.tray.open";
+    const COMPANION: &str = "sonafolio.tray.companion";
     const START: &str = "sonafolio.tray.start";
     const PAUSE_RESUME: &str = "sonafolio.tray.pause_resume";
     const STOP: &str = "sonafolio.tray.stop";
@@ -42,6 +44,7 @@ mod native {
         state: Option<(Option<Phase>, Language)>,
         status: MenuItem,
         open: MenuItem,
+        companion: MenuItem,
         start: MenuItem,
         pause_resume: MenuItem,
         open_library: MenuItem,
@@ -68,6 +71,7 @@ mod native {
             let status =
                 MenuItem::with_id("sonafolio.tray.status", "Sonafolio · Ready", false, None);
             let open = MenuItem::with_id(OPEN, "Open Sonafolio", true, None);
+            let companion = MenuItem::with_id(COMPANION, "Meeting companion", true, None);
             let start = MenuItem::with_id(START, "Start recording", true, None);
             let pause_resume = MenuItem::with_id(PAUSE_RESUME, "Pause recording", false, None);
             let stop = MenuItem::with_id(STOP, "Stop recording", false, None);
@@ -80,6 +84,7 @@ mod native {
                 &status,
                 &separator_one,
                 &open,
+                &companion,
                 &start,
                 &pause_resume,
                 &stop,
@@ -108,6 +113,7 @@ mod native {
                 state: None,
                 status,
                 open,
+                companion,
                 start,
                 pause_resume,
                 stop,
@@ -127,6 +133,7 @@ mod native {
             self.status
                 .set_text(format!("Sonafolio · {}", phase_label(phase, locale)));
             self.open.set_text(locale.text("tray-open-sonafolio"));
+            self.companion.set_text(locale.text("companion-title"));
             self.start.set_text(locale.text("tray-start-recording"));
             self.pause_resume
                 .set_text(locale.text(if phase == Some(Phase::Paused) {
@@ -172,6 +179,7 @@ mod native {
             while let Ok(event) = MenuEvent::receiver().try_recv() {
                 let action = match event.id().as_ref() {
                     OPEN => Some(TrayAction::Open),
+                    COMPANION => Some(TrayAction::Companion),
                     START => Some(TrayAction::Start),
                     PAUSE_RESUME => Some(TrayAction::PauseResume),
                     STOP => Some(TrayAction::Stop),
@@ -252,7 +260,9 @@ fn action_allowed(action: TrayAction, phase: Option<Phase>) -> bool {
         TrayAction::PauseResume | TrayAction::Stop => {
             matches!(phase, Some(Phase::Recording | Phase::Paused))
         }
-        TrayAction::Open | TrayAction::OpenLibrary | TrayAction::Quit => true,
+        TrayAction::Open | TrayAction::Companion | TrayAction::OpenLibrary | TrayAction::Quit => {
+            true
+        }
     }
 }
 
@@ -263,6 +273,7 @@ mod tests {
     #[test]
     fn action_enablement_tracks_recording_lifecycle() {
         assert!(action_allowed(TrayAction::Start, None));
+        assert!(action_allowed(TrayAction::Companion, None));
         assert!(!action_allowed(TrayAction::PauseResume, None));
         for phase in [Phase::Recording, Phase::Paused] {
             assert!(!action_allowed(TrayAction::Start, Some(phase)));

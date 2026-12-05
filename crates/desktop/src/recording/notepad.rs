@@ -522,6 +522,31 @@ impl Reader {
         }));
     }
 
+    pub(crate) fn prepare_companion_notes(&mut self, cx: &mut Context<Self>) {
+        self.prepare_capture_pad(cx);
+    }
+
+    pub(crate) fn companion_note_input(&self) -> Option<Entity<MultilineTextInput>> {
+        self.recording.notepad.as_ref().map(|pad| pad.input.clone())
+    }
+
+    pub(crate) fn apply_companion_note(
+        &mut self,
+        before: &str,
+        after: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(input) = self.companion_note_input() else {
+            return false;
+        };
+        let result = input.update(cx, |input, cx| input.apply_external_edit(before, after, cx));
+        if result {
+            let input = input.read(cx);
+            self.capture_pad_changed(input.value().to_owned(), input.formatting().clone(), cx);
+        }
+        result
+    }
+
     pub(super) fn sync_capture_notes(&mut self, cx: &mut Context<Self>) {
         if let (Some(active), Some(pad)) = (&self.recording.active, &self.recording.notepad)
             && let Err(error) = active

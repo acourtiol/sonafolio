@@ -103,6 +103,10 @@ impl LiveFeed {
         lock(&self.state).status
     }
 
+    pub(crate) fn pending_windows(&self) -> usize {
+        lock(&self.state).pending.iter().sum()
+    }
+
     pub fn snapshot(&self) -> CaptionSnapshot {
         let state = lock(&self.state);
         let mut captions = state.recent.iter().cloned().collect::<Vec<_>>();
@@ -887,6 +891,43 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caption_pages_keep_late_rows_from_each_source() {
+        let row = |source, start_ms| Caption {
+            source,
+            start_ms,
+            end_ms: start_ms + 10,
+            text: format!("{start_ms}"),
+            language: None,
+        };
+        let state = Arc::new(Mutex::new(LiveState {
+            status: CaptionStatus::Listening,
+            recent: VecDeque::new(),
+            tracks: [
+                CaptionTrack {
+                    captions: vec![row(CaptionSource::Microphone, 300)],
+                    ..Default::default()
+                },
+                CaptionTrack::default(),
+            ],
+            track_text_bytes: [0; 2],
+            pending: [0; 2],
+            dropped_windows: 0,
+            last_error: None,
+        }));
+        let feed = LiveFeed {
+            state: state.clone(),
+        };
+        let (first, cursor) = feed.page([0; 2]);
+        assert_eq!(first[0].start_ms, 300);
+        lock(&state).tracks[1]
+            .captions
+            .push(row(CaptionSource::Meeting, 100));
+        let (late, cursor) = feed.page(cursor);
+        assert_eq!(late[0].start_ms, 100);
+        assert_eq!(cursor, [1, 1]);
+    }
 
     #[test]
     fn silence_does_not_create_transcription_windows() {

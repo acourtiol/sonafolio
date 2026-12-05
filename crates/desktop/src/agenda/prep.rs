@@ -28,6 +28,47 @@ pub(super) fn invitation(event: &Meeting, l: Language) -> String {
 }
 
 impl Agenda {
+    pub(crate) fn companion_prep(&self, url: Option<&str>, locale: Language) -> Option<String> {
+        let event = if let Some(url) = url {
+            let identity = sonafolio_browser_bridge::meeting_identity(url)?;
+            let now = Utc::now().timestamp();
+            let mut candidates = self.meetings().iter().filter(|event| {
+                !event.all_day
+                    && event_instant(event, false).is_some_and(|start| start <= now + 1800)
+                    && event_instant(event, true).is_some_and(|end| end >= now - 900)
+                    && event
+                        .join_url
+                        .iter()
+                        .map(String::as_str)
+                        .chain(event.description.split(|c: char| {
+                            c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'')
+                        }))
+                        .any(|link| {
+                            sonafolio_browser_bridge::meeting_identity(link).as_ref()
+                                == Some(&identity)
+                        })
+            });
+            let first = candidates.next()?;
+            if candidates.next().is_some() {
+                return None;
+            }
+            first
+        } else {
+            self.event()?
+        };
+        let mut text = invitation(event, locale);
+        if let Some(brief) = self
+            .brief_for(event)
+            .filter(|brief| brief.invitation_hash == invitation_hash(event))
+        {
+            text.push_str("\n\n");
+            text.push_str(&brief.brief.text);
+        }
+        let limit = text.floor_char_boundary(text.len().min(24_000));
+        text.truncate(limit);
+        Some(text)
+    }
+
     fn prep_sources_for(&self, event: &Meeting) -> Vec<NotebookListing> {
         select_prep_sources(
             event,

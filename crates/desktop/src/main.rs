@@ -11,6 +11,7 @@ mod chat;
 mod chrome_setup;
 mod collection_export;
 mod collections;
+mod companion;
 mod controls;
 mod credential_store;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -170,6 +171,7 @@ struct Reader {
     recording: recording::RecordingPanel,
     microphone_test: microphone_test::MicrophoneTest,
     recording_indicator: recording_indicator::IndicatorHost,
+    companion: companion::Companion,
     recording_links: recording_links::LinkState,
     meeting_advisories: meeting_advisories::MeetingAdvisories,
     meeting_mute: meeting_mute::MeetingMuteReminder,
@@ -359,6 +361,7 @@ impl Reader {
             shared_revision: None,
             recording: recording::RecordingPanel::from_preferences(&preferences),
             microphone_test: Default::default(),
+            companion: companion::Companion::with_trust(preferences.chrome_companion_trust.clone()),
             recording_indicator: recording_indicator::IndicatorHost::new(
                 preferences.recording_indicator,
             ),
@@ -965,7 +968,8 @@ impl Render for Reader {
             .min_h_0()
             .flex()
             .flex_col()
-            .children(self.render_chrome_pairing(cx));
+            .children(self.render_chrome_pairing(cx))
+            .children(self.render_companion_approval(cx));
         if let Some(draft) = &self.onboarding {
             body = body.child(self.render_onboarding(draft, cx));
         } else if let Some(target) = &self.trash_target {
@@ -1636,6 +1640,8 @@ fn main() {
         };
         std::process::exit(code);
     }
+    let companion_launch = first.as_deref() == Some(std::ffi::OsStr::new("--chrome-companion"));
+    let first = first.filter(|_| !companion_launch);
     let recording_url = first
         .as_deref()
         .and_then(std::ffi::OsStr::to_str)
@@ -1659,6 +1665,9 @@ fn main() {
                 Some(service)
             }
             Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+                if companion_launch {
+                    std::process::exit(0);
+                }
                 let intent = invocation
                     .clone()
                     .or_else(|| {
@@ -1680,6 +1689,7 @@ fn main() {
     if let Some(invocation) = invocation {
         recording_links::enqueue(&link_sender, invocation);
     }
+    let (_companion_listener, companion_receiver) = companion::listen();
     let application = gpui_platform::application();
     #[cfg(target_os = "macos")]
     {
@@ -1803,7 +1813,8 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 // Install the close handler and tray before a Windows window can receive input.
                 // A failed tray leaves the window visible with its normal close behavior.
-                show: !cfg!(windows),
+                show: !cfg!(windows) && !companion_launch,
+                focus: !companion_launch,
                 #[cfg(target_os = "linux")]
                 icon: image::load_from_memory(include_bytes!("../../../assets/brand/mark-128.png"))
                     .ok()
@@ -1820,6 +1831,7 @@ fn main() {
                     reader.install_system_tray(window, cx);
                     reader.open_at_startup(path, cx);
                     reader.monitor_recording_links(link_receiver, cx);
+                    reader.monitor_companion(companion_receiver, cx);
                     reader.monitor_meeting_apps(cx);
                     reader.monitor_meeting_mute(cx);
                     reader
@@ -1831,7 +1843,7 @@ fn main() {
                 eprintln!("Could not open Sonafolio: {error:#}");
                 cx.quit();
             }
-            Ok(handle) => {
+            Ok(handle) if !companion_launch => {
                 #[cfg(windows)]
                 tray_integration::activate_main_window(handle.into(), cx);
                 #[cfg(not(windows))]
@@ -1840,6 +1852,7 @@ fn main() {
                     cx.activate(true);
                 }
             }
+            Ok(_) => {}
         }
     });
 }

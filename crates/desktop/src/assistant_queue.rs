@@ -112,6 +112,10 @@ impl AssistantQueue {
         state.running.is_some() || !state.pending.is_empty()
     }
 
+    pub fn running(&self) -> bool {
+        self.state().running.is_some()
+    }
+
     pub fn interrupt_for_recording(&self) {
         if let Some(job) = &self.state().running
             && !job.flag.load(Ordering::Acquire)

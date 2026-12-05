@@ -25,11 +25,17 @@ pub struct Request<'a> {
     pub context: u32,
 }
 
+pub struct Output {
+    pub items: Vec<Item>,
+    pub consumed_rows: usize,
+    pub through_ms: u64,
+}
+
 pub fn generate(
     request: Request<'_>,
     runtime: &SummaryRuntime,
     cancel: Arc<AtomicBool>,
-) -> Result<Vec<Item>, SummaryError> {
+) -> Result<Output, SummaryError> {
     let started = Instant::now();
     if runtime.is_remote() || !runtime.has_local_executable() || !request.model.is_file() {
         return Err(SummaryError::Invalid(
@@ -103,12 +109,23 @@ pub fn generate(
             ))
         });
     }
+    let mut consumed_rows = 0;
+    let mut through_ms = 0;
     for row in rows {
         check(&cancel, started, runtime.job_timeout)?;
-        push_evidence(&mut prompt, &mut sources, row.at_ms, &row.text, budget);
+        if push_evidence(&mut prompt, &mut sources, row.at_ms, &row.text, budget) {
+            consumed_rows += 1;
+            through_ms = through_ms.max(row.at_ms);
+        } else if request.question.is_none() {
+            break;
+        }
     }
-    if sources.is_empty() {
-        return Ok(Vec::new());
+    if consumed_rows == 0 {
+        return Ok(Output {
+            items: Vec::new(),
+            consumed_rows,
+            through_ms,
+        });
     }
 
     let mut generation = GenerationContext {
@@ -122,8 +139,13 @@ pub fn generate(
     let result = run_complete_checked(&mut generation, &prompt, context, output, false, |text| {
         parse(text, &sources).is_some()
     })?;
-    parse(&result.transcript, &sources).ok_or_else(|| {
+    let items = parse(&result.transcript, &sources).ok_or_else(|| {
         SummaryError::Invalid("The local model returned an invalid reference.".into())
+    })?;
+    Ok(Output {
+        items,
+        consumed_rows,
+        through_ms,
     })
 }
 
@@ -133,17 +155,19 @@ fn push_evidence(
     at_ms: u64,
     text: &str,
     budget: usize,
-) {
+) -> bool {
     let end = text.floor_char_boundary(text.len().min(512));
     let row = format!(
         "[{}] {}\n",
         sources.len() + 1,
         serde_json::json!(&text[..end])
     );
-    if prompt.len() + row.len() < budget {
-        sources.push(at_ms);
-        prompt.push_str(&row);
+    if prompt.len() + row.len() >= budget {
+        return false;
     }
+    sources.push(at_ms);
+    prompt.push_str(&row);
+    true
 }
 
 fn parse(text: &str, sources: &[u64]) -> Option<Vec<Item>> {
@@ -179,5 +203,45 @@ mod tests {
             Some(200)
         );
         assert!(parse("NONE", &[100]).unwrap().is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires a local llama-server and a GGUF model"]
+    fn native_live_recap_and_question_use_timestamped_evidence() {
+        let engine = std::env::var_os("SONAFOLIO_TEST_ASSISTANT_EXE").unwrap();
+        let model =
+            std::path::PathBuf::from(std::env::var_os("SONAFOLIO_TEST_ASSISTANT_MODEL").unwrap());
+        let mut runtime = SummaryRuntime::new(engine);
+        runtime.gpu_layers = Some(0);
+        runtime.job_timeout = std::time::Duration::from_secs(40);
+        let transcript = vec![TranscriptLine {
+            at_ms: 12_500,
+            speaker: "Meeting".into(),
+            text: "The team decided to deploy on Friday. Elena owns the deployment.".into(),
+            marker: false,
+        }];
+        for question in [None, Some("When did the team decide to deploy?")] {
+            let result = generate(
+                Request {
+                    transcript: &transcript,
+                    prior: &[],
+                    question,
+                    language: Some("English"),
+                    model: &model,
+                    sha256: None,
+                    context: 8192,
+                },
+                &runtime,
+                Arc::default(),
+            )
+            .unwrap();
+            assert_eq!(result.through_ms, 12_500);
+            assert!(
+                result.items.iter().any(|item| item.at_ms == Some(12_500)
+                    && item.text.to_lowercase().contains("friday")),
+                "{:?}",
+                result.items
+            );
+        }
     }
 }

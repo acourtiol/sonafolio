@@ -263,6 +263,7 @@ fn oauth_events(
             all_day: e.all_day,
             time_zone: e.time_zone.unwrap_or_default(),
             description: e.description.unwrap_or_default(),
+            join_url: e.join_url,
             attendees: e
                 .attendees
                 .into_iter()

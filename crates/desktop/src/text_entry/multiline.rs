@@ -277,6 +277,43 @@ impl MultilineTextInput {
         selected_text_or_line(&self.content, &self.selected_range)
     }
 
+    pub(crate) fn apply_external_edit(
+        &mut self,
+        before: &str,
+        after: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.content != before || self.marked_range.is_some() {
+            return false;
+        }
+        let start = before
+            .chars()
+            .zip(after.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(value, _)| value.len_utf8())
+            .sum::<usize>();
+        let end = before[start..]
+            .chars()
+            .rev()
+            .zip(after[start..].chars().rev())
+            .take_while(|(a, b)| a == b)
+            .map(|(value, _)| value.len_utf8())
+            .sum::<usize>();
+        if !self.edit_content(
+            &(start..before.len() - end),
+            &after[start..after.len() - end],
+            cx,
+        ) {
+            return false;
+        }
+        let caret = self
+            .content
+            .floor_char_boundary(self.selected_range.end.min(self.content.len()));
+        self.selected_range = caret..caret;
+        cx.notify();
+        true
+    }
+
     pub fn append_paragraph(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         let text = normalize_newlines(text);
         if text.is_empty() || self.content.ends_with(&text) {

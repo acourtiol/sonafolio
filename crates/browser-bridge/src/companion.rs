@@ -23,6 +23,7 @@ pub enum Command {
         mode: String,
     },
     Bind,
+    Heartbeat,
     Snapshot {
         cursor: [usize; 2],
         summary: bool,
@@ -59,5 +60,38 @@ impl Request {
             && self.url.len() <= 4096
             && !self.url.chars().any(char::is_control)
             && crate::provider_for(&self.url).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn validates_version_profile_document_and_meeting_route() {
+        let mut request = Request {
+            companion: 1,
+            profile: uuid::Uuid::new_v4().to_string(),
+            document: uuid::Uuid::new_v4().to_string(),
+            url: "https://app.zoom.us/wc/123456789/join".into(),
+            ticket: None,
+            command: Command::Hello,
+        };
+        assert!(request.valid());
+        request.url = "https://app.zoom.us.example.com/wc/123456789/join".into();
+        assert!(!request.valid());
+        request.url = "https://meet.google.com/abc-defg-hij".into();
+        assert!(request.valid());
+        request.document = String::new();
+        assert!(!request.valid());
+    }
+
+    #[test]
+    fn zoom_invitation_and_web_client_have_the_same_meeting_identity() {
+        let invite = crate::meeting_identity("https://zoom.us/j/123456789?pwd=example").unwrap();
+        assert_eq!(
+            crate::meeting_identity("https://app.zoom.us/wc/123456789/join").as_deref(),
+            Some(invite.as_str())
+        );
+        assert!(crate::meeting_identity("https://teams.microsoft.com/v2/").is_none());
     }
 }
