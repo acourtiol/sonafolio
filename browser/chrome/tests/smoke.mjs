@@ -148,8 +148,16 @@ async function openMeetingPanel(targetId) {
   const tabs = (await cdp.call("Target.getTargets", { filter: [{ type: "tab", exclude: false }] })).targetInfos;
   const tab = tabs.find(tab => tab.url === source.url);
   await cdp.call("Extensions.triggerAction", { id, targetId: tab?.targetId ?? targetId });
+  const worker = (await targets()).find(target => target.url === `chrome-extension://${id}/background.js`);
+  assert.ok(worker, "The meeting extension worker is running");
+  const workerSession = await attach(worker.targetId);
+  const panelUrl = `chrome-extension://${id}/`;
   for (let i = 0; i < 50; i++) {
-    const panel = (await targets()).find(target => target.url.startsWith(`chrome-extension://${id}/companion.html`));
+    const path = await evaluate(workerSession, `(async () => {
+      const tab = (await chrome.tabs.query({active: true})).find(tab => tab.url === ${JSON.stringify(source.url)});
+      return tab && (await chrome.sidePanel.getOptions({tabId: tab.id})).path;
+    })()`);
+    const panel = (await targets()).find(target => path && target.url === panelUrl + path);
     if (panel) {
       const sessionId = await attach(panel.targetId);
       await waitFor(sessionId, "Boolean(document.getElementById('trust'))", "side panel document loaded");
