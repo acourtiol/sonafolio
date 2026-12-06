@@ -11,6 +11,10 @@ on:
         description: Build, sign and verify the installers without publishing a release
         type: boolean
         default: false
+      chrome_store_id:
+        description: Chrome Web Store item ID for a reviewer preview
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -39,6 +43,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - if: github.event_name == 'workflow_dispatch' && inputs.chrome_store_id != ''
+        name: Configure Chrome Web Store reviewer preview
+        shell: bash
+        env:
+          CHROME_REVIEW_ID: ${{ inputs.chrome_store_id }}
+          REHEARSE_RELEASE: ${{ inputs.rehearse_release }}
+        run: |
+          if [[ "$REHEARSE_RELEASE" == true || ! "$CHROME_REVIEW_ID" =~ ^[a-p]{32}$ ]]; then
+            echo "::error::Use a 32-letter Chrome extension ID for a preview without release rehearsal."
+            exit 1
+          fi
+          echo "SONAFOLIO_CHROME_STORE_ID=$CHROME_REVIEW_ID" >> "$GITHUB_ENV"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.15'
