@@ -47,11 +47,16 @@ jobs:
         name: Configure Chrome Web Store reviewer preview
         shell: bash
         env:
+          LC_ALL: C
           CHROME_REVIEW_ID: ${{ inputs.chrome_store_id }}
           REHEARSE_RELEASE: ${{ inputs.rehearse_release }}
         run: |
-          if [[ "$REHEARSE_RELEASE" == true || ! "$CHROME_REVIEW_ID" =~ ^[a-p]{32}$ ]]; then
-            echo "::error::Use a 32-letter Chrome extension ID for a preview without release rehearsal."
+          if [[ "$REHEARSE_RELEASE" == true ]]; then
+            echo "::error::Chrome reviewer previews require release rehearsal to be off."
+            exit 1
+          fi
+          if [[ ! "$CHROME_REVIEW_ID" =~ ^[a-p]{32}$ ]]; then
+            echo "::error::Use a Chrome extension ID with 32 lowercase letters from a to p."
             exit 1
           fi
           echo "SONAFOLIO_CHROME_STORE_ID=$CHROME_REVIEW_ID" >> "$GITHUB_ENV"
