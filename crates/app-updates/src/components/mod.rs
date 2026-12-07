@@ -13,11 +13,11 @@ use std::{
 };
 
 #[derive(Clone, Debug, Deserialize)]
-struct Asset {
-    url: String,
+pub(crate) struct Asset {
+    pub(crate) url: String,
     #[serde(alias = "size")]
-    bytes: u64,
-    sha256: String,
+    pub(crate) bytes: u64,
+    pub(crate) sha256: String,
 }
 
 #[derive(Clone, Debug)]

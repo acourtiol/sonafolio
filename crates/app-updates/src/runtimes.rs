@@ -120,6 +120,7 @@ pub enum InstallProgress {
 
 #[derive(Clone, Debug)]
 pub struct RuntimeUpdate {
+    speaker_sdk_version: Option<String>,
     id: String,
     revision: u64,
     version: String,
@@ -191,6 +192,10 @@ impl RuntimeUpdate {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn speaker_sdk_version(&self) -> Option<&str> {
+        self.speaker_sdk_version.as_deref()
     }
 
     pub fn id(&self) -> &str {
@@ -353,6 +358,15 @@ impl GithubRuntimeProvider {
                 .entry_for(&version)
                 .ok_or_else(|| invalid("The upstream runtime entrypoint is unsupported."))?;
             return Ok(Some(RuntimeUpdate {
+                speaker_sdk_version: if id == "speakers-pack" {
+                    release
+                        .body
+                        .as_deref()
+                        .and_then(speaker_sdk_version)
+                        .map(str::to_owned)
+                } else {
+                    None
+                },
                 id: id.into(),
                 revision,
                 version,
@@ -772,11 +786,78 @@ where
 #[derive(Deserialize)]
 struct Release {
     id: u64,
+    body: Option<String>,
     tag_name: String,
     draft: bool,
     prerelease: bool,
     assets: Vec<Asset>,
 }
+fn speaker_sdk_version(notes: &str) -> Option<&str> {
+    let line = notes
+        .lines()
+        .find(|line| line.starts_with("Sherpa-ONNX: "))?;
+    let version = line.strip_prefix("Sherpa-ONNX: ")?;
+    let fields = version.split('.').collect::<Vec<_>>();
+    (fields.len() == 3
+        && fields.iter().all(|field| {
+            !field.is_empty() && field.len() <= 4 && field.bytes().all(|byte| byte.is_ascii_digit())
+        }))
+    .then_some(version)
+}
+
+/// Get the exact CUDA SDK matching the helper compiled by the speaker-pack workflow.
+pub(crate) fn sherpa_linux_cuda(
+    version: &str,
+    cancel: &AtomicBool,
+) -> io::Result<Option<(crate::components::Asset, String)>> {
+    let repo = "k2-fsa/sherpa-onnx";
+    let tag = format!("v{version}");
+    let release: Release = get_json(
+        &format!("{RELEASE_API}/{repo}/releases/tags/{tag}"),
+        API_MAX,
+        cancel,
+    )?;
+    if release.draft || release.prerelease || release.tag_name != tag {
+        return Ok(None);
+    }
+    let prefix = format!("sherpa-onnx-{tag}-cuda-12.x-cudnn-9.x-onnxruntime");
+    for asset in release.assets {
+        let Some(runtime_version) = asset
+            .name
+            .strip_prefix(&prefix)
+            .and_then(|name| name.strip_suffix("-linux-x64-gpu.tar.bz2"))
+        else {
+            continue;
+        };
+        if !runtime_version
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.')
+            || runtime_version.is_empty()
+        {
+            continue;
+        }
+        let url = format!(
+            "https://github.com/{repo}/releases/download/{tag}/{}",
+            asset.name
+        );
+        let Some(("sha256", digest)) = asset.digest.as_deref().and_then(parse_digest) else {
+            continue;
+        };
+        if asset.browser_download_url == url && asset.size > 0 && asset.size <= 512 * 1024 * 1024 {
+            let directory = asset.name.trim_end_matches(".tar.bz2").to_owned();
+            return Ok(Some((
+                crate::components::Asset {
+                    url,
+                    bytes: asset.size,
+                    sha256: hex::encode(digest),
+                },
+                directory,
+            )));
+        }
+    }
+    Ok(None)
+}
+
 #[derive(Deserialize)]
 struct Asset {
     id: u64,
@@ -1954,6 +2035,7 @@ mod tests {
         let name = "sonafolio-speech-metal-macos-arm64.tar.gz";
         assert_eq!(spec.assets_for(version), [name]);
         let mut update = RuntimeUpdate {
+            speaker_sdk_version: None,
             id: "speech-metal".into(),
             revision: 42,
             version: version.into(),
@@ -1978,6 +2060,21 @@ mod tests {
             "/other/sonafolio/releases/download/{version}/{name}"
         ));
         assert!(validate_update(&update).is_err());
+    }
+
+    #[test]
+    fn speaker_sdk_version_only_accepts_a_numeric_publisher_tag() {
+        assert_eq!(
+            speaker_sdk_version("description\nSherpa-ONNX: 2.0.3\n"),
+            Some("2.0.3")
+        );
+        for malformed in [
+            "no version",
+            "Sherpa-ONNX: ../../other",
+            "Sherpa-ONNX: 2.0.3-beta",
+        ] {
+            assert_eq!(speaker_sdk_version(malformed), None);
+        }
     }
 
     #[test]

@@ -182,6 +182,7 @@ pub(super) fn discover(
         return Err(invalid("Unsloth Whisper and GGML builds do not match."));
     }
     Ok(Some(RuntimeUpdate {
+        speaker_sdk_version: None,
         id: id.into(),
         revision,
         version: release.tag_name.clone(),
@@ -279,6 +280,7 @@ pub(super) fn discover_llama(
         ));
     }
     Ok(Some(RuntimeUpdate {
+        speaker_sdk_version: None,
         id: id.into(),
         revision,
         version: release.tag_name.clone(),

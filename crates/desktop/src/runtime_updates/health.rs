@@ -34,7 +34,22 @@ pub(super) fn verify(
             let helper = sonafolio_speakers::managed_helper_path(root);
             #[cfg(target_os = "macos")]
             sonafolio_app_updates::runtimes::verify_macos_code(&helper)?;
-            run(Command::new(helper).arg("--probe").arg(root), cancel)?;
+            let fixtures = tempfile::tempdir()?;
+            let fixture = fixtures.path().join("speaker-health.flac");
+            fs::write(
+                &fixture,
+                include_bytes!("../../../../assets/sample/pilot.flac"),
+            )?;
+            run(
+                Command::new(&helper).arg("--probe").arg(root).arg(&fixture),
+                cancel,
+            )?;
+            for workload in [
+                sonafolio_speakers::Workload::Voice,
+                sonafolio_speakers::Workload::Diarization,
+            ] {
+                sonafolio_speakers::qualify_backend(&helper, root, &fixture, workload, cancel)?;
+            }
         }
         "speech-openvino" => {
             let probe = sonafolio_speech::openvino::probe(path)?;

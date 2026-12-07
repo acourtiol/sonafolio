@@ -94,6 +94,8 @@ impl<T> Drop for NativeHandle<'_, T> {
 
 pub struct SpeakerEngine {
     api: LoadedLibrary,
+    embedding_provider: CString,
+    segmentation_provider: CString,
     segmentation: CString,
     embedding: CString,
 }
@@ -105,7 +107,11 @@ pub struct EmbeddingExtractor<'a> {
 }
 
 impl SpeakerEngine {
-    pub fn open(runtime: &Runtime) -> io::Result<Self> {
+    pub fn open(
+        runtime: &Runtime,
+        embedding_provider: CString,
+        segmentation_provider: CString,
+    ) -> io::Result<Self> {
         let api = load_library(&runtime.library)?;
         // Call only the stable version probe until the pinned ABI is confirmed.
         let version = unsafe {
@@ -122,6 +128,8 @@ impl SpeakerEngine {
         }
         Ok(Self {
             api,
+            embedding_provider,
+            segmentation_provider,
             segmentation: model_path(&runtime.segmentation)?,
             embedding: model_path(&runtime.embedding)?,
         })
@@ -138,7 +146,7 @@ impl SpeakerEngine {
             model: self.embedding.as_ptr(),
             num_threads: 1,
             debug: 0,
-            provider: c"cpu".as_ptr(),
+            provider: self.embedding_provider.as_ptr(),
         }
     }
 
@@ -151,7 +159,7 @@ impl SpeakerEngine {
                 },
                 num_threads: 2,
                 debug: 0,
-                provider: c"cpu".as_ptr(),
+                provider: self.segmentation_provider.as_ptr(),
             },
             embedding: self.embedding_config(),
             // Harvest boundaries for clustering over duration-weighted CAM++ vectors.
@@ -573,7 +581,7 @@ mod tests {
             return;
         };
         let runtime = Runtime::from_directory(Path::new(&directory)).unwrap();
-        let engine = SpeakerEngine::open(&runtime).unwrap();
+        let engine = SpeakerEngine::open(&runtime, c"cpu".into(), c"cpu".into()).unwrap();
         engine.probe().unwrap();
 
         let directory = runtime.library.parent().unwrap();

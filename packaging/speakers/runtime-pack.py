@@ -156,8 +156,13 @@ def pack(platform, output, runtime, helper):
             signing = ["--options", "runtime", "--timestamp", "--sign", identity] if identity else ["--sign", "-"]
             subprocess.run(["codesign", "--force", *signing, binary], check=True)
             subprocess.run(["codesign", "--verify", "--strict", binary], check=True)
-    subprocess.run([installed.resolve(), "--probe", runtime.resolve(),
-                    (ROOT / "assets/sample/pilot.flac").resolve()], check=True, timeout=120)
+    subprocess.run(
+        [installed.resolve(), "--probe-provider", runtime.resolve(),
+         (ROOT / "assets/sample/pilot.flac").resolve(), "diarization"],
+        env={**os.environ, "SONAFOLIO_SHERPA_BACKEND": "cpu"},
+        check=True,
+        timeout=120,
+    )
     with tarfile.open(output / f"sonafolio-speakers-v1-{platform}.tar.gz", "w:gz") as archive:
         for name in ("bin", "lib", "THIRD_PARTY_NOTICES.txt", "manifest.json"):
             archive.add(runtime / name, arcname=name)

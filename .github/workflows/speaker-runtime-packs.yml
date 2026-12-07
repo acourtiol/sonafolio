@@ -145,4 +145,5 @@ jobs:
           cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
           cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
           version=$(jq -er .version SPEAKERS.json)
-          gh release create "runtime-speakers-v1-$GITHUB_RUN_NUMBER" ./*.tar.gz INPUTS.sha256 SPEAKERS.json SHA256SUMS SHA256SUMS.sigstore.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Sonafolio speaker runtime $GITHUB_RUN_NUMBER" --notes "Qualified isolated speaker and Parakeet runtime with Sherpa-ONNX $version."
+          printf 'Qualified isolated speaker and Parakeet runtime.\n\nSherpa-ONNX: %s\n' "$version" > release-notes.txt
+          gh release create "runtime-speakers-v1-$GITHUB_RUN_NUMBER" ./*.tar.gz INPUTS.sha256 SPEAKERS.json SHA256SUMS SHA256SUMS.sigstore.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Sonafolio speaker runtime $GITHUB_RUN_NUMBER" --notes-file release-notes.txt

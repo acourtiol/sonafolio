@@ -1,8 +1,10 @@
 //! Runs local speaker analysis in an isolated helper process.
 
+mod backend;
 mod live_voice;
 pub mod profiles;
 pub mod qualification;
+pub use backend::{Backend, Workload, qualify_backend};
 pub use live_voice::{LiveVoiceStream, OnlineSpeakers};
 
 use serde::{Deserialize, Serialize};
@@ -142,7 +144,7 @@ mod tests {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "camelCase")]
 pub enum Job {
     Analyze {
@@ -379,7 +381,23 @@ impl LocalSpeakers {
         &self,
         cancelled: std::sync::Arc<AtomicBool>,
     ) -> io::Result<LiveVoiceStream> {
-        LiveVoiceStream::start(&self.helper, &self.runtime, cancelled)
+        let backend = Backend::qualified(&self.runtime, Workload::Voice);
+        match LiveVoiceStream::start_with_backend(
+            &self.helper,
+            &self.runtime,
+            cancelled.clone(),
+            backend,
+        ) {
+            Err(_) if backend != Backend::Cpu && !cancelled.load(Ordering::Acquire) => {
+                LiveVoiceStream::start_with_backend(
+                    &self.helper,
+                    &self.runtime,
+                    cancelled,
+                    Backend::Cpu,
+                )
+            }
+            result => result,
+        }
     }
 
     fn run(
@@ -389,6 +407,34 @@ impl LocalSpeakers {
         cancelled: &AtomicBool,
         mut progress: impl FnMut(u8),
     ) -> io::Result<Response> {
+        let workload = match job {
+            Job::Analyze { .. } => Workload::Diarization,
+            _ => Workload::Voice,
+        };
+        let backend = Backend::qualified(&self.runtime, workload);
+        let mut last = 0;
+        let mut report = |value| {
+            if value > last {
+                last = value;
+                progress(value);
+            }
+        };
+        match self.run_once(audio, &job, cancelled, &mut report, backend) {
+            Err(_) if backend != Backend::Cpu && !cancelled.load(Ordering::Acquire) => {
+                self.run_once(audio, &job, cancelled, &mut report, Backend::Cpu)
+            }
+            result => result,
+        }
+    }
+
+    fn run_once(
+        &self,
+        audio: &Path,
+        job: &Job,
+        cancelled: &AtomicBool,
+        mut progress: impl FnMut(u8),
+        backend: Backend,
+    ) -> io::Result<Response> {
         check_cancelled(cancelled)?;
         let directory = tempfile::Builder::new()
             .prefix("sonafolio-speakers-")
@@ -396,12 +442,13 @@ impl LocalSpeakers {
         let request = Request {
             runtime: self.runtime.clone(),
             audio: audio.canonicalize()?,
-            job,
+            job: job.clone(),
         };
         serde_json::to_writer(File::create(directory.path().join("job.json"))?, &request)
             .map_err(io::Error::other)?;
         let diagnostics_path = directory.path().join("diagnostics.txt");
         let mut command = Command::new(&self.helper);
+        backend.apply(&mut command);
         command
             .arg("--job")
             .arg(directory.path())

@@ -1,5 +1,5 @@
 use super::{Asset, Component, Recipe, fetch, invalid};
-use crate::runtimes::{GithubRuntimeProvider, RuntimePlatform, RuntimeUpdate};
+use crate::runtimes::{GithubRuntimeProvider, RuntimePlatform, RuntimeUpdate, sherpa_linux_cuda};
 use bzip2::read::BzDecoder;
 use reqwest::blocking::Client;
 use serde::Deserialize;
@@ -29,6 +29,7 @@ struct Named {
 pub(super) struct Pack {
     sdk: Option<Asset>,
     signed_sdk: Option<RuntimeUpdate>,
+    cuda: Option<(Asset, String)>,
     files: BTreeMap<String, String>,
     embedding: Asset,
     segmentation: Asset,
@@ -55,6 +56,7 @@ pub(super) fn discover(platform: RuntimePlatform) -> io::Result<Component> {
         )
         .then(|| pins.runtimes[key].clone()),
         signed_sdk: None,
+        cuda: None,
         files: pins.runtime_files[key].clone(),
         embedding: pins.models["campplus"].clone(),
         segmentation: pins.models["segmentation_archive"].clone(),
@@ -96,6 +98,14 @@ pub(super) fn discover_pack(
         unreachable!("speaker discovery always returns a speaker pack");
     };
     pack.sdk = None;
+    if platform == RuntimePlatform::LinuxX86_64
+        && (Path::new("/dev/nvidiactl").exists()
+            || Path::new("/usr/lib/wsl/lib/libcuda.so.1").exists())
+        && let Some(version) = sdk.speaker_sdk_version()
+    {
+        pack.cuda = sherpa_linux_cuda(version, cancel).unwrap_or_default();
+        fetch::check(cancel)?;
+    }
     pack.signed_sdk = Some(sdk);
     Ok(Some(component))
 }
@@ -104,6 +114,7 @@ impl Pack {
     pub(super) fn bytes(&self) -> u64 {
         self.sdk.as_ref().map_or(0, |sdk| sdk.bytes)
             + self.signed_sdk.as_ref().map_or(0, RuntimeUpdate::bytes)
+            + self.cuda.as_ref().map_or(0, |(asset, _)| asset.bytes)
             + self.embedding.bytes
             + self.segmentation.bytes
             + self.licenses.iter().map(|l| l.asset.bytes).sum::<u64>()
@@ -111,6 +122,7 @@ impl Pack {
     pub(super) fn asset_digests(&self) -> BTreeMap<String, String> {
         self.sdk
             .iter()
+            .chain(self.cuda.iter().map(|(asset, _)| asset))
             .chain([&self.embedding, &self.segmentation])
             .chain(self.licenses.iter().map(|license| &license.asset))
             .map(|asset| (asset.url.clone(), asset.sha256.clone()))
@@ -180,6 +192,33 @@ impl Pack {
                 progress,
             )?;
         }
+        if let Some((asset, prefix)) = &self.cuda {
+            let downloaded = temp.path().join("cuda.tar.bz2");
+            let files = [
+                "libonnxruntime.so",
+                "libonnxruntime_providers_shared.so",
+                "libonnxruntime_providers_cuda.so",
+                "libsherpa-onnx-c-api.so",
+            ]
+            .into_iter()
+            .map(|name| (format!("{prefix}/lib/{name}"), format!("lib/{name}")))
+            .collect();
+            // The accelerator is optional. Leave the verified baseline intact if the publisher
+            // archive is unavailable or has a different layout.
+            let accelerator = temp.path().join("cuda");
+            let result = fetch::download(client, asset, &downloaded, cancel, progress)
+                .and_then(|()| {
+                    unpack_with_limit(&downloaded, &accelerator, &files, cancel, 2 << 30)
+                })
+                .and_then(|()| {
+                    let parent = stage.join("accelerators");
+                    fs::create_dir_all(&parent)?;
+                    fs::rename(accelerator, parent.join("cuda"))
+                });
+            if result.is_err() {
+                fetch::check(cancel)?;
+            }
+        }
         Ok(())
     }
 }
@@ -190,8 +229,18 @@ fn unpack(
     files: &BTreeMap<String, String>,
     cancel: &AtomicBool,
 ) -> io::Result<()> {
+    unpack_with_limit(archive, stage, files, cancel, 128 << 20)
+}
+
+fn unpack_with_limit(
+    archive: &Path,
+    stage: &Path,
+    files: &BTreeMap<String, String>,
+    cancel: &AtomicBool,
+    limit: u64,
+) -> io::Result<()> {
     let decoder = BzDecoder::new(fs::File::open(archive)?);
-    let mut tar = tar::Archive::new(decoder.take(128 * 1024 * 1024));
+    let mut tar = tar::Archive::new(decoder.take(limit));
     let mut found = HashSet::new();
     for item in tar.entries()? {
         fetch::check(cancel)?;
@@ -206,7 +255,7 @@ fn unpack(
                 return Err(invalid("Invalid member in pinned SDK archive"));
             }
             let size = item.size();
-            if size > 96 * 1024 * 1024 {
+            if size > limit.min(512 << 20) {
                 return Err(invalid("SDK file exceeds size limit"));
             }
             fetch::copy_item(&mut item, &stage.join(relative), size, cancel)?;

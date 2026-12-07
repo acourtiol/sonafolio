@@ -5,11 +5,12 @@ mod parakeet;
 
 use native::SpeakerEngine;
 use sonafolio_speakers::{
-    Analysis, Job, Request, Response, Runtime, SpeakerSpan, TimeRange, overlapping_speech,
+    Analysis, Backend, Job, Request, Response, Runtime, SpeakerSpan, TimeRange, overlapping_speech,
 };
 use std::{
     env,
-    fs::File,
+    ffi::CString,
+    fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -43,24 +44,39 @@ fn command() -> io::Result<()> {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
     match arguments.as_slice() {
         [operation, directory] if operation == "--probe" => {
-            let runtime = Runtime::from_directory(Path::new(directory))?;
-            SpeakerEngine::open(&runtime)?.probe()?;
+            open_engine(Path::new(directory), Backend::Cpu, None)?.probe()?;
             println!("The local speaker runtime is ready.");
             Ok(())
         }
         [operation, directory, fixture] if operation == "--probe" => {
-            let runtime = Runtime::from_directory(Path::new(directory))?;
-            let engine = SpeakerEngine::open(&runtime)?;
-            let pcm = audio::read(Path::new(fixture))?;
-            let vector = engine.extractor()?.embed(&pcm[..pcm.len().min(48_000)])?;
-            if !vector.iter().any(|value| *value != 0.0)
-                || engine.harvest(&pcm, &mut |_| {})?.is_empty()
-            {
-                return Err(io::Error::other(
-                    "Speaker inference returned no speech or embedding.",
-                ));
-            }
+            let engine = open_engine(Path::new(directory), Backend::Cpu, None)?;
+            probe_fixture(&engine, Path::new(fixture), true)?;
             println!("The local speaker runtime passed the speech fixture.");
+            Ok(())
+        }
+        [operation, directory, fixture, workload] if operation == "--probe-provider" => {
+            let backend = configured_backend();
+            let diarization = match workload.to_str() {
+                Some("voice") => false,
+                Some("diarization") => true,
+                _ => return Err(io::Error::other("Unknown speaker workload.")),
+            };
+            let profiles = tempfile::tempdir()?;
+            // ORT traces describe only the bundled public fixture. Close the Sherpa sessions
+            // before reading their profiles and discard the traces with this private directory.
+            let engine = open_engine(Path::new(directory), backend, Some(profiles.path()))?;
+            probe_fixture(&engine, Path::new(fixture), diarization)?;
+            drop(engine);
+            for model in ["embedding", "segmentation"]
+                .into_iter()
+                .take(if diarization { 2 } else { 1 })
+            {
+                if !profile_executed(profiles.path(), model, backend.execution_provider())? {
+                    return Err(io::Error::other(
+                        "The speaker model did not execute on the requested provider.",
+                    ));
+                }
+            }
             Ok(())
         }
         [operation, directory] if operation == "--job" => run_job(&PathBuf::from(directory)),
@@ -86,14 +102,95 @@ fn command() -> io::Result<()> {
     }
 }
 
+fn configured_backend() -> Backend {
+    env::var("SONAFOLIO_SHERPA_BACKEND")
+        .ok()
+        .and_then(|name| Backend::from_name(&name))
+        .unwrap_or(Backend::Cpu)
+}
+
+fn open_engine(
+    root: &Path,
+    backend: Backend,
+    profiles: Option<&Path>,
+) -> io::Result<SpeakerEngine> {
+    let mut runtime = Runtime::from_directory(root)?;
+    if !backend.available(root) {
+        return Err(io::Error::other(
+            "The Sherpa execution provider is unavailable.",
+        ));
+    }
+    runtime.library = backend.runtime_library(root);
+    let config = |model| -> io::Result<CString> {
+        let name = backend.name();
+        let value = match profiles {
+            None => name.to_owned(),
+            Some(dir) => {
+                let file = dir.join(format!("{model}.conf"));
+                let prefix = dir.join(format!("{model}-profile"));
+                let prefix = prefix
+                    .to_str()
+                    .filter(|value| !value.contains(['\n', '\r']))
+                    .ok_or_else(|| io::Error::other("Unsupported ONNX Runtime profile path."))?;
+                fs::write(&file, format!("ProfilingFilePrefix={prefix}\n"))?;
+                format!("{name}:{}", file.display())
+            }
+        };
+        CString::new(value).map_err(io::Error::other)
+    };
+    SpeakerEngine::open(&runtime, config("embedding")?, config("segmentation")?)
+}
+
+fn probe_fixture(engine: &SpeakerEngine, fixture: &Path, diarization: bool) -> io::Result<()> {
+    let pcm = audio::read(fixture)?;
+    let vector = engine.extractor()?.embed(&pcm[..pcm.len().min(48_000)])?;
+    if !vector.iter().any(|value| *value != 0.0)
+        || (diarization && engine.harvest(&pcm, &mut |_| {})?.is_empty())
+    {
+        return Err(io::Error::other(
+            "Speaker inference returned no speech or embedding.",
+        ));
+    }
+    Ok(())
+}
+
+fn profile_executed(dir: &Path, model: &str, provider: &str) -> io::Result<bool> {
+    let prefix = format!("{model}-profile");
+    for file in fs::read_dir(dir)? {
+        let file = file?;
+        if !file.file_name().to_string_lossy().starts_with(&prefix)
+            || file.path().extension().is_none_or(|value| value != "json")
+        {
+            continue;
+        }
+        let input = File::open(file.path())?;
+        if input.metadata()?.len() > 32 * 1024 * 1024 {
+            return Err(io::Error::other(
+                "ONNX Runtime profile exceeded the size limit.",
+            ));
+        }
+        let events: Vec<serde_json::Value> =
+            serde_json::from_reader(io::BufReader::new(input)).map_err(io::Error::other)?;
+        if events.iter().any(|event| {
+            event["cat"] == "Node"
+                && event["name"]
+                    .as_str()
+                    .is_some_and(|name| name.ends_with("_kernel_time"))
+                && event["args"]["provider"] == provider
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn run_live_voice_stream(runtime_directory: &Path) -> io::Result<()> {
     const READY_MAGIC: u32 = u32::MAX;
     const MIN_SAMPLES: usize = 24_000;
     const MAX_SAMPLES: usize = 160_000;
     const MAX_DIMENSION: usize = 4096;
 
-    let runtime = Runtime::from_directory(runtime_directory)?;
-    let engine = SpeakerEngine::open(&runtime)?;
+    let engine = open_engine(runtime_directory, configured_backend(), None)?;
     let extractor = engine.extractor()?;
     let stdin = io::stdin();
     let mut input = stdin.lock();
@@ -169,8 +266,7 @@ fn run_job(directory: &Path) -> io::Result<()> {
             "The retained audio path must be absolute.",
         ));
     }
-    let runtime = Runtime::from_directory(&request.runtime)?;
-    let engine = SpeakerEngine::open(&runtime)?;
+    let engine = open_engine(&request.runtime, configured_backend(), None)?;
     let pcm = audio::read(&request.audio)?;
     let mut progress = Progress {
         file: File::create(directory.join("progress.txt"))?,
@@ -259,4 +355,27 @@ fn embed(engine: &SpeakerEngine, pcm: &[f32], ranges: Vec<TimeRange>) -> io::Res
         ));
     }
     Ok(embedding)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profiling_requires_an_executed_node_on_the_expected_provider_and_model() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("embedding-profile_1.json"),
+            r#"[
+                {"cat":"Session","args":{"provider":"CUDAExecutionProvider"}},
+                {"cat":"Node","name":"embedding_kernel_time","args":{"provider":"CPUExecutionProvider"}}
+            ]"#,
+        )
+        .unwrap();
+        assert!(profile_executed(directory.path(), "embedding", "CPUExecutionProvider").unwrap());
+        assert!(!profile_executed(directory.path(), "embedding", "CUDAExecutionProvider").unwrap());
+        assert!(
+            !profile_executed(directory.path(), "segmentation", "CPUExecutionProvider").unwrap()
+        );
+    }
 }

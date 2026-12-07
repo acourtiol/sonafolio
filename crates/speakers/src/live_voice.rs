@@ -4,10 +4,10 @@
 //! each request is a little-endian `u32` sample count followed by normalized mono f32 samples at
 //! 16 kHz. Each response is a little-endian dimension followed by finite little-endian f32 values.
 
-use super::{Runtime, check_helper, stop_helper};
+use super::{Backend, Runtime, check_helper, stop_helper};
 use std::{
     io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
         Arc,
@@ -66,22 +66,27 @@ impl OnlineSpeakers {
 /// A persistent isolated CAM++ process for short live voice samples. Audio and vectors travel
 /// only through memory and private pipes; this type never writes them to disk.
 pub struct LiveVoiceStream {
+    helper: PathBuf,
+    runtime: PathBuf,
+    backend: Backend,
     child: Option<Child>,
     requests: Option<Sender<Request>>,
     cancelled: Arc<AtomicBool>,
 }
 
 impl LiveVoiceStream {
-    pub(super) fn start(
+    pub(super) fn start_with_backend(
         helper: &Path,
         runtime: &Path,
         cancelled: Arc<AtomicBool>,
+        backend: Backend,
     ) -> io::Result<Self> {
         check_helper(helper)?;
         Runtime::from_directory(runtime)?;
         check_cancelled(&cancelled)?;
 
         let mut command = Command::new(helper);
+        backend.apply(&mut command);
         command
             .arg("--live-voice-stream")
             .arg(runtime)
@@ -150,6 +155,9 @@ impl LiveVoiceStream {
         }
 
         Ok(Self {
+            helper: helper.to_owned(),
+            runtime: runtime.to_owned(),
+            backend,
             child: Some(child),
             requests: Some(request_tx),
             cancelled,
@@ -174,6 +182,24 @@ impl LiveVoiceStream {
                 "A live voice sample must contain finite normalized audio.",
             ));
         }
+        let result = self.embed_once(pcm_16khz);
+        if result.is_err()
+            && self.backend != Backend::Cpu
+            && !self.cancelled.load(Ordering::Acquire)
+        {
+            self.abort();
+            *self = Self::start_with_backend(
+                &self.helper,
+                &self.runtime,
+                self.cancelled.clone(),
+                Backend::Cpu,
+            )?;
+            return self.embed_once(pcm_16khz);
+        }
+        result
+    }
+
+    fn embed_once(&mut self, pcm_16khz: &[f32]) -> io::Result<Vec<f32>> {
         if let Err(error) = check_cancelled(&self.cancelled) {
             self.abort();
             return Err(error);

@@ -22,7 +22,7 @@ Parakeet v3 is a CPU transcription option that uses Sherpa-ONNX. On Apple silico
 
 ## Speaker detection and names
 
-Choose **Install speaker detection** when prompted in a notebook. Sonafolio downloads Sherpa-ONNX and separate models for speaker segmentation and voice matching. Then choose **Detect speakers** to split the transcript by voice. You can review suggested names in **People** and save a voice for future meetings. Automatic naming requires a labelled evaluation for your current saved voices and embedding model. [Qualify automatic speaker names](voice-qualification.md)
+Choose **Install speaker detection** when prompted in a notebook. Sonafolio downloads the speaker helper, Sherpa-ONNX and separate models for speaker segmentation and voice matching. It tests Core ML on Apple silicon and can use Sherpa’s CUDA SDK on Linux with compatible NVIDIA drivers and CUDA libraries. It qualifies live voice matching and full speaker analysis separately and uses CPU when an accelerated route fails. Then choose **Detect speakers** to split the transcript by voice. You can review suggested names in **People** and save a voice for future meetings. Automatic naming requires a labelled evaluation for your current saved voices and embedding model. [Qualify automatic speaker names](voice-qualification.md)
 
 ## Local assistant and library search
 
@@ -36,6 +36,6 @@ Slide recognition can use Windows OCR or Apple Vision. You can also use an insta
 
 ## Runtime and model updates
 
-In **Settings → Downloads**, under **Local runtime updates**, choose **Install while idle**, **Notify me**, or **Check manually**. Sonafolio verifies and tests a replacement before switching to it. If the test fails, the working version stays active. Most managed runtimes come from their publishers. On macOS, Sonafolio publishes separate runtime packs when an upstream package is unavailable or incompatible. [Runtime sources and packaging](https://github.com/acourtiol/sonafolio/blob/main/packaging/README.md#runtime-updates)
+In **Settings → Downloads**, under **Local runtime updates**, choose **Install while idle**, **Notify me**, or **Check manually**. Sonafolio verifies and tests a replacement before switching to it. If the test fails, the working version stays active. Most managed runtimes come from their publishers. Sonafolio publishes separate packs for the speaker helper on all desktop platforms and for Whisper on macOS. [Runtime sources and packaging](https://github.com/acourtiol/sonafolio/blob/main/packaging/README.md#runtime-updates)
 
 **Install while idle** also checks downloaded single-file Whisper models for updates. You can check one yourself in **Model library**. Sonafolio verifies and tests the publisher's new revision with the CPU engine before selecting it. Assistant models, voice embeddings, and models made up of several files use specific revisions for compatibility.

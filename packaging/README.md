@@ -44,10 +44,22 @@ publisher binaries. The portable ZIP needs that runtime on the host.
 
 Sonafolio reads release metadata from each publisher and verifies the download against its recorded digest before extraction. It sends no meeting content to runtime or model publishers. Before activating a CUDA, ROCm or Vulkan speech update on Windows or Linux, the app checks that the staged build can transcribe a sample on the requested backend. If the check fails, the current engine stays active. The [runtime publisher workflow](../.github/workflows/dependency-audit.yml) audits versions and exercises Linux downloads on a standard runner.
 
-The Windows and Linux packages download their Sherpa SDK and speaker models as
-needed. Apple Silicon downloads a signed SDK pack and obtains the two speaker
-models from their publisher. The SDK and embedding identity are pinned to the
-supported native ABI and existing speaker profiles.
+Desktop installers leave speaker inference out of the application bundle. The
+[speaker runtime workflow](../.github/workflows/speaker-runtime-packs.yml)
+checks the latest stable Sherpa-ONNX release daily. It compares the C API
+declarations used by Sonafolio, builds a matched helper for each platform and
+runs the speaker fixture before publishing a `runtime-speakers-v1-*` prerelease.
+Sonafolio downloads the matching helper and native libraries from that channel
+and downloads the speaker models directly from their publisher. Models keep
+their existing pins so saved voice profiles keep the same embedding identity.
+
+On Apple Silicon, installation tests Core ML for each speaker workload. On
+Linux x86-64 with an NVIDIA driver, Sonafolio can fetch the matching CUDA 12
+SDK directly from Sherpa-ONNX. It uses the NVIDIA driver and CUDA libraries
+on the system. A public speech fixture must execute an ONNX node on the
+requested provider before the app selects it. Core ML controls which compute
+units run its operations. Speaker analysis and live voice matching
+can use the CPU baseline when an accelerated route is unavailable.
 
 The [macOS runtime workflow](../.github/workflows/macos-runtime-packs.yml)
 builds the missing compatible runtime packages from publisher sources and
