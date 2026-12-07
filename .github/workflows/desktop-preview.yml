@@ -31,7 +31,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - if: github.ref_type == 'tag'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - if: github.ref_type == 'tag'
+        name: Verify the version tag and trusted release commit
+        run: |
+          python3 packaging/release/assets.py --tag "$GITHUB_REF_NAME"
+          git merge-base --is-ancestor HEAD origin/main
+
   build:
+    needs: preflight
     environment: ${{ (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.rehearse_release)) && 'google-oauth-release' || 'desktop-ci' }}
     strategy:
       fail-fast: false
@@ -69,11 +84,6 @@ jobs:
         run: |
           echo "::error::Approve production Calendar OAuth and qualify the signed rehearsal before publishing."
           exit 1
-      - if: github.ref_type == 'tag'
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: python packaging/release/assets.py --tag "$RELEASE_TAG"
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -110,7 +120,7 @@ jobs:
             target/release/deps
           cache-workspace-crates: 'false'
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-      - if: runner.os == 'Linux' && github.event_name == 'pull_request'
+      - if: runner.os == 'Linux' && (github.event_name == 'pull_request' || env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true')
         name: Check formatting and Clippy
         run: |
           rustup component add --toolchain stable rustfmt clippy
@@ -123,10 +133,6 @@ jobs:
         env:
           SONAFOLIO_GOOGLE_CLIENT_ID: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID || '' }}
           SONAFOLIO_GOOGLE_CLIENT_SECRET: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET || '' }}
-      - if: env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && runner.os != 'Linux'
-        name: Verify the packaged Google OAuth client
-        run: |
-          python -c "import subprocess, sys; binary = 'target/release/sonafolio-desktop' + ('.exe' if sys.platform == 'win32' else ''); subprocess.run([binary, '--verify-google-oauth'], check=True)"
       - if: runner.os == 'Windows'
         name: Qualify the on-demand Intel OpenVINO baseline
         shell: pwsh
@@ -152,6 +158,12 @@ jobs:
           ./packaging/windows/package-preview.ps1 -ReleaseDirectory target/release -OutputZip target/Sonafolio-Preview-windows-x64.zip -VpkOutputDirectory target/Sonafolio-Velopack-windows-x64
           New-Item -ItemType Directory -Force target/installers | Out-Null
           Copy-Item -LiteralPath 'target/Sonafolio-Velopack-windows-x64/SonafolioDesktop-win-x64-Setup.exe' -Destination 'target/installers/Sonafolio-Windows-Setup.exe'
+      - if: runner.os == 'Windows' && env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true'
+        name: Smoke-test Windows Setup from the release build
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          ./packaging/windows/verify.ps1 -Installer target/installers/Sonafolio-Windows-Setup.exe -ReleaseDirectory target/release
       - if: runner.os == 'macOS'
         run: |
           python3 packaging/build-speakers.py --platform macos-arm64 --output target/release/runtimes/speakers
@@ -177,7 +189,8 @@ jobs:
           packaging/linux/verify.sh "target/installers/sonafolio_${version}_amd64.deb" target/installers/sonafolio-*.x86_64.rpm
       - run: python packaging/build-chrome.py --output target/Sonafolio-Chrome.zip
       - run: python packaging/build-chrome.py --store --output target/Sonafolio-Chrome-Web-Store.zip
-      - run: node --test browser/chrome/capture.test.js browser/chrome/capture-page.test.js browser/chrome/speaker-tiles.test.js
+      - if: runner.os == 'Linux'
+        run: npm test --prefix browser/chrome
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installers-${{ runner.os }}
@@ -238,6 +251,19 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+      - name: Check that the installer can provision Mac runtimes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -e '
+            any(.[][]; .prerelease and (.draft | not)
+              and (.tag_name | test("^runtime-macos-v1-[0-9]+$"))
+              and ([.assets[] | select(.state == "uploaded")
+                | select(.digest // "" | test("^sha256:[a-f0-9]{64}$")) | .name]
+                | contains(["sonafolio-speech-cpu-macos-arm64.tar.gz",
+                            "sonafolio-speech-metal-macos-arm64.tar.gz",
+                            "sonafolio-speech-coreml-macos-arm64.tar.gz",
+                            "sonafolio-speakers-macos-arm64.tar.gz"])))'
 
   publish:
     name: Publish the verified installer set
@@ -264,19 +290,6 @@ jobs:
             --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
           sha256sum --strict --check SHA256SUMS
-      - name: Check that the installer can provision Mac runtimes
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -e '
-            any(.[]; .prerelease and (.draft | not)
-              and (.tag_name | test("^runtime-macos-v1-[0-9]+$"))
-              and ([.assets[] | select(.state == "uploaded")
-                | select(.digest // "" | test("^sha256:[a-f0-9]{64}$")) | .name]
-                | contains(["sonafolio-speech-cpu-macos-arm64.tar.gz",
-                            "sonafolio-speech-metal-macos-arm64.tar.gz",
-                            "sonafolio-speech-coreml-macos-arm64.tar.gz",
-                            "sonafolio-speakers-macos-arm64.tar.gz"])))'
       - name: Publish the verified installer set
         env:
           GH_TOKEN: ${{ github.token }}

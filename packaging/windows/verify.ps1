@@ -1,0 +1,36 @@
+param(
+    [Parameter(Mandatory = $true)] [string] $Installer,
+    [Parameter(Mandatory = $true)] [string] $ReleaseDirectory
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Join-Path $env:LOCALAPPDATA 'SonafolioDesktop'
+if (Test-Path -LiteralPath $root) {
+    throw 'Run this installer smoke test on a clean Windows runner.'
+}
+$log = Join-Path $env:RUNNER_TEMP 'sonafolio-setup-smoke.log'
+$process = Start-Process -FilePath (Resolve-Path -LiteralPath $Installer).Path -Wait -PassThru `
+    -ArgumentList @('--silent', '--log', ('"{0}"' -f $log))
+if ($process.ExitCode -ne 0) {
+    if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 100 }
+    throw "Sonafolio Setup exited with $($process.ExitCode)."
+}
+
+$current = Join-Path $root 'current'
+foreach ($name in @('sonafolio-desktop.exe', 'sonafolio-browser-host.exe', 'sonafolio-mcp.exe', 'sonafolio-speaker-helper.exe')) {
+    $expected = (Get-FileHash -LiteralPath (Join-Path $ReleaseDirectory $name) -Algorithm SHA256).Hash
+    $installed = (Get-FileHash -LiteralPath (Join-Path $current $name) -Algorithm SHA256).Hash
+    if ($expected -ne $installed) { throw "Installed $name differs from the release build." }
+}
+if (!(Test-Path -LiteralPath (Join-Path $current 'browser\chrome\manifest.json'))) {
+    throw 'The bundled Chrome companion is missing.'
+}
+$checker = Join-Path $PSScriptRoot '..\release\chrome_store.py'
+& python $checker check-host (Join-Path $current 'sonafolio-browser-host.exe')
+if ($LASTEXITCODE -ne 0) { throw 'Installed Chrome host validation failed.' }
+if ($env:SONAFOLIO_VERIFY_GOOGLE_OAUTH -eq 'true') {
+    $probe = Start-Process -FilePath (Join-Path $current 'sonafolio-desktop.exe') `
+        -ArgumentList '--verify-google-oauth' -Wait -PassThru
+    if ($probe.ExitCode -ne 0) { throw 'Installed Google OAuth client validation failed.' }
+}
+Write-Output 'Windows Setup installed the verified desktop and companion binaries.'
