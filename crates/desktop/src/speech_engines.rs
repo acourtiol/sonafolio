@@ -1304,7 +1304,7 @@ impl Reader {
         });
         self.recording.engines.transfer = Some(Arc::clone(&transfer));
         self.status.clear();
-        cx.notify();
+        self.download_started(crate::notifications::Download::SpeechEngine, cx);
         cx.spawn(async move |reader, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -1318,26 +1318,34 @@ impl Reader {
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
+                use crate::notifications::{Download, Outcome};
                 reader.recording.engines.transfer = None;
-                match result {
+                let (outcome, detail) = match result {
                     Ok(_) => {
                         reader.recording.engines.refresh(cx);
                         if reader.recording.visible || reader.settings_open {
                             reader.scan_models(cx);
                         }
-                        reader.status = locale.text("transcription-engine-ready").into();
+                        (Outcome::Ready, None)
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                        reader.status = locale.text("engine-installation-cancelled").into();
+                        (Outcome::Cancelled, None)
                     }
-                    Err(error) => {
-                        reader.status = locale.message(
+                    Err(error) => (
+                        Outcome::Failed,
+                        Some(locale.message(
                             "could-not-install-the-transcription-engine",
                             &[("error", (error).to_string())],
-                        );
-                    }
-                }
-                cx.notify();
+                        )),
+                    ),
+                };
+                reader.download_finished(
+                    Download::SpeechEngine,
+                    backend_label(asset.backend, locale),
+                    outcome,
+                    detail,
+                    cx,
+                );
             });
         })
         .detach();

@@ -34,6 +34,7 @@ mod model_guide;
 mod model_library;
 mod notebook_actions;
 mod notebook_extras;
+mod notifications;
 mod onboarding;
 mod playback;
 mod power_bridge;
@@ -144,6 +145,7 @@ struct Reader {
     capture_privacy_message: String,
     app_updates: app_updates::AppUpdates,
     runtime_updates: runtime_updates::Manager,
+    notifications: notifications::Notifications,
     diagnostics: diagnostics::Diagnostics,
     projection_maintenance: projection_maintenance::ProjectionMaintenance,
     catalog_monitor: Option<library_catalog::Monitor>,
@@ -347,6 +349,7 @@ impl Reader {
             exclude_app_windows_from_capture: exclude,
             capture_privacy_message,
             runtime_updates: runtime_updates::Manager::new(preferences.runtime_updates.clone()),
+            notifications: Default::default(),
             app_updates: app_updates::AppUpdates::new(preferences.app_updates.clone()),
             diagnostics: diagnostics::Diagnostics::load(),
             projection_maintenance: Default::default(),
@@ -1420,20 +1423,6 @@ impl Render for Reader {
                 gpui::Animation::new(Duration::from_millis(160)),
                 |s, t| s.opacity(0.82 + 0.18 * t),
             ))
-            .when(
-                !self.settings_open
-                    && self.onboarding.is_none()
-                    && !self.recording.busy_with_audio()
-                    && self.downloads_need_attention(),
-                |root| {
-                    root.child(button(
-                        "workspace-downloads",
-                        language(cx).text("downloads").into(),
-                        Reader::open_downloads,
-                        cx,
-                    ))
-                },
-            )
             .when_some(self.runtime_update_notice(cx), |root, notice| {
                 root.child(notice)
             })
@@ -1512,6 +1501,7 @@ impl Render for Reader {
             .when(narrow, |s| s.flex_col())
             .when(!narrow, |s| s.flex_row())
             .size_full()
+            .relative()
             .font_family(workspace::BODY)
             .text_size(px(15.))
             .bg(palette.background)
@@ -1523,6 +1513,7 @@ impl Render for Reader {
                 root.child(self.mobile_navigation(navigating, cx))
             })
             .child(content)
+            .children(self.render_download_toast((width - px(36.)).max(px(0.)), cx))
     }
 }
 

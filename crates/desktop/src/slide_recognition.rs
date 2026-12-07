@@ -453,9 +453,39 @@ impl Reader {
         if settings.engine != Engine::System && tesseract {
             panel = panel.child(self.render_tesseract_options(cx));
         }
-        if self.slide_recognition.model_download.is_some() {
-            let label = locale.text("downloading-slide-language-data");
-            panel = panel
+        panel = panel.children(self.render_slide_language_transfer(cx));
+        if let Some(notice) = &self.slide_recognition.download_notice {
+            panel = panel.child(
+                div()
+                    .id("ocr-download-result")
+                    .role(Role::Status)
+                    .aria_label(notice.clone())
+                    .child(notice.clone()),
+            );
+        }
+        panel
+    }
+
+    pub(super) fn downloading_slide_languages(&self) -> bool {
+        self.slide_recognition.model_download.is_some()
+    }
+
+    pub(super) fn render_slide_language_transfer(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let cancelled = self.slide_recognition.model_download.as_ref()?;
+        let locale = language(cx);
+        let label = locale.text(if cancelled.load(Ordering::Relaxed) {
+            "cancelling-download"
+        } else {
+            "downloading-slide-language-data"
+        });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
                 .child(
                     div()
                         .id("ocr-download-status")
@@ -473,18 +503,9 @@ impl Reader {
                         cx.notify();
                     },
                     cx,
-                )));
-        }
-        if let Some(notice) = &self.slide_recognition.download_notice {
-            panel = panel.child(
-                div()
-                    .id("ocr-download-result")
-                    .role(Role::Status)
-                    .aria_label(notice.clone())
-                    .child(notice.clone()),
-            );
-        }
-        panel
+                )))
+                .into_any_element(),
+        )
     }
 
     fn render_tesseract_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -564,7 +585,7 @@ impl Reader {
         let cancel = Arc::new(AtomicBool::new(false));
         self.slide_recognition.model_download = Some(Arc::clone(&cancel));
         self.slide_recognition.download_notice = None;
-        cx.notify();
+        self.download_started(crate::notifications::Download::SlideLanguages, cx);
         cx.spawn(async move |reader, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -581,19 +602,30 @@ impl Reader {
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
+                use crate::notifications::{Download, Outcome};
                 let locale = language(cx);
                 reader.slide_recognition.model_download = None;
-                reader.slide_recognition.download_notice = Some(match result {
-                    Ok(()) => locale.text("slide-language-data-is-installed").to_owned(),
+                let (outcome, detail) = match result {
+                    Ok(()) => (Outcome::Ready, None),
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                        locale.text("slide-model-download-cancelled").to_owned()
+                        (Outcome::Cancelled, None)
                     }
-                    Err(error) => locale.message(
-                        "could-not-download-the-slide-language-data",
-                        &[("error", (error).to_string())],
+                    Err(error) => (
+                        Outcome::Failed,
+                        Some(locale.message(
+                            "could-not-download-the-slide-language-data",
+                            &[("error", (error).to_string())],
+                        )),
                     ),
-                });
-                cx.notify();
+                };
+                reader.slide_recognition.download_notice = detail.clone();
+                reader.download_finished(
+                    Download::SlideLanguages,
+                    locale.text("slide-language-download"),
+                    outcome,
+                    detail,
+                    cx,
+                );
             });
         })
         .detach();

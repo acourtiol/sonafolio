@@ -1129,7 +1129,8 @@ impl Reader {
             cancelled: AtomicBool::new(false),
         });
         self.recording.model_guide.download = Some(Arc::clone(&download));
-        cx.notify();
+        self.download_started(crate::notifications::Download::SpeechModel, cx);
+        self.poll_model_download(cx);
         cx.spawn(async move |reader, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -1145,24 +1146,34 @@ impl Reader {
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
+                use crate::notifications::{Download, Outcome};
                 reader.recording.model_guide.download = None;
                 let locale = language(cx);
-                reader.status = match result {
+                let (outcome, detail) = match result {
                     Ok(true) => {
                         reader.scan_models(cx);
                         reader.refresh_model_library(cx);
-                        locale.text("publisher-model-revision-ready").into()
+                        (Outcome::Ready, None)
                     }
-                    Ok(false) => locale.text("this-model-is-current").into(),
+                    Ok(false) => (Outcome::Current, None),
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
-                        locale.text("model-check-cancelled").into()
+                        (Outcome::Cancelled, None)
                     }
-                    Err(error) => locale.message(
-                        "could-not-update-the-model",
-                        &[("error", (error).to_string())],
+                    Err(error) => (
+                        Outcome::Failed,
+                        Some(locale.message(
+                            "could-not-update-the-model",
+                            &[("error", (error).to_string())],
+                        )),
                     ),
                 };
-                cx.notify();
+                reader.download_finished(
+                    Download::SpeechModel,
+                    family_label(family, locale),
+                    outcome,
+                    detail,
+                    cx,
+                );
             });
         })
         .detach();
@@ -1205,7 +1216,8 @@ impl Reader {
         self.recording.model_guide.download = Some(Arc::clone(&download));
         self.recording.model_guide.failed_download = None;
         self.status.clear();
-        cx.notify();
+        self.download_started(crate::notifications::Download::SpeechModel, cx);
+        self.poll_model_download(cx);
         let retry = model.clone();
         cx.spawn(async move |reader, cx| {
             let result = cx
@@ -1219,26 +1231,24 @@ impl Reader {
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
+                use crate::notifications::{Download, Outcome};
                 reader.recording.model_guide.download = None;
-                match result {
+                let l = language(cx);
+                let (outcome, detail) = match result {
                     Ok(()) => {
                         if let Some(choice) = select {
                             reader.set_model_choice(choice, cx);
-                        } else {
-                            reader.status = language(cx).text("transcription-model-ready").into();
                         }
                         reader.scan_models(cx);
                         reader.rescan_after_speech_model_download();
-                        if onboarding {
-                            reader.start_next_onboarding_model_download(cx);
-                        }
+                        (Outcome::Ready, None)
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                         if onboarding {
                             reader.recording.model_guide.onboarding_downloads.clear();
                             reader.scan_models(cx);
                         }
-                        reader.status = language(cx).text("model-download-cancelled").into();
+                        (Outcome::Cancelled, None)
                     }
                     Err(error) => {
                         if onboarding {
@@ -1246,24 +1256,34 @@ impl Reader {
                             reader.recording.model_guide.onboarding_downloads.clear();
                             reader.scan_models(cx);
                         }
-                        reader.status =
-                            crate::runtime_setup::connection_guidance(&error, language(cx))
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| {
-                                    format!(
-                                        "{} {error}",
-                                        language(cx).text("could-not-install-this-model")
-                                    )
-                                });
+                        let detail = crate::runtime_setup::connection_guidance(&error, l)
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| {
+                                format!("{} {error}", l.text("could-not-install-this-model"))
+                            });
                         reader.recording.model_guide.failed_download =
-                            Some((retry, select, reader.status.clone()));
+                            Some((retry.clone(), select, detail.clone()));
+                        (Outcome::Failed, Some(detail))
                     }
+                };
+                reader.download_finished(
+                    Download::SpeechModel,
+                    family_label(retry.family, l),
+                    outcome,
+                    detail,
+                    cx,
+                );
+                if onboarding && outcome == Outcome::Ready {
+                    reader.start_next_onboarding_model_download(cx);
                 }
                 reader.refresh_model_library(cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn poll_model_download(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |reader, cx| {
             loop {
                 cx.background_executor()

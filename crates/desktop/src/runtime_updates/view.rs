@@ -1,10 +1,37 @@
 use super::{Mode, RuntimePlatform};
-use crate::{Reader, appearance::language, button};
+use crate::{
+    Reader,
+    appearance::{colors, language},
+    button,
+};
 use gpui::{AnyElement, Context, Role, div, prelude::*};
 use sonafolio_app_updates::runtimes::InstallProgress;
 use std::sync::atomic::Ordering;
 
 impl Reader {
+    pub(crate) fn render_publisher_transfer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let job = self.runtime_updates.job.as_ref()?;
+        let (component, progress) = job.transfer.as_ref()?;
+        let locale = language(cx);
+        let phase = *progress.lock().unwrap_or_else(|e| e.into_inner());
+        let (phase, bytes) = transfer_status(phase, locale);
+        let (phase, bytes) = if job.cancel.load(Ordering::Acquire) {
+            (locale.text("cancelling").into(), None)
+        } else {
+            (phase, bytes)
+        };
+        Some(
+            crate::controls::download_progress(
+                "publisher-download",
+                name(component),
+                phase,
+                bytes,
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
     pub(crate) fn runtime_update_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let updates = &self.runtime_updates;
         if updates.settings.mode != Mode::Notify
@@ -42,6 +69,7 @@ impl Reader {
             || self.recording.model_guide.has_download_failure()
             || self.recording.engines.installing()
             || self.recording.model_guide.downloading()
+            || self.downloading_slide_languages()
     }
 
     pub(crate) fn open_downloads(&mut self, cx: &mut Context<Self>) {
@@ -109,26 +137,157 @@ impl Reader {
 
     pub(crate) fn render_downloads(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let l = language(cx);
-        let mut rows = div().flex().flex_col().gap_4();
+        let p = colors(cx);
+        let heading = |id, label: &'static str| {
+            div()
+                .id(id)
+                .role(Role::Heading)
+                .aria_level(3)
+                .aria_label(label)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(label)
+        };
+        let runtime = &self.runtime_updates;
+        let mut active = div()
+            .id("downloads-active")
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(heading(
+                "downloads-active-heading",
+                l.text("downloads-active"),
+            ));
+        let mut has_active = false;
         if self.local_setup.installing() {
-            rows = rows.child(self.local_setup.render_transfer(cx));
+            active = active.child(self.local_setup.render_transfer(cx));
+            has_active = true;
         }
         if self.recording.engines.installing() {
-            rows = rows.child(self.recording.engines.render_install_status(cx));
+            active = active.child(self.recording.engines.render_install_status(cx));
+            has_active = true;
         }
         if self.recording.model_guide.downloading() {
-            rows = rows.child(self.recording.model_guide.render_download(cx));
+            active = active.child(self.recording.model_guide.render_download(cx));
+            has_active = true;
         }
-        rows = rows
+        if let Some(transfer) = self.render_slide_language_transfer(cx) {
+            active = active.child(transfer);
+            has_active = true;
+        }
+        if let Some(job) = &runtime.job {
+            if let Some(transfer) = self.render_publisher_transfer(cx) {
+                active = active.child(transfer);
+            } else {
+                active = active.child(
+                    div()
+                        .id("runtime-work-status")
+                        .role(Role::Status)
+                        .text_sm()
+                        .child(l.text(if job.checking_models {
+                            "checking-model-downloads"
+                        } else {
+                            "checking-publishers"
+                        })),
+                );
+            }
+            active = active.child(button(
+                "cancel-runtime-update",
+                l.text("cancel").into(),
+                |reader, cx| {
+                    if let Some(job) = &reader.runtime_updates.job {
+                        job.cancel.store(true, Ordering::Release);
+                    }
+                    reader.runtime_updates.clear_install_approval();
+                    reader.runtime_updates.retry_after = super::now() + super::DAY;
+                    cx.notify();
+                },
+                cx,
+            ));
+            has_active = true;
+        }
+        if !has_active {
+            active = active.child(
+                div()
+                    .text_sm()
+                    .text_color(p.muted)
+                    .child(l.text("downloads-none-active")),
+            );
+        }
+
+        let mut available = div()
+            .id("downloads-available")
+            .flex()
+            .flex_col()
+            .gap_4()
+            .border_t_1()
+            .border_color(p.border)
+            .pt_5()
+            .child(heading(
+                "downloads-available-heading",
+                l.text("downloads-available"),
+            ))
             .children(self.local_setup.render_download_failure(cx))
             .children(self.recording.model_guide.render_download_failure(cx));
-        if !self.downloads_need_attention() && self.runtime_updates.offers.is_empty() {
-            rows = rows.child(l.text("no-downloads"));
-        }
         if let Some(updates) = self.render_runtime_updates(cx) {
-            rows = rows.child(updates);
+            available = available.child(updates);
         }
-        rows
+
+        let mut recent = div()
+            .id("downloads-recent")
+            .flex()
+            .flex_col()
+            .gap_3()
+            .border_t_1()
+            .border_color(p.border)
+            .pt_5()
+            .child(heading(
+                "downloads-recent-heading",
+                l.text("downloads-recent"),
+            ));
+        let mut has_recent = false;
+        for (index, item) in self.notifications.recent().enumerate() {
+            has_recent = true;
+            let outcome = item.outcome.label(l);
+            let detail = item.detail.as_deref().unwrap_or_default();
+            recent = recent.child(
+                div()
+                    .id(("recent-download", index))
+                    .role(Role::Group)
+                    .aria_label(format!("{} · {outcome}", item.item))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_3()
+                    .bg(p.surface)
+                    .rounded_md()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(item.item.clone()),
+                            )
+                            .child(div().text_sm().text_color(p.muted).child(outcome)),
+                    )
+                    .when(!detail.is_empty(), |row| {
+                        row.child(div().text_sm().text_color(p.muted).child(detail.to_owned()))
+                    }),
+            );
+        }
+
+        div()
+            .id("downloads-page")
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(active)
+            .when(has_recent, |page| page.child(recent))
+            .child(available)
     }
 
     pub(crate) fn render_runtime_updates(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -137,20 +296,24 @@ impl Reader {
 
         let updates = &self.runtime_updates;
         let heading = locale.text("local-runtime-updates");
+        let p = colors(cx);
         let mut section =
             div()
                 .id("runtime-updates")
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap_4()
                 .child(
                     div()
                         .id("runtime-updates-heading")
                         .role(Role::Heading)
-                        .aria_level(3)
+                        .aria_level(4)
+                        .aria_label(heading)
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(heading),
                 )
-                .child(div().text_sm().child(
+                .child(div().text_sm().text_color(p.muted).child(
                     locale.text("download-compatible-engines-directly-from-their-publishers"),
                 ));
         let policies = crate::controls::select(
@@ -183,49 +346,7 @@ impl Reader {
             policies,
         ));
         let mut actions = div().flex().flex_wrap().gap_2();
-        if let Some(job) = &updates.job {
-            section = section.child(if let Some((component, progress)) = &job.transfer {
-                let phase = *progress.lock().unwrap_or_else(|e| e.into_inner());
-                let (phase, bytes) = transfer_status(phase, locale);
-                let phase = if job.cancel.load(Ordering::Acquire) {
-                    locale.text("cancelling").into()
-                } else {
-                    phase
-                };
-                crate::controls::download_progress(
-                    "publisher-download",
-                    name(component),
-                    phase,
-                    bytes,
-                    cx,
-                )
-                .into_any_element()
-            } else {
-                div()
-                    .id("runtime-work-status")
-                    .role(Role::Status)
-                    .text_sm()
-                    .child(locale.text(if job.checking_models {
-                        "checking-model-downloads"
-                    } else {
-                        "checking-publishers"
-                    }))
-                    .into_any_element()
-            });
-            actions = actions.child(button(
-                "cancel-runtime-update",
-                locale.text("cancel").into(),
-                |reader, cx| {
-                    if let Some(job) = &reader.runtime_updates.job {
-                        job.cancel.store(true, Ordering::Release);
-                    }
-                    reader.runtime_updates.clear_install_approval();
-                    reader.runtime_updates.retry_after = super::now() + super::DAY;
-                    cx.notify();
-                },
-                cx,
-            ));
-        } else {
+        if updates.job.is_none() {
             actions = actions.child(button(
                 "check-runtimes",
                 locale.text("check-now").into(),
@@ -269,10 +390,10 @@ impl Reader {
                 );
             }
         }
+        section = section.child(actions);
         for offer in &updates.offers {
-            let label = format!(
-                "{} · {} · {:.1} MB",
-                name(offer.id()),
+            let size = format!(
+                "{} · {:.1} MB",
                 offer.version(),
                 offer.bytes() as f64 / 1_000_000.0
             );
@@ -281,8 +402,25 @@ impl Reader {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_2()
-                    .child(label)
+                    .justify_between()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(p.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(name(offer.id()).to_owned()),
+                            )
+                            .child(div().text_xs().text_color(p.muted).child(size)),
+                    )
                     .when(
                         updates.job.is_none() && updates.requested_components.contains(offer.id()),
                         |row| row.child(self.render_component_download(offer.id(), cx)),
@@ -393,10 +531,10 @@ impl Reader {
                 section = section.child(div().text_sm().child(error.clone()));
             }
         }
-        Some(section.child(actions).into_any_element())
+        Some(section.into_any_element())
     }
 }
-fn name(id: &str) -> &str {
+pub(super) fn name(id: &str) -> &str {
     match id {
         "speakers" => "Sherpa-ONNX",
         "speech-openvino" => "Intel OpenVINO",

@@ -620,12 +620,11 @@ impl Reader {
                 cx.background_executor().timer(delay).await;
                 let Ok(next) = reader.update(cx, |reader, cx| {
                     reader.runtime_tick(cx);
-                    if reader.settings_open
-                        && reader
-                            .runtime_updates
-                            .job
-                            .as_ref()
-                            .is_some_and(|job| job.installing)
+                    if reader
+                        .runtime_updates
+                        .job
+                        .as_ref()
+                        .is_some_and(|job| job.installing)
                     {
                         cx.notify();
                     }
@@ -891,7 +890,7 @@ impl Reader {
             checking_models: false,
             transfer: Some((offer.id().to_owned(), progress.clone())),
         });
-        cx.notify();
+        self.download_started(crate::notifications::Download::Publisher, cx);
         cx.spawn(async move |reader, cx| {
             let (result, previous, phase) = cx
                 .background_spawn({
@@ -923,9 +922,10 @@ impl Reader {
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
+                use crate::notifications::{Download, Outcome};
                 let updates = &mut reader.runtime_updates;
                 updates.job = None;
-                match result {
+                let outcome = match result {
                     Ok(_) => {
                         updates.approved_offers.remove(offer.id());
                         updates.requested_components.remove(offer.id());
@@ -944,10 +944,14 @@ impl Reader {
                         reader.recording.engines.refresh(cx);
                         reader.refresh_local_setup(cx);
                         reader.scan_models(cx);
+                        Outcome::Ready
                     }
                     Err(e)
                         if e.kind() == io::ErrorKind::Interrupted
-                            || cancel.load(Ordering::Acquire) => {}
+                            || cancel.load(Ordering::Acquire) =>
+                    {
+                        Outcome::Cancelled
+                    }
                     Err(e) => {
                         updates.approved_offers.remove(offer.id());
                         updates.requested_components.insert(offer.id().into());
@@ -960,9 +964,16 @@ impl Reader {
                         updates.retry_after = now() + 300;
                         updates.settings.pending = !updates.offers.is_empty();
                         reader.save_preferences();
+                        Outcome::Failed
                     }
-                }
-                cx.notify();
+                };
+                reader.download_finished(
+                    Download::Publisher,
+                    view::name(offer.id()),
+                    outcome,
+                    None,
+                    cx,
+                );
             });
         })
         .detach();

@@ -924,9 +924,6 @@ impl LocalSetup {
                 .aria_level(3)
                 .child(locale.text("local-assistant")),
         );
-        if self.installing() {
-            return panel.child(self.render_transfer(cx));
-        }
         if self.scanning && !self.ready() {
             return panel.child(locale.text("checking-installed-tools-and-models"));
         }
@@ -973,18 +970,21 @@ impl LocalSetup {
                     cx,
                 ));
             } else {
-                panel = panel.child(button(
-                    "assistant-install-engine",
-                    locale.message(
-                        "install-assistant-engine",
-                        &[
-                            ("value1", (backend_label(backend, locale)).to_string()),
-                            ("size", (size).to_string()),
-                        ],
-                    ),
-                    move |reader, cx| reader.install_local(Resource::Package(package), cx),
-                    cx,
-                ));
+                panel = panel.child(
+                    button(
+                        "assistant-install-engine",
+                        locale.message(
+                            "install-assistant-engine",
+                            &[
+                                ("value1", (backend_label(backend, locale)).to_string()),
+                                ("size", (size).to_string()),
+                            ],
+                        ),
+                        move |reader, cx| reader.install_local(Resource::Package(package), cx),
+                        cx,
+                    )
+                    .disabled(self.installing()),
+                );
             }
         }
         if let Some((choice, path)) = model {
@@ -1009,12 +1009,15 @@ impl LocalSetup {
                     &[("name", (name).to_string()), ("size", (size).to_string())],
                 )
             };
-            panel = panel.child(button(
-                "assistant-download-model",
-                label,
-                move |reader, cx| reader.install_local(Resource::Model(choice), cx),
-                cx,
-            ));
+            panel = panel.child(
+                button(
+                    "assistant-download-model",
+                    label,
+                    move |reader, cx| reader.install_local(Resource::Model(choice), cx),
+                    cx,
+                )
+                .disabled(self.installing()),
+            );
         }
         if !busy {
             if advanced {
@@ -1142,15 +1145,18 @@ impl LocalSetup {
             ));
         } else if let Some(package) = runtime_tools::available(Tool::Media).next() {
             let size = size_label(package.bytes, locale);
-            panel = panel.child(button(
-                "media-install-engine",
-                locale.message(
-                    "runtime-setup-install-media-decoder",
-                    &[("size", (size).to_string())],
-                ),
-                move |reader, cx| reader.install_local(Resource::Package(package), cx),
-                cx,
-            ));
+            panel = panel.child(
+                button(
+                    "media-install-engine",
+                    locale.message(
+                        "runtime-setup-install-media-decoder",
+                        &[("size", (size).to_string())],
+                    ),
+                    move |reader, cx| reader.install_local(Resource::Package(package), cx),
+                    cx,
+                )
+                .disabled(self.installing()),
+            );
         }
         if self.custom_media.is_some() {
             panel = panel.child(button(
@@ -1712,7 +1718,7 @@ impl Reader {
         self.local_setup.transfer = Some(Arc::clone(&transfer));
         self.local_setup.failed_download = None;
         self.status.clear();
-        cx.notify();
+        self.download_started(crate::notifications::Download::Local, cx);
         cx.spawn(async move |reader, cx| {
             let result = cx
                 .background_spawn(async move { resource.install(&transfer, health_model.as_ref()) })
@@ -1735,32 +1741,37 @@ impl Reader {
                 if !continue_setup && reader.local_setup.onboarding_active {
                     reader.local_setup.onboarding_failed = true;
                 }
-                reader.status = match result {
-                    Ok(_) => match resource {
-                        Resource::Package(package) if package.tool == Tool::Media => {
-                            locale.text("runtime-setup-media-decoder-ready").into()
-                        }
-                        Resource::Package(_) => locale.text("assistant-engine-ready").into(),
-                        resource => {
-                            let model = resource.label(locale);
-                            locale.message("runtime-setup-ready", &[("model", (model).to_string())])
-                        }
-                    },
+                use crate::notifications::{Download, Outcome};
+                let (outcome, detail) = match result {
+                    Ok(_) => (Outcome::Ready, None),
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                        locale.text("download-cancelled").into()
+                        (Outcome::Cancelled, None)
                     }
-                    Err(error) => connection_guidance(&error, locale)
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| {
-                            locale.message(
-                                "could-not-complete-the-download",
-                                &[("error", (error).to_string())],
-                            )
-                        }),
+                    Err(error) => (
+                        Outcome::Failed,
+                        Some(
+                            connection_guidance(&error, locale)
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| {
+                                    locale.message(
+                                        "could-not-complete-the-download",
+                                        &[("error", error.to_string())],
+                                    )
+                                }),
+                        ),
+                    ),
                 };
                 if failed {
-                    reader.local_setup.failed_download = Some((resource, reader.status.clone()));
+                    reader.local_setup.failed_download =
+                        detail.clone().map(|message| (resource, message));
                 }
+                reader.download_finished(
+                    Download::Local,
+                    resource.label(locale),
+                    outcome,
+                    detail,
+                    cx,
+                );
                 if whisper_runtime {
                     reader.recording.engines.refresh(cx);
                     let models = std::mem::take(&mut reader.local_setup.onboarding_speech_models);
