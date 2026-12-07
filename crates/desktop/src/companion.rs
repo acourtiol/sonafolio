@@ -72,6 +72,17 @@ struct Connection {
     last_summary_view: Option<Instant>,
 }
 
+impl Connection {
+    fn controls_recording(&self, active_session: Option<&str>, busy: bool) -> bool {
+        match active_session {
+            Some(active) => {
+                self.session.as_deref() == Some(active) && (self.created_here || self.bound_once)
+            }
+            None => self.created_here && self.session.is_none() && busy,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Live {
     session: String,
@@ -178,15 +189,38 @@ impl Reader {
             .connection
             .as_ref()
             .is_some_and(|connection| {
-                (connection.created_here || connection.bound_once)
-                    && match self.recording.active.as_ref() {
-                        Some(active) => connection
-                            .session
-                            .as_deref()
-                            .is_none_or(|id| id == active.session_id()),
-                        None => connection.session.is_none() && self.recording.busy_with_audio(),
-                    }
+                connection.controls_recording(
+                    self.recording
+                        .active
+                        .as_ref()
+                        .map(|active| active.session_id()),
+                    self.recording.busy_with_audio(),
+                )
             })
+    }
+
+    pub(super) fn complete_chrome_start(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self
+            .companion
+            .connection
+            .as_mut()
+            .filter(|connection| connection.created_here && connection.session.is_none())
+        else {
+            return;
+        };
+        let session = self
+            .recording
+            .active
+            .as_ref()
+            .map(|active| active.session_id().to_owned());
+        if session.is_none() || connection.cancelled {
+            self.companion.connection = None;
+            if session.is_some() {
+                self.stop_from_companion(cx);
+            }
+        } else {
+            connection.session = session;
+        }
     }
 
     fn companion_request(&mut self, envelope: Envelope, cx: &mut Context<Self>) -> Value {
@@ -544,19 +578,6 @@ impl Reader {
             self.companion.live = Live::default();
             self.companion.live.session = id.to_owned();
         }
-        if let Some(connection) = self
-            .companion
-            .connection
-            .as_mut()
-            .filter(|connection| connection.session.is_none())
-        {
-            connection.session = Some(id.to_owned());
-            if connection.cancelled {
-                self.companion.connection = None;
-                self.stop_from_companion(cx);
-                return;
-            }
-        }
         if self.companion.window.is_none()
             && self.companion.connection.is_none()
             && self.companion.live.job.is_none()
@@ -739,5 +760,38 @@ impl Reader {
         })
         .detach();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+
+    #[test]
+    fn chrome_owns_only_its_pending_start_or_the_session_it_started_or_bound() {
+        let now = Instant::now();
+        let mut connection = Connection {
+            owner: String::new(),
+            url: String::new(),
+            document: String::new(),
+            ticket: String::new(),
+            mode: "audio-only".into(),
+            session: None,
+            opened: now,
+            last_contact: now,
+            created_here: true,
+            bound_once: false,
+            cancelled: false,
+            last_summary_view: None,
+        };
+        assert!(connection.controls_recording(None, true));
+        assert!(!connection.controls_recording(Some("desktop"), true));
+        connection.session = Some("call".into());
+        assert!(connection.controls_recording(Some("call"), true));
+        assert!(!connection.controls_recording(Some("another"), true));
+        connection.created_here = false;
+        assert!(!connection.controls_recording(Some("call"), true));
+        connection.bound_once = true;
+        assert!(connection.controls_recording(Some("call"), true));
     }
 }

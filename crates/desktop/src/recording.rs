@@ -3368,6 +3368,7 @@ impl Reader {
                         }));
                         reader.recording.stopping = false;
                         if origin == RecordingOrigin::Chrome {
+                            reader.complete_chrome_start(cx);
                             reader.close_companion(cx);
                         } else if reader.recording_indicator.enabled {
                             reader.open_recording_companion(cx);
@@ -3375,6 +3376,9 @@ impl Reader {
                         reader.monitor_recording(cx);
                     }
                     Err(error) => {
+                        if origin == RecordingOrigin::Chrome {
+                            reader.complete_chrome_start(cx);
+                        }
                         reader.recording.pending_calendar_series_id = calendar_series_id;
                         reader.recording.keep_workspace = false;
                         if reader.recording.meeting_audio.preference()
