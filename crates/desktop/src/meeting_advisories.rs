@@ -4,7 +4,6 @@ use super::{
     Reader,
     appearance::{colors, language, observe_style},
     button, recording_indicator_native,
-    settings::option,
     text_entry::TextEntry,
 };
 use gpui::{
@@ -283,23 +282,17 @@ impl Reader {
                     .child(language(cx).text("get-a-reminder-when-a-listed-app")),
             );
         let enabled = self.meeting_advisories.settings.enabled;
-        let choices = [
-            (true, language(cx).text("on")),
-            (false, language(cx).text("off")),
-        ];
-        let mut toggle = div().flex().gap_2();
-        for (index, (value, label)) in choices.into_iter().enumerate() {
-            toggle = toggle.child(option(
-                ("meeting-detection", index),
-                label,
-                enabled == value,
-                move |reader, cx| {
-                    reader.meeting_advisories.settings.enabled = value;
-                    reader.update_meeting_settings(cx);
-                },
-                cx,
-            ));
-        }
+        let toggle = crate::controls::switch(
+            "meeting-detection",
+            heading,
+            enabled,
+            |reader, value, cx| {
+                reader.meeting_advisories.settings.enabled = value;
+                reader.update_meeting_settings(cx);
+            },
+            cx,
+        )
+        .into_any_element();
         let mut apps = div().flex().flex_col().gap_1();
         for (index, name) in self.meeting_advisories.settings.apps.iter().enumerate() {
             let remove =

@@ -2,7 +2,6 @@ use crate::{
     Reader,
     appearance::{colors, language},
     button,
-    settings::option,
 };
 use gpui::{AnyElement, Context, Role, div, prelude::*, px};
 use sonafolio_recorder::{
@@ -227,28 +226,20 @@ impl Reader {
         }
         let locale = language(cx);
         let heading = locale.text("meeting-microphone-reminder");
-        let mut choices = div().flex().flex_wrap().gap_2();
-        for (index, (enabled, label)) in [
-            (true, locale.text("show-reminders")),
-            (false, locale.text("hide-reminders")),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            choices = choices.child(option(
-                ("meeting-mute-reminders", index),
-                label,
-                self.meeting_mute.enabled == enabled,
-                move |reader, cx| {
-                    reader.meeting_mute.enabled = enabled;
-                    reader.meeting_mute.reset();
-                    reader.status.clear();
-                    reader.save_preferences();
-                    cx.notify();
-                },
-                cx,
-            ));
-        }
+        let choices = crate::controls::switch(
+            "meeting-mute-reminders",
+            heading,
+            self.meeting_mute.enabled,
+            |reader, enabled, cx| {
+                reader.meeting_mute.enabled = enabled;
+                reader.meeting_mute.reset();
+                reader.status.clear();
+                reader.save_preferences();
+                cx.notify();
+            },
+            cx,
+        )
+        .into_any_element();
         let mut settings = div()
             .id("meeting-mute-settings")
             .role(Role::Group)

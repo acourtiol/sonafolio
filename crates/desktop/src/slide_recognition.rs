@@ -334,49 +334,66 @@ impl Reader {
         } else {
             "Windows OCR"
         };
-        let mut engines = div().flex().flex_wrap().gap_2();
-        for (index, (choice, label)) in [
-            (Engine::Automatic, locale.text("automatic")),
-            (Engine::System, system),
-            (Engine::Tesseract, "Tesseract 5"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            engines = engines.child(option(
-                ("ocr-engine", index),
-                label,
-                settings.engine == choice,
-                move |reader, cx| {
-                    reader.slide_recognition.settings.engine = choice;
+        let engine_label = locale.text("ocr-engine-choice");
+        let engines = crate::controls::field(
+            engine_label,
+            crate::controls::select(
+                "ocr-engine",
+                engine_label,
+                Some(settings.engine),
+                [
+                    (Engine::Automatic, locale.text("automatic")),
+                    (Engine::System, system),
+                    (Engine::Tesseract, "Tesseract 5"),
+                ]
+                .into_iter()
+                .filter(|(engine, _)| {
+                    *engine != Engine::System
+                        || cfg!(any(windows, target_os = "macos"))
+                        || settings.engine == Engine::System
+                })
+                .map(|(engine, label)| {
+                    (
+                        engine,
+                        label.into(),
+                        engine != Engine::System || cfg!(any(windows, target_os = "macos")),
+                    )
+                })
+                .collect(),
+                None,
+                |reader, engine, cx| {
+                    reader.slide_recognition.settings.engine = engine;
                     reader.slide_settings_changed(cx);
                 },
                 cx,
-            ));
-        }
-        let mut languages = div().flex().flex_wrap().gap_2();
-        for (index, (choice, label)) in [
-            (
-                Languages::FrenchAndEnglish,
-                locale.text("french-and-english"),
             ),
-            (Languages::French, locale.text("french-slides")),
-            (Languages::English, locale.text("english-slides")),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            languages = languages.child(option(
-                ("ocr-language", index),
-                label,
-                settings.languages == choice,
-                move |reader, cx| {
-                    reader.slide_recognition.settings.languages = choice;
+        );
+        let language_label = locale.text("ocr-language-choice");
+        let languages = crate::controls::field(
+            language_label,
+            crate::controls::select(
+                "ocr-language",
+                language_label,
+                Some(settings.languages),
+                [
+                    (
+                        Languages::FrenchAndEnglish,
+                        locale.text("french-and-english"),
+                    ),
+                    (Languages::French, locale.text("french-slides")),
+                    (Languages::English, locale.text("english-slides")),
+                ]
+                .into_iter()
+                .map(|(choice, label)| (choice, label.into(), true))
+                .collect(),
+                None,
+                |reader, languages, cx| {
+                    reader.slide_recognition.settings.languages = languages;
                     reader.slide_settings_changed(cx);
                 },
                 cx,
-            ));
-        }
+            ),
+        );
         let mut panel = div()
             .id("slide-text-settings")
             .flex()
@@ -421,21 +438,17 @@ impl Reader {
         let tesseract =
             settings.engine == Engine::Tesseract || self.slide_recognition.show_tesseract;
         if settings.engine != Engine::Tesseract && settings.engine != Engine::System {
-            let label = if tesseract {
-                locale.text("hide-tesseract-options")
-            } else {
-                locale.text("tesseract-options")
-            };
-            panel = panel.child(div().flex().child(button(
+            panel = panel.child(crate::controls::disclosure(
                 "show-tesseract-options",
-                label.into(),
+                locale.text("tesseract-options"),
+                tesseract,
                 |reader, cx| {
                     reader.slide_recognition.show_tesseract =
                         !reader.slide_recognition.show_tesseract;
                     cx.notify();
                 },
                 cx,
-            )));
+            ));
         }
         if settings.engine != Engine::System && tesseract {
             panel = panel.child(self.render_tesseract_options(cx));

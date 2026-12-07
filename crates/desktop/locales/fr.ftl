@@ -2020,3 +2020,6 @@ no-compatible-release-found = Aucune version officielle compatible n’a été t
 disconnect-folder = Déconnecter le dossier
 disconnect-local-google-action = Déconnecter sur cet appareil
 disconnected-local-google = Déconnecté sur cet appareil.
+
+ocr-engine-choice = Moteur de reconnaissance des diapositives
+ocr-language-choice = Langues des diapositives

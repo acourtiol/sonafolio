@@ -2020,3 +2020,6 @@ no-compatible-release-found = No compatible official release was found.
 disconnect-folder = Disconnect folder
 disconnect-local-google-action = Disconnect on this device
 disconnected-local-google = Disconnected on this device.
+
+ocr-engine-choice = Slide text engine
+ocr-language-choice = Slide languages
