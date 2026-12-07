@@ -152,7 +152,7 @@ impl Reader {
                 .as_ref()
                 .map(super::onboarding::Onboarding::progress),
             exclude_app_windows_from_capture: Some(self.exclude_app_windows_from_capture),
-            recording_indicator: self.recording_indicator.settings,
+            recording_indicator: self.recording_indicator,
             local_identity: self.local_identity.clone(),
             recording_link_auto_start: self.recording_links.auto_start,
             chrome_companion_trust: self.companion.trusted.clone(),

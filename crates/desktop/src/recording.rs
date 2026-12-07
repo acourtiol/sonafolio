@@ -1248,15 +1248,6 @@ impl RecordingPanel {
                         Reader::stop_recording,
                         cx,
                     ));
-                buttons = buttons.child(reader.companion_button(cx));
-                if crate::recording_indicator::supports_compact_console() {
-                    buttons = buttons.child(button(
-                        "capture-compact-console",
-                        locale.text("collapse-console").into(),
-                        Reader::collapse_recording_console,
-                        cx,
-                    ));
-                }
             } else if progress.phase == Phase::Transcribing {
                 buttons = buttons.child(button(
                     "capture-cancel-text",
@@ -2100,11 +2091,11 @@ fn audio_meter(
         .items_center()
         .gap(gpui::px(2.))
         .h(gpui::px(24.));
-    let visual_level = if cx.reduce_motion() {
-        0
-    } else {
-        level.min(100)
-    };
+    if cx.reduce_motion() {
+        return crate::recording_indicator::indicator_meter(id, label, level, cx)
+            .into_any_element();
+    }
+    let visual_level = level.min(100);
     for weight in [3_u8, 5, 8, 6, 9, 7, 10, 6, 8, 5, 3, 6, 9, 7, 8, 5] {
         let height = 2.0 + f32::from(visual_level) * f32::from(weight) * 0.024;
         waveform = waveform.child(
@@ -2124,6 +2115,7 @@ fn audio_meter(
         .gap_2()
         .child(div().text_sm().child(label))
         .child(waveform)
+        .into_any_element()
 }
 
 fn render_captions(
@@ -2216,6 +2208,12 @@ pub(super) fn companion_source_label(
     meeting_audio::source_name(&progress.remote, None, locale)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecordingOrigin {
+    Desktop,
+    Chrome,
+}
+
 impl Reader {
     pub(super) fn render_chrome_pairing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.recording.stopping {
@@ -2294,17 +2292,21 @@ impl Reader {
     }
 
     pub(super) fn render_live_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let recording = self.recording.active.as_ref()?;
-        let progress = recording.progress();
+        let progress = self.recording.active.as_ref().map(Recording::progress);
         let locale = language(cx);
-        let paused = progress.phase == Phase::Paused;
-        let phase = match progress.phase {
-            Phase::Paused => locale.text("paused"),
-            Phase::Recording => locale.text("recording-recording"),
-            Phase::Finalizing => locale.text("saving"),
-            Phase::Transcribing => locale.text("transcribing"),
+        let phase = match progress.as_ref().map(|progress| progress.phase) {
+            Some(Phase::Paused) if !self.recording.stopping => locale.text("paused"),
+            Some(Phase::Recording) if !self.recording.stopping => {
+                locale.text("recording-recording")
+            }
+            Some(Phase::Transcribing) => locale.text("transcribing"),
+            Some(_) => locale.text("saving"),
+            None if self.recording.stopping => locale.text("saving"),
+            None => return None,
         };
-        let elapsed = progress.elapsed.as_millis().min(u128::from(u64::MAX)) as u64;
+        let elapsed = progress
+            .as_ref()
+            .map(|progress| timestamp(progress.elapsed.as_millis() as u64));
         let mut bar = div()
             .id("live-recording-bar")
             .flex()
@@ -2317,45 +2319,31 @@ impl Reader {
             .bg(colors(cx).surface)
             .border_1()
             .border_color(colors(cx).border)
-            .child(
-                div()
-                    .text_sm()
-                    .child(format!("{phase} · {}", timestamp(elapsed))),
-            )
-            .child(button(
-                "live-bar-controls",
-                locale.text("open-recording").into(),
-                Reader::show_recording_controls,
-                cx,
-            ))
-            .child(self.companion_button(cx));
-        if matches!(progress.phase, Phase::Recording | Phase::Paused) && !self.recording.stopping {
+            .child(div().text_sm().child(elapsed.map_or_else(
+                || phase.to_owned(),
+                |elapsed| format!("{phase} · {elapsed}"),
+            )));
+        if self.recording.has_recording_controls() {
             bar = bar
-                .when(!progress.microphone_mute_pending, |bar| {
-                    bar.child(button(
-                        "live-bar-mute",
-                        microphone_button(progress.microphone_muted, locale).into(),
-                        Reader::toggle_recording_microphone,
-                        cx,
-                    ))
+                .when(self.chrome_owns_recording(), |bar| {
+                    bar.child(locale.text("recording-controlled-in-chrome"))
                 })
-                .child(button(
-                    "live-bar-pause",
-                    if paused {
-                        locale.text("resume")
-                    } else {
-                        locale.text("pause")
-                    }
-                    .into(),
-                    Reader::pause_or_resume,
-                    cx,
-                ))
+                .when(!self.chrome_owns_recording(), |bar| {
+                    bar.child(self.companion_button(cx))
+                })
                 .child(button(
                     "live-bar-stop",
                     locale.text("stop-and-save").into(),
                     Reader::stop_recording,
                     cx,
                 ));
+        } else if progress.is_some_and(|progress| progress.phase == Phase::Transcribing) {
+            bar = bar.child(button(
+                "live-bar-skip-transcription",
+                locale.text("skip-remaining-transcription").into(),
+                Reader::cancel_recording_transcription,
+                cx,
+            ));
         }
         Some(bar.into_any_element())
     }
@@ -2559,7 +2547,7 @@ impl Reader {
         self.recording
             .set_meeting_audio(MeetingAudio::Preferred(AudioPreference::Browser));
         self.recording.quick_start = true;
-        self.start_recording(cx);
+        self.start_recording_session(false, RecordingOrigin::Chrome, cx);
         if self.recording.starting {
             self.recording.keep_workspace = true;
         }
@@ -3193,6 +3181,15 @@ impl Reader {
     }
 
     fn start_recording_with_audio_only(&mut self, audio_only: bool, cx: &mut Context<Self>) {
+        self.start_recording_session(audio_only, RecordingOrigin::Desktop, cx);
+    }
+
+    fn start_recording_session(
+        &mut self,
+        audio_only: bool,
+        origin: RecordingOrigin,
+        cx: &mut Context<Self>,
+    ) {
         self.recording_links.cancel_automatic_start();
         if !self.recording.is_configuring()
             || (self.local_setup.installing()
@@ -3362,7 +3359,8 @@ impl Reader {
                         reader.recording.automatic_route = automatic;
                         reader.begin_meeting_watch(call_target.as_ref(), cx);
                         reader.meeting_mute.reset();
-                        reader.recording_indicator.begin();
+                        reader.recording.visible = false;
+                        reader.recording.keep_workspace = true;
                         reader.sync_capture_notes(cx);
                         reader.recording.more_markers = false;
                         reader.recording.moment_text = Some(cx.new(|cx| {
@@ -3374,7 +3372,11 @@ impl Reader {
                             .with_limit(4096)
                         }));
                         reader.recording.stopping = false;
-                        reader.sync_recording_indicator(cx);
+                        if origin == RecordingOrigin::Chrome {
+                            reader.close_companion(cx);
+                        } else if reader.recording_indicator.enabled {
+                            reader.open_recording_companion(cx);
+                        }
                         reader.monitor_recording(cx);
                     }
                     Err(error) => {
@@ -3425,14 +3427,12 @@ impl Reader {
                         && last_request.as_ref() != Some(&request.id)
                     {
                         last_request = Some(request.id);
-                        reader.expand_recording_console(cx);
                         let handle = reader.main_window;
                         cx.defer(move |cx| {
                             crate::tray_integration::activate_main_window(handle, cx)
                         });
                     }
                     reader.sync_reported_audio_source(cx);
-                    reader.sync_recording_indicator(cx);
                     reader.recording.teams_slides.poll_preview(cx);
                     cx.notify();
                     reader.recording.active.as_ref().map(Recording::is_finished)
@@ -3948,7 +3948,6 @@ impl Reader {
             }
         };
         self.meeting_mute.reset();
-        self.recording_indicator.microphone_change_failed = false;
         self.status.clear();
         self.recording.microphone_change = Some(cx.spawn(async move |reader, cx| {
             let result = cx
@@ -3975,67 +3974,10 @@ impl Reader {
     }
 
     fn show_microphone_change_error(&mut self, error: std::io::Error, cx: &mut Context<Self>) {
-        self.recording_indicator.microphone_change_failed = true;
         self.status = language(cx).message(
             "could-not-change-the-microphone",
             &[("error", (error).to_string())],
         );
-        cx.notify();
-    }
-
-    pub(super) fn sync_recording_indicator(&mut self, cx: &mut Context<Self>) {
-        let was_compact = self.recording_indicator.compact_is_open();
-        let active = self
-            .recording
-            .active
-            .as_ref()
-            .filter(|recording| !self.recording.stopping && !recording.is_finished());
-        match self.recording_indicator.sync(
-            active,
-            &self.meeting_mute,
-            self.exclude_app_windows_from_capture,
-            cx,
-        ) {
-            Ok(true) => self.save_preferences(),
-            Ok(false) => {}
-            Err(error) => {
-                self.recording_indicator.set_compact(false);
-                self.status = language(cx).message(
-                    "could-not-open-the-floating-recording-controls",
-                    &[("error", (error).to_string())],
-                );
-            }
-        }
-        let compact = self.recording_indicator.compact_is_open();
-        if compact != was_compact && !self.quit_after_saving {
-            let main = self.main_window;
-            let reader = cx.weak_entity();
-            cx.defer(move |cx| {
-                if reader
-                    .update(cx, |reader, _| reader.recording_indicator.compact_is_open())
-                    .ok()
-                    != Some(compact)
-                {
-                    return;
-                }
-                if compact {
-                    _ = main.update(cx, |_, window, _| window.minimize_window());
-                } else {
-                    crate::tray_integration::restore_main_window(main, cx, false);
-                }
-            });
-        }
-    }
-
-    fn collapse_recording_console(&mut self, cx: &mut Context<Self>) {
-        if self.recording.has_recording_controls() {
-            self.recording_indicator.set_compact(true);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn expand_recording_console(&mut self, cx: &mut Context<Self>) {
-        self.recording_indicator.set_compact(false);
         cx.notify();
     }
 
@@ -4055,10 +3997,24 @@ impl Reader {
             }
         }
         if self.recording.live_recording() {
-            self.recording.keep_workspace = false;
-            self.recording.visible = true;
-            self.expand_recording_console(cx);
+            if self.chrome_owns_recording() || !self.recording.has_recording_controls() {
+                return;
+            }
+            self.open_companion(cx);
         }
+    }
+
+    pub(super) fn show_recording_details(&mut self, cx: &mut Context<Self>) {
+        if self.recording.has_recording_controls() && !self.chrome_owns_recording() {
+            self.recording.visible = true;
+            cx.notify();
+            let main = self.main_window;
+            cx.defer(move |app| crate::tray_integration::activate_main_window(main, app));
+        }
+    }
+
+    pub(super) fn recording_is_saving(&self) -> bool {
+        self.recording.stopping
     }
 
     pub(super) fn can_open_saved_recording(&self) -> bool {

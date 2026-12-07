@@ -29,6 +29,7 @@ impl Tab {
 pub(super) struct CompanionWindow {
     reader: WeakEntity<Reader>,
     tab: Tab,
+    capture_options: bool,
     hidden: bool,
     rows: usize,
     scroll: gpui::ScrollHandle,
@@ -46,6 +47,7 @@ impl Reader {
         exclude: bool,
         cx: &mut Context<Self>,
     ) -> std::io::Result<()> {
+        let exclude = exclude || self.recording_indicator.exclude_from_capture;
         self.companion.window.map_or(Ok(()), |window| {
             window
                 .update(cx, |_, window, _| {
@@ -62,6 +64,7 @@ impl Reader {
             Self::open_companion,
             cx,
         )
+        .disabled(self.chrome_owns_recording())
     }
 
     pub(crate) fn render_companion_approval(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -172,25 +175,83 @@ impl Reader {
     }
 
     pub(crate) fn open_companion(&mut self, cx: &mut Context<Self>) {
-        if let Some(handle) = self.companion.window
+        self.defer_companion_open(false, cx);
+    }
+
+    pub(crate) fn open_recording_companion(&mut self, cx: &mut Context<Self>) {
+        self.defer_companion_open(true, cx);
+    }
+
+    pub(crate) fn close_companion(&mut self, cx: &mut Context<Self>) {
+        let handle = self.companion.window.take();
+        self.companion.edits_notes = false;
+        self.companion.desktop_summary = false;
+        if let Some(handle) = handle {
+            cx.defer(move |app| {
+                let _ = handle.update(app, |_, window, _| window.remove_window());
+            });
+        }
+        cx.notify();
+    }
+
+    fn defer_companion_open(&mut self, recording_started: bool, cx: &mut Context<Self>) {
+        let reader = cx.weak_entity();
+        cx.defer(move |app| {
+            if let Some(entity) = reader.upgrade() {
+                Self::open_companion_window(entity, recording_started, app);
+            }
+        });
+    }
+
+    fn open_companion_window(entity: Entity<Self>, recording_started: bool, cx: &mut App) {
+        let app_state = entity.read(cx);
+        if app_state.chrome_owns_recording()
+            || (recording_started && !app_state.recording.has_recording_controls())
+        {
+            return;
+        }
+        let existing = app_state.companion.window;
+        let initial_tab = if recording_started {
+            Tab::Notes
+        } else {
+            app_state
+                .companion
+                .desktop_tab
+                .unwrap_or(if app_state.recording.active.is_some() {
+                    Tab::Notes
+                } else {
+                    Tab::Prep
+                })
+        };
+        let exclude = (app_state.exclude_app_windows_from_capture
+            || app_state.recording_indicator.exclude_from_capture)
+            && crate::window_privacy::available();
+        let saved_position = app_state
+            .recording_indicator
+            .position
+            .and_then(|position| position.origin());
+        if let Some(handle) = existing
             && handle
-                .update(cx, |_, window, _| window.activate_window())
+                .update(cx, |view, window, cx| {
+                    if recording_started {
+                        view.select(initial_tab, cx);
+                    } else {
+                        window.activate_window();
+                    }
+                })
                 .is_ok()
         {
             return;
         }
-        let reader = cx.weak_entity();
-        let initial_tab =
-            self.companion
-                .desktop_tab
-                .unwrap_or(if self.recording.active.is_some() {
-                    Tab::Notes
-                } else {
-                    Tab::Prep
-                });
+        let reader = entity.downgrade();
         let preferred = size(px(420.), px(570.));
-        let bounds = cx
-            .primary_display()
+        let bounds = saved_position
+            .and_then(|origin| {
+                cx.displays()
+                    .into_iter()
+                    .find(|display| display.visible_bounds().contains(&origin))
+            })
+            .or_else(|| cx.primary_display())
             .map(|display| {
                 let area = display.visible_bounds();
                 let size = size(
@@ -198,19 +259,37 @@ impl Reader {
                     preferred.height.min(area.size.height),
                 );
                 Bounds::new(
-                    point(
-                        area.origin.x + area.size.width - size.width,
-                        area.origin.y + (area.size.height - size.height) / 2.,
-                    ),
+                    saved_position
+                        .filter(|origin| area.contains(origin))
+                        .map_or_else(
+                            || {
+                                point(
+                                    area.origin.x + area.size.width - size.width,
+                                    area.origin.y + (area.size.height - size.height) / 2.,
+                                )
+                            },
+                            |origin| {
+                                point(
+                                    origin.x.clamp(
+                                        area.origin.x,
+                                        area.origin.x + area.size.width - size.width,
+                                    ),
+                                    origin.y.clamp(
+                                        area.origin.y,
+                                        area.origin.y + area.size.height - size.height,
+                                    ),
+                                )
+                            },
+                        ),
                     size,
                 )
             })
             .unwrap_or_else(|| Bounds::centered(None, preferred, cx));
         let title = language(cx).text("companion-title");
-        let exclude = self.exclude_app_windows_from_capture && crate::window_privacy::available();
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                focus: !recording_started,
                 titlebar: Some(TitlebarOptions {
                     title: Some(title.into()),
                     ..Default::default()
@@ -223,12 +302,25 @@ impl Reader {
                 }
                 window.on_window_should_close(cx, {
                     let reader = reader.clone();
-                    move |_, cx| {
-                        let _ = reader.update(cx, |r, cx| {
-                            r.companion.window = None;
-                            r.companion.edits_notes = false;
-                            r.companion.desktop_summary = false;
-                            cx.notify();
+                    move |window, cx| {
+                        let id = window.window_handle().window_id();
+                        let position = crate::recording_indicator::IndicatorPosition::from_origin(
+                            window.window_bounds().get_bounds().origin,
+                        );
+                        let reader = reader.clone();
+                        cx.defer(move |app| {
+                            let _ = reader.update(app, |r, cx| {
+                                if r.companion.window.is_some_and(|handle| {
+                                    gpui::AnyWindowHandle::from(handle).window_id() == id
+                                }) {
+                                    r.companion.window = None;
+                                    r.companion.edits_notes = false;
+                                    r.companion.desktop_summary = false;
+                                    r.recording_indicator.position = Some(position);
+                                    r.save_preferences();
+                                    cx.notify();
+                                }
+                            });
                         });
                         true
                     }
@@ -241,12 +333,25 @@ impl Reader {
                 })
             },
         );
-        if let Ok(handle) = opened {
-            self.companion.window = Some(handle);
-            self.companion.edits_notes = initial_tab == Tab::Notes;
-            self.companion.desktop_summary = initial_tab == Tab::Summary;
+        entity.update(cx, |reader, cx| {
+            match opened {
+                Ok(handle) => {
+                    reader.companion.window = Some(handle);
+                    reader.companion.edits_notes = initial_tab == Tab::Notes;
+                    reader.companion.desktop_summary = initial_tab == Tab::Summary;
+                }
+                Err(error) => {
+                    reader.companion.window = None;
+                    reader.companion.edits_notes = false;
+                    reader.companion.desktop_summary = false;
+                    reader.status = language(cx).message(
+                        "could-not-open-the-floating-recording-controls",
+                        &[("error", error.to_string())],
+                    );
+                }
+            }
             cx.notify();
-        }
+        });
     }
 
     fn new_companion_window(
@@ -259,6 +364,7 @@ impl Reader {
         CompanionWindow {
             reader,
             tab,
+            capture_options: false,
             hidden: false,
             rows: 80,
             scroll: gpui::ScrollHandle::new(),
@@ -382,7 +488,11 @@ impl Render for CompanionWindow {
         };
         let phase = progress.as_ref().map(|p| p.phase);
         let saved = reader.can_open_saved_recording();
+        let saving = reader.recording_is_saving();
+        let live = matches!(phase, Some(Phase::Recording | Phase::Paused)) && !saving;
         let label = match phase {
+            Some(Phase::Transcribing) => "transcribing",
+            _ if saving => "saving",
             Some(Phase::Paused) => "paused",
             Some(Phase::Recording) => "recording-recording",
             Some(_) => "saving",
@@ -393,13 +503,24 @@ impl Render for CompanionWindow {
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(l.text(label));
+            .child(div().text_sm().text_color(p.muted).child(l.text(label)));
+        if reader.recording_indicator.show_session_name
+            && let Some(recording) = reader.recording.active.as_ref()
+        {
+            panel = panel.child(div().text_lg().child(recording.title().to_owned()));
+        }
         if let Some(progress) = &progress {
             header = header
                 .child(timestamp(progress.elapsed.as_millis() as u64))
                 .child(crate::recording::companion_source_label(progress, l));
-            if matches!(phase, Some(Phase::Recording | Phase::Paused)) {
-                let [microphone, meeting] = super::companion_audio_state(progress);
+            if live {
+                let [microphone, mut meeting] = super::companion_audio_state(progress);
+                if matches!(
+                    progress.remote.target,
+                    sonafolio_recorder::RemoteTarget::None
+                ) {
+                    meeting = "unavailable";
+                }
                 let label = |state| {
                     l.text(match state {
                         "paused" => "paused",
@@ -407,19 +528,67 @@ impl Render for CompanionWindow {
                         "stalled" => "companion-audio-stalled",
                         "quiet" => "companion-audio-quiet",
                         "listening" => "companion-audio-listening",
+                        "unavailable" => "companion-audio-unavailable",
                         _ => "companion-audio-waiting",
                     })
                 };
-                header = header.child(div().text_sm().text_color(p.muted).child(l.message(
-                    "companion-audio-inputs",
-                    &[
-                        ("mic", label(microphone).to_owned()),
-                        ("meeting", label(meeting).to_owned()),
-                    ],
-                )));
+                let microphone_label = l.message(
+                    "companion-mic-status",
+                    &[("state", label(microphone).to_owned())],
+                );
+                let meeting_label = l.message(
+                    "companion-meeting-status",
+                    &[("state", label(meeting).to_owned())],
+                );
+                let mut meters = div().w_full().flex().flex_col().gap_1();
+                if reader.recording_indicator.show_level_meter {
+                    use crate::recording_indicator::indicator_meter;
+                    let level = |state, measured| {
+                        if matches!(state, "paused" | "mute" | "stalled" | "unavailable") {
+                            0
+                        } else {
+                            measured
+                        }
+                    };
+                    meters = meters.child(indicator_meter(
+                        "companion-mic-meter",
+                        &microphone_label,
+                        level(microphone, progress.levels.microphone),
+                        cx,
+                    ));
+                    if let Some(measured) = progress.levels.meeting {
+                        meters = meters.child(indicator_meter(
+                            "companion-meeting-meter",
+                            &meeting_label,
+                            level(meeting, measured),
+                            cx,
+                        ));
+                    } else {
+                        meters =
+                            meters.child(div().text_xs().text_color(p.muted).child(meeting_label));
+                    }
+                } else {
+                    meters = meters
+                        .child(div().text_xs().text_color(p.muted).child(microphone_label))
+                        .child(div().text_xs().text_color(p.muted).child(meeting_label));
+                }
+                header = header.child(meters);
             }
         }
-        if matches!(phase, Some(Phase::Recording | Phase::Paused)) {
+        if live {
+            if let Some(progress) = &progress {
+                header = header.child(
+                    Self::action(
+                        "companion-mute",
+                        crate::recording_indicator::microphone_button(progress.microphone_muted, l),
+                        cx,
+                        |v, _, c| {
+                            let _ = v.reader.update(c, Reader::toggle_recording_microphone);
+                        },
+                    )
+                    .disabled(progress.microphone_mute_pending),
+                );
+            }
             header = header
                 .child(Self::action(
                     "companion-pause",
@@ -453,7 +622,7 @@ impl Render for CompanionWindow {
                     });
                 },
             ));
-        } else if phase.is_none() {
+        } else if phase.is_none() && !saving {
             header = header.child(Self::action(
                 "companion-start",
                 l.text("open-recording"),
@@ -506,12 +675,63 @@ impl Render for CompanionWindow {
                 },
             ));
         }
-        panel = panel.child(header);
+        if live && !self.hidden {
+            header = header.child(
+                Self::action(
+                    "companion-capture-options",
+                    l.text("companion-capture-options"),
+                    cx,
+                    |view, _, cx| {
+                        view.capture_options = !view.capture_options;
+                        cx.notify();
+                    },
+                )
+                .aria_expanded(self.capture_options),
+            );
+            if self.capture_options {
+                header = header.child(Self::action(
+                    "companion-open-capture-details",
+                    l.text("advanced-recording-settings"),
+                    cx,
+                    |view, _, cx| {
+                        let _ = view.reader.update(cx, Reader::show_recording_details);
+                    },
+                ));
+            }
+        }
+        if let Some(progress) = &progress {
+            if live
+                && !progress.microphone_mute_pending
+                && !progress.microphone_device_muted
+                && phase == Some(Phase::Recording)
+                && let Some(message) = reader.meeting_mute.message(progress.microphone_muted, l)
+            {
+                header = header.child(div().text_sm().text_color(p.warning).child(message));
+            }
+            if progress.low_disk_space {
+                header = header.child(
+                    div()
+                        .text_sm()
+                        .text_color(p.warning)
+                        .child(l.text("low-disk-space-the-rest-of-this")),
+                );
+            }
+            if let Some(notice) = &progress.notice {
+                header = header.child(div().text_sm().child(notice.clone()));
+            }
+        }
+        panel = panel.child(header.p_2().rounded_md().bg(p.surface));
         if self.hidden {
             return panel;
         }
 
-        let mut tabs = div().flex().flex_wrap().gap_1();
+        let mut tabs = div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .border_b_1()
+            .border_color(p.border)
+            .pb_2();
         for tab in [
             Tab::Notes,
             Tab::Prep,

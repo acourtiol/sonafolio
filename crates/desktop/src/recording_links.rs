@@ -191,9 +191,6 @@ impl Reader {
         allow_auto_start: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.recording_indicator.compact_is_open() {
-            self.expand_recording_console(cx);
-        }
         activate_main_window(self.main_window, cx);
         let locale = language(cx);
         match request {

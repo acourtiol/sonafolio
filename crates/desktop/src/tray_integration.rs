@@ -37,13 +37,6 @@ impl Reader {
                 })
                 .unwrap_or(true)
         });
-        cx.observe_window_activation(window, |reader, window, cx| {
-            if window.is_window_active() && reader.recording_indicator.compact_is_open() {
-                reader.expand_recording_console(cx);
-            }
-        })
-        .detach();
-
         self.system_tray = StatusTray::new().ok();
         let handle = window.window_handle();
         cx.spawn(async move |reader, cx| {
@@ -85,7 +78,6 @@ impl Reader {
         for action in tray.drain_actions() {
             match action {
                 TrayAction::Open => {
-                    self.expand_recording_console(cx);
                     activate_main_window(handle, cx);
                 }
                 TrayAction::Companion => self.open_companion(cx),

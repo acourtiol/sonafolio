@@ -819,8 +819,6 @@ impl Reader {
                 crate::window_privacy::apply(window, exclude)
             })
             .map_err(std::io::Error::other)??;
-        self.recording_indicator
-            .apply_app_capture_exclusion(exclude, cx)?;
         self.apply_companion_capture_privacy(exclude, cx)?;
         self.meeting_advisories.apply_capture_exclusion(exclude, cx)
     }

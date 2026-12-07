@@ -175,7 +175,7 @@ struct Reader {
     revision_feedback_input: gpui::Entity<text_entry::multiline::MultilineTextInput>,
     recording: recording::RecordingPanel,
     microphone_test: microphone_test::MicrophoneTest,
-    recording_indicator: recording_indicator::IndicatorHost,
+    recording_indicator: recording_indicator::IndicatorSettings,
     companion: companion::Companion,
     recording_links: recording_links::LinkState,
     meeting_advisories: meeting_advisories::MeetingAdvisories,
@@ -381,9 +381,7 @@ impl Reader {
             recording: recording::RecordingPanel::from_preferences(&preferences),
             microphone_test: Default::default(),
             companion: companion::Companion::with_trust(preferences.chrome_companion_trust.clone()),
-            recording_indicator: recording_indicator::IndicatorHost::new(
-                preferences.recording_indicator,
-            ),
+            recording_indicator: preferences.recording_indicator,
             recording_links: recording_links::LinkState::new(preferences.recording_link_auto_start),
             meeting_advisories: meeting_advisories::MeetingAdvisories::new(
                 preferences.meeting_detection.clone(),

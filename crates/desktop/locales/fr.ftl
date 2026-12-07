@@ -1917,6 +1917,11 @@ timeline-action = Action
 show-more-timeline = Afficher la suite
 
 companion-audio-inputs = Micro · { $mic }    Son de la réunion · { $meeting }
+recording-controlled-in-chrome = Piloté dans Chrome
+companion-mic-status = Micro · { $state }
+companion-meeting-status = Son de la réunion · { $state }
+companion-audio-unavailable = Indisponible
+companion-capture-options = Options de capture
 companion-audio-muted = Coupé
 companion-audio-stalled = Signal interrompu
 companion-audio-quiet = Silencieux

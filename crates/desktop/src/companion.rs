@@ -167,6 +167,22 @@ impl Reader {
         .detach();
     }
 
+    pub(super) fn chrome_owns_recording(&self) -> bool {
+        self.companion
+            .connection
+            .as_ref()
+            .is_some_and(|connection| {
+                (connection.created_here || connection.bound_once)
+                    && match self.recording.active.as_ref() {
+                        Some(active) => connection
+                            .session
+                            .as_deref()
+                            .is_none_or(|id| id == active.session_id()),
+                        None => connection.session.is_none() && self.recording.busy_with_audio(),
+                    }
+            })
+    }
+
     fn companion_request(&mut self, envelope: Envelope, cx: &mut Context<Self>) -> Value {
         let request = envelope.request;
         if !companion_origin_allowed(&envelope.origin) || !request.valid() {
@@ -357,6 +373,7 @@ impl Reader {
                     return error("capture-unavailable");
                 };
                 connection.bound_once = true;
+                self.close_companion(cx);
                 json!({"ok": true, "companion": 1, "status": "bind", "approval": ticket})
             }
             Command::Snapshot { cursor, summary } => {
@@ -478,6 +495,8 @@ impl Reader {
         self.companion.saved_session = Some(id.to_owned());
         self.companion.selected_prep = None;
         self.companion.desktop_tab = None;
+        self.companion.desktop_summary = false;
+        self.companion.edits_notes = false;
     }
 
     fn update_companion(&mut self, cx: &mut Context<Self>) {

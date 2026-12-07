@@ -42,33 +42,17 @@ pub(super) fn configure(window: &mut Window, exclude_from_capture: bool) -> io::
     }
 }
 
-/// Start dragging the floating indicator from its current pointer event.
-pub(super) fn begin_move(window: &mut Window) -> io::Result<()> {
-    #[cfg(windows)]
-    {
-        windows::begin_move(window)
-    }
-
-    #[cfg(not(windows))]
-    {
-        window.start_window_move();
-        Ok(())
-    }
-}
-
 #[cfg(windows)]
 mod windows {
     use super::*;
     use ::windows::Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
-        UI::Input::KeyboardAndMouse::ReleaseCapture,
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         UI::WindowsAndMessaging::{
-            DefWindowProcW, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
-            HTCAPTION, HWND_TOPMOST, IsIconic, MA_NOACTIVATE, PostMessageW, SWP_FRAMECHANGED,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowDisplayAffinity, SetWindowLongPtrW,
-            SetWindowPos, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_MOUSEACTIVATE, WM_NCDESTROY,
-            WM_NCLBUTTONDOWN, WS_EX_NOACTIVATE,
+            GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, HWND_TOPMOST, IsIconic,
+            MA_NOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, WDA_EXCLUDEFROMCAPTURE,
+            WDA_NONE, WM_MOUSEACTIVATE, WM_NCDESTROY, WS_EX_NOACTIVATE,
         },
     };
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -139,25 +123,6 @@ mod windows {
         }
         Ok(())
     }
-
-    pub(super) fn begin_move(window: &mut Window) -> io::Result<()> {
-        let hwnd = hwnd(window)?;
-        unsafe {
-            let _ = ReleaseCapture();
-            let mut cursor = POINT::default();
-            GetCursorPos(&mut cursor).map_err(io::Error::other)?;
-            let screen_point = ((cursor.y as u16 as u32) << 16) | (cursor.x as u16 as u32);
-            PostMessageW(
-                Some(hwnd),
-                WM_NCLBUTTONDOWN,
-                WPARAM(HTCAPTION as usize),
-                LPARAM(screen_point as isize),
-            )
-            .map_err(io::Error::other)?;
-        }
-        Ok(())
-    }
-
     unsafe extern "system" fn indicator_window_proc(
         hwnd: HWND,
         message: u32,
@@ -169,12 +134,6 @@ mod windows {
         if message == WM_MOUSEACTIVATE {
             return LRESULT(MA_NOACTIVATE as isize);
         }
-        if message == WM_NCLBUTTONDOWN && wparam.0 as u32 == HTCAPTION {
-            // Let the OS perform its native move loop, bypassing GPUI's client click
-            // dispatch so the synthetic nonclient press cannot recursively invoke begin_move.
-            return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
-        }
-
         if message == WM_NCDESTROY {
             let _ = unsafe { RemoveWindowSubclass(hwnd, Some(indicator_window_proc), subclass) };
         }
