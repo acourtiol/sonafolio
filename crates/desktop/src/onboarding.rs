@@ -65,11 +65,11 @@ impl Onboarding {
         if bytes == 0 {
             return locale.text("continue").into();
         }
-        let label = if self.opens_sample_during_setup() {
-            locale.text("download-and-open-sample")
+        let label = locale.text(if !self.return_to_workspace && self.requested.is_none() {
+            "download-and-open-sample"
         } else {
-            locale.text("download-and-continue")
-        };
+            "download-and-continue"
+        });
         format!("{label} · {}", size_label(bytes, locale))
     }
 }
@@ -109,6 +109,7 @@ impl Reader {
 
         let l = language(cx);
         let p = colors(cx);
+        let sample_first = !draft.return_to_workspace && draft.requested.is_none();
         let body = div()
             .w_full()
             .max_w(gpui::px(560.))
@@ -120,13 +121,52 @@ impl Reader {
             .gap_4()
             .child(crate::workspace::heading(
                 "onboarding-heading",
-                l.text("set-up-sonafolio"),
+                l.text(if sample_first {
+                    "a-notebook-for-your-meetings"
+                } else {
+                    "set-up-sonafolio"
+                }),
             ))
             .child(
                 div()
                     .text_color(p.muted)
                     .child(l.text("let-participants-know-before-you-record")),
             )
+            .when(sample_first, |body| {
+                body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .rounded_lg()
+                        .bg(p.selected)
+                        .p_4()
+                        .child(
+                            div()
+                                .font_family(crate::workspace::DISPLAY)
+                                .text_size(gpui::px(24.))
+                                .child(l.text("meeting-sample-preview")),
+                        )
+                        .child(div().text_sm().text_color(p.muted).child(
+                            if l == Language::FRENCH {
+                                "00:04 · FR"
+                            } else {
+                                "00:00 · EN"
+                            },
+                        ))
+                        .child(if l == Language::FRENCH {
+                            "Je prépare le prototype jeudi. Alex présentera les résultats vendredi."
+                        } else {
+                            "For the pilot, we agreed to test the new design on Friday."
+                        })
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(p.muted)
+                                .child(l.text("meeting-sample-offline")),
+                        ),
+                )
+            })
             .child(
                 div()
                     .p_4()
@@ -169,13 +209,32 @@ impl Reader {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .when_some(draft.estimated_bytes, |actions, bytes| {
+                    .when(sample_first, |actions| {
                         actions.child(crate::workspace::primary(
-                            "welcome-local-setup",
-                            draft.setup_label(bytes, l),
-                            Reader::confirm_onboarding_setup,
+                            "welcome-sample",
+                            l.text("try-the-sample").into(),
+                            Reader::open_onboarding_sample,
                             cx,
                         ))
+                    })
+                    .when_some(draft.estimated_bytes, |actions, bytes| {
+                        let label = draft.setup_label(bytes, l);
+                        let setup = if sample_first {
+                            secondary_button(
+                                "welcome-local-setup",
+                                label,
+                                Reader::confirm_onboarding_setup,
+                                cx,
+                            )
+                        } else {
+                            crate::workspace::primary(
+                                "welcome-local-setup",
+                                label,
+                                Reader::confirm_onboarding_setup,
+                                cx,
+                            )
+                        };
+                        actions.child(setup)
                     })
                     .when(
                         draft.return_to_workspace
@@ -196,17 +255,6 @@ impl Reader {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .when(
-                        !draft.return_to_workspace && draft.requested.is_none(),
-                        |row| {
-                            row.child(secondary_button(
-                                "welcome-sample",
-                                l.text("try-the-sample").into(),
-                                Reader::open_onboarding_sample,
-                                cx,
-                            ))
-                        },
-                    )
                     .child(secondary_button(
                         "welcome-connections",
                         l.text("connections-and-name").into(),
@@ -569,17 +617,34 @@ mod tests {
 
     #[test]
     fn first_setup_opens_the_sample_only_for_a_new_unaddressed_download() {
+        let l = Language::ENGLISH;
         let mut draft = Onboarding::default();
         assert!(!draft.opens_sample_during_setup());
         draft.estimated_bytes = Some(0);
         assert!(!draft.opens_sample_during_setup());
+        assert_eq!(draft.setup_label(0, l), l.text("continue"));
         draft.estimated_bytes = Some(10);
         assert!(draft.opens_sample_during_setup());
+        assert!(
+            draft
+                .setup_label(10, l)
+                .starts_with(l.text("download-and-open-sample"))
+        );
         draft.requested = Some(PathBuf::from("a-specific-notebook"));
         assert!(!draft.opens_sample_during_setup());
+        assert!(
+            draft
+                .setup_label(10, l)
+                .starts_with(l.text("download-and-continue"))
+        );
         draft.requested = None;
         draft.return_to_workspace = true;
         assert!(!draft.opens_sample_during_setup());
+        assert!(
+            draft
+                .setup_label(10, l)
+                .starts_with(l.text("download-and-continue"))
+        );
     }
 
     #[test]

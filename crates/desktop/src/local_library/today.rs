@@ -218,9 +218,6 @@ impl Reader {
                     .child(hero)
                     .children(self.render_setup_progress(cx))
                     .children(self.today_agenda(cx))
-                    .children(self.render_today_commitments(cx))
-                    .child(self.render_reminder_settings(cx))
-                    .children(self.render_today_weekly_review(cx))
                     .child(
                         div()
                             .mt_2()
@@ -333,7 +330,16 @@ impl Reader {
                     .child(self.sample_notebook_button(cx)),
             );
         }
-        page = page.child(rows);
+        page = page.child(rows).child(
+            div()
+                .pt_3()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .children(self.render_today_commitments(cx))
+                .children(self.render_today_weekly_review(cx))
+                .child(self.render_reminder_settings(cx)),
+        );
         page
     }
 }

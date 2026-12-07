@@ -2062,6 +2062,9 @@ find-runtime-download = Find download
 download-awaiting-assistant-model = Install an assistant model to test this engine.
 rocm-fallback-in-use = Using { $backend } while ROCm is unavailable.
 
+a-notebook-for-your-meetings = A notebook for your meetings
+meeting-sample-preview = A decision in the sample meeting
+meeting-sample-offline = Explore the bilingual sample offline.
 open-meeting-companion = Open meeting companion
 source-options = Source options
 companion-private-notes = Private notes

@@ -46,9 +46,11 @@ Linux Calendar connections use Secret Service. Start and unlock a desktop keyrin
 
 ## First use
 
-On first launch, Sonafolio checks your computer and shows the combined download size for transcription and the local assistant. **Download and open sample** starts those downloads and opens a bilingual meeting while they run. Setup selects models for transcription, meeting preparation, summaries, and questions. Choose **Advanced options** to review individual downloads or adjust transcription settings. **Connections and name** is optional. [Local engines and models](local-engines.md)
+Choose **Try the sample** on first launch to explore a bilingual meeting without downloading models. Review the notebook, transcript, and example decisions before deciding to set up recording.
 
-Choose **Try the sample** to explore the app without downloading models. When the sample opens, review the recording source before you record a real meeting. In **Settings**, choose English or French for the interface and light or dark appearance. Both follow your system by default.
+When you are ready, choose **Download and open sample** on first launch, or open recording setup from the sample. Sonafolio checks your computer and shows the combined download size for transcription and the local assistant before you start. Setup selects models for transcription, meeting preparation, summaries, and questions. Choose **Advanced options** to review individual downloads or adjust transcription settings. **Connections and name** is optional. [Local engines and models](local-engines.md)
+
+When the sample opens, review the recording source before recording a real meeting. In **Settings**, choose English or French for the interface and light or dark appearance. Both follow your system by default.
 
 Open **Today** for recent meetings and your next recording. During a recording, use the private notepad and mark actions, decisions, questions, or bookmarks. Afterward, review the transcript and use **Share minutes** to choose what to export.
 
