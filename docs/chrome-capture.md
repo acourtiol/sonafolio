@@ -5,9 +5,9 @@ Sonafolio opens beside the call in Google Meet, Microsoft Teams web and Zoom Web
 ## Set up the companion
 
 1. In Sonafolio, open **Settings → Connections** and choose **Add to Chrome…**. This registers the native host that links Chrome to the desktop app.
-2. Install from the Chrome Web Store if Sonafolio opens a listing. For the bundled pilot, open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**. Select the folder Sonafolio copied to your clipboard. [Chrome's instructions for unpacked extensions](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
+2. Install from the Chrome Web Store. To use the bundled developer build, open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**. Select the folder Sonafolio copied to your clipboard. [Chrome's instructions for unpacked extensions](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
 3. On your meeting tab, open Sonafolio from Chrome's toolbar. The panel connects to the desktop app and starts it if needed. Choose **Connect Sonafolio** and approve this Chrome profile in the desktop app the first time.
-4. If you move the app, use **Add to Chrome…** again to repair the native host registration. To revoke trust, choose **Disconnect trusted Chrome profiles** in Connections.
+4. After an app update, retry from the side panel. If you move the app, use **Add to Chrome…** again to repair the native host registration. To revoke trust, choose **Disconnect trusted Chrome profiles** in Connections.
 
 ## During a call
 

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Sonafolio meeting companion",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "description": "Keep private notes, live transcript and local meeting assistance beside Meet, Teams and Zoom.",
   "minimum_chrome_version": "116",
   "permissions": [
