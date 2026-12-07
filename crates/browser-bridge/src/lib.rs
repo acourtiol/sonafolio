@@ -26,19 +26,17 @@ use uuid::Uuid;
 pub const HOST_NAME: &str = "ai.sonafolio.meeting";
 pub const EXTENSION_ID: &str = "dpcehelioamjefefinbbbmmglebpobae";
 
-/// A store item gets its signing identity from the publisher dashboard.
-/// Only identities fixed in this build can connect to the native host.
-pub fn store_extension_id() -> Option<&'static str> {
-    match option_env!("SONAFOLIO_CHROME_STORE_ID") {
-        Some(id) => valid_extension_id(id).then_some(id),
-        None if option_env!("SONAFOLIO_CHROME_STORE_AVAILABLE") == Some("1") => Some(EXTENSION_ID),
-        None => None,
-    }
+pub const STORE_EXTENSION_ID: &str = "jodonfefojmdoekjifpnnmeickfflhkh";
+
+/// Reviewer builds may select an alternate Store listing.
+pub fn store_extension_id() -> &'static str {
+    option_env!("SONAFOLIO_CHROME_STORE_ID")
+        .filter(|id| valid_extension_id(id) && *id != EXTENSION_ID)
+        .unwrap_or(STORE_EXTENSION_ID)
 }
 
-fn companion_ids(store: Option<&str>) -> impl Iterator<Item = &str> {
-    std::iter::once(EXTENSION_ID)
-        .chain(store.filter(|id| *id != EXTENSION_ID && valid_extension_id(id)))
+fn companion_ids(store: &str) -> impl Iterator<Item = &str> {
+    [EXTENSION_ID, store].into_iter()
 }
 
 pub fn companion_origins() -> Vec<String> {
@@ -1149,17 +1147,16 @@ mod tests {
 
     #[test]
     fn store_identity_is_exact_and_preserves_the_pilot_extension() {
-        assert_eq!(companion_ids(None).collect::<Vec<_>>(), [EXTENSION_ID]);
-        assert_eq!(companion_ids(Some(EXTENSION_ID)).count(), 1);
-        assert_eq!(companion_ids(Some("chrome-extension://*")).count(), 1);
-        let store_id = "abcdefghijklmnopabcdefghijklmnop";
+        let store_id = store_extension_id();
         assert_eq!(
-            companion_ids(Some(store_id)).collect::<Vec<_>>(),
+            companion_ids(store_id).collect::<Vec<_>>(),
             [EXTENSION_ID, store_id]
         );
-        assert!(!origin_allowed(
-            &format!("chrome-extension://{store_id}/other"),
-            store_id
+        assert!(companion_origin_allowed(&format!(
+            "chrome-extension://{store_id}/"
+        )));
+        assert!(!companion_origin_allowed(
+            "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
         ));
     }
 

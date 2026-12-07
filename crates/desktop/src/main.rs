@@ -1879,6 +1879,7 @@ fn main() {
                     reader.install_system_tray(window, cx);
                     reader.open_at_startup(path, cx);
                     reader.monitor_recording_links(link_receiver, cx);
+                    reader.repair_chrome_registration(cx);
                     reader.monitor_companion(companion_receiver, cx);
                     reader.monitor_meeting_apps(cx);
                     reader.monitor_meeting_mute(cx);
