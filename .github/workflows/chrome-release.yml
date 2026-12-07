@@ -78,6 +78,7 @@ jobs:
           create_credentials_file: false
           export_environment_variables: false
       - name: Call Chrome Web Store API v2
+        shell: bash
         env:
           CHROME_WEB_STORE_PUBLISHER_ID: ${{ vars.CHROME_WEB_STORE_PUBLISHER_ID }}
           CHROME_WEB_STORE_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
