@@ -261,19 +261,22 @@ impl Reader {
             return None;
         }
 
-        let heading = language(cx).text("meeting-detection");
+        let locale = language(cx);
+        let palette = colors(cx);
+        let heading = locale.text("meeting-detection");
         let mut section = div()
             .id("meeting-advisory-settings")
             .role(Role::Group)
             .aria_label(heading)
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
             .child(
                 div()
                     .id("meeting-advisory-heading")
                     .role(Role::Heading)
                     .aria_level(3)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(heading),
             )
             .child(
@@ -293,42 +296,110 @@ impl Reader {
             cx,
         )
         .into_any_element();
-        let mut apps = div().flex().flex_col().gap_1();
-        for (index, name) in self.meeting_advisories.settings.apps.iter().enumerate() {
+        let watched_apps = &self.meeting_advisories.settings.apps;
+        let mut apps = div()
+            .id("meeting-watched-apps")
+            .role(Role::Table)
+            .aria_label(locale.text("meeting-watched-apps"))
+            .flex()
+            .flex_col()
+            .border_1()
+            .border_color(palette.border)
+            .rounded_md()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id("meeting-watched-apps-heading")
+                    .role(Role::Row)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(palette.muted)
+                    .bg(palette.surface)
+                    .child(
+                        div()
+                            .id("meeting-watched-app-column")
+                            .role(Role::ColumnHeader)
+                            .aria_label(locale.text("meeting-watched-app-column"))
+                            .flex_1()
+                            .min_w_0()
+                            .child(locale.text("meeting-watched-app-column")),
+                    )
+                    .child(
+                        div()
+                            .id("meeting-watched-action-column")
+                            .role(Role::ColumnHeader)
+                            .aria_label(locale.text("meeting-watched-action-column"))
+                            .w(px(100.))
+                            .flex_shrink_0()
+                            .text_right()
+                            .child(locale.text("meeting-watched-action-column")),
+                    ),
+            );
+        for (index, name) in watched_apps.iter().enumerate() {
             let remove =
-                language(cx).message("meeting-advisories-remove", &[("name", (name).to_string())]);
+                locale.message("meeting-advisories-remove", &[("name", (name).to_string())]);
             let name = name.clone();
             apps = apps.child(
                 div()
+                    .id(("meeting-watched-app", index))
+                    .role(Role::Row)
+                    .aria_label(name.clone())
                     .flex()
-                    .flex_wrap()
                     .gap_2()
                     .items_center()
-                    .child(div().flex_1().min_w_0().child(name.clone()))
-                    .child(button(
-                        ("remove-meeting-app", index),
-                        remove,
-                        move |reader, cx| {
-                            reader
-                                .meeting_advisories
-                                .settings
-                                .apps
-                                .retain(|app| app != &name);
-                            reader.update_meeting_settings(cx);
-                        },
-                        cx,
-                    )),
+                    .px_3()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(palette.border)
+                    .child(
+                        div()
+                            .id("meeting-watched-app-name")
+                            .role(Role::Cell)
+                            .aria_label(name.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .child(name.clone()),
+                    )
+                    .child(
+                        div()
+                            .id("meeting-watched-app-action")
+                            .role(Role::Cell)
+                            .w(px(100.))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_end()
+                            .child(
+                                button(
+                                    ("remove-meeting-app", index),
+                                    locale.text("remove").into(),
+                                    move |reader, cx| {
+                                        reader
+                                            .meeting_advisories
+                                            .settings
+                                            .apps
+                                            .retain(|app| app != &name);
+                                        reader.update_meeting_settings(cx);
+                                    },
+                                    cx,
+                                )
+                                .accessibility_label(remove),
+                            ),
+                    ),
             );
         }
-        let empty = self.meeting_advisories.settings.apps.is_empty();
+        let empty = watched_apps.is_empty();
         let app_input = self.meeting_advisories.add_app.clone();
-        let add = language(cx).text("add-app").to_owned();
-        let reset = language(cx).text("restore-default-apps").to_owned();
-        let none = language(cx).text("no-apps-selected");
+        let add = locale.text("add-app").to_owned();
+        let reset = locale.text("restore-default-apps").to_owned();
+        let none = locale.text("no-apps-selected");
         section = section
             .child(toggle)
             .when(empty, |section| section.child(div().text_sm().child(none)))
-            .child(apps)
+            .when(!empty, |section| section.child(apps))
             .child(
                 div()
                     .flex()
