@@ -1854,6 +1854,8 @@ fn main() {
                 // A failed tray leaves the window visible with its normal close behavior.
                 show: !cfg!(windows) && !companion_launch,
                 focus: !companion_launch,
+                #[cfg(windows)]
+                window_background: gpui::WindowBackgroundAppearance::MicaBackdrop,
                 #[cfg(target_os = "linux")]
                 icon: image::load_from_memory(include_bytes!("../../../assets/brand/mark-128.png"))
                     .ok()

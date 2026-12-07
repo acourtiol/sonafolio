@@ -205,13 +205,29 @@ mod native {
             None => [168, 180, 203],
         };
         #[cfg(target_os = "macos")]
-        let color = {
-            let _ = phase;
-            [0, 0, 0]
-        };
+        let color = [0, 0, 0];
         let mut pixels = Vec::with_capacity(MASK.len() * 4);
         for alpha in MASK {
             pixels.extend_from_slice(&[color[0], color[1], color[2], *alpha]);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(phase) = phase {
+            let shape = match phase {
+                Phase::Recording => [0b01110, 0b11111, 0b11111, 0b11111, 0b01110],
+                Phase::Paused => [0b11011; 5],
+                Phase::Finalizing | Phase::Transcribing => {
+                    [0b11111, 0b01010, 0b00100, 0b01010, 0b11111]
+                }
+            };
+            // A transparent outline separates the status shape from the template mark.
+            for y in 14..21 {
+                for x in 14..21 {
+                    let visible = (15..20).contains(&x)
+                        && (15..20).contains(&y)
+                        && shape[y - 15] & (1 << (19 - x)) != 0;
+                    pixels[(y * 22 + x) * 4 + 3] = if visible { 255 } else { 0 };
+                }
+            }
         }
         Icon::from_rgba(pixels, 22, 22)
     }
