@@ -196,6 +196,101 @@ pub(super) fn discover(
     }))
 }
 
+pub(super) fn rocm_target(architecture: &str) -> Option<(&'static str, &'static str)> {
+    match architecture {
+        "gfx1103" => Some(("gfx1103", "rocm-gfx110X")),
+        "gfx1150" => Some(("gfx1150", "rocm-gfx1150")),
+        "gfx1151" => Some(("gfx1151", "rocm-gfx1151")),
+        "gfx1200" => Some(("gfx1200", "rocm-gfx120X")),
+        "gfx1201" => Some(("gfx1201", "rocm-gfx120X")),
+        _ => None,
+    }
+}
+
+pub(super) fn llama_revision(tag: &str) -> Option<u64> {
+    if !valid_ggml_tag(tag) {
+        return None;
+    }
+    Spec::llama_revision(tag.split_once("-mix-")?.0)
+}
+
+#[derive(Deserialize)]
+struct LlamaManifest {
+    schema_version: u32,
+    resolved_source_ref: String,
+    artifacts: Vec<LlamaArtifact>,
+}
+
+#[derive(Deserialize)]
+struct LlamaArtifact {
+    asset_name: String,
+    install_kind: String,
+    #[serde(default)]
+    mapped_targets: Vec<String>,
+}
+
+pub(super) fn discover_llama(
+    id: &str,
+    platform: RuntimePlatform,
+    spec: &Spec,
+    architecture: &str,
+    current_revision: Option<u64>,
+    cancelled: &AtomicBool,
+) -> io::Result<Option<RuntimeUpdate>> {
+    let releases: Vec<Release> = get_json(
+        &format!("{RELEASE_API}/unslothai/llama.cpp/releases?per_page=10"),
+        API_MAX,
+        cancelled,
+    )?;
+    let candidate = releases
+        .iter()
+        .filter(|release| !release.draft && !release.prerelease)
+        .filter_map(|release| {
+            let revision = llama_revision(&release.tag_name)?;
+            let name = spec.assets_for(&release.tag_name).pop()?;
+            let asset = pinned_asset(release, spec.repo, &name)?;
+            current_revision
+                .is_none_or(|current| revision > current)
+                .then_some((revision, release, asset))
+        })
+        .max_by_key(|(revision, _, _)| *revision);
+    let Some((revision, release, asset)) = candidate else {
+        return Ok(None);
+    };
+    let metadata: LlamaManifest = manifest(
+        release,
+        spec.repo,
+        "llama-prebuilt-manifest.json",
+        cancelled,
+    )?;
+    if metadata.schema_version != 1
+        || metadata.resolved_source_ref != release.tag_name
+        || !metadata.artifacts.iter().any(|entry| {
+            entry.asset_name == asset.name
+                && entry.install_kind == "windows-rocm"
+                && entry
+                    .mapped_targets
+                    .iter()
+                    .any(|target| target == architecture)
+        })
+    {
+        return Err(invalid(
+            "Unsloth llama.cpp manifest does not cover this ROCm device.",
+        ));
+    }
+    Ok(Some(RuntimeUpdate {
+        id: id.into(),
+        revision,
+        version: release.tag_name.clone(),
+        bytes: asset.size,
+        platform,
+        owner: spec.owner,
+        repo: spec.repo,
+        assets: vec![asset],
+        entry: PathBuf::from("llama-server.exe"),
+    }))
+}
+
 pub(super) fn extract_ggml(
     path: &Path,
     destination: &Path,
@@ -270,6 +365,22 @@ pub(super) fn extract_ggml(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_assistant_requires_the_exact_architecture_archive() {
+        let platform = RuntimePlatform::WindowsX86_64;
+        let spec = asset_spec("assistant-rocm-gfx1201", platform).unwrap();
+        let tag = "b13029-mix-3d14997";
+        assert_eq!(spec.owner, "unslothai");
+        assert_eq!(
+            spec.assets_for(tag),
+            ["app-b13029-mix-3d14997-windows-x64-rocm-gfx120X.zip"]
+        );
+        assert_eq!(spec.revision_for(tag), Some(1_000_000_013_029));
+        assert!(spec.assets_for("b13030").is_empty());
+        assert!(asset_spec("assistant-rocm", platform).is_none());
+        assert!(asset_spec("assistant-rocm-gfx9999", platform).is_none());
+    }
 
     #[test]
     fn only_supported_unambiguous_publisher_tags_qualify() {

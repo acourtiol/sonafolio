@@ -141,10 +141,11 @@ pub(super) fn prepare(
     stage: &Path,
     assets: &[Asset],
     cancel: &AtomicBool,
+    progress: &mut fetch::Progress<'_>,
 ) -> io::Result<()> {
     for ((tool, filename), asset) in TOOLS.into_iter().zip(assets) {
         let archive = stage.join(filename);
-        fetch::download(client, asset, &archive, cancel)?;
+        fetch::download(client, asset, &archive, cancel, progress)?;
         let mut zip = zip::ZipArchive::new(File::open(&archive)?).map_err(io::Error::other)?;
         if zip.len() != 1 {
             return Err(invalid("Expected one executable in the publisher archive."));

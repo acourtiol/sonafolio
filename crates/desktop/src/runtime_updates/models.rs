@@ -55,6 +55,7 @@ impl Reader {
             cancel: cancel.clone(),
             installing: true,
             checking_models: true,
+            transfer: None,
         });
         cx.notify();
         cx.spawn(async move |reader, cx| {

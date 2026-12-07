@@ -225,3 +225,55 @@ where
         )
         .child(label)
 }
+
+pub(super) fn download_progress(
+    id: &'static str,
+    label: &str,
+    phase: String,
+    bytes: Option<(u64, u64)>,
+    cx: &Context<Reader>,
+) -> gpui::Div {
+    let p = colors(cx);
+    let mut row = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(label.to_owned()),
+        )
+        .child(
+            div()
+                .id((id, 0usize))
+                .role(gpui::Role::Status)
+                .text_sm()
+                .child(phase),
+        );
+    if let Some((received, total)) = bytes.filter(|(_, total)| *total > 0) {
+        let fraction = (received.min(total) as f64 / total as f64) as f32;
+        row = row.child(
+            div()
+                .id((id, 1usize))
+                .role(gpui::Role::ProgressIndicator)
+                .aria_label(label.to_owned())
+                .aria_min_numeric_value(0.)
+                .aria_max_numeric_value(100.)
+                .aria_numeric_value(f64::from(fraction) * 100.)
+                .w_full()
+                .h(px(6.))
+                .rounded_full()
+                .bg(p.selected)
+                .child(
+                    div()
+                        .w(gpui::relative(fraction))
+                        .h_full()
+                        .rounded_full()
+                        .bg(p.accent),
+                ),
+        );
+    }
+    row
+}

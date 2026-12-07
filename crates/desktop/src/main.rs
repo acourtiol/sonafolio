@@ -129,10 +129,10 @@ struct Reader {
     nav_menu_open: bool,
     library_scroll: gpui::ScrollHandle,
     settings_section: settings::Section,
-    settings_advanced: bool,
+    capture_advanced: bool,
+    connections_advanced: bool,
     models_tools_open: bool,
-    settings_tab_focus: [FocusHandle; 5],
-    settings_tab_scroll: gpui::ScrollHandle,
+    settings_tab_focus: [FocusHandle; 6],
     chrome_setup: chrome_setup::ChromeSetup,
     onboarding: Option<onboarding::Onboarding>,
     consent_notice: Option<onboarding::ConsentNotice>,
@@ -328,10 +328,10 @@ impl Reader {
             nav_menu_open: false,
             library_scroll: gpui::ScrollHandle::new(),
             settings_section: settings::Section::General,
-            settings_advanced: false,
+            capture_advanced: false,
+            connections_advanced: false,
             models_tools_open: false,
             settings_tab_focus: std::array::from_fn(|_| cx.focus_handle()),
-            settings_tab_scroll: gpui::ScrollHandle::new(),
             chrome_setup: Default::default(),
             onboarding: preferences
                 .onboarding_progress
@@ -1420,6 +1420,20 @@ impl Render for Reader {
                 gpui::Animation::new(Duration::from_millis(160)),
                 |s, t| s.opacity(0.82 + 0.18 * t),
             ))
+            .when(
+                !self.settings_open
+                    && self.onboarding.is_none()
+                    && !self.recording.busy_with_audio()
+                    && self.downloads_need_attention(),
+                |root| {
+                    root.child(button(
+                        "workspace-downloads",
+                        language(cx).text("downloads").into(),
+                        Reader::open_downloads,
+                        cx,
+                    ))
+                },
+            )
             .when_some(self.runtime_update_notice(cx), |root, notice| {
                 root.child(notice)
             })

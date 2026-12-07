@@ -62,6 +62,11 @@ pub fn github_supported_components(platform: RuntimePlatform) -> Vec<&'static st
         "assistant-vulkan",
         "assistant-cuda",
         "assistant-rocm",
+        "assistant-rocm-gfx1103",
+        "assistant-rocm-gfx1150",
+        "assistant-rocm-gfx1151",
+        "assistant-rocm-gfx1200",
+        "assistant-rocm-gfx1201",
         "speech-cpu",
         "speech-metal",
         "speech-coreml",
@@ -99,6 +104,20 @@ pub fn github_packaged_baseline(id: &str, platform: RuntimePlatform) -> Option<u
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InstallProgress {
+    #[default]
+    Preparing,
+    Downloading {
+        received: u64,
+        total: u64,
+    },
+    Verifying,
+    Extracting,
+    Testing,
+    Activating,
+}
+
 #[derive(Clone, Debug)]
 pub struct RuntimeUpdate {
     id: String,
@@ -119,12 +138,31 @@ impl RuntimeUpdate {
             .collect()
     }
 
-    pub(crate) fn prepare(&self, staging: &Path, cancelled: &AtomicBool) -> io::Result<()> {
+    pub(crate) fn prepare_with_progress(
+        &self,
+        staging: &Path,
+        cancelled: &AtomicBool,
+        progress: &impl Fn(InstallProgress),
+    ) -> io::Result<()> {
         validate_update(self)?;
+        let mut completed = 0;
         for (index, pin) in self.assets.iter().enumerate() {
             check_cancelled(cancelled)?;
             let archive_path = staging.join(&pin.name);
-            download_asset(pin, &archive_path, cancelled)?;
+            download_asset_with_progress(
+                pin,
+                &archive_path,
+                cancelled,
+                &|received| {
+                    progress(InstallProgress::Downloading {
+                        received: completed + received,
+                        total: self.bytes,
+                    });
+                },
+                &|| progress(InstallProgress::Verifying),
+            )?;
+            completed += pin.size;
+            progress(InstallProgress::Extracting);
             if index == 1
                 && (self.id == "speech-vulkan"
                     || self.id.starts_with("speech-rocm-")
@@ -198,6 +236,16 @@ impl GithubRuntimeProvider {
         };
         if let AssetPattern::WhisperUnsloth(backend) = spec.assets {
             return unsloth::discover(id, platform, &spec, backend, current_revision, cancelled);
+        }
+        if let AssetPattern::LlamaUnslothRocm(architecture, _) = spec.assets {
+            return unsloth::discover_llama(
+                id,
+                platform,
+                &spec,
+                architecture,
+                current_revision,
+                cancelled,
+            );
         }
         let api = format!(
             "{RELEASE_API}/{}/{}/releases?per_page=30",
@@ -320,6 +368,20 @@ impl GithubRuntimeProvider {
         root: &Path,
         update: &RuntimeUpdate,
         cancelled: &AtomicBool,
+        health: F,
+    ) -> io::Result<PathBuf>
+    where
+        F: FnMut(&Path) -> io::Result<()>,
+    {
+        self.install_with_progress(root, update, cancelled, &|_| {}, health)
+    }
+
+    pub fn install_with_progress<F>(
+        &self,
+        root: &Path,
+        update: &RuntimeUpdate,
+        cancelled: &AtomicBool,
+        progress: &impl Fn(InstallProgress),
         mut health: F,
     ) -> io::Result<PathBuf>
     where
@@ -351,6 +413,7 @@ impl GithubRuntimeProvider {
             cancelled,
         )? {
             let executable = existing.path.join(&update.entry);
+            progress(InstallProgress::Testing);
             if health(&executable).is_ok() {
                 check_cancelled(cancelled)?;
                 write_active(
@@ -369,12 +432,14 @@ impl GithubRuntimeProvider {
         let staging = TempBuilder::new()
             .prefix(".stage-")
             .tempdir_in(&component)?;
-        update.prepare(staging.path(), cancelled)?;
+        update.prepare_with_progress(staging.path(), cancelled, progress)?;
         check_cancelled(cancelled)?;
         let executable = staging.path().join(&update.entry);
         ensure_regular_file(&executable)?;
+        progress(InstallProgress::Testing);
         health(&executable)?;
         check_cancelled(cancelled)?;
+        progress(InstallProgress::Activating);
         write_version_metadata(
             staging.path(),
             &VersionMetadata {
@@ -730,7 +795,7 @@ enum AssetPattern {
     LlamaCpu,
     LlamaVulkan,
     LlamaCuda,
-    LlamaRocm,
+    LlamaUnslothRocm(&'static str, &'static str),
     LlamaMac,
     LlamaLinux,
     LlamaLinuxGpu(&'static str),
@@ -783,9 +848,10 @@ impl Spec {
                 format!("llama-{tag}-bin-win-cuda-12.4-x64.zip"),
                 "cudart-llama-bin-win-cuda-12.4-x64.zip".to_owned(),
             ],
-            AssetPattern::LlamaRocm if Self::llama_revision(tag).is_some() => {
-                vec![format!("llama-{tag}-bin-win-rocm-10.0-x64.zip")]
-            }
+            AssetPattern::LlamaUnslothRocm(_, family) => unsloth::llama_revision(tag)
+                .map(|_| format!("app-{tag}-windows-x64-{family}.zip"))
+                .into_iter()
+                .collect(),
             AssetPattern::LlamaMac if Self::llama_revision(tag).is_some() => {
                 vec![format!("llama-{tag}-bin-macos-arm64.tar.gz")]
             }
@@ -818,7 +884,6 @@ impl Spec {
             AssetPattern::LlamaCpu
             | AssetPattern::LlamaVulkan
             | AssetPattern::LlamaCuda
-            | AssetPattern::LlamaRocm
             | AssetPattern::LlamaMac
             | AssetPattern::LlamaLinux
             | AssetPattern::LlamaLinuxGpu(_) => Vec::new(),
@@ -838,7 +903,6 @@ impl Spec {
             AssetPattern::LlamaCpu
             | AssetPattern::LlamaVulkan
             | AssetPattern::LlamaCuda
-            | AssetPattern::LlamaRocm
             | AssetPattern::LlamaMac
             | AssetPattern::LlamaLinux
             | AssetPattern::LlamaLinuxGpu(_) => Self::llama_revision(tag),
@@ -846,6 +910,7 @@ impl Spec {
             | AssetPattern::WhisperLinuxCpu
             | AssetPattern::WhisperCuda => Self::whisper_revision(tag),
             AssetPattern::WhisperUnsloth(_) => unsloth::revision(tag),
+            AssetPattern::LlamaUnslothRocm(..) => unsloth::llama_revision(tag),
             AssetPattern::VersionedFastFlow | AssetPattern::LinuxFastFlow => {
                 let v = tag.strip_prefix('v').unwrap_or(tag);
                 let mut p = v.split('.');
@@ -947,6 +1012,17 @@ impl Spec {
     }
 }
 fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
+    if platform == RuntimePlatform::WindowsX86_64
+        && let Some(architecture) = id.strip_prefix("assistant-rocm-")
+    {
+        let (architecture, family) = unsloth::rocm_target(architecture)?;
+        return Some(Spec {
+            owner: "unslothai",
+            repo: "llama.cpp",
+            assets: AssetPattern::LlamaUnslothRocm(architecture, family),
+            entry: EntryPattern::Fixed("llama-server.exe"),
+        });
+    }
     if platform == RuntimePlatform::WindowsX86_64
         && let Some(architecture) = id.strip_prefix("speech-rocm-")
     {
@@ -1056,12 +1132,6 @@ fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
             assets: AssetPattern::WhisperCuda,
             entry: EntryPattern::Fixed("Release/whisper-cli.exe"),
         }),
-        ("assistant-rocm", RuntimePlatform::WindowsX86_64) => Some(Spec {
-            owner: "ggml-org",
-            repo: "llama.cpp",
-            assets: AssetPattern::LlamaRocm,
-            entry: EntryPattern::Fixed("llama-server.exe"),
-        }),
         ("assistant-cpu", RuntimePlatform::LinuxX86_64) => Some(Spec {
             owner: "ggml-org",
             repo: "llama.cpp",
@@ -1159,6 +1229,17 @@ fn get_json<T: for<'de> Deserialize<'de>>(
 }
 
 fn download_asset(pin: &ArchivePin, dest: &Path, cancel: &AtomicBool) -> io::Result<()> {
+    download_asset_with_progress(pin, dest, cancel, &|_| {}, &|| {})
+}
+
+fn download_asset_with_progress(
+    pin: &ArchivePin,
+    dest: &Path,
+    cancel: &AtomicBool,
+    progress: &impl Fn(u64),
+    verifying: &impl Fn(),
+) -> io::Result<()> {
+    progress(0);
     let client = http_client()?;
     let rt = new_runtime()?;
     let mut current = pin.url.clone();
@@ -1177,7 +1258,8 @@ fn download_asset(pin: &ArchivePin, dest: &Path, cancel: &AtomicBool) -> io::Res
             let mut stream = r.bytes_stream();
             use futures_util::StreamExt;
             let mut written=0u64; let mut hasher=Sha256::new();
-            loop { check_cancelled(cancel)?; let next=tokio::time::timeout(Duration::from_secs(30),stream.next()).await.map_err(|_|io::Error::other("Runtime download stream timed out."))?; let Some(chunk)=next else{break}; let chunk=chunk.map_err(|_|io::Error::other("Runtime download was interrupted."))?; written=written.saturating_add(chunk.len() as u64); if written>pin.size || written>ASSET_MAX { return Err(invalid("Runtime download exceeded its pinned size.")); } hasher.update(&chunk); file.write_all(&chunk)?; }
+            loop { check_cancelled(cancel)?; let next=tokio::time::timeout(Duration::from_secs(30),stream.next()).await.map_err(|_|io::Error::other("Runtime download stream timed out."))?; let Some(chunk)=next else{break}; let chunk=chunk.map_err(|_|io::Error::other("Runtime download was interrupted."))?; written=written.saturating_add(chunk.len() as u64); if written>pin.size || written>ASSET_MAX { return Err(invalid("Runtime download exceeded its pinned size.")); } hasher.update(&chunk); file.write_all(&chunk)?; progress(written); }
+            verifying();
             file.sync_all()?;
             if !archive_digest_matches(written, pin.size, hasher.finalize().into(), pin.sha256) { let _=fs::remove_file(dest); return Err(invalid("The runtime archive did not match GitHub's published size and SHA-256 digest.")); }
             return Ok(());
@@ -1259,15 +1341,17 @@ fn validate_update(u: &RuntimeUpdate) -> io::Result<()> {
     let assets_match = u.assets.len() == expected.len()
         && u.assets.iter().zip(expected).all(|(a, name)| {
             a.name == name
-                && (!matches!(spec.assets, AssetPattern::MacRuntime(_))
-                    || (a.url.host_str() == Some("github.com")
-                        && a.url.path()
-                            == format!(
-                                "/{}/{}/releases/download/{}/{}",
-                                spec.owner, spec.repo, u.version, name
-                            )
-                        && a.url.query().is_none()
-                        && a.url.fragment().is_none()))
+                && (!matches!(
+                    spec.assets,
+                    AssetPattern::MacRuntime(_) | AssetPattern::LlamaUnslothRocm(..)
+                ) || (a.url.host_str() == Some("github.com")
+                    && a.url.path()
+                        == format!(
+                            "/{}/{}/releases/download/{}/{}",
+                            spec.owner, spec.repo, u.version, name
+                        )
+                    && a.url.query().is_none()
+                    && a.url.fragment().is_none()))
                 && (!matches!(
                     spec.assets,
                     AssetPattern::FfmpegN91 | AssetPattern::FfmpegLinux

@@ -4,7 +4,7 @@ mod macos_media;
 mod openvino;
 mod speakers;
 
-use crate::runtimes::{RuntimePlatform, stage_recipe_with_assets};
+use crate::runtimes::{InstallProgress, RuntimePlatform, stage_recipe_with_assets};
 use serde::Deserialize;
 use std::{
     io,
@@ -61,6 +61,16 @@ impl Component {
         cancel: &AtomicBool,
         health: impl FnMut(&Path) -> io::Result<()>,
     ) -> io::Result<PathBuf> {
+        self.install_with_progress(root, cancel, &|_| {}, health)
+    }
+
+    pub fn install_with_progress(
+        &self,
+        root: &Path,
+        cancel: &AtomicBool,
+        progress: &impl Fn(InstallProgress),
+        mut health: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<PathBuf> {
         let assets = match &self.recipe {
             Recipe::OpenVino(assets) | Recipe::MacosMedia(assets) => assets
                 .iter()
@@ -78,15 +88,27 @@ impl Component {
             cancel,
             |stage| {
                 let client = fetch::client()?;
+                let meter = &mut fetch::Progress {
+                    total: self.bytes(),
+                    received: 0,
+                    report: progress,
+                };
                 match &self.recipe {
-                    Recipe::OpenVino(assets) => openvino::prepare(&client, stage, assets, cancel),
-                    Recipe::MacosMedia(assets) => {
-                        macos_media::prepare(&client, stage, assets, cancel)
+                    Recipe::OpenVino(assets) => {
+                        openvino::prepare(&client, stage, assets, cancel, meter)
                     }
-                    Recipe::Speakers(pack) => pack.prepare(&client, stage, cancel),
+                    Recipe::MacosMedia(assets) => {
+                        macos_media::prepare(&client, stage, assets, cancel, meter)
+                    }
+                    Recipe::Speakers(pack) => pack.prepare(&client, stage, cancel, meter),
                 }
             },
-            health,
+            |path| {
+                progress(InstallProgress::Testing);
+                health(path)?;
+                progress(InstallProgress::Activating);
+                Ok(())
+            },
         )
     }
 }

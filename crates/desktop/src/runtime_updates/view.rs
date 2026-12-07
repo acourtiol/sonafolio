@@ -1,6 +1,7 @@
 use super::{Mode, RuntimePlatform};
 use crate::{Reader, appearance::language, button};
 use gpui::{AnyElement, Context, Role, div, prelude::*};
+use sonafolio_app_updates::runtimes::InstallProgress;
 use std::sync::atomic::Ordering;
 
 impl Reader {
@@ -30,6 +31,104 @@ impl Reader {
             )
             .into_any_element(),
         )
+    }
+
+    pub(crate) fn downloads_need_attention(&self) -> bool {
+        self.runtime_updates.job.is_some()
+            || !self.runtime_updates.requested_components.is_empty()
+            || !self.runtime_updates.errors.is_empty()
+            || self.local_setup.installing()
+            || self.local_setup.has_download_failure()
+            || self.recording.model_guide.has_download_failure()
+            || self.recording.engines.installing()
+            || self.recording.model_guide.downloading()
+    }
+
+    pub(crate) fn open_downloads(&mut self, cx: &mut Context<Self>) {
+        if !self.settings_open {
+            self.show_settings(cx);
+        }
+        if self.settings_open {
+            self.model_library.open = false;
+            self.select_settings_section(crate::settings::Section::Downloads, cx);
+        }
+    }
+
+    pub(crate) fn render_component_download(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let locale = language(cx);
+        let id = id.to_owned();
+        if let Some(offer) = self
+            .runtime_updates
+            .offers
+            .iter()
+            .find(|offer| offer.id() == id)
+        {
+            let revision = offer.revision();
+            if !self.runtime_updates.offer_is_authorized(&id, revision) {
+                let size = format!("{:.1} MB", offer.bytes() as f64 / 1_000_000.0);
+                return button(
+                    gpui::SharedString::from(format!("install-component-{id}")),
+                    format!("{} · {} · {size}", locale.text("install"), name(&id)),
+                    move |reader, cx| {
+                        reader
+                            .runtime_updates
+                            .approved_offers
+                            .insert(id.clone(), revision);
+                        reader.runtime_updates.retry_after = 0;
+                        reader.runtime_tick(cx);
+                        cx.notify();
+                    },
+                    cx,
+                )
+                .into_any_element();
+            }
+        }
+        if !self.runtime_updates.requested_components.contains(&id)
+            && !self
+                .runtime_updates
+                .offers
+                .iter()
+                .any(|offer| offer.id() == id)
+        {
+            return button(
+                gpui::SharedString::from(format!("find-component-download-{id}")),
+                format!("{} · {}", locale.text("find-runtime-download"), name(&id)),
+                move |reader, cx| reader.review_runtime_component(&id, cx),
+                cx,
+            )
+            .into_any_element();
+        }
+        button(
+            gpui::SharedString::from(format!("view-component-download-{id}")),
+            locale.text("downloads").into(),
+            Reader::open_downloads,
+            cx,
+        )
+        .into_any_element()
+    }
+
+    pub(crate) fn render_downloads(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let l = language(cx);
+        let mut rows = div().flex().flex_col().gap_4();
+        if self.local_setup.installing() {
+            rows = rows.child(self.local_setup.render_transfer(cx));
+        }
+        if self.recording.engines.installing() {
+            rows = rows.child(self.recording.engines.render_install_status(cx));
+        }
+        if self.recording.model_guide.downloading() {
+            rows = rows.child(self.recording.model_guide.render_download(cx));
+        }
+        rows = rows
+            .children(self.local_setup.render_download_failure(cx))
+            .children(self.recording.model_guide.render_download_failure(cx));
+        if !self.downloads_need_attention() && self.runtime_updates.offers.is_empty() {
+            rows = rows.child(l.text("no-downloads"));
+        }
+        if let Some(updates) = self.render_runtime_updates(cx) {
+            rows = rows.child(updates);
+        }
+        rows
     }
 
     pub(crate) fn render_runtime_updates(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -85,17 +184,34 @@ impl Reader {
         ));
         let mut actions = div().flex().flex_wrap().gap_2();
         if let Some(job) = &updates.job {
-            section = section.child(
+            section = section.child(if let Some((component, progress)) = &job.transfer {
+                let phase = *progress.lock().unwrap_or_else(|e| e.into_inner());
+                let (phase, bytes) = transfer_status(phase, locale);
+                let phase = if job.cancel.load(Ordering::Acquire) {
+                    locale.text("cancelling").into()
+                } else {
+                    phase
+                };
+                crate::controls::download_progress(
+                    "publisher-download",
+                    name(component),
+                    phase,
+                    bytes,
+                    cx,
+                )
+                .into_any_element()
+            } else {
                 div()
                     .id("runtime-work-status")
                     .role(Role::Status)
                     .text_sm()
-                    .child(if job.installing {
-                        locale.text("downloading-and-testing-on-this-device")
+                    .child(locale.text(if job.checking_models {
+                        "checking-model-downloads"
                     } else {
-                        locale.text("checking-publishers")
-                    }),
-            );
+                        "checking-publishers"
+                    }))
+                    .into_any_element()
+            });
             actions = actions.child(button(
                 "cancel-runtime-update",
                 locale.text("cancel").into(),
@@ -160,7 +276,31 @@ impl Reader {
                 offer.version(),
                 offer.bytes() as f64 / 1_000_000.0
             );
-            section = section.child(div().text_sm().child(label));
+            section = section.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(label)
+                    .when(
+                        updates.job.is_none() && updates.requested_components.contains(offer.id()),
+                        |row| row.child(self.render_component_download(offer.id(), cx)),
+                    )
+                    .when(
+                        updates.job.is_none()
+                            && updates.offer_is_authorized(offer.id(), offer.revision()),
+                        |row| {
+                            if !self.runtime_offer_ready(offer.id()) {
+                                row.child(locale.text("download-awaiting-assistant-model"))
+                            } else if !self.runtime_idle() {
+                                row.child(locale.text("download-waiting-for-idle"))
+                            } else {
+                                row
+                            }
+                        },
+                    ),
+            );
         }
         if !updates.installed.is_empty() {
             let open = updates.installed_history_open;
@@ -207,8 +347,51 @@ impl Reader {
                 section = section.child(row);
             }
         }
+        for id in &updates.requested_components {
+            if updates.offers.iter().any(|offer| offer.id() == id) {
+                continue;
+            }
+            let error = updates
+                .errors
+                .iter()
+                .find_map(|error| error.strip_prefix(&format!("{id} · ")));
+            let message = error.unwrap_or_else(|| {
+                if updates.job.is_some() || updates.scan_requested {
+                    locale.text("checking-publishers")
+                } else if id.starts_with("speech-")
+                    && super::health::local_whisper_candidates()
+                        .is_ok_and(|models| models.is_empty())
+                {
+                    locale.text("download-awaiting-whisper-model")
+                } else {
+                    locale.text("download-no-compatible-offer")
+                }
+            });
+            let id = id.clone();
+            section = section.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(format!("{} · {message}", name(&id)))
+                    .when(updates.job.is_none() && !updates.scan_requested, |row| {
+                        row.child(button(
+                            gpui::SharedString::from(format!("retry-component-{id}")),
+                            locale.text("retry").into(),
+                            move |reader, cx| reader.review_runtime_component(&id, cx),
+                            cx,
+                        ))
+                    }),
+            );
+        }
         for error in &updates.errors {
-            section = section.child(div().text_sm().child(error.clone()));
+            if !updates
+                .requested_components
+                .iter()
+                .any(|id| error.starts_with(&format!("{id} · ")))
+            {
+                section = section.child(div().text_sm().child(error.clone()));
+            }
         }
         Some(section.child(actions).into_any_element())
     }
@@ -226,10 +409,43 @@ fn name(id: &str) -> &str {
         "speech-fastflowlm" => "AMD FastFlowLM",
         "assistant-vulkan" => "llama.cpp Vulkan",
         "assistant-cuda" => "llama.cpp CUDA",
-        "assistant-rocm" => "llama.cpp ROCm",
+        id if id == "assistant-rocm" || id.starts_with("assistant-rocm-") => "llama.cpp ROCm",
         "assistant-metal" => "llama.cpp Metal",
         "assistant-cpu" => "llama.cpp CPU",
         "media-ffmpeg" => "FFmpeg",
         other => other,
+    }
+}
+
+pub(super) fn phase_label(
+    phase: InstallProgress,
+    locale: crate::appearance::Language,
+) -> &'static str {
+    locale.text(match phase {
+        InstallProgress::Preparing => "checking-publishers",
+        InstallProgress::Downloading { .. } => "downloading-2",
+        InstallProgress::Verifying => "verifying-2",
+        InstallProgress::Extracting => "download-extracting",
+        InstallProgress::Testing => "download-testing",
+        InstallProgress::Activating => "download-activating",
+    })
+}
+
+pub(crate) fn transfer_status(
+    phase: InstallProgress,
+    locale: crate::appearance::Language,
+) -> (String, Option<(u64, u64)>) {
+    let label = phase_label(phase, locale);
+    if let InstallProgress::Downloading { received, total } = phase {
+        (
+            format!(
+                "{label} · {:.1} / {:.1} MB",
+                received as f64 / 1_000_000.,
+                total as f64 / 1_000_000.
+            ),
+            Some((received, total)),
+        )
+    } else {
+        (label.into(), None)
     }
 }

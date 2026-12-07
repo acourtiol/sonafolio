@@ -2023,3 +2023,19 @@ disconnected-local-google = Déconnecté sur cet appareil.
 
 ocr-engine-choice = Moteur de reconnaissance des diapositives
 ocr-language-choice = Langues des diapositives
+
+downloads = Téléchargements
+no-downloads = Aucun téléchargement.
+install = Installer
+advanced-recording-settings = Réglages avancés de l’enregistrement
+advanced-connection-settings = Réglages avancés des connexions
+checking-model-downloads = Recherche de mises à jour des modèles…
+download-waiting-for-idle = En attente de la fin des activités en cours
+download-awaiting-whisper-model = Installez un modèle Whisper pour tester ce moteur.
+download-no-compatible-offer = Aucun téléchargement compatible trouvé.
+download-extracting = Extraction des fichiers…
+download-testing = Test sur cet appareil…
+download-activating = Activation du moteur…
+find-runtime-download = Rechercher le téléchargement
+download-awaiting-assistant-model = Installez un modèle d’assistant pour tester ce moteur.
+rocm-fallback-in-use = { $backend } est utilisé pendant que ROCm est indisponible.

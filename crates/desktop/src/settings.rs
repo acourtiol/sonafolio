@@ -15,15 +15,17 @@ pub(super) enum Section {
     Models,
     Library,
     Connections,
+    Downloads,
 }
 
 impl Section {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::General,
         Self::Capture,
         Self::Models,
         Self::Library,
         Self::Connections,
+        Self::Downloads,
     ];
 
     fn label(self, locale: super::appearance::Language) -> &'static str {
@@ -33,6 +35,7 @@ impl Section {
             Self::Models => locale.text("models-hardware"),
             Self::Library => locale.text("library-privacy"),
             Self::Connections => locale.text("connections"),
+            Self::Downloads => locale.text("downloads"),
         }
     }
 }
@@ -58,6 +61,14 @@ impl Reader {
             self.status.clear();
             cx.notify();
         }
+    }
+
+    pub(super) fn select_settings_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.settings_section = section;
+        if section == Section::Downloads {
+            self.review_selected_runtimes(cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
@@ -272,8 +283,6 @@ impl Reader {
                 cx,
             ));
         }
-        let advanced_tab = matches!(self.settings_section, Section::Models | Section::Library);
-        let advanced = self.settings_advanced || advanced_tab;
         let palette = colors(cx);
         let mut sections = div()
             .id("settings-tabs")
@@ -282,8 +291,7 @@ impl Reader {
             .flex()
             .min_w_0()
             .flex_shrink_0()
-            .overflow_x_scroll()
-            .track_scroll(&self.settings_tab_scroll)
+            .flex_wrap()
             .border_b_1()
             .border_color(palette.border);
         for (i, section) in Section::ALL.into_iter().enumerate() {
@@ -293,11 +301,7 @@ impl Reader {
                 crate::workspace::action(
                     ("settings-section", i),
                     label.into(),
-                    move |r, c| {
-                        r.settings_section = section;
-                        r.settings_tab_scroll.scroll_to_item(i);
-                        c.notify();
-                    },
+                    move |r, c| r.select_settings_section(section, c),
                     cx,
                 )
                 .role(Role::Tab)
@@ -313,8 +317,7 @@ impl Reader {
                         "end" => count - 1,
                         _ => return,
                     };
-                    r.settings_section = Section::ALL[next];
-                    r.settings_tab_scroll.scroll_to_item(next);
+                    r.select_settings_section(Section::ALL[next], c);
                     window.focus(&r.settings_tab_focus[next], c);
                     c.stop_propagation();
                     c.notify();
@@ -508,7 +511,17 @@ impl Reader {
                 .when_some(self.render_meeting_mute_settings(cx), |panel, settings| {
                     panel.child(settings)
                 })
-                .when(advanced, |s| {
+                .child(crate::controls::disclosure(
+                    "capture-advanced",
+                    locale.text("advanced-recording-settings"),
+                    self.capture_advanced,
+                    |reader, cx| {
+                        reader.capture_advanced = !reader.capture_advanced;
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .when(self.capture_advanced, |s| {
                     s.child(self.render_slide_text_settings(cx))
                         .child(self.render_voice_settings(cx))
                 }),
@@ -525,33 +538,27 @@ impl Reader {
                 .when_some(self.render_chrome_setup(cx), |panel, chrome| {
                     panel.child(chrome)
                 })
-                .when(advanced, |s| {
+                .child(self.render_shared_folder_settings(cx))
+                .child(crate::controls::disclosure(
+                    "connections-advanced",
+                    locale.text("advanced-connection-settings"),
+                    self.connections_advanced,
+                    |reader, cx| {
+                        reader.connections_advanced = !reader.connections_advanced;
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .when(self.connections_advanced, |s| {
                     s.when_some(self.render_recording_link_settings(cx), |panel, links| {
                         panel.child(links)
                     })
                     .child(self.render_remote_settings(cx))
                     .child(self.render_mcp_settings(cx))
-                    .child(self.render_shared_folder_settings(cx))
                 }),
+            Section::Downloads => panel.child(self.render_downloads(cx)),
         };
-        page.child(content.when(!advanced_tab, |s| {
-            s.child(
-                div().flex().child(super::secondary_button(
-                    "settings-advanced",
-                    if advanced {
-                        locale.text("fewer-settings")
-                    } else {
-                        locale.text("more-settings")
-                    }
-                    .into(),
-                    |r, c| {
-                        r.settings_advanced = !r.settings_advanced;
-                        c.notify();
-                    },
-                    cx,
-                )),
-            )
-        }))
+        page.child(content)
     }
 
     fn render_models_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -604,6 +611,9 @@ impl Reader {
                     recording.model_guide.render_model_picker(false, false, cx),
                 )),
         );
+        if let Some(id) = recording.engines.pending_publisher() {
+            page = page.child(self.render_component_download(&id, cx));
+        }
         let mut assistant = divider().child(crate::controls::switch(
             "toggle-assistant",
             l.text("enable-local-assistant"),
@@ -621,29 +631,30 @@ impl Reader {
                 cx,
             ));
         }
+        if self.assistant.enabled
+            && let Some(id) = setup.pending_publisher()
+        {
+            assistant = assistant.child(self.render_component_download(&id, cx));
+        }
         page = page.child(assistant);
-        if let Some(updates) = self.render_runtime_updates(cx) {
-            page = page.child(divider().child(updates));
+        if self.downloads_need_attention() {
+            page = page.child(button(
+                "models-downloads",
+                l.text("downloads").into(),
+                Reader::open_downloads,
+                cx,
+            ));
         }
-        if !testing {
-            page = page.child(
-                button(
-                    "models-advanced-tools",
-                    if tools_open {
-                        l.text("hide-model-tests-and-tools")
-                    } else {
-                        l.text("model-tests-and-tools")
-                    }
-                    .into(),
-                    |reader, cx| {
-                        reader.models_tools_open = !reader.models_tools_open;
-                        cx.notify();
-                    },
-                    cx,
-                )
-                .aria_expanded(tools_open),
-            );
-        }
+        page = page.child(crate::controls::disclosure(
+            "models-advanced-tools",
+            l.text("model-tests-and-tools"),
+            tools_open,
+            |reader, cx| {
+                reader.models_tools_open = !reader.models_tools_open;
+                cx.notify();
+            },
+            cx,
+        ));
         if tools_open {
             page = page
                 .child(divider().child(recording.model_guide.render_calibration(cx)))

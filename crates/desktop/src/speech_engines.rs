@@ -276,6 +276,10 @@ impl SpeechEngines {
             Compute::FastFlowLmNpu if !self.fastflowlm_engine_available() => {
                 self.best_acceleration(None).or_else(|| self.cpu_engine())
             }
+            Compute::Rocm => self
+                .engine(Compute::Rocm)
+                .or_else(|| self.best_acceleration(Some(Compute::Rocm)))
+                .or_else(|| self.cpu_engine()),
             backend => self.engine(backend),
         }
     }
@@ -579,6 +583,13 @@ impl SpeechEngines {
         assets.iter().find(|asset| asset.backend == backend)
     }
 
+    pub(super) fn pending_publisher(&self) -> Option<String> {
+        (self.engine(self.preference).is_none())
+            .then(|| runtime_update_id(self.preference, &self.graphics))
+            .flatten()
+            .filter(|id| crate::runtime_updates::publisher_supports(id))
+    }
+
     pub(super) fn rocm_runtime_id(&self) -> Option<String> {
         cfg!(all(
             any(windows, target_os = "linux"),
@@ -623,7 +634,13 @@ impl SpeechEngines {
             .flex_wrap()
             .gap_2()
             .items_center()
-            .child(div().id("runtime-progress").role(Role::Status).child(phase))
+            .child(crate::controls::download_progress(
+                "speech-engine-progress",
+                label,
+                phase,
+                (received < total).then_some((received, total)),
+                cx,
+            ))
             .child(button(
                 "runtime-cancel",
                 locale.text("cancel").into(),
@@ -643,8 +660,12 @@ impl SpeechEngines {
         if let Some(engine) = current {
             let backend = backend_label(engine.backend, locale);
             let label = locale.message(
-                "speech-engines-transcription-engine",
-                &[("backend", (backend).to_string())],
+                if self.preference == Compute::Rocm && engine.backend != Compute::Rocm {
+                    "rocm-fallback-in-use"
+                } else {
+                    "speech-engines-transcription-engine"
+                },
+                &[("backend", backend.to_string())],
             );
             details = details.child(
                 div()
@@ -737,9 +758,10 @@ impl SpeechEngines {
                 cx,
             ));
         }
-        if let Some(asset) = managed_runtime::available()
-            .iter()
-            .find(|asset| asset.backend == self.preference && self.engine(asset.backend).is_none())
+        if self.pending_publisher().is_none()
+            && let Some(asset) = managed_runtime::available().iter().find(|asset| {
+                asset.backend == self.preference && self.engine(asset.backend).is_none()
+            })
             && (self.recommended_asset() != Some(asset) || self.resolve(external).is_some())
         {
             panel = panel.child(div().flex().child(install_button(asset, cx)));
@@ -1127,6 +1149,10 @@ fn rocm_memory_budget(graphics: &Graphics) -> Option<u64> {
     graphics.amd
 }
 
+pub(super) fn detected_rocm_architecture() -> Option<&'static str> {
+    rocm_architecture(&graphics())
+}
+
 fn rocm_architecture(graphics: &Graphics) -> Option<&'static str> {
     managed_runtime::rocm::architecture(&graphics.adapter_names, &graphics.amd_architectures)
 }
@@ -1244,31 +1270,11 @@ impl Reader {
         }
         self.recording.engines.preference = backend;
         self.status.clear();
-        if cfg!(all(target_os = "linux", target_arch = "x86_64"))
-            && backend != Compute::FastFlowLmNpu
-            && self.recording.engines.engine(backend).is_none()
-            && let Some(component) = runtime_update_id(backend, &self.recording.engines.graphics)
+        if self.recording.engines.engine(backend).is_none()
+            && let Some(id) = runtime_update_id(backend, &self.recording.engines.graphics)
+            && crate::runtime_updates::publisher_supports(&id)
         {
-            self.request_runtime_component(&component, cx);
-        } else if backend == Compute::Rocm {
-            self.request_rocm_runtime_check(cx);
-        } else if backend == Compute::Vulkan
-            && self.recording.engines.graphics.available.is_some()
-            && self.recording.engines.engine(backend).is_none()
-        {
-            self.request_runtime_component("speech-vulkan", cx);
-        } else if sonafolio_speech::supports_mlx() {
-            let component = match backend {
-                Compute::Metal => Some("speech-metal"),
-                Compute::CoreMl => Some("speech-coreml"),
-                Compute::Cpu => Some("speech-cpu"),
-                _ => None,
-            };
-            if let Some(component) = component
-                && crate::runtime_updates::active_path(component).is_none()
-            {
-                self.request_runtime_component(component, cx);
-            }
+            self.review_runtime_component(&id, cx);
         }
         if self.recording.visible || self.settings_open {
             self.scan_models(cx);

@@ -16,6 +16,12 @@ pub(crate) fn cache_root() -> Option<PathBuf> {
     Some(base?.join("Sonafolio").join("runtimes"))
 }
 
+pub(super) fn publisher_supports(id: &str) -> bool {
+    RuntimePlatform::current().is_some_and(|platform| {
+        runtimes::github_supported_components(platform).contains(&id) || id == "speech-openvino"
+    })
+}
+
 pub(crate) fn active_path(id: &str) -> Option<PathBuf> {
     sonafolio_app_updates::runtimes::latest_path(&cache_root()?, id)
         .ok()
@@ -24,21 +30,21 @@ pub(crate) fn active_path(id: &str) -> Option<PathBuf> {
 
 mod health;
 mod models;
-mod view;
+pub(super) mod view;
 
 use crate::Reader;
 use gpui::{Context, prelude::*};
 use serde::{Deserialize, Serialize};
 use sonafolio_app_updates::{
     components,
-    runtimes::{self, GithubRuntimeProvider, RuntimePlatform, RuntimeUpdate},
+    runtimes::{self, GithubRuntimeProvider, InstallProgress, RuntimePlatform, RuntimeUpdate},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -101,11 +107,14 @@ impl Offer {
         model: Option<&(PathBuf, &'static str)>,
         legacy_root: Option<&Path>,
         cancel: &AtomicBool,
+        progress: &impl Fn(InstallProgress),
     ) -> io::Result<PathBuf> {
         let health = |path: &Path| health::verify(self.id(), path, model, legacy_root, cancel);
         match self {
-            Self::Component(c) => c.install(root, cancel, health),
-            Self::Github(c) => GithubRuntimeProvider.install(root, c, cancel, health),
+            Self::Component(c) => c.install_with_progress(root, cancel, progress, health),
+            Self::Github(c) => {
+                GithubRuntimeProvider.install_with_progress(root, c, cancel, progress, health)
+            }
         }
     }
 }
@@ -125,6 +134,7 @@ struct Job {
     cancel: Arc<AtomicBool>,
     installing: bool,
     checking_models: bool,
+    transfer: Option<(String, Arc<Mutex<InstallProgress>>)>,
 }
 pub(super) struct Manager {
     pub settings: Settings,
@@ -136,6 +146,7 @@ pub(super) struct Manager {
     pub installed_history_open: bool,
     scan_requested: bool,
     approved_offers: BTreeMap<String, u64>,
+    requested_components: BTreeSet<String>,
     authorize_scan: Option<BTreeSet<String>>,
     retry_after: u64,
     next_discovery: u64,
@@ -149,7 +160,8 @@ enum Work {
 
 impl Manager {
     fn offer_is_authorized(&self, id: &str, revision: u64) -> bool {
-        self.settings.mode == Mode::Automatic || self.approved_offers.get(id) == Some(&revision)
+        (self.settings.mode == Mode::Automatic && !self.requested_components.contains(id))
+            || self.approved_offers.get(id) == Some(&revision)
     }
 
     fn approve_available_offers(&mut self) {
@@ -194,6 +206,7 @@ impl Manager {
             installed_history_open: false,
             scan_requested,
             approved_offers: BTreeMap::new(),
+            requested_components: BTreeSet::new(),
             authorize_scan: None,
             retry_after: 0,
             next_discovery: 0,
@@ -334,6 +347,7 @@ pub(super) fn install_first(
     model: Option<&(PathBuf, &'static str)>,
     legacy_root: Option<&Path>,
     cancel: &AtomicBool,
+    progress: &impl Fn(InstallProgress),
 ) -> io::Result<Option<PathBuf>> {
     let Some((root, platform)) = cache_root().zip(RuntimePlatform::current()) else {
         return Ok(None);
@@ -343,11 +357,13 @@ pub(super) fn install_first(
     }
     let offer = match discover_offer(platform, id, None, cancel) {
         Ok(offer) => offer,
-        Err(_) if !cancel.load(Ordering::Acquire) => return Ok(None),
+        Err(_) if !id.starts_with("assistant-rocm-") && !cancel.load(Ordering::Acquire) => {
+            return Ok(None);
+        }
         Err(error) => return Err(error),
     };
     offer
-        .map(|offer| offer.install(&root, model, legacy_root, cancel))
+        .map(|offer| offer.install(&root, model, legacy_root, cancel, progress))
         .transpose()
 }
 
@@ -431,6 +447,7 @@ impl Reader {
                 "speech-vulkan" if platform == RuntimePlatform::LinuxX86_64 => Some(30_981_577),
                 "speech-cuda" if platform == RuntimePlatform::LinuxX86_64 => Some(512_313_289),
                 "speech-vulkan" => Some(26_500_000),
+                "assistant-vulkan" => Some(39_000_000),
                 "speech-cuda" => Some(735_571_214),
                 "media-ffmpeg" if platform == RuntimePlatform::MacosAarch64 => Some(57_164_381),
                 _ => components::baseline_bytes(platform, id),
@@ -462,6 +479,9 @@ impl Reader {
             .find(|id| suggested.iter().any(|candidate| candidate == *id))
         };
         ids.extend(accelerator);
+        if self.assistant.enabled && self.local_setup.should_upgrade_to_vulkan() {
+            ids.push("assistant-vulkan");
+        }
         ids
     }
 
@@ -478,7 +498,7 @@ impl Reader {
                 .extend(ids);
             self.runtime_updates.retry_after = 0;
             self.runtime_updates.scan_requested = true;
-        } else if rocm_selected && self.runtime_updates.settings.mode == Mode::Automatic {
+        } else if rocm_selected || !self.runtime_updates.requested_components.is_empty() {
             self.runtime_updates.scan_requested = true;
         } else if sonafolio_speech::supports_mlx()
             && self.recording.engines.preference
@@ -493,13 +513,36 @@ impl Reader {
         }
     }
 
-    pub(super) fn request_rocm_runtime_check(&mut self, cx: &mut Context<Self>) {
-        if self.recording.engines.rocm_runtime_id().is_some() {
-            self.runtime_updates.retry_after = 0;
-            self.runtime_updates.scan_requested = true;
-            self.start_runtime_updates(cx);
-            self.runtime_tick(cx);
+    pub(super) fn review_selected_runtimes(&mut self, cx: &mut Context<Self>) {
+        let pending = [
+            self.recording.engines.pending_publisher(),
+            self.local_setup.pending_publisher(),
+        ];
+        for id in pending.into_iter().flatten() {
+            if !self.runtime_updates.requested_components.contains(&id)
+                && !self
+                    .runtime_updates
+                    .offers
+                    .iter()
+                    .any(|offer| offer.id() == id)
+            {
+                self.review_runtime_component(&id, cx);
+            }
         }
+    }
+
+    pub(super) fn review_runtime_component(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.runtime_updates
+            .requested_components
+            .insert(id.to_owned());
+        self.runtime_updates
+            .errors
+            .retain(|error| !error.starts_with(&format!("{id} ·")));
+        self.runtime_updates.retry_after = 0;
+        self.runtime_updates.scan_requested = true;
+        self.start_runtime_updates(cx);
+        self.runtime_tick(cx);
+        cx.notify();
     }
 
     pub(super) fn request_recommended_runtime_packs(&mut self, cx: &mut Context<Self>) {
@@ -577,6 +620,15 @@ impl Reader {
                 cx.background_executor().timer(delay).await;
                 let Ok(next) = reader.update(cx, |reader, cx| {
                     reader.runtime_tick(cx);
+                    if reader.settings_open
+                        && reader
+                            .runtime_updates
+                            .job
+                            .as_ref()
+                            .is_some_and(|job| job.installing)
+                    {
+                        cx.notify();
+                    }
                     let manager = &reader.runtime_updates;
                     if manager.job.as_ref().is_some_and(|job| job.installing) {
                         Duration::from_millis(350)
@@ -623,6 +675,7 @@ impl Reader {
             cancel: cancel.clone(),
             installing: true,
             checking_models: false,
+            transfer: None,
         });
         cx.notify();
         cx.spawn(async move |reader, cx| {
@@ -688,10 +741,10 @@ impl Reader {
         if !self.runtime_idle() || self.local_setup.scanning() {
             return;
         }
-        let has_offer = s
-            .offers
-            .iter()
-            .any(|offer| s.offer_is_authorized(offer.id(), offer.revision()));
+        let has_offer = s.offers.iter().any(|offer| {
+            s.offer_is_authorized(offer.id(), offer.revision())
+                && self.runtime_offer_ready(offer.id())
+        });
         match s.next_work(now(), has_offer) {
             Some(Work::Scan) => self.scan_runtime_updates(cx),
             Some(Work::Install) => self.install_runtime_update(cx),
@@ -726,6 +779,7 @@ impl Reader {
         if self.runtime_updates.settings.recommended {
             ids.extend(self.recommended_components().into_iter().map(str::to_owned));
         }
+        ids.extend(self.runtime_updates.requested_components.iter().cloned());
         let authorize_scan = self.runtime_updates.authorize_scan.take();
         if let Some(components) = &authorize_scan {
             ids.extend(components.iter().cloned());
@@ -759,6 +813,7 @@ impl Reader {
             cancel: cancel.clone(),
             installing: false,
             checking_models: false,
+            transfer: None,
         });
         cx.notify();
         cx.spawn(async move |reader, cx| {
@@ -805,6 +860,10 @@ impl Reader {
         .detach();
     }
 
+    fn runtime_offer_ready(&self, id: &str) -> bool {
+        !id.starts_with("assistant-rocm-") || self.local_setup.health_model().is_some()
+    }
+
     fn install_runtime_update(&mut self, cx: &mut Context<Self>) {
         let Some(offer) = self
             .runtime_updates
@@ -813,6 +872,7 @@ impl Reader {
             .find(|offer| {
                 self.runtime_updates
                     .offer_is_authorized(offer.id(), offer.revision())
+                    && self.runtime_offer_ready(offer.id())
             })
             .cloned()
         else {
@@ -824,20 +884,30 @@ impl Reader {
         let cancel = Arc::new(AtomicBool::new(false));
         let model = self.local_setup.health_model();
         let legacy_root = self.recording.engines.fastflowlm_legacy_root();
+        let progress = Arc::new(Mutex::new(InstallProgress::Preparing));
         self.runtime_updates.job = Some(Job {
             cancel: cancel.clone(),
             installing: true,
             checking_models: false,
+            transfer: Some((offer.id().to_owned(), progress.clone())),
         });
         cx.notify();
         cx.spawn(async move |reader, cx| {
-            let (result, previous) = cx
+            let (result, previous, phase) = cx
                 .background_spawn({
                     let offer = offer.clone();
                     let cancel = cancel.clone();
                     async move {
-                        let result =
-                            offer.install(&root, model.as_ref(), legacy_root.as_deref(), &cancel);
+                        let result = offer.install(
+                            &root,
+                            model.as_ref(),
+                            legacy_root.as_deref(),
+                            &cancel,
+                            &|phase| {
+                                *progress.lock().unwrap_or_else(|e| e.into_inner()) = phase;
+                            },
+                        );
+                        let phase = *progress.lock().unwrap_or_else(|e| e.into_inner());
                         if result.is_ok() && !cancel.load(Ordering::Acquire) {
                             let _ = runtimes::prune_obsolete_versions(
                                 &root,
@@ -848,7 +918,7 @@ impl Reader {
                         let previous = runtimes::previous_revision(&root, offer.id())
                             .ok()
                             .flatten();
-                        (result, previous)
+                        (result, previous, phase)
                     }
                 })
                 .await;
@@ -858,6 +928,7 @@ impl Reader {
                 match result {
                     Ok(_) => {
                         updates.approved_offers.remove(offer.id());
+                        updates.requested_components.remove(offer.id());
                         updates.offers.retain(|p| p.id() != offer.id());
                         updates
                             .installed
@@ -878,8 +949,13 @@ impl Reader {
                         if e.kind() == io::ErrorKind::Interrupted
                             || cancel.load(Ordering::Acquire) => {}
                     Err(e) => {
-                        updates.approved_offers.clear();
-                        updates.errors.push(format!("{} · {e}", offer.id()));
+                        updates.approved_offers.remove(offer.id());
+                        updates.requested_components.insert(offer.id().into());
+                        updates.errors.push(format!(
+                            "{} · {} · {e}",
+                            offer.id(),
+                            view::phase_label(phase, crate::appearance::language(cx))
+                        ));
                         updates.offers.retain(|p| p.id() != offer.id());
                         updates.retry_after = now() + 300;
                         updates.settings.pending = !updates.offers.is_empty();
@@ -942,6 +1018,18 @@ mod tests {
         );
         assert!(legacy_revision(win, "speech-fastflowlm").is_some());
         assert_eq!(legacy_revision(win, "speakers"), None);
+    }
+
+    #[test]
+    fn manually_selected_package_requires_approval_even_in_automatic_mode() {
+        let mut manager = Manager::new(Settings::default());
+        let id = "assistant-rocm-gfx1201";
+        manager.requested_components.insert(id.into());
+        assert!(!manager.offer_is_authorized(id, 12));
+        manager.approved_offers.insert(id.into(), 12);
+        assert!(manager.offer_is_authorized(id, 12));
+        assert!(!manager.offer_is_authorized(id, 13));
+        assert!(manager.offer_is_authorized("speech-vulkan", 12));
     }
 
     #[test]

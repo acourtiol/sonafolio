@@ -92,4 +92,4 @@ The local server uses standard input and output. A connected AI client may send 
 
 On Windows and macOS, open **Settings → General → App updates** to check for a new Sonafolio release. Choose Manual, Every startup, or a daily, weekly, or monthly check at startup. When an update is available, open its release page to get the installer. Linux users install an updated package from the release page.
 
-If recording or a model download fails, open **Diagnostics** in Sonafolio and copy the latest error for a support request. Do not send recordings, calendar links, or access tokens with a report.
+Open **Settings → Downloads** to check progress or retry a runtime or model download. For recording problems, open **Diagnostics** in Sonafolio and copy the latest error for a support request. Do not send recordings, calendar links, or access tokens with a report.

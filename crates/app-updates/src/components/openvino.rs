@@ -312,6 +312,7 @@ pub(super) fn prepare(
     stage: &Path,
     assets: &[Asset],
     cancel: &AtomicBool,
+    progress: &mut fetch::Progress<'_>,
 ) -> io::Result<()> {
     let download_dir = tempfile::tempdir_in(stage)?;
     let mut expanded = 0u64;
@@ -323,7 +324,7 @@ pub(super) fn prepare(
     let mut python_pth = None;
     for (i, asset) in assets.iter().enumerate() {
         let archive = download_dir.path().join(i.to_string());
-        fetch::download(client, asset, &archive, cancel)?;
+        fetch::download(client, asset, &archive, cancel, progress)?;
         if i == 0 && asset.url.ends_with(".tar.gz") {
             let decoder = flate2::read::GzDecoder::new(fs::File::open(archive)?);
             let mut tar = tar::Archive::new(decoder);

@@ -9,6 +9,7 @@ use super::{
 };
 use gpui::{AnyElement, Context, Role, div, prelude::*};
 use serde::Deserialize;
+use sonafolio_app_updates::runtimes::InstallProgress;
 use sonafolio_assistant::SummaryRuntime;
 use sonafolio_speech::{
     catalog::{AssistantModel, EmbeddingModel, ModelCandidate, Priority},
@@ -42,6 +43,7 @@ pub(super) struct LocalSetup {
     inventory: Inventory,
     scanning: bool,
     transfer: Option<Arc<Transfer>>,
+    failed_download: Option<(Resource, String)>,
     onboarding_resources: VecDeque<Resource>,
     onboarding_speech_models: Vec<ModelCandidate>,
     onboarding_active: bool,
@@ -102,6 +104,7 @@ struct Transfer {
     resource: Resource,
     cancelled: AtomicBool,
     received: AtomicU64,
+    publisher_progress: std::sync::Mutex<Option<InstallProgress>>,
 }
 
 impl Resource {
@@ -143,18 +146,33 @@ impl Resource {
         match self {
             Self::Package(package) => {
                 if let Some(path) = crate::runtime_updates::install_first(
-                    &runtime_component_id(package),
+                    &runtime_component_id(package).ok_or_else(|| {
+                        io::Error::other("No compatible publisher engine for this device.")
+                    })?,
                     health_model,
                     None,
                     cancelled,
+                    &|phase| {
+                        *transfer
+                            .publisher_progress
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()) = Some(phase)
+                    },
                 )? {
                     return Ok(path);
                 }
-                if cfg!(target_os = "linux") && package.backend != Compute::Cpu {
+                if package.tool == Tool::Assistant
+                    && ((cfg!(target_os = "linux") && package.backend != Compute::Cpu)
+                        || (cfg!(windows) && package.backend == Compute::Rocm))
+                {
                     return Err(io::Error::other(
-                        "The verified Linux assistant runtime is unavailable.",
+                        "The verified assistant runtime is unavailable.",
                     ));
                 }
+                *transfer
+                    .publisher_progress
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
                 runtime_tools::install(
                     &runtime_root().ok_or_else(missing_folder)?,
                     package,
@@ -217,7 +235,8 @@ impl Inventory {
 
         let managed = runtime_root();
         let installed = |package: &'static runtime_tools::Package| {
-            crate::runtime_updates::active_path(&runtime_component_id(package))
+            runtime_component_id(package)
+                .and_then(|id| crate::runtime_updates::active_path(&id))
                 .or_else(|| runtime_tools::installed_executable(managed.as_deref()?, package))
         };
         let mut assistant_engines: Vec<_> = runtime_tools::available(Tool::Assistant)
@@ -303,6 +322,7 @@ impl LocalSetup {
             inventory: Inventory::default(),
             scanning: false,
             transfer: None,
+            failed_download: None,
             onboarding_resources: VecDeque::new(),
             onboarding_speech_models: Vec::new(),
             onboarding_active: false,
@@ -337,7 +357,7 @@ impl LocalSetup {
             .assistant_engines
             .iter()
             .filter(|(backend, _)| !(cfg!(target_os = "macos") && *backend == Compute::Cpu))
-            .map(|(backend, _)| format!("assistant-{}", backend.as_str()))
+            .filter_map(|(backend, _)| assistant_component_id(*backend))
             .collect();
         if cfg!(windows) && self.inventory.media_engine.is_some() {
             ids.push("media-ffmpeg".into());
@@ -600,6 +620,23 @@ impl LocalSetup {
         section
     }
 
+    pub(super) fn should_upgrade_to_vulkan(&self) -> bool {
+        self.compute == Compute::Automatic
+            && self.custom.executable.is_none()
+            && self
+                .engine()
+                .is_some_and(|(backend, _)| backend == Compute::Cpu)
+            && self.acceleration_budget(Compute::Vulkan) > 0
+            && crate::runtime_updates::publisher_supports("assistant-vulkan")
+    }
+
+    pub(super) fn pending_publisher(&self) -> Option<String> {
+        (self.compute != Compute::Automatic && self.installed_engine(self.compute).is_none())
+            .then(|| assistant_component_id(self.compute))
+            .flatten()
+            .filter(|id| crate::runtime_updates::publisher_supports(id))
+    }
+
     fn installed_engine(&self, backend: Compute) -> Option<InstalledEngine<'_>> {
         self.inventory
             .assistant_engines
@@ -630,7 +667,11 @@ impl LocalSetup {
         if let Some(path) = self.custom.executable.as_deref().filter(|path| valid(path)) {
             Some((Compute::Automatic, path))
         } else if self.compute != Compute::Automatic {
-            self.installed_engine(self.compute)
+            self.installed_engine(self.compute).or_else(|| {
+                (self.compute == Compute::Rocm)
+                    .then(|| self.automatic_engines().next())
+                    .flatten()
+            })
         } else {
             self.automatic_engines().next()
         }
@@ -718,7 +759,7 @@ impl LocalSetup {
         model: (Option<AssistantModel>, &Path),
         task: AssistantTask,
     ) -> AssistantRoute<'a> {
-        if self.compute != Compute::Automatic || default.0 == Compute::Automatic {
+        if self.compute == default.0 || default.0 == Compute::Automatic {
             return AssistantRoute {
                 primary: default,
                 fallback: None,
@@ -895,6 +936,14 @@ impl LocalSetup {
                 "engine",
                 &[("value1", (backend_label(backend, locale)).to_string())],
             );
+            let text = if self.compute == Compute::Rocm && backend != Compute::Rocm {
+                locale.message(
+                    "rocm-fallback-in-use",
+                    &[("backend", backend_label(backend, locale).into())],
+                )
+            } else {
+                text
+            };
             panel = panel.child(
                 div()
                     .id("assistant-engine")
@@ -909,18 +958,30 @@ impl LocalSetup {
             } else {
                 package.backend
             };
-            panel = panel.child(button(
-                "assistant-install-engine",
-                locale.message(
-                    "install-assistant-engine",
-                    &[
-                        ("value1", (backend_label(backend, locale)).to_string()),
-                        ("size", (size).to_string()),
-                    ],
-                ),
-                move |reader, cx| reader.install_local(Resource::Package(package), cx),
-                cx,
-            ));
+            if self.compute != Compute::Automatic
+                && let Some(id) = runtime_component_id(package)
+                && crate::runtime_updates::publisher_supports(&id)
+            {
+                panel = panel.child(button(
+                    "assistant-runtime-downloads",
+                    locale.text("downloads").into(),
+                    Reader::open_downloads,
+                    cx,
+                ));
+            } else {
+                panel = panel.child(button(
+                    "assistant-install-engine",
+                    locale.message(
+                        "install-assistant-engine",
+                        &[
+                            ("value1", (backend_label(backend, locale)).to_string()),
+                            ("size", (size).to_string()),
+                        ],
+                    ),
+                    move |reader, cx| reader.install_local(Resource::Package(package), cx),
+                    cx,
+                ));
+            }
         }
         if let Some((choice, path)) = model {
             let name = choice.map_or_else(
@@ -1102,26 +1163,69 @@ impl LocalSetup {
         panel
     }
 
+    pub(super) fn has_download_failure(&self) -> bool {
+        self.failed_download.is_some()
+    }
+
+    pub(super) fn render_download_failure(&self, cx: &mut Context<Reader>) -> Option<AnyElement> {
+        let (resource, error) = self.failed_download.as_ref()?;
+        let resource = *resource;
+        let l = language(cx);
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .id("local-download-failure")
+                        .role(Role::Status)
+                        .text_sm()
+                        .child(format!("{} · {error}", resource.label(l))),
+                )
+                .child(button(
+                    "retry-local-download",
+                    l.text("retry").into(),
+                    move |reader, cx| reader.install_local(resource, cx),
+                    cx,
+                ))
+                .into_any_element(),
+        )
+    }
+
     pub fn render_transfer(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
         let job = self.transfer.as_ref().expect("transfer is active");
         let received = job.received.load(Ordering::Relaxed);
         let total = job.resource.bytes();
         let label = job.resource.label(locale);
-        let message = if job.cancelled.load(Ordering::Relaxed) {
-            locale.text("cancelling-download").into()
+        let publisher = *job
+            .publisher_progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (message, bytes) = if job.cancelled.load(Ordering::Relaxed) {
+            (locale.text("cancelling-download").into(), None)
+        } else if let Some(phase) = publisher {
+            crate::runtime_updates::view::transfer_status(phase, locale)
         } else if received >= total {
-            locale.message("verifying", &[("label", (label).to_string())])
+            (
+                locale.message("verifying", &[("label", (label).to_string())]),
+                None,
+            )
         } else {
             let size = size_label(total, locale);
-            let received = size_label(received, locale);
-            locale.message(
-                "downloading",
-                &[
-                    ("label", (label).to_string()),
-                    ("received", (received).to_string()),
-                    ("size", (size).to_string()),
-                ],
+            let received_label = size_label(received, locale);
+            (
+                locale.message(
+                    "downloading",
+                    &[
+                        ("label", (label).to_string()),
+                        ("received", received_label),
+                        ("size", (size).to_string()),
+                    ],
+                ),
+                Some((received, total)),
             )
         };
         div()
@@ -1129,13 +1233,13 @@ impl LocalSetup {
             .flex_wrap()
             .gap_2()
             .items_center()
-            .child(
-                div()
-                    .id("runtime-setup-progress")
-                    .role(Role::Status)
-                    .aria_label(message.clone())
-                    .child(message),
-            )
+            .child(crate::controls::download_progress(
+                "local-package-download",
+                label,
+                message,
+                bytes,
+                cx,
+            ))
             .child(button(
                 "runtime-setup-cancel",
                 locale.text("cancel-download").into(),
@@ -1281,12 +1385,20 @@ fn ffmpeg_name() -> &'static str {
     }
 }
 
-fn runtime_component_id(package: &runtime_tools::Package) -> String {
+fn runtime_component_id(package: &runtime_tools::Package) -> Option<String> {
     if package.tool == Tool::Media {
-        "media-ffmpeg".into()
+        Some("media-ffmpeg".into())
     } else {
-        format!("assistant-{}", package.backend.as_str())
+        assistant_component_id(package.backend)
     }
+}
+
+fn assistant_component_id(backend: Compute) -> Option<String> {
+    if cfg!(windows) && backend == Compute::Rocm {
+        return crate::speech_engines::detected_rocm_architecture()
+            .map(|arch| format!("assistant-rocm-{arch}"));
+    }
+    Some(format!("assistant-{}", backend.as_str()))
 }
 
 fn bundled_media() -> Option<PathBuf> {
@@ -1527,6 +1639,13 @@ impl Reader {
         self.local_setup.compute = compute;
         self.local_setup.custom.executable = None;
         self.status.clear();
+        if compute != Compute::Automatic
+            && self.local_setup.installed_engine(compute).is_none()
+            && let Some(id) = assistant_component_id(compute)
+            && crate::runtime_updates::publisher_supports(&id)
+        {
+            self.review_runtime_component(&id, cx);
+        }
         self.save_preferences();
         cx.notify();
     }
@@ -1582,8 +1701,12 @@ impl Reader {
             resource,
             cancelled: AtomicBool::new(false),
             received: AtomicU64::new(0),
+            publisher_progress: std::sync::Mutex::new(
+                matches!(resource, Resource::Package(_)).then_some(InstallProgress::Preparing),
+            ),
         });
         self.local_setup.transfer = Some(Arc::clone(&transfer));
+        self.local_setup.failed_download = None;
         self.status.clear();
         cx.notify();
         cx.spawn(async move |reader, cx| {
@@ -1594,6 +1717,9 @@ impl Reader {
                 reader.local_setup.transfer = None;
                 let whisper_runtime = matches!(resource, Resource::WhisperRuntime(_));
                 let succeeded = result.is_ok();
+                let failed = result
+                    .as_ref()
+                    .is_err_and(|e| e.kind() != io::ErrorKind::Interrupted);
                 let keep_cpu = cfg!(target_os = "linux")
                     && reader.local_setup.compute == Compute::Automatic
                     && matches!(resource, Resource::Package(package)
@@ -1628,6 +1754,9 @@ impl Reader {
                             )
                         }),
                 };
+                if failed {
+                    reader.local_setup.failed_download = Some((resource, reader.status.clone()));
+                }
                 if whisper_runtime {
                     reader.recording.engines.refresh(cx);
                     let models = std::mem::take(&mut reader.local_setup.onboarding_speech_models);

@@ -124,15 +124,28 @@ impl Pack {
         client: &Client,
         stage: &Path,
         cancel: &AtomicBool,
+        progress: &mut fetch::Progress<'_>,
     ) -> io::Result<()> {
         let temp = tempfile::tempdir_in(stage)?;
         if let Some(asset) = &self.sdk {
             let sdk = temp.path().join("sdk.tar.bz2");
-            fetch::download(client, asset, &sdk, cancel)?;
+            fetch::download(client, asset, &sdk, cancel, progress)?;
             unpack(&sdk, stage, &self.files, cancel)?;
         }
         if let Some(sdk) = &self.signed_sdk {
-            sdk.prepare(stage, cancel)?;
+            sdk.prepare_with_progress(stage, cancel, &|step| {
+                let step = match step {
+                    crate::runtimes::InstallProgress::Downloading { received, .. } => {
+                        crate::runtimes::InstallProgress::Downloading {
+                            received: progress.received + received,
+                            total: progress.total,
+                        }
+                    }
+                    other => other,
+                };
+                (progress.report)(step);
+            })?;
+            progress.received += sdk.bytes();
         }
         let models = stage.join("models");
         fs::create_dir_all(&models)?;
@@ -141,9 +154,10 @@ impl Pack {
             &self.embedding,
             &models.join("3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"),
             cancel,
+            progress,
         )?;
         let seg = temp.path().join("segment.tar.bz2");
-        fetch::download(client, &self.segmentation, &seg, cancel)?;
+        fetch::download(client, &self.segmentation, &seg, cancel, progress)?;
         let files = ["model.onnx", "LICENSE"]
             .into_iter()
             .map(|leaf| {
@@ -155,7 +169,13 @@ impl Pack {
         let licenses = stage.join("licenses");
         fs::create_dir_all(&licenses)?;
         for item in &self.licenses {
-            fetch::download(client, &item.asset, &licenses.join(&item.filename), cancel)?;
+            fetch::download(
+                client,
+                &item.asset,
+                &licenses.join(&item.filename),
+                cancel,
+                progress,
+            )?;
         }
         Ok(())
     }

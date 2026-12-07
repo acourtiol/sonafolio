@@ -14,7 +14,7 @@ Open **Settings → Models & hardware** to change engines or manage downloads. U
 | Apple silicon, macOS 15 or later | Whisper.cpp with Metal, Core ML, or CPU. Core ML uses a matching downloaded encoder and runs the decoder on the CPU. |
 | Ubuntu, Fedora, and compatible x86-64 Linux | Whisper.cpp on CPU, Vulkan, NVIDIA CUDA, or ROCm. OpenVINO for compatible Intel GPUs and NPUs. FastFlowLM for supported AMD XDNA2 NPUs. |
 
-Automatic setup considers CUDA on GPUs with at least 4 GiB of memory and a driver that supports CUDA 12.4 on Windows or CUDA 12.8 on Linux. Sonafolio downloads the matching runtime with Whisper. You can also select ROCm for a supported Radeon GPU. The app checks which devices your system drivers expose, including when you run Linux in a virtual machine or WSL. [NVIDIA driver compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/) · [Unsloth releases](https://github.com/unslothai/whisper.cpp/releases)
+Automatic setup considers CUDA on GPUs with at least 4 GiB of memory and a driver that supports CUDA 12.4 on Windows or CUDA 12.8 on Linux. Sonafolio downloads the matching runtime with Whisper. Automatic setup starts with Vulkan on compatible Radeon GPUs. You can also install ROCm for a supported Radeon GPU and let Automatic compare the installed GPU engines. The app checks which devices your system drivers expose, including when you run Linux in a virtual machine or WSL. [NVIDIA driver compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/) · [Unsloth releases](https://github.com/unslothai/whisper.cpp/releases)
 
 For OpenVINO, Sonafolio downloads a private Python runtime, compatible OpenVINO packages, and converted Whisper models. FastFlowLM downloads its own Whisper Turbo model and checks your AMD XDNA2 device, driver, and firmware before using the NPU. [OpenVINO](https://github.com/openvinotoolkit/openvino) · [FastFlowLM requirements](https://github.com/ROCm/FastFlowLM)
 
@@ -26,7 +26,7 @@ Choose **Install speaker detection** when prompted in a notebook. Sonafolio down
 
 ## Local assistant and library search
 
-The local assistant uses llama.cpp to prepare briefs, draft summaries, and answer questions. On Windows and x86-64 Linux it can use CPU, Vulkan, CUDA, or ROCm. On Apple silicon it can use Metal or CPU. Library search runs a separate embedding model on the CPU to find passages by meaning. Manage the assistant and its models in **Models & hardware**. [llama.cpp](https://github.com/ggml-org/llama.cpp)
+The local assistant uses llama.cpp to prepare briefs, draft summaries, and answer questions. On Windows and x86-64 Linux it can use CPU, Vulkan, CUDA, or ROCm. On Apple silicon it can use Metal or CPU. Library search runs a separate embedding model and uses GPU offload when the engine can produce compatible vectors. Manage the assistant and its models in **Models & hardware**. [llama.cpp](https://github.com/ggml-org/llama.cpp)
 
 ## Media import and slide text
 
@@ -36,6 +36,6 @@ Slide recognition can use Windows OCR or Apple Vision. You can also use an insta
 
 ## Runtime and model updates
 
-In **Local runtime updates**, choose **Install while idle**, **Notify me**, or **Check manually**. Sonafolio verifies and tests a replacement before switching to it. If the test fails, the working version stays active. Most managed runtimes come from their publishers. On macOS, Sonafolio publishes separate runtime packs when an upstream package is unavailable or incompatible. [Runtime sources and packaging](https://github.com/acourtiol/sonafolio/blob/main/packaging/README.md#runtime-updates)
+In **Settings → Downloads**, under **Local runtime updates**, choose **Install while idle**, **Notify me**, or **Check manually**. Sonafolio verifies and tests a replacement before switching to it. If the test fails, the working version stays active. Most managed runtimes come from their publishers. On macOS, Sonafolio publishes separate runtime packs when an upstream package is unavailable or incompatible. [Runtime sources and packaging](https://github.com/acourtiol/sonafolio/blob/main/packaging/README.md#runtime-updates)
 
 **Install while idle** also checks downloaded single-file Whisper models for updates. You can check one yourself in **Model library**. Sonafolio verifies and tests the publisher's new revision with the CPU engine before selecting it. Assistant models, voice embeddings, and models made up of several files use specific revisions for compatibility.

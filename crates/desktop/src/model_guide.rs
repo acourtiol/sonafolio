@@ -56,6 +56,7 @@ pub(super) struct ModelGuide {
     scan_id: u64,
     manual: bool,
     download: Option<Arc<Download>>,
+    failed_download: Option<(ModelCandidate, Option<ModelChoice>, String)>,
     calibration: calibration::CalibrationUi,
     onboarding_downloads: VecDeque<ModelCandidate>,
 }
@@ -517,6 +518,42 @@ impl ModelGuide {
         self.downloading() || !self.onboarding_downloads.is_empty()
     }
 
+    pub(super) fn has_download_failure(&self) -> bool {
+        self.failed_download.is_some()
+    }
+
+    pub(super) fn render_download_failure(
+        &self,
+        cx: &mut Context<Reader>,
+    ) -> Option<gpui::AnyElement> {
+        let (model, choice, error) = self.failed_download.as_ref()?;
+        let (model, choice) = (model.clone(), *choice);
+        let l = language(cx);
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .id("speech-model-download-failure")
+                        .role(Role::Status)
+                        .text_sm()
+                        .child(format!("{} · {error}", family_label(model.family, l))),
+                )
+                .child(button(
+                    "retry-speech-model-download",
+                    l.text("retry").into(),
+                    move |reader, cx| {
+                        reader.download_speech_model(model.clone(), choice, false, cx)
+                    },
+                    cx,
+                ))
+                .into_any_element(),
+        )
+    }
+
     pub fn render_download(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
         let download = self.download.as_ref().expect("download screen is active");
@@ -542,12 +579,13 @@ impl ModelGuide {
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                div()
-                    .id("speech-download-status")
-                    .role(Role::Status)
-                    .child(message),
-            )
+            .child(crate::controls::download_progress(
+                "speech-download-status",
+                family_label(download.family, locale),
+                message,
+                (received < download.bytes).then_some((received, download.bytes)),
+                cx,
+            ))
             .child(button(
                 "speech-stop-download",
                 locale.text("cancel-download").into(),
@@ -1137,6 +1175,9 @@ impl Reader {
         onboarding: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.recording.model_guide.downloading() || self.local_setup.installing() {
+            return;
+        }
         let backend = self
             .recording
             .engines
@@ -1162,8 +1203,10 @@ impl Reader {
             cancelled: AtomicBool::new(false),
         });
         self.recording.model_guide.download = Some(Arc::clone(&download));
+        self.recording.model_guide.failed_download = None;
         self.status.clear();
         cx.notify();
+        let retry = model.clone();
         cx.spawn(async move |reader, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -1212,6 +1255,8 @@ impl Reader {
                                         language(cx).text("could-not-install-this-model")
                                     )
                                 });
+                        reader.recording.model_guide.failed_download =
+                            Some((retry, select, reader.status.clone()));
                     }
                 }
                 reader.refresh_model_library(cx);

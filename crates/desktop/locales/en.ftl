@@ -2023,3 +2023,19 @@ disconnected-local-google = Disconnected on this device.
 
 ocr-engine-choice = Slide text engine
 ocr-language-choice = Slide languages
+
+downloads = Downloads
+no-downloads = No downloads.
+install = Install
+advanced-recording-settings = Advanced recording settings
+advanced-connection-settings = Advanced connection settings
+checking-model-downloads = Checking for model updates…
+download-waiting-for-idle = Waiting for Sonafolio to be idle
+download-awaiting-whisper-model = Install a Whisper model to test this engine.
+download-no-compatible-offer = No compatible download was found.
+download-extracting = Extracting files…
+download-testing = Testing on this device…
+download-activating = Activating engine…
+find-runtime-download = Find download
+download-awaiting-assistant-model = Install an assistant model to test this engine.
+rocm-fallback-in-use = Using { $backend } while ROCm is unavailable.

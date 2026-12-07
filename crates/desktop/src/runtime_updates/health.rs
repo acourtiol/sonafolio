@@ -257,12 +257,17 @@ pub(super) fn verify(
                     "assistant-metal" => "metal",
                     "assistant-vulkan" => "vulkan",
                     "assistant-cuda" => "cuda",
-                    "assistant-rocm" => "rocm",
+                    id if id == "assistant-rocm" || id.starts_with("assistant-rocm-") => "rocm",
                     _ => return Err(failure("Unknown assistant backend")),
                 };
                 if !has_backend(&devices, backend) {
                     return Err(failure("The updated assistant cannot use the selected GPU"));
                 }
+            }
+            if component.starts_with("assistant-rocm-") && model.is_none() {
+                return Err(failure(
+                    "Install a local assistant model to qualify the ROCm runtime.",
+                ));
             }
             if let Some((model, expected_hash)) = model {
                 let mut runtime = SummaryRuntime::new(path);
@@ -271,8 +276,14 @@ pub(super) fn verify(
                 runtime.job_timeout = Duration::from_secs(180);
                 calibration::verify_model(&runtime, model, expected_hash, cancel)
                     .map_err(io::Error::other)?;
-                calibration::measure(&runtime, model, calibration::Task::Question, cancel)
-                    .map_err(io::Error::other)?;
+                let measured =
+                    calibration::measure(&runtime, model, calibration::Task::Question, cancel)
+                        .map_err(io::Error::other)?;
+                if component.starts_with("assistant-rocm") && measured.backend != "rocm" {
+                    return Err(failure(
+                        "The assistant test did not use the requested ROCm GPU.",
+                    ));
+                }
             }
         }
         _ => return Err(failure("Unknown runtime health check")),

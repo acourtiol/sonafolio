@@ -79,11 +79,27 @@ pub(super) fn metadata<T: DeserializeOwned>(
     serde_json::from_slice(&body).map_err(io::Error::other)
 }
 
+pub(super) struct Progress<'a> {
+    pub total: u64,
+    pub received: u64,
+    pub report: &'a dyn Fn(crate::runtimes::InstallProgress),
+}
+
+impl Progress<'_> {
+    pub fn report_download(&self, bytes: u64) {
+        (self.report)(crate::runtimes::InstallProgress::Downloading {
+            received: self.received + bytes,
+            total: self.total,
+        });
+    }
+}
+
 pub(super) fn download(
     client: &Client,
     asset: &Asset,
     dest: &Path,
     cancel: &AtomicBool,
+    progress: &mut Progress<'_>,
 ) -> io::Result<()> {
     check(cancel)?;
     let url = Url::parse(&asset.url).map_err(io::Error::other)?;
@@ -95,6 +111,7 @@ pub(super) fn download(
     {
         return Err(invalid("Invalid upstream runtime archive metadata"));
     }
+    progress.report_download(0);
     let mut response = client
         .get(url)
         .send()
@@ -122,7 +139,9 @@ pub(super) fn download(
         }
         file.write_all(&buf[..n])?;
         digest.update(&buf[..n]);
+        progress.report_download(received);
     }
+    (progress.report)(crate::runtimes::InstallProgress::Verifying);
     if received != asset.bytes
         || !hex::encode(digest.finalize()).eq_ignore_ascii_case(&asset.sha256)
     {
@@ -130,6 +149,8 @@ pub(super) fn download(
             "Runtime archive failed publisher SHA-256 verification",
         ));
     }
+    progress.received += received;
+    (progress.report)(crate::runtimes::InstallProgress::Extracting);
     Ok(())
 }
 
