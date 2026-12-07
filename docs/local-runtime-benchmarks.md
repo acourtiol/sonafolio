@@ -2,6 +2,8 @@
 
 Use the same public audio and model revision for each device comparison. Record the OS, processor, accelerator, driver version and runtime release with the results. Run the tests sequentially. Compare cold startup, steady-state inference and output quality before choosing an engine for a workload.
 
+[Routing decisions from the Windows and WSL runs](runtime-routing-decisions.md).
+
 The in-app transcription benchmark is available from **Models & hardware** using **Test transcription on this computer**. It compares installed engines using a short, spoken sample. For a multilingual comparison, include a real language switch and check that both parts appear in the transcript. For speaker labeling, use an annotated meeting clip with interruptions and overlapping speech.
 
 ## Command-line measurements
