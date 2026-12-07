@@ -5,7 +5,7 @@ import SiteLayout from "../layouts/SiteLayout.astro";
 <SiteLayout title="Privacy | Sonafolio">
   <main class="frame legal" id="main">
     <h1>Privacy policy</h1>
-    <p>Effective December 6, 2026</p>
+    <p>Effective December 7, 2026</p>
     <p>This policy covers the Sonafolio desktop app, Chrome companion, and website. Contact the Sonafolio project at <a href="mailto:sonafolio@acourtiol.com">sonafolio@acourtiol.com</a> for privacy requests.</p>
     <section id="chrome-companion">
       <h2>Chrome meeting companion</h2>
@@ -16,10 +16,14 @@ import SiteLayout from "../layouts/SiteLayout.astro";
     </section>
     <section id="google-data">
       <h2>Google Calendar</h2>
-      <p>If you connect Calendar, Sonafolio asks Google for read-only access to events on calendars you own. It reads events for the next 14 days from your primary calendar. This can include event titles, times, descriptions, guest names or email addresses, and recurrence details.</p>
-      <p>Sonafolio uses that information to display Agenda and to prepare a brief on your computer when you request one. The app talks directly to Google. Agenda’s Google Calendar data and its briefs are kept for the active session and expire or are replaced on refresh. Refresh credentials stay in your operating system’s credential vault.</p>
-      <p>From <strong>Settings → Connections</strong>, disconnect Calendar to stop refreshes and clear its local credential and Agenda data. If Google cannot be reached, you can also remove access from your <a href="https://myaccount.google.com/connections">Google Account connections</a>. Information you saved in a notebook or exported stays with that copy. Delete the copy where you saved it.</p>
-      <p>Sonafolio handles and transfers information received from Google APIs in accordance with the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements. Sonafolio uses Calendar data for the features described here. It does not sell that data, use it for ads, or use it to train models.</p>
+      <p>If you connect Calendar with Google sign-in, Sonafolio asks for read-only access to events on calendars you own. It reads events for the next 14 days from your primary calendar. This can include event titles, times, descriptions, meeting links, guest names or email addresses, and recurrence details. Sonafolio uses these details to show upcoming meetings and reminders in Agenda and prepare a brief on your computer when you request one.</p>
+      <h3>Who receives Google user data</h3>
+      <p>Google is the only external service the desktop app contacts to authorize access and refresh your Calendar. The desktop app processes events and prepares briefs on your device. If you connect a trusted Chrome companion, Sonafolio can show event details and preparation briefs in the companion on the same computer. The Sonafolio project receives Calendar information if you choose to send it to support.</p>
+      <p>When you use a Calendar event in a recording, the notebook can contain event details and the preparation brief. If you share that notebook, the recipients you choose can receive the copy. If you save a copy to a Drive-synced folder, the Google Drive desktop client sends it to Google Drive, where your Drive sharing settings control who can access it. External notebook tools can receive information you authorize them to read and may send it to their providers. If you enable a remote assistant and request a recap of that notebook, the server you configure can receive notebook notes containing Calendar details or the brief.</p>
+      <h3>How we protect Google user data</h3>
+      <p>Sonafolio uses HTTPS to encrypt authorization and Calendar requests to Google in transit. It stores Google refresh tokens in your operating system’s credential vault. Agenda keeps events retrieved through Google sign-in and their preparation briefs in memory during the app session. If you subscribe with a calendar link, Sonafolio stores the link in the credential vault and caches its events and briefs on your device. The protection of notebook and exported copies depends on the device or service where you store them.</p>
+      <p>In <strong>Settings → Connections</strong>, disconnect Calendar to stop refreshes and clear its local credential and Agenda data. You can revoke account access in your <a href="https://myaccount.google.com/connections">Google Account connections</a>. Delete saved notebooks and exported or shared copies where you stored them.</p>
+      <p>Sonafolio handles and transfers information received from Google APIs in accordance with the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements. Sonafolio uses Calendar data only for the features described here. It does not sell that data, use it for ads, or use it to develop, improve, or train AI or machine learning models, including non-personalized models.</p>
     </section>
     <section>
       <h2>Notebooks and copies</h2>
