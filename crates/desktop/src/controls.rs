@@ -191,3 +191,37 @@ pub(super) fn radio(
         )
         .child(label)
 }
+
+pub(super) fn disclosure<F>(
+    id: impl Into<gpui::ElementId>,
+    label: &str,
+    expanded: bool,
+    activate: F,
+    cx: &mut Context<Reader>,
+) -> impl IntoElement
+where
+    F: Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
+{
+    let label = gpui::SharedString::from(label.to_owned());
+    let p = colors(cx);
+    crate::workspace::action(id, label.to_string(), activate, cx)
+        .aria_expanded(expanded)
+        .w_full()
+        .flex()
+        .gap_3()
+        .items_center()
+        .p_3()
+        .border_1()
+        .border_color(p.border)
+        .rounded_md()
+        .bg(p.surface)
+        .hover(|style| style.bg(p.selected))
+        .focus_visible(|style| style.border_color(p.accent))
+        .child(
+            div()
+                .w(px(14.))
+                .text_color(p.muted)
+                .child(if expanded { "▾" } else { "▸" }),
+        )
+        .child(label)
+}

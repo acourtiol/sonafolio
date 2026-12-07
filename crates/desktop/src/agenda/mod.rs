@@ -37,6 +37,7 @@ struct Operation {
     flag: Arc<AtomicBool>,
     label: String,
     automatic_backup: bool,
+    disconnecting: bool,
 }
 impl Drop for Operation {
     fn drop(&mut self) {
@@ -185,6 +186,7 @@ impl Agenda {
             flag: flag.clone(),
             label: label.into(),
             automatic_backup: false,
+            disconnecting: false,
         });
         Some(flag)
     }
@@ -197,6 +199,7 @@ impl Agenda {
             flag: flag.clone(),
             label: label.into(),
             automatic_backup: true,
+            disconnecting: false,
         });
         Some(flag)
     }

@@ -2016,3 +2016,7 @@ official-release-available = Sonafolio { $version } is available.
 open-release-page = Open release page
 app-is-up-to-date = Sonafolio is up to date.
 no-compatible-release-found = No compatible official release was found.
+
+disconnect-folder = Disconnect folder
+disconnect-local-google-action = Disconnect on this device
+disconnected-local-google = Disconnected on this device.

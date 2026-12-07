@@ -444,14 +444,6 @@ impl Reader {
                         io::Error::other(l.text("start-and-unlock-your-desktop-keyring-before"))
                     })?;
                     let google = client(config)?;
-                    if previous.is_some_and(|grant| grant.method == Method::OAuth) {
-                        // Revoke the old authorization before opening the browser. Revoking
-                        // after approval can also invalidate the newly issued token.
-                        let old = previous.expect("existing OAuth grant");
-                        if let Some(token) = credential_store::load(&vault_key(old.id))? {
-                            google.revoke(&token).map_err(error)?;
-                        }
-                    }
                     let pending = google
                         .begin_authorization(scope, Duration::from_secs(180))
                         .map_err(error)?;
@@ -462,13 +454,7 @@ impl Reader {
                     let tokens = pending.wait(&cancel).map_err(error)?;
                     let secret = tokens.refresh_token.ok_or_else(missing)?;
                     let initial =
-                        match InitialData::fetch(&google, scope, &tokens.access_token, &cancel) {
-                            Ok(data) => data,
-                            Err(err) => {
-                                let _ = google.revoke(&secret);
-                                return Err(err);
-                            }
-                        };
+                        InitialData::fetch(&google, scope, &tokens.access_token, &cancel)?;
                     let grant = Connection {
                         id: Uuid::new_v4(),
                         method: Method::OAuth,
@@ -492,14 +478,7 @@ impl Reader {
                         });
                     let cache = match result {
                         Ok(cache) => cache,
-                        Err(err) => {
-                            // Avoid revoking a newer authorization from another app instance.
-                            if Cache::load(&path).is_ok_and(|cache| cache.grant(scope) == previous)
-                            {
-                                let _ = google.revoke(&secret);
-                            }
-                            return Err(err);
-                        }
+                        Err(err) => return Err(err),
                     };
                     Ok::<_, io::Error>((cache, backups))
                 })
@@ -583,61 +562,62 @@ impl Reader {
         let Some(grant) = self.agenda.connection(scope) else {
             return;
         };
-        if self.agenda.operation(scope).is_some() {
+        if self
+            .agenda
+            .operation(scope)
+            .as_ref()
+            .is_some_and(|op| op.disconnecting)
+        {
             return;
         }
         let l = language(cx);
         let Ok(path) = self.agenda.path() else { return };
+        self.agenda.operation(scope).take();
         let Some(flag) = self.agenda.begin(scope, l.text("disconnecting")) else {
             return;
         };
-        self.agenda.timer = None;
-        if let Some(job) = self.agenda.prep_job.take() {
-            job.cancel();
+        if let Some(op) = self.agenda.operation(scope) {
+            op.disconnecting = true;
+        }
+        if scope == Scope::Calendar {
+            self.agenda.timer = None;
+            if let Some(job) = self.agenda.prep_job.take() {
+                job.cancel();
+            }
         }
         cx.spawn(async move |reader, cx| {
             let result = cx
                 .background_spawn(async move {
                     let key = vault_key(grant.id);
-                    let mut remote_pending = false;
                     let cache = Cache::update(&path, |cache| {
                         if cache.grant(scope) != Some(grant) {
                             return Err(changed());
                         }
-                        if grant.method == Method::OAuth
-                            && let Some(token) = credential_store::load(&key)?
-                        {
-                            // The grant is checked under the same lock as refresh-token rotation.
-                            remote_pending = client(grant.client)
-                                .and_then(|google| google.revoke(&token).map_err(error))
-                                .is_err();
-                        }
+                        // Disconnect only this Sonafolio service on this device. Google account-wide
+                        // access can still be managed from the Google Account connections page.
                         credential_store::remove(&key)?;
                         cache.set_grant(scope, None);
                         Ok(())
                     })?;
-                    Ok::<_, io::Error>((cache, remote_pending))
+                    Ok::<_, io::Error>(cache)
                 })
                 .await;
             _ = reader.update(cx, |r, c| {
                 if r.agenda.finish(scope, &flag) {
                     match result {
-                        Ok((cache, remote_pending)) => {
+                        Ok(cache) => {
                             r.agenda.reconcile(cache);
-                            r.agenda.last_refresh_attempt = None;
-                            r.agenda.message(
-                                scope,
-                                if remote_pending {
-                                    l.text("disconnected-on-this-device-use-google-account")
-                                        .into()
-                                } else {
-                                    String::new()
-                                },
-                            );
+                            if scope == Scope::Calendar {
+                                r.agenda.last_refresh_attempt = None;
+                            }
+                            r.agenda
+                                .message(scope, l.text("disconnected-local-google").into());
                         }
                         Err(error) => {
                             r.agenda.message(scope, error.to_string());
-                            r.start_calendar_refreshes(c);
+                            if scope == Scope::Calendar {
+                                r.start_calendar_refreshes(c);
+                            }
                         }
                     }
                     c.notify();
@@ -676,5 +656,63 @@ mod grant_tests {
         assert!(cache.automatic_drive_backups_since.is_none());
         assert!(cache.automatic_drive_backfill_library.is_none());
         assert!(cache.automatic_drive_canonical_root.is_none());
+    }
+
+    #[test]
+    fn disconnecting_one_scope_preserves_the_other_and_rejects_late_refresh() {
+        let calendar = Connection {
+            id: Uuid::new_v4(),
+            method: Method::OAuth,
+            client: None,
+        };
+        let drive = Connection {
+            id: Uuid::new_v4(),
+            ..calendar
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agenda.json");
+        Cache::update(&path, |cache| {
+            cache.set_grant(Scope::Calendar, Some(calendar));
+            cache.set_grant(Scope::Drive, Some(drive));
+            Ok(())
+        })
+        .unwrap();
+
+        // A refresh may finish after disconnect. Its commit uses the same grant comparison as
+        // access(), so it cannot put the old credential back after the local deletion.
+        Cache::update(&path, |cache| {
+            if cache.grant(Scope::Calendar) != Some(calendar) {
+                return Err(changed());
+            }
+            Ok(())
+        })
+        .unwrap();
+        Cache::update(&path, |cache| {
+            if cache.grant(Scope::Calendar) != Some(calendar) {
+                return Err(changed());
+            }
+            cache.set_grant(Scope::Calendar, None);
+            Ok(())
+        })
+        .unwrap();
+        let late_refresh = Cache::update(&path, |cache| {
+            if cache.grant(Scope::Calendar) != Some(calendar) {
+                return Err(changed());
+            }
+            Ok(())
+        });
+        assert!(late_refresh.is_err());
+        let cache = Cache::load(&path).unwrap();
+        assert!(cache.calendar.is_none());
+        assert!(cache.drive == Some(drive));
+        Cache::update(&path, |cache| {
+            cache.set_grant(Scope::Calendar, Some(calendar));
+            cache.set_grant(Scope::Drive, None);
+            Ok(())
+        })
+        .unwrap();
+        let cache = Cache::load(&path).unwrap();
+        assert!(cache.calendar == Some(calendar));
+        assert!(cache.drive.is_none());
     }
 }

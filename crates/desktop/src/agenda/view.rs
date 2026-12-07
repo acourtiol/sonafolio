@@ -57,14 +57,17 @@ impl Reader {
                         .text_sm()
                         .child(op.label.clone()),
                 )
-                .child(button(
-                    (id, 1usize),
-                    l.text("cancel").into(),
-                    move |r, c| r.cancel_google(scope, c),
-                    cx,
-                ));
+                .when(!op.disconnecting, |row| {
+                    row.child(button(
+                        (id, 1usize),
+                        l.text("cancel").into(),
+                        move |r, c| r.cancel_google(scope, c),
+                        cx,
+                    ))
+                });
         } else {
-            if can_sign_in && (!onboarding || !oauth) {
+            if can_sign_in && (!onboarding || !oauth) && (calendar || super::DIRECT_DRIVE_AVAILABLE)
+            {
                 let label = if oauth {
                     l.text("reconnect")
                 } else if calendar {
@@ -90,16 +93,17 @@ impl Reader {
                     ));
                 }
             }
-            if grant.is_some() && !onboarding {
-                actions = actions.child(button(
-                    (id, 4usize),
-                    l.text("disconnect").into(),
-                    move |r, c| r.disconnect_google(scope, c),
-                    cx,
-                ));
-            }
         }
-        if grant.is_some() && !onboarding {
+        if grant.is_some() && !onboarding && !operation.as_ref().is_some_and(|op| op.disconnecting)
+        {
+            actions = actions.child(button(
+                (id, 4usize),
+                l.text("disconnect-local-google-action").into(),
+                move |r, c| r.disconnect_google(scope, c),
+                cx,
+            ));
+        }
+        if grant.is_some() && !onboarding && (calendar || super::DIRECT_DRIVE_AVAILABLE) {
             actions = actions.child(button(
                 (id, 3usize),
                 if calendar {
@@ -274,9 +278,10 @@ impl Reader {
             .flex_col()
             .gap_3()
             .child(self.google_connection_card(Scope::Calendar, false, cx))
-            .when(super::DIRECT_DRIVE_AVAILABLE, |group| {
-                group.child(self.google_connection_card(Scope::Drive, false, cx))
-            })
+            .when(
+                super::DIRECT_DRIVE_AVAILABLE || self.agenda.cache.drive.is_some(),
+                |group| group.child(self.google_connection_card(Scope::Drive, false, cx)),
+            )
             .child(button(
                 "drive-folder-guide",
                 l.text("use-a-google-drive-folder").into(),
@@ -298,18 +303,16 @@ impl Reader {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(
-                        button(
-                            "advanced-google",
-                            l.text("advanced-google-settings").into(),
-                            |r, c| {
-                                r.agenda.advanced_google = !r.agenda.advanced_google;
-                                c.notify();
-                            },
-                            cx,
-                        )
-                        .aria_expanded(self.agenda.advanced_google),
-                    )
+                    .child(crate::controls::disclosure(
+                        "advanced-google",
+                        l.text("advanced-google-settings"),
+                        self.agenda.advanced_google,
+                        |r, c| {
+                            r.agenda.advanced_google = !r.agenda.advanced_google;
+                            c.notify();
+                        },
+                        cx,
+                    ))
                     .when(self.agenda.advanced_google, |row| {
                         row.child(button(
                             "google-change-client",

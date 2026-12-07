@@ -243,7 +243,7 @@ impl Reader {
                 .when(self.shared_folder.is_some(), |actions| {
                     actions.child(button(
                         "forget-shared-notebook-folder",
-                        locale.text("forget-folder").into(),
+                        locale.text("disconnect-folder").into(),
                         |reader, cx| reader.save_shared_folder(None, cx),
                         cx,
                     ))
