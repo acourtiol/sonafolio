@@ -1,0 +1,112 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const output = resolve(root, ".generated/desktop-release.json");
+const tagPattern = /^v(\d+\.\d+\.\d+)$/;
+
+export function qualifyRelease(release) {
+  if (!release || release.draft || release.prerelease || !tagPattern.test(release.tag_name ?? "")) return null;
+
+  const version = release.tag_name.slice(1);
+  const required = [
+    `Sonafolio-${version}-windows-x64.exe`,
+    `Sonafolio-${version}-macos-arm64.dmg`,
+    `sonafolio_${version}_amd64.deb`,
+    `sonafolio-${version}-1.x86_64.rpm`,
+    "SHA256SUMS",
+    "SHA256SUMS.sigstore.json",
+  ];
+  if (!Array.isArray(release.assets)) return null;
+  const assets = new Map(release.assets.filter((asset) => asset?.state === "uploaded").map((asset) => [asset.name, asset]));
+  if (required.some((name) => {
+    const asset = assets.get(name);
+    return !asset || !Number.isSafeInteger(asset.size) || asset.size <= 0;
+  })) return null;
+
+  const links = Object.fromEntries(required.map((name) => {
+    const url = assets.get(name).browser_download_url;
+    const expected = `https://github.com/acourtiol/sonafolio/releases/download/${release.tag_name}/${name}`;
+    return [name, url === expected ? url : null];
+  }));
+  if (Object.values(links).some((url) => !url)) return null;
+
+  return {
+    available: true,
+    version,
+    tag: release.tag_name,
+    installers: [
+      { platform: "Windows 11 · x64", name: required[0], url: links[required[0]] },
+      { platform: "macOS · Apple silicon", name: required[1], url: links[required[1]] },
+      { platform: "Ubuntu · Debian", name: required[2], url: links[required[2]] },
+      { platform: "Fedora · RPM", name: required[3], url: links[required[3]] },
+    ],
+    checksums: links.SHA256SUMS,
+    signature: links["SHA256SUMS.sigstore.json"],
+  };
+}
+
+async function fetchReleasePage(url, headers, fetchPage) {
+  for (let attempt = 1; ; attempt++) {
+    let response;
+    try {
+      response = await fetchPage(url, { headers, signal: AbortSignal.timeout(10_000) });
+    } catch (error) {
+      if (attempt === 3) throw error;
+    }
+    if (response?.ok) return response;
+    if (response) {
+      const { status, headers } = response;
+      const retryable = status >= 500 || status === 429
+        || (status === 403 && (headers.has("retry-after") || headers.get("x-ratelimit-remaining") === "0"));
+      if (!retryable || attempt === 3) throw new Error(`GitHub returned ${status}`);
+    }
+    await delay(250 * attempt);
+  }
+}
+
+export async function findDesktopRelease(repository, fetchPage = fetch) {
+  let latest = null;
+  const headers = {
+    accept: "application/vnd.github+json",
+    "user-agent": "sonafolio-pages-release-discovery",
+    ...(process.env.GH_TOKEN ? { authorization: `Bearer ${process.env.GH_TOKEN}` } : {}),
+  };
+  for (let page = 1; ; page++) {
+    const url = new URL(`https://api.github.com/repos/${repository}/releases`);
+    url.search = new URLSearchParams({ per_page: "100", page: String(page) });
+    const response = await fetchReleasePage(url, headers, fetchPage);
+    const releases = await response.json();
+    if (!Array.isArray(releases)) throw new Error("GitHub returned invalid release metadata");
+    for (const release of releases) {
+      const qualified = qualifyRelease(release);
+      if (qualified && (!latest || qualified.version.localeCompare(latest.version, "en", { numeric: true }) > 0)) {
+        latest = qualified;
+      }
+    }
+    if (!response.headers.get("link")?.includes('rel="next"')) return latest;
+  }
+}
+
+async function main() {
+  let result = { available: false };
+  const repository = process.env.GITHUB_REPOSITORY;
+  if (repository === "acourtiol/sonafolio") {
+    try {
+      result = await findDesktopRelease(repository) ?? result;
+    } catch (error) {
+      // A failing discovery job leaves the last published Pages artifact in place.
+      if (process.env.GITHUB_ACTIONS === "true" && process.env.GITHUB_REF === "refs/heads/main") {
+        throw error;
+      }
+      console.warn(`Desktop release metadata unavailable; keeping the installation guide fallback (${error.message}).`);
+    }
+  }
+  await mkdir(dirname(output), { recursive: true });
+  await writeFile(output, `${JSON.stringify(result, null, 2)}\n`);
+  console.log(result.available ? `Qualified desktop release ${result.tag}.` : "No qualified desktop release; using the installation guide fallback.");
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

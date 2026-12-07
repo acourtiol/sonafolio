@@ -1,6 +1,7 @@
 target/
 client_secret_*.apps.googleusercontent.com.json
 website/.astro/
+website/.generated/
 website/dist/
 website/node_modules/
 .zensical/

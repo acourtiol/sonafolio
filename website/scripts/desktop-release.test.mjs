@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { findDesktopRelease, qualifyRelease } from "./desktop-release.mjs";
+
+const repo = "acourtiol/sonafolio";
+
+function release(version) {
+  const tag = `v${version}`;
+  const names = [
+    `Sonafolio-${version}-windows-x64.exe`,
+    `Sonafolio-${version}-macos-arm64.dmg`,
+    `sonafolio_${version}_amd64.deb`,
+    `sonafolio-${version}-1.x86_64.rpm`,
+    "SHA256SUMS",
+    "SHA256SUMS.sigstore.json",
+  ];
+  return {
+    tag_name: tag,
+    assets: names.map((name) => ({
+      name, size: 12, state: "uploaded",
+      browser_download_url: `https://github.com/${repo}/releases/download/${tag}/${name}`,
+    })),
+  };
+}
+
+test("requires a stable release with every uploaded installer and proof at the canonical URLs", () => {
+  const stable = release("0.10.0");
+  assert.deepEqual(qualifyRelease(stable).installers.map(({ name }) => name), stable.assets.slice(0, 4).map(({ name }) => name));
+  assert.equal(qualifyRelease(stable).signature, stable.assets.at(-1).browser_download_url);
+  for (const overrides of [
+    { draft: true },
+    { prerelease: true },
+    { tag_name: "v0.10.0-rc.1" },
+    { assets: stable.assets.slice(0, 5) },
+    { assets: {} },
+  ]) {
+    assert.equal(qualifyRelease({ ...stable, ...overrides }), null);
+  }
+  for (const overrides of [{ size: 0 }, { state: "new" }, { browser_download_url: "https://example.com/installer.exe" }]) {
+    const [installer, ...rest] = stable.assets;
+    assert.equal(qualifyRelease({ ...stable, assets: [{ ...installer, ...overrides }, ...rest] }), null);
+  }
+});
+
+test("retries a transient failure and picks the largest qualified version across pages", async () => {
+  const requests = [];
+  const result = await findDesktopRelease(repo, async (url) => {
+    assert.equal(url.origin, "https://api.github.com");
+    const page = url.searchParams.get("page");
+    requests.push(page);
+    if (requests.length === 1) return new Response(null, { status: 503 });
+    if (page === "1") {
+      return Response.json([release("0.9.0")], { headers: { link: '<https://example.com/>; rel="next"' } });
+    }
+    return Response.json([{ ...release("0.11.0"), prerelease: true }, release("0.10.0")]);
+  });
+  assert.equal(result.version, "0.10.0");
+  assert.deepEqual(requests, ["1", "1", "2"]);
+});
+
+test("distinguishes no qualified release from a failed lookup", async () => {
+  assert.equal(await findDesktopRelease(repo, async () => Response.json([])), null);
+  await assert.rejects(findDesktopRelease(repo, async () => Response.json({})), /invalid release metadata/);
+  let requests = 0;
+  await assert.rejects(findDesktopRelease(repo, async () => {
+    requests++;
+    return new Response(null, { status: 429 });
+  }), /GitHub returned 429/);
+  assert.equal(requests, 3);
+});

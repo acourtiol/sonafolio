@@ -153,6 +153,22 @@ p { margin: .85rem 0 0; }
 }
 
 .text-link { display: inline-block; margin-top: 1.1rem; }
+.download-panel {
+  margin-top: 2rem;
+  padding: 1rem;
+  border: 1px solid var(--outline);
+  border-radius: .8rem;
+  background: var(--panel);
+}
+.download-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .3rem .8rem; }
+.download-heading h2 { font-size: 1.7rem; }
+.download-heading > span, .download-options small, .download-proof, .release-fallback { color: var(--muted); font-size: .85rem; }
+.download-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; list-style: none; margin: .8rem 0 0; padding: 0; }
+.download-options a { display: grid; gap: .1rem; height: 100%; padding: .6rem; border: 1px solid var(--outline); border-radius: .55rem; background: var(--paper); text-decoration: none; }
+.download-options a:hover { border-color: var(--accent); }
+.download-options small { overflow-wrap: anywhere; }
+.download-proof { margin-top: .8rem; }
+.release-fallback { max-width: 29rem; margin-top: .8rem; }
 .sample { border-top: 1px solid var(--outline); padding-block: clamp(2.5rem, 6vw, 5.2rem); }
 .sample-heading { max-width: 46rem; }
 .sample-heading h2 { margin-top: .5rem; }
@@ -296,6 +312,8 @@ figcaption {
 
 @media (max-width: 37rem) {
   .frame { width: calc(100% - 2rem); }
+
+  .download-options { grid-template-columns: minmax(0, 1fr); }
 
   .feature-grid,
   .drive-options {

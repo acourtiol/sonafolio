@@ -27,10 +27,19 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.15'
+      - name: Discover published desktop installers
+        working-directory: website
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/desktop-release.mjs
+      - name: Test release discovery
+        working-directory: website
+        run: node --test scripts/desktop-release.test.mjs
       - name: Build Astro site
+        working-directory: website
         run: |
-          npm ci --prefix website
-          npm run build --prefix website
+          npm ci
+          npm run build
       - name: Build documentation
         run: |
           python -m pip install -r requirements-docs.txt

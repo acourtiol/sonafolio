@@ -1,5 +1,14 @@
 ---
 import SiteLayout from "../layouts/SiteLayout.astro";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+
+let desktopRelease = { available: false };
+try {
+  desktopRelease = JSON.parse(await readFile(resolve(process.cwd(), ".generated/desktop-release.json"), "utf8"));
+} catch {
+  // Local builds and unqualified releases use the same safe installation guide fallback.
+}
 ---
 
 <SiteLayout title="Sonafolio" description="Record meetings, review transcripts, and keep notes and decisions together in Sonafolio.">
@@ -8,9 +17,25 @@ import SiteLayout from "../layouts/SiteLayout.astro";
       <div class="hero-copy">
         <h1 id="home-title">A notebook for your meetings</h1>
         <p>Record a meeting, review the transcript, and keep decisions and notes linked to the moment they happened.</p>
-        <a class="button" href="/docs/install/">Installation guide</a>
-        <p class="platforms">Windows, macOS, and Linux</p>
-        <a class="text-link" href="#try-sample">Try the sample meeting</a>
+        <a class="button" href="#try-sample">Try the sample</a>
+        <p class="platforms">Explore a sample before setting up recording.</p>
+        <a class="text-link" href="/docs/install/">Set up recording</a>
+        {desktopRelease.available ? (
+          <section class="download-panel" aria-labelledby="download-title">
+            <div class="download-heading">
+              <h2 id="download-title">Install Sonafolio</h2>
+              <span>Version {desktopRelease.version}</span>
+            </div>
+            <ul class="download-options">
+              {desktopRelease.installers.map((installer) => (
+                <li><a href={installer.url}><span>{installer.platform}</span><small>{installer.name}</small></a></li>
+              ))}
+            </ul>
+            <p class="download-proof">Verify with <a href={desktopRelease.checksums}>SHA256SUMS</a> and its <a href={desktopRelease.signature}>Sigstore signature</a>.</p>
+          </section>
+        ) : (
+          <p class="release-fallback"><a href="https://github.com/acourtiol/sonafolio/releases">Browse desktop releases</a> or <a href="/docs/install/">read the setup guide</a>.</p>
+        )}
       </div>
       <figure class="hero-preview">
         <a class="screenshot" href="/screenshots/notebook.webp" aria-label="Open the notebook screenshot at full size">

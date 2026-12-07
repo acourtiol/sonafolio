@@ -1,6 +1,6 @@
 # Install Sonafolio
 
-When a tagged installer release is available, download the package for your computer from [Sonafolio releases](https://github.com/acourtiol/sonafolio/releases). Sonafolio does not require an app account.
+Choose your computer's installer from the [Sonafolio home page](https://sonafolio.acourtiol.com/) when a compatible desktop release is available. You can also download it from [Sonafolio releases](https://github.com/acourtiol/sonafolio/releases). Sonafolio does not require an app account. If the home page does not show installers yet, use the sample and come back to this guide later.
 
 | Computer | Package |
 | --- | --- |
