@@ -1582,12 +1582,7 @@ impl RecordingPanel {
                 ));
             }
             if let Some(captions) = recording.captions() {
-                panel = panel.child(render_captions(
-                    captions,
-                    progress.phase,
-                    transcript_only,
-                    cx,
-                ));
+                panel = panel.child(render_captions(captions, progress.phase, cx));
             }
             return div()
                 .id("live-recorder")
@@ -2121,7 +2116,6 @@ fn audio_meter(
 fn render_captions(
     snapshot: CaptionSnapshot,
     phase: Phase,
-    transcript_only: bool,
     cx: &Context<Reader>,
 ) -> impl IntoElement {
     let locale = language(cx);
@@ -2147,13 +2141,7 @@ fn render_captions(
         CaptionStatus::Paused if phase == Phase::Paused => Some(locale.text("captions-paused")),
         CaptionStatus::Paused => None,
         CaptionStatus::Stopped => Some(locale.text("saving-the-transcript")),
-        CaptionStatus::Degraded if transcript_only => None,
-        CaptionStatus::Degraded if snapshot.dropped_windows > 0 => {
-            Some(locale.text("captions-are-behind-sonafolio-will-transcribe-the"))
-        }
-        CaptionStatus::Degraded => {
-            Some(locale.text("captions-missed-some-audio-sonafolio-will-transcribe"))
-        }
+        CaptionStatus::Degraded => Some(locale.text("caption-gaps")),
         CaptionStatus::Listening if snapshot.pending_windows > 0 => {
             Some(locale.text("transcribing-live-audio"))
         }
@@ -2170,9 +2158,6 @@ fn render_captions(
                 .text_sm()
                 .child(status),
         );
-    }
-    if let Some(error) = snapshot.last_error {
-        panel = panel.child(div().text_sm().text_color(palette.muted).child(error));
     }
     for caption in crate::companion::transcript::paragraphs(&snapshot.captions)
         .into_iter()

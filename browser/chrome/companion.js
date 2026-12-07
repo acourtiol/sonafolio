@@ -32,7 +32,7 @@ const statuses = {
   "connecting": ["Connecting the tab…", "Connexion de l’onglet…"],
   "captions-live": ["Live transcript", "Transcription en direct"],
   "captions-paused": ["Transcription paused", "Transcription en pause"],
-  "caption-gaps": ["Some speech is missing.", "Des passages manquent."],
+  "caption-gaps": ["Some speech may be missing from the live transcript.", "Il peut manquer des passages dans la transcription en direct."],
   "captions-unavailable": ["Live transcription is unavailable.", "La transcription en direct est indisponible."],
   "companion-thinking": ["Working on this device…", "Traitement sur cet appareil…"],
   "companion-model-unavailable": ["Local assistant setup is needed.", "Configurez l’assistant local."],
