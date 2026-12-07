@@ -6,34 +6,30 @@ import re
 import urllib.request
 
 
-def get_json(url):
-    request = urllib.request.Request(
-        url,
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "Sonafolio-runtime-builder"},
-    )
+RELEASE_API = "https://api.github.com/repos/ggml-org/whisper.cpp"
+
+
+def get_json(path):
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "Sonafolio-runtime-builder"}
+    if token := os.getenv("GH_TOKEN"):
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(f"{RELEASE_API}/{path}", headers=headers)
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.load(response)
 
 
-releases = get_json("https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=30")
-release = next(
-    item for item in releases
-    if not item["draft"] and not item["prerelease"]
-    and re.fullmatch(r"v\d+\.\d+\.\d+", item["tag_name"])
-)
+release = get_json("releases/latest")
+if release["draft"] or release["prerelease"] or not re.fullmatch(r"v\d+\.\d+\.\d+", release["tag_name"]):
+    raise SystemExit("Whisper.cpp did not publish a stable release.")
 version = release["tag_name"][1:]
-tag = get_json(
-    f"https://api.github.com/repos/ggml-org/whisper.cpp/git/ref/tags/{release['tag_name']}"
-)
+tag = get_json(f"git/ref/tags/{release['tag_name']}")
 target = tag["object"]
 if target["type"] == "tag":
-    target = get_json(
-        f"https://api.github.com/repos/ggml-org/whisper.cpp/git/tags/{target['sha']}"
-    )["object"]
+    target = get_json(f"git/tags/{target['sha']}")["object"]
 commit = target["sha"]
-commit_data = get_json(
-    f"https://api.github.com/repos/ggml-org/whisper.cpp/commits/{commit}"
-)
+if target["type"] != "commit" or not re.fullmatch(r"[a-f0-9]{40}", commit):
+    raise SystemExit("Whisper.cpp release tag does not resolve to a commit.")
+commit_data = get_json(f"commits/{commit}")
 if not commit_data["commit"]["verification"]["verified"]:
     raise SystemExit("Latest stable whisper.cpp commit has no valid GitHub signature")
 print(f"version={version}")
