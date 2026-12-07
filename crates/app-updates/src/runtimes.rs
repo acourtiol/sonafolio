@@ -184,8 +184,10 @@ impl RuntimeUpdate {
         #[cfg(target_os = "macos")]
         if self.platform == RuntimePlatform::MacosAarch64 && self.repo == "sonafolio" {
             verify_macos_code(&staging.join(&self.entry))?;
-            if self.id == "speakers-native" {
-                verify_macos_code(&staging.join("lib/libonnxruntime.dylib"))?;
+            if self.id == "speakers-pack" {
+                for library in ["libsherpa-onnx-c-api.dylib", "libonnxruntime.dylib"] {
+                    verify_macos_code(&staging.join("lib").join(library))?;
+                }
             }
         }
         Ok(())
@@ -263,7 +265,10 @@ impl GithubRuntimeProvider {
                         | AssetPattern::WhisperLinuxCpu
                         | AssetPattern::WhisperCuda
                 ) && Spec::whisper_revision(&release.tag_name).is_some());
-            let runtime_pack = matches!(spec.assets, AssetPattern::MacRuntime(_));
+            let runtime_pack = matches!(
+                spec.assets,
+                AssetPattern::MacRuntime(_) | AssetPattern::SpeakerPack(_)
+            );
             if release.draft
                 || (runtime_pack && !release.prerelease)
                 || (release.prerelease && !nightly_build && !runtime_pack)
@@ -788,6 +793,7 @@ struct Spec {
 }
 enum AssetPattern {
     MacRuntime(&'static str),
+    SpeakerPack(&'static str),
     VersionedFastFlow,
     LinuxFastFlow,
     FfmpegN91,
@@ -814,6 +820,11 @@ enum EntryPattern {
 impl Spec {
     fn assets_for(&self, tag: &str) -> Vec<String> {
         match self.assets {
+            AssetPattern::SpeakerPack(platform) => self
+                .revision_for(tag)
+                .map(|_| format!("sonafolio-speakers-v1-{platform}.tar.gz"))
+                .into_iter()
+                .collect(),
             AssetPattern::MacRuntime(component) => self
                 .revision_for(tag)
                 .map(|_| format!("sonafolio-{component}-macos-arm64.tar.gz"))
@@ -894,8 +905,11 @@ impl Spec {
     }
     fn revision_for(&self, tag: &str) -> Option<u64> {
         match self.assets {
-            AssetPattern::MacRuntime(_) => tag
-                .strip_prefix("runtime-macos-v1-")?
+            AssetPattern::MacRuntime(_) | AssetPattern::SpeakerPack(_) => tag
+                .strip_prefix(match self.assets {
+                    AssetPattern::SpeakerPack(_) => "runtime-speakers-v1-",
+                    _ => "runtime-macos-v1-",
+                })?
                 .parse::<u64>()
                 .ok()
                 .filter(|revision| *revision > 0),
@@ -1072,12 +1086,24 @@ fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
             });
         }
     }
+    if id == "speakers-pack" {
+        let (platform, entry) = match platform {
+            RuntimePlatform::LinuxX86_64 => ("linux-x64", "bin/sonafolio-speaker-helper"),
+            RuntimePlatform::WindowsX86_64 => ("windows-x64", "bin/sonafolio-speaker-helper.exe"),
+            RuntimePlatform::MacosAarch64 => ("macos-arm64", "bin/sonafolio-speaker-helper"),
+        };
+        return Some(Spec {
+            owner: "acourtiol",
+            repo: "sonafolio",
+            assets: AssetPattern::SpeakerPack(platform),
+            entry: EntryPattern::Fixed(entry),
+        });
+    }
     if platform == RuntimePlatform::MacosAarch64 {
         let (component, entry) = match id {
             "speech-cpu" => ("speech-cpu", "bin/whisper-cli"),
             "speech-metal" => ("speech-metal", "bin/whisper-cli"),
             "speech-coreml" => ("speech-coreml", "bin/whisper-cli"),
-            "speakers-native" => ("speakers", "lib/libsherpa-onnx-c-api.dylib"),
             _ => ("", ""),
         };
         if !component.is_empty() {
@@ -1343,7 +1369,9 @@ fn validate_update(u: &RuntimeUpdate) -> io::Result<()> {
             a.name == name
                 && (!matches!(
                     spec.assets,
-                    AssetPattern::MacRuntime(_) | AssetPattern::LlamaUnslothRocm(..)
+                    AssetPattern::MacRuntime(_)
+                        | AssetPattern::SpeakerPack(_)
+                        | AssetPattern::LlamaUnslothRocm(..)
                 ) || (a.url.host_str() == Some("github.com")
                     && a.url.path()
                         == format!(
@@ -1950,6 +1978,37 @@ mod tests {
             "/other/sonafolio/releases/download/{version}/{name}"
         ));
         assert!(validate_update(&update).is_err());
+    }
+
+    #[test]
+    fn speaker_packs_require_their_channel_and_exact_platform_archive() {
+        for (platform, key, entry) in [
+            (
+                RuntimePlatform::LinuxX86_64,
+                "linux-x64",
+                "sonafolio-speaker-helper",
+            ),
+            (
+                RuntimePlatform::WindowsX86_64,
+                "windows-x64",
+                "sonafolio-speaker-helper.exe",
+            ),
+            (
+                RuntimePlatform::MacosAarch64,
+                "macos-arm64",
+                "sonafolio-speaker-helper",
+            ),
+        ] {
+            let spec = asset_spec("speakers-pack", platform).unwrap();
+            let version = "runtime-speakers-v1-12";
+            assert_eq!(spec.revision_for(version), Some(12));
+            assert!(spec.assets_for("runtime-macos-v1-12").is_empty());
+            assert_eq!(
+                spec.assets_for(version),
+                [format!("sonafolio-speakers-v1-{key}.tar.gz")]
+            );
+            assert_eq!(spec.entry_for(version), Some(Path::new("bin").join(entry)));
+        }
     }
 
     #[test]

@@ -17,7 +17,7 @@ rm -rf "$stage" "$control" "$rpmdir"
 mkdir -p "$stage/opt/sonafolio/bin" "$stage/usr/bin" \
   "$stage/usr/share/applications" "$stage/usr/share/icons/hicolor/128x128/apps" "$out"
 
-for executable in sonafolio-desktop sonafolio-mcp sonafolio-browser-host sonafolio-speaker-helper; do
+for executable in sonafolio-desktop sonafolio-mcp sonafolio-browser-host; do
   test -x "$release/$executable" || { echo "Missing built executable: $release/$executable" >&2; exit 1; }
   install -m755 "$release/$executable" "$stage/opt/sonafolio/bin/$executable"
 done

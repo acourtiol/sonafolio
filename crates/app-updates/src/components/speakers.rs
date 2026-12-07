@@ -70,29 +70,32 @@ pub(super) fn discover(platform: RuntimePlatform) -> io::Result<Component> {
 }
 
 /// Keep the native SDK and speaker models in the same transactional installation.
-pub(super) fn discover_macos(
+pub(super) fn discover_pack(
+    platform: RuntimePlatform,
     current: Option<u64>,
     cancel: &AtomicBool,
 ) -> io::Result<Option<Component>> {
-    const MAC_PACK_BASE: u64 = 3_000_000;
+    // All previous component revisions use the 2M (publisher) or 3M (Mac) range.
+    const PACK_BASE: u64 = 4_000_000;
     let Some(sdk) = GithubRuntimeProvider.discover(
-        RuntimePlatform::MacosAarch64,
-        "speakers-native",
-        current.and_then(|number| number.checked_sub(MAC_PACK_BASE)),
+        platform,
+        "speakers-pack",
+        current.and_then(|number| number.checked_sub(PACK_BASE)),
         cancel,
     )?
     else {
         return Ok(None);
     };
-    let mut component = discover(RuntimePlatform::MacosAarch64)?;
+    let mut component = discover(platform)?;
     component.revision = sdk
         .revision()
-        .checked_add(MAC_PACK_BASE)
-        .ok_or_else(|| invalid("Invalid macOS speaker pack revision"))?;
-    component.version = format!("{} · {}", component.version, sdk.version());
+        .checked_add(PACK_BASE)
+        .ok_or_else(|| invalid("Invalid speaker pack revision"))?;
+    component.version = sdk.version().to_owned();
     let Recipe::Speakers(pack) = &mut component.recipe else {
         unreachable!("speaker discovery always returns a speaker pack");
     };
+    pack.sdk = None;
     pack.signed_sdk = Some(sdk);
     Ok(Some(component))
 }

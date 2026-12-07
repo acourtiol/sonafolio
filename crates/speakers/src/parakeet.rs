@@ -1,6 +1,6 @@
 //! Isolated CPU transcription mode using Sherpa-ONNX's pinned v2.0.3 C API.
 
-use crate::native::{LoadedLibrary, load_library, model_path};
+use crate::native::{LoadedLibrary, SHERPA_VERSION, load_library, model_path};
 use libloading::Library;
 use serde_json::json;
 use std::{
@@ -168,7 +168,7 @@ impl ParakeetEngine {
             let version = get_version();
             (!version.is_null()).then(|| CStr::from_ptr(version))
         };
-        if version != Some(c"2.0.3") {
+        if version.map(CStr::to_bytes) != Some(SHERPA_VERSION.as_bytes()) {
             return Err(io::Error::other(
                 "The installed Sherpa-ONNX ABI is not supported.",
             ));

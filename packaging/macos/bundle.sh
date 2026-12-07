@@ -47,13 +47,6 @@ cp -- "$script_dir/../../assets/Sonafolio.icns" "$resources/"
 cp -- "$script_dir/../../assets/fonts/LICENSE-DejaVu.txt" "$resources/"
 cp -- "$script_dir"/../../assets/brand/OFL-*.txt "$resources/"
 install -m 755 "$binary" "$app/Contents/MacOS/sonafolio-desktop"
-helper_source=$(dirname -- "$binary")/sonafolio-speaker-helper
-if [ ! -x "$helper_source" ]; then
-    printf '%s\n' "Missing speaker runtime helper: $helper_source" >&2
-    exit 1
-fi
-install -m 755 "$helper_source" "$app/Contents/MacOS/sonafolio-speaker-helper"
-sign_code "$app/Contents/MacOS/sonafolio-speaker-helper"
 mcp_source=$(dirname -- "$binary")/sonafolio-mcp
 if [ ! -x "$mcp_source" ]; then
     printf '%s\n' "Missing Sonafolio MCP executable: $mcp_source" >&2

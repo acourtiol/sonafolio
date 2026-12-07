@@ -19,7 +19,10 @@ use std::{
     io::Read,
 };
 
-const SHERPA_VERSION: &CStr = c"2.0.3";
+pub(crate) const SHERPA_VERSION: &str = match option_env!("SONAFOLIO_SHERPA_VERSION") {
+    Some(version) => version,
+    None => "2.0.3",
+};
 
 // Field order follows sherpa-onnx/c-api/c-api.h at v2.0.3.
 #[repr(C)]
@@ -112,7 +115,7 @@ impl SpeakerEngine {
             let pointer = version();
             (!pointer.is_null()).then(|| CStr::from_ptr(pointer))
         };
-        if version != Some(SHERPA_VERSION) {
+        if version.map(CStr::to_bytes) != Some(SHERPA_VERSION.as_bytes()) {
             return Err(io::Error::other(
                 "The installed Sherpa-ONNX ABI is not supported.",
             ));
@@ -423,11 +426,16 @@ impl Deref for LoadedLibrary {
 }
 
 #[cfg(windows)]
-const WINDOWS_ONNXRUNTIME_SHA256: &str =
-    "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25";
+const WINDOWS_ONNXRUNTIME_SHA256: &str = match option_env!("SONAFOLIO_SHERPA_ORT_SHA256") {
+    Some(digest) => digest,
+    None => "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25",
+};
 #[cfg(windows)]
 const WINDOWS_ONNXRUNTIME_PROVIDERS_SHA256: &str =
-    "551d0e1fe4c227d8542314ba718d52f4379e0c7bfe729a37c59833a884e27b4d";
+    match option_env!("SONAFOLIO_SHERPA_ORT_SHARED_SHA256") {
+        Some(digest) => digest,
+        None => "551d0e1fe4c227d8542314ba718d52f4379e0c7bfe729a37c59833a884e27b4d",
+    };
 
 pub(crate) fn load_library(path: &Path) -> io::Result<LoadedLibrary> {
     // The parent provides an absolute local runtime path. Inference and native loading are

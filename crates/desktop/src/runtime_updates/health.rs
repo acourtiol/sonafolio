@@ -23,10 +23,6 @@ pub(super) fn verify(
     let _ = legacy_root;
     match id {
         "speakers" => {
-            let helper = std::env::current_exe()?.with_file_name(format!(
-                "sonafolio-speaker-helper{}",
-                std::env::consts::EXE_SUFFIX
-            ));
             let root = path
                 .parent()
                 .and_then(Path::parent)
@@ -35,6 +31,9 @@ pub(super) fn verify(
             for name in ["libsherpa-onnx-c-api.dylib", "libonnxruntime.dylib"] {
                 sonafolio_app_updates::runtimes::verify_macos_code(&root.join("lib").join(name))?;
             }
+            let helper = sonafolio_speakers::managed_helper_path(root);
+            #[cfg(target_os = "macos")]
+            sonafolio_app_updates::runtimes::verify_macos_code(&helper)?;
             run(Command::new(helper).arg("--probe").arg(root), cancel)?;
         }
         "speech-openvino" => {

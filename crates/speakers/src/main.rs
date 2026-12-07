@@ -48,6 +48,21 @@ fn command() -> io::Result<()> {
             println!("The local speaker runtime is ready.");
             Ok(())
         }
+        [operation, directory, fixture] if operation == "--probe" => {
+            let runtime = Runtime::from_directory(Path::new(directory))?;
+            let engine = SpeakerEngine::open(&runtime)?;
+            let pcm = audio::read(Path::new(fixture))?;
+            let vector = engine.extractor()?.embed(&pcm[..pcm.len().min(48_000)])?;
+            if !vector.iter().any(|value| *value != 0.0)
+                || engine.harvest(&pcm, &mut |_| {})?.is_empty()
+            {
+                return Err(io::Error::other(
+                    "Speaker inference returned no speech or embedding.",
+                ));
+            }
+            println!("The local speaker runtime passed the speech fixture.");
+            Ok(())
+        }
         [operation, directory] if operation == "--job" => run_job(&PathBuf::from(directory)),
         [operation, runtime, model, threads] if operation == "--parakeet-stream" => {
             let threads = threads

@@ -157,9 +157,14 @@ def checked_members(
     return result
 
 
-def extract_runtime(archive: pathlib.Path, target: str, output: pathlib.Path) -> None:
-    files = RUNTIME_FILES[target]
-    allowed = RUNTIME_ARCHIVE_MEMBERS[target]
+def extract_runtime(
+    archive: pathlib.Path, target: str, output: pathlib.Path, version: str
+) -> None:
+    def versioned(name: str) -> str:
+        return name.replace(f"sherpa-onnx-v{VERSION}-", f"sherpa-onnx-v{version}-")
+
+    files = {versioned(name): destination for name, destination in RUNTIME_FILES[target].items()}
+    allowed = {versioned(name) for name in RUNTIME_ARCHIVE_MEMBERS[target]}
     try:
         with tarfile.open(archive, "r:bz2") as tar:
             members = checked_members(tar, allowed, set(files), MAX_ARCHIVE_EXPANSION)
@@ -222,7 +227,13 @@ def copy_verified(source: pathlib.Path, destination: pathlib.Path, asset: Asset)
     verified_file(destination, asset)
 
 
-def build(target: str, output: pathlib.Path, source_dir: pathlib.Path | None) -> None:
+def build(
+    target: str,
+    output: pathlib.Path,
+    source_dir: pathlib.Path | None,
+    version: str,
+    sdk: Asset,
+) -> None:
     output = output.absolute()
     if output.exists() or output.is_symlink():
         fail(f"refusing to overwrite existing output directory: {output}")
@@ -234,8 +245,8 @@ def build(target: str, output: pathlib.Path, source_dir: pathlib.Path | None) ->
         work = pathlib.Path(temporary)
         stage = work / "package"
         stage.mkdir()
-        runtime = acquire(RUNTIMES[target], source_dir, work)
-        extract_runtime(runtime, target, stage)
+        runtime = acquire(sdk, source_dir, work)
+        extract_runtime(runtime, target, stage, version)
 
         campplus = acquire(MODELS["campplus"], source_dir, work)
         models_dir = stage / "models"
@@ -276,12 +287,12 @@ def build(target: str, output: pathlib.Path, source_dir: pathlib.Path | None) ->
 
         manifest = {
             "runtime": "sherpa-onnx",
-            "version": VERSION,
+            "version": version,
             "platform": target,
             "runtime_archive": {
-                "file": RUNTIMES[target].filename,
-                "size": RUNTIMES[target].size,
-                "sha256": RUNTIMES[target].sha256,
+                "file": sdk.filename,
+                "size": sdk.size,
+                "sha256": sdk.sha256,
             },
             "models": {
                 "pyannote-segmentation-3-0/model.onnx": {
@@ -300,8 +311,8 @@ def build(target: str, output: pathlib.Path, source_dir: pathlib.Path | None) ->
         notices = (
             "Sonafolio speaker runtime and model notices\n"
             "==============================================\n\n"
-            "Sherpa-ONNX 2.0.3 and ONNX Runtime are distributed under Apache-2.0. "
-            "Sherpa-ONNX source: https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.3.\n"
+            f"Sherpa-ONNX {version} (Apache-2.0) and ONNX Runtime (MIT). "
+            f"Sherpa-ONNX source: https://github.com/k2-fsa/sherpa-onnx/tree/v{version}.\n"
             "The bundled Apache license text is in licenses/Apache-2.0.txt.\n\n"
             "The CAM++ model is from the ModelScope 3D-Speaker project; its upstream "
             "Apache license is in licenses/3D-Speaker-Apache-2.0.txt.\n\n"
@@ -313,7 +324,7 @@ def build(target: str, output: pathlib.Path, source_dir: pathlib.Path | None) ->
             os.replace(stage, output)
         except OSError as error:
             fail(f"could not publish speaker runtime to {output}: {error}")
-    print(f"Installed Sherpa-ONNX {VERSION} speaker assets for {target}: {output}")
+    print(f"Installed Sherpa-ONNX {version} speaker assets for {target}: {output}")
 
 
 def main() -> None:
@@ -330,10 +341,12 @@ def main() -> None:
         type=pathlib.Path,
         help="use local files matching pinned asset names instead of downloading",
     )
+    parser.add_argument("--resolved", type=pathlib.Path, help="CI qualification input")
     args = parser.parse_args()
     target = inferred_platform() if args.platform == "auto" else args.platform
     source_dir = args.source_dir.resolve() if args.source_dir else None
-    build(target, args.output, source_dir)
+    resolved = json.loads(args.resolved.read_text()) if args.resolved else PINS
+    build(target, args.output, source_dir, resolved["version"], Asset(**resolved["runtimes"][target]))
 
 
 if __name__ == "__main__":

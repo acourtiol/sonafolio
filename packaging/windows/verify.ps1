@@ -17,10 +17,13 @@ if ($process.ExitCode -ne 0) {
 }
 
 $current = Join-Path $root 'current'
-foreach ($name in @('sonafolio-desktop.exe', 'sonafolio-browser-host.exe', 'sonafolio-mcp.exe', 'sonafolio-speaker-helper.exe')) {
+foreach ($name in @('sonafolio-desktop.exe', 'sonafolio-browser-host.exe', 'sonafolio-mcp.exe')) {
     $expected = (Get-FileHash -LiteralPath (Join-Path $ReleaseDirectory $name) -Algorithm SHA256).Hash
     $installed = (Get-FileHash -LiteralPath (Join-Path $current $name) -Algorithm SHA256).Hash
     if ($expected -ne $installed) { throw "Installed $name differs from the release build." }
+}
+if (Test-Path -LiteralPath (Join-Path $current 'sonafolio-speaker-helper.exe')) {
+    throw 'The speaker inference helper must be provisioned separately.'
 }
 if (!(Test-Path -LiteralPath (Join-Path $current 'browser\chrome\manifest.json'))) {
     throw 'The bundled Chrome companion is missing.'

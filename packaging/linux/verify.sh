@@ -15,7 +15,7 @@ docker run --rm --env SONAFOLIO_CHROME_STORE_ID --volume "$checker:/tmp/verify-c
   test -x /opt/sonafolio/bin/sonafolio-mcp
   python3 /tmp/verify-chrome-host.py check-host /opt/sonafolio/bin/sonafolio-browser-host
   test -s /opt/sonafolio/bin/browser/chrome/manifest.json
-  test -x /opt/sonafolio/bin/sonafolio-speaker-helper
+  test ! -e /opt/sonafolio/bin/sonafolio-speaker-helper
   dpkg -L sonafolio | grep -q /usr/share/applications/sonafolio.desktop
   dpkg -L sonafolio | grep -q /opt/sonafolio/share/licenses/LICENSE-DejaVu.txt
   dpkg -L sonafolio | grep -q /opt/sonafolio/share/licenses/OFL-InstrumentSans.txt
@@ -34,7 +34,7 @@ docker run --rm --env SONAFOLIO_CHROME_STORE_ID --volume "$checker:/tmp/verify-c
   test -x /opt/sonafolio/bin/sonafolio-mcp
   python3 /tmp/verify-chrome-host.py check-host /opt/sonafolio/bin/sonafolio-browser-host
   test -s /opt/sonafolio/bin/browser/chrome/manifest.json
-  test -x /opt/sonafolio/bin/sonafolio-speaker-helper
+  test ! -e /opt/sonafolio/bin/sonafolio-speaker-helper
   rpm -ql sonafolio | grep -q /usr/share/applications/sonafolio.desktop
   rpm -ql sonafolio | grep -q /opt/sonafolio/share/licenses/LICENSE-DejaVu.txt
   rpm -ql sonafolio | grep -q /opt/sonafolio/share/licenses/OFL-InstrumentSans.txt

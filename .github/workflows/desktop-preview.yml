@@ -166,7 +166,6 @@ jobs:
           ./packaging/windows/verify.ps1 -Installer target/installers/Sonafolio-Windows-Setup.exe -ReleaseDirectory target/release
       - if: runner.os == 'macOS'
         run: |
-          python3 packaging/build-speakers.py --platform macos-arm64 --output target/release/runtimes/speakers
           sh packaging/macos/bundle.sh target/release/sonafolio-desktop "target/Sonafolio.app" target/release/sonafolio-browser-host
           sh packaging/macos/package-velopack.sh "target/Sonafolio.app" target/Sonafolio-Velopack-osx-arm64
           "target/Sonafolio.app/Contents/MacOS/sonafolio-mcp" --help
@@ -251,19 +250,25 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
-      - name: Check that the installer can provision Mac runtimes
+      - name: Check that the installers can provision required runtime packs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -e '
-            any(.[][]; .prerelease and (.draft | not)
-              and (.tag_name | test("^runtime-macos-v1-[0-9]+$"))
-              and ([.assets[] | select(.state == "uploaded")
-                | select(.digest // "" | test("^sha256:[a-f0-9]{64}$")) | .name]
-                | contains(["sonafolio-speech-cpu-macos-arm64.tar.gz",
-                            "sonafolio-speech-metal-macos-arm64.tar.gz",
-                            "sonafolio-speech-coreml-macos-arm64.tar.gz",
-                            "sonafolio-speakers-macos-arm64.tar.gz"])))'
+            def provisionable($channel; $assets):
+              any(.[][]; .prerelease and (.draft | not)
+                and (.tag_name | test($channel))
+                and ([.assets[] | select(.state == "uploaded")
+                  | select(.digest // "" | test("^sha256:[a-f0-9]{64}$")) | .name]
+                  | contains($assets)));
+            provisionable("^runtime-macos-v1-[0-9]+$";
+              ["sonafolio-speech-cpu-macos-arm64.tar.gz",
+               "sonafolio-speech-metal-macos-arm64.tar.gz",
+               "sonafolio-speech-coreml-macos-arm64.tar.gz"])
+            and provisionable("^runtime-speakers-v1-[0-9]+$";
+              ["sonafolio-speakers-v1-linux-x64.tar.gz",
+               "sonafolio-speakers-v1-windows-x64.tar.gz",
+               "sonafolio-speakers-v1-macos-arm64.tar.gz"])'
 
   publish:
     name: Publish the verified installer set

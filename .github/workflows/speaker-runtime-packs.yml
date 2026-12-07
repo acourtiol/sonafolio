@@ -1,0 +1,148 @@
+name: Speaker runtime packs
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/speaker-runtime-packs.yml'
+      - 'build/SpeakerRuntime.json'
+      - 'crates/speakers/**'
+      - 'packaging/build-speakers.py'
+      - 'packaging/speakers/**'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a new runtime revision if qualification passes
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: speaker-runtime-packs-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.changed.outputs.build }}
+      publish: ${{ steps.changed.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve compatible stable publisher inputs
+        run: python3 packaging/speakers/runtime-pack.py resolve target/speaker-packs
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Check the last published revision
+        id: changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+          PUBLISH_MANUAL: ${{ inputs.publish || false }}
+        run: |
+          latest=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isPrerelease --jq '[.[] | select(.isPrerelease and (.tagName | test("^runtime-speakers-v1-[0-9]+$"))) | .tagName] | sort_by(.[(rindex("-")+1):] | tonumber) | last // empty')
+          changed=true
+          if [ -n "$latest" ]; then
+            gh release download "$latest" --repo "$GITHUB_REPOSITORY" --pattern 'INPUTS.sha256' --pattern SPEAKERS.json --dir target/previous
+            previous=$(jq -er .version target/previous/SPEAKERS.json)
+            current=$(jq -er .version target/speaker-packs/SPEAKERS.json)
+            newest=$(printf '%s\n%s\n' "$current" "$previous" | sort -V | tail -n 1)
+            if [ "$previous" != "$current" ] && [ "$newest" = "$previous" ]; then
+              echo "::notice::Keeping the newer qualified Sherpa release $previous."
+              changed=false
+            elif cmp -s target/previous/INPUTS.sha256 target/speaker-packs/INPUTS.sha256; then
+              changed=false
+            fi
+          fi
+          if [ "$changed" = true ] || [ "$MANUAL" = true ]; then
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$changed" = true ] && { [ "$MANUAL" != true ] || [ "$PUBLISH_MANUAL" = true ]; }; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.changed.outputs.build == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: speaker-pack-inputs
+          path: target/speaker-packs/*
+          if-no-files-found: error
+          retention-days: 1
+
+  qualify:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, platform: linux-x64, suffix: ''}
+          - {runner: windows-latest, platform: windows-x64, suffix: '.exe'}
+          - {runner: macos-15, platform: macos-arm64, suffix: ''}
+    runs-on: ${{ matrix.runner }}
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      HELPER_SUFFIX: ${{ matrix.suffix }}
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: speaker-pack-inputs
+          path: target/speaker-packs
+      - name: Verify the selected runtime assets
+        shell: bash
+        run: |
+          python packaging/speakers/runtime-pack.py stage target/speaker-packs --platform "$PLATFORM" --runtime target/sherpa
+      - name: Build and verify the isolated helper against the publisher runtime
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable test --locked -p sonafolio-speakers
+          cargo +stable build --locked --release -p sonafolio-speakers --bin sonafolio-speaker-helper
+          python packaging/speakers/runtime-pack.py pack target/speaker-packs --platform "$PLATFORM" --runtime target/sherpa --helper "target/release/sonafolio-speaker-helper$HELPER_SUFFIX"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: speaker-pack-${{ matrix.platform }}
+          path: target/speaker-packs/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    needs: [resolve, qualify]
+    if: needs.resolve.outputs.publish == 'true' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: speaker-pack-*
+          merge-multiple: true
+          path: target/speaker-packs
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.6'
+      - name: Sign and publish the qualified runtime revision
+        working-directory: target/speaker-packs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COSIGN_EXPERIMENTAL: '1'
+        run: |
+          sha256sum sonafolio-speakers-v1-{linux-x64,windows-x64,macos-arm64}.tar.gz > SHA256SUMS
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+          version=$(jq -er .version SPEAKERS.json)
+          gh release create "runtime-speakers-v1-$GITHUB_RUN_NUMBER" ./*.tar.gz INPUTS.sha256 SPEAKERS.json SHA256SUMS SHA256SUMS.sigstore.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Sonafolio speaker runtime $GITHUB_RUN_NUMBER" --notes "Qualified isolated speaker and Parakeet runtime with Sherpa-ONNX $version."

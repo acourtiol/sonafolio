@@ -232,15 +232,17 @@ pub fn set_runtime_locator(locator: RuntimeLocator) {
     let _ = RUNTIME_LOCATOR.set(locator);
 }
 
-/// Locate the bundled helper and native inference library used by speakers and Parakeet.
+/// Locate the helper installed alongside its native library and models.
+pub fn managed_helper_path(runtime: &Path) -> PathBuf {
+    runtime.join("bin").join(format!("{HELPER}{EXE_SUFFIX}"))
+}
+
+/// Locate the managed runtime used by speakers and Parakeet.
 pub fn local_helper_paths() -> io::Result<(PathBuf, PathBuf)> {
     let app = env::current_exe()?;
     let beside_app = app
         .parent()
         .ok_or_else(|| io::Error::other("Could not locate the app directory."))?;
-    let helper = env::var_os("SONAFOLIO_SPEAKER_HELPER")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| beside_app.join(format!("{HELPER}{EXE_SUFFIX}")));
     let runtime = env::var_os("SONAFOLIO_SPEAKER_RUNTIME")
         .map(PathBuf::from)
         .or_else(|| RUNTIME_LOCATOR.get().and_then(|locate| locate()))
@@ -254,6 +256,13 @@ pub fn local_helper_paths() -> io::Result<(PathBuf, PathBuf)> {
             }
             beside_app.join("runtimes/speakers")
         });
+    let helper = env::var_os("SONAFOLIO_SPEAKER_HELPER")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let path = managed_helper_path(&runtime);
+            path.is_file().then_some(path)
+        })
+        .unwrap_or_else(|| beside_app.join(format!("{HELPER}{EXE_SUFFIX}")));
     check_helper(&helper)?;
     if !runtime.is_absolute() || !runtime.is_dir() || !Runtime::native_library(&runtime).is_file() {
         return Err(io::Error::new(

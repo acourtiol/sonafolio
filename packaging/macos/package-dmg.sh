@@ -38,6 +38,7 @@ touch "$work/attached"
 test "$(readlink "$work/mount/Applications")" = /Applications
 test -x "$work/mount/Sonafolio.app/Contents/MacOS/sonafolio-desktop"
 codesign --verify --deep --strict "$work/mount/Sonafolio.app"
+test ! -e "$work/mount/Sonafolio.app/Contents/MacOS/sonafolio-speaker-helper"
 python3 "$script_dir/../release/chrome_store.py" check-host "$work/mount/Sonafolio.app/Contents/MacOS/sonafolio-browser-host"
 if [ "${SONAFOLIO_VERIFY_GOOGLE_OAUTH:-false}" = true ]; then
     "$work/mount/Sonafolio.app/Contents/MacOS/sonafolio-desktop" --verify-google-oauth

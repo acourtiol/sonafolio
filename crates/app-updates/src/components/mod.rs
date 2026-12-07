@@ -136,8 +136,8 @@ pub fn discover(
     cancel: &AtomicBool,
 ) -> io::Result<Option<Component>> {
     fetch::check(cancel)?;
-    if id == "speakers" && platform == RuntimePlatform::MacosAarch64 {
-        return speakers::discover_macos(current, cancel);
+    if id == "speakers" {
+        return speakers::discover_pack(platform, current, cancel);
     }
     let pack = match id {
         "speech-openvino" if platform == RuntimePlatform::WindowsX86_64 => {
@@ -160,7 +160,6 @@ pub fn discover(
                 Err(error) => return Err(error),
             }
         }
-        "speakers" => speakers::discover(platform)?,
         "media-ffmpeg" if platform == RuntimePlatform::MacosAarch64 => {
             macos_media::discover(cancel)?
         }
@@ -189,17 +188,6 @@ mod tests {
         assert_eq!(baseline_bytes(mac, "speech-openvino"), None);
         assert!(baseline_bytes(win, "speakers").unwrap() > 43_000_000);
         assert!(baseline_bytes(mac, "speakers").unwrap() < 36_000_000);
-        let installed = speakers::discover(win).unwrap();
-        assert!(
-            discover(
-                win,
-                "speakers",
-                Some(installed.revision()),
-                &AtomicBool::new(false)
-            )
-            .unwrap()
-            .is_none()
-        );
     }
     #[test]
     #[ignore = "downloads the two on-demand Windows runtime recipes directly from their publishers"]
@@ -213,9 +201,7 @@ mod tests {
             let component = if id == "speech-openvino" {
                 openvino::discover(&cancel).unwrap()
             } else {
-                discover(RuntimePlatform::WindowsX86_64, id, None, &cancel)
-                    .unwrap()
-                    .unwrap()
+                speakers::discover(RuntimePlatform::WindowsX86_64).unwrap()
             };
             let path = component
                 .install(&root, &cancel, |entry| {
