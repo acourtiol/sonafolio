@@ -8,6 +8,7 @@ on:
     paths:
       - '.github/workflows/speaker-runtime-packs.yml'
       - 'build/SpeakerRuntime.json'
+      - 'build/ModelCatalog.json'
       - 'crates/speakers/**'
       - 'packaging/build-speakers.py'
       - 'packaging/speakers/**'

@@ -80,6 +80,18 @@ fn command() -> io::Result<()> {
             Ok(())
         }
         [operation, directory] if operation == "--job" => run_job(&PathBuf::from(directory)),
+        [operation, runtime, model, fixture] if operation == "--probe-parakeet" => {
+            let engine = parakeet::ParakeetEngine::open(Path::new(runtime), Path::new(model), 3)?;
+            let audio = audio::read(Path::new(fixture))?;
+            let text = engine.transcribe(&audio)?;
+            if text.split_whitespace().count() < 5 {
+                return Err(io::Error::other(
+                    "Parakeet did not transcribe the speech fixture.",
+                ));
+            }
+            println!("Parakeet passed the speech fixture.");
+            Ok(())
+        }
         [operation, runtime, model, threads] if operation == "--parakeet-stream" => {
             let threads = threads
                 .to_str()

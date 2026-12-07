@@ -7,9 +7,11 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -108,7 +110,8 @@ def resolve(output):
     output.mkdir(parents=True, exist_ok=True)
     (output / "SPEAKERS.json").write_text(json.dumps(resolved_pins(), indent=2) + "\n")
     sources = [
-        "Cargo.toml", "Cargo.lock", "build/SpeakerRuntime.json", "crates/speakers/Cargo.toml",
+        "Cargo.toml", "Cargo.lock", "build/SpeakerRuntime.json", "build/ModelCatalog.json",
+        "crates/speakers/Cargo.toml",
         "packaging/build-speakers.py", ".github/workflows/speaker-runtime-packs.yml",
         "packaging/speakers/runtime-pack.py", "assets/sample/pilot.flac",
         *(str(path.relative_to(ROOT)) for path in sorted((ROOT / "crates/speakers").rglob("*.rs"))),
@@ -140,6 +143,29 @@ def stage(platform, output, runtime):
             environment.write(f"{name}={value}\n")
 
 
+def qualify_parakeet(helper, runtime):
+    catalog = json.loads((ROOT / "build/ModelCatalog.json").read_text())
+    models = [item for item in catalog["components"] if item["id"].startswith("parakeet-v3-")]
+    expected = {"encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"}
+    if {Path(item["file"]).name for item in models} != expected or len(models) != len(expected):
+        raise ValueError("The Parakeet model catalog no longer matches the helper")
+    # Use the same length and SHA-256 checks as the Sherpa publisher downloads.
+    staging = runpy.run_path(str(ROOT / "packaging/build-speakers.py"))
+    acquire, asset_type = staging["acquire"], staging["Asset"]
+    with tempfile.TemporaryDirectory() as working:
+        workspace = Path(working)
+        for model in models:
+            pin = asset_type(Path(model["file"]).name, model["url"], model["bytes"], model["sha256"])
+            acquire(pin, None, workspace)
+        subprocess.run(
+            [helper.resolve(), "--probe-parakeet", runtime.resolve(), workspace,
+             (ROOT / "assets/sample/pilot.flac").resolve()],
+            check=True,
+            timeout=120,
+        )
+
+
+
 def pack(platform, output, runtime, helper):
     helper_dir = runtime / "bin"
     helper_dir.mkdir()
@@ -163,6 +189,7 @@ def pack(platform, output, runtime, helper):
         check=True,
         timeout=120,
     )
+    qualify_parakeet(installed, runtime)
     with tarfile.open(output / f"sonafolio-speakers-v1-{platform}.tar.gz", "w:gz") as archive:
         for name in ("bin", "lib", "THIRD_PARTY_NOTICES.txt", "manifest.json"):
             archive.add(runtime / name, arcname=name)
