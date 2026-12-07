@@ -113,8 +113,8 @@ test("audio activity distinguishes silence, real input and stalled transport wit
 test("native host authorization failures have actionable English and French copy", () => {
   const forbidden = "Access to the specified native messaging host is forbidden.";
   assert.equal(nativeErrorCode(forbidden), "host-forbidden");
-  assert.match(nativeStatus[nativeErrorCode(forbidden)][0], /Update the desktop app/);
-  assert.match(nativeStatus[nativeErrorCode(forbidden)][1], /Mettez à jour.*Connexions/);
+  assert.match(nativeStatus[nativeErrorCode(forbidden)][0], /Update the desktop app.*Repair Chrome connection/);
+  assert.match(nativeStatus[nativeErrorCode(forbidden)][1], /Mettez à jour.*Réparer la connexion Chrome/);
   assert.equal(nativeErrorCode("Specified native messaging host not found."), "host-missing");
   assert.equal(nativeErrorCode("unknown runtime failure"), "bridge-disconnected");
 });

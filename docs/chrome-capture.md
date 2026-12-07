@@ -4,10 +4,14 @@ Sonafolio opens beside the call in Google Meet, Microsoft Teams web and Zoom Web
 
 ## Set up the companion
 
-1. In Sonafolio, open **Settings → Connections** and choose **Add to Chrome…**. This registers the native host that links Chrome to the desktop app.
-2. Install from the Chrome Web Store. To use the bundled developer build, open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**. Select the folder Sonafolio copied to your clipboard. [Chrome's instructions for unpacked extensions](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
-3. On your meeting tab, open Sonafolio from Chrome's toolbar. The panel connects to the desktop app and starts it if needed. Choose **Connect Sonafolio** and approve this Chrome profile in the desktop app the first time.
-4. After an app update, retry from the side panel. If you move the app, use **Add to Chrome…** again to repair the native host registration. To revoke trust, choose **Disconnect trusted Chrome profiles** in Connections.
+1. In Sonafolio, open **Settings → Connections** and choose **Add to Chrome**. Sonafolio registers the local connection and opens the [Chrome Web Store listing](https://chromewebstore.google.com/detail/sonafolio-meeting-compani/jodonfefojmdoekjifpnnmeickfflhkh).
+2. Choose **Add to Chrome** in the store and confirm Chrome's permission prompt. Pin Sonafolio from Chrome's Extensions menu if you want it always visible.
+3. Open a Google Meet, Teams, or Zoom meeting tab in Chrome and choose Sonafolio from the toolbar. This opens the meeting companion beside the call.
+4. Choose **Connect Sonafolio** in the panel. Approve this Chrome profile in the desktop app the first time; you only need to approve it once. Keep the desktop app installed and running for local recording and transcription.
+
+If the panel cannot find the desktop app, open **Settings → Connections** and choose **Repair Chrome connection**. This refreshes the local registration without removing the extension or asking you to approve the same profile again. If you move the app, repair the connection. To revoke trust, choose **Disconnect trusted Chrome profiles** in Connections.
+
+For the bundled developer build, open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**. Select the folder Sonafolio copied to your clipboard. [Chrome's instructions for unpacked extensions](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
 
 ## During a call
 

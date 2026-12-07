@@ -2061,3 +2061,6 @@ download-activating = Activating engine…
 find-runtime-download = Find download
 download-awaiting-assistant-model = Install an assistant model to test this engine.
 rocm-fallback-in-use = Using { $backend } while ROCm is unavailable.
+
+repair-chrome-connection = Repair Chrome connection
+chrome-connection-repaired = Chrome connection repaired. Open Sonafolio from the toolbar on your meeting tab.

@@ -14,8 +14,8 @@ export function nativeErrorCode(message) {
 
 export const nativeStatus = {
   "host-forbidden": [
-    "Chrome can’t connect to this version of Sonafolio. Update the desktop app, then open Settings → Connections → Add to Chrome.",
-    "Chrome ne peut pas se connecter à cette version de Sonafolio. Mettez à jour l’application de bureau, puis ouvrez Paramètres → Connexions → Ajouter à Chrome.",
+    "Chrome can’t connect to this version of Sonafolio. Update the desktop app, then open Settings → Connections → Repair Chrome connection.",
+    "Chrome ne peut pas se connecter à cette version de Sonafolio. Mettez à jour l’application de bureau, puis ouvrez Paramètres → Connexions → Réparer la connexion Chrome.",
   ],
   "host-missing": [
     "Open Sonafolio and choose Settings → Connections → Add to Chrome.",

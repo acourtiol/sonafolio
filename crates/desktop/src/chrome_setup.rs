@@ -14,6 +14,7 @@ pub(super) enum ChromeSetup {
     Idle,
     Registering,
     Instructions,
+    Repaired,
     Error(String),
 }
 
@@ -27,12 +28,30 @@ impl Reader {
             .flex_col()
             .items_start()
             .gap_1()
-            .child(button(
-                "setup-chrome-companion",
-                locale.text("add-to-chrome").into(),
-                Reader::setup_chrome_companion,
-                cx,
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        button(
+                            "setup-chrome-companion",
+                            locale.text("add-to-chrome").into(),
+                            Reader::setup_chrome_companion,
+                            cx,
+                        )
+                        .disabled(matches!(self.chrome_setup, ChromeSetup::Registering)),
+                    )
+                    .child(
+                        button(
+                            "repair-chrome-companion",
+                            locale.text("repair-chrome-connection").into(),
+                            |reader, cx| reader.connect_chrome(false, cx),
+                            cx,
+                        )
+                        .disabled(matches!(self.chrome_setup, ChromeSetup::Registering)),
+                    ),
+            )
             .child(
                 div()
                     .text_xs()
@@ -63,6 +82,13 @@ impl Reader {
                     .text_sm()
                     .child(message.clone()),
             ),
+            ChromeSetup::Repaired => panel.child(
+                div()
+                    .id("chrome-repaired")
+                    .role(Role::Status)
+                    .text_sm()
+                    .child(locale.text("chrome-connection-repaired")),
+            ),
             ChromeSetup::Instructions => panel.child(
                 div()
                     .id("chrome-next-step")
@@ -76,6 +102,10 @@ impl Reader {
     }
 
     fn setup_chrome_companion(&mut self, cx: &mut Context<Self>) {
+        self.connect_chrome(true, cx);
+    }
+
+    fn connect_chrome(&mut self, open_store: bool, cx: &mut Context<Self>) {
         if matches!(self.chrome_setup, ChromeSetup::Registering) {
             return;
         }
@@ -91,11 +121,12 @@ impl Reader {
             _ = reader.update(cx, |reader, cx| {
                 let locale = language(cx);
                 reader.chrome_setup = match result {
-                    Ok(()) => {
+                    Ok(()) if open_store => {
                         let id = sonafolio_browser_bridge::store_extension_id();
                         cx.open_url(&format!("https://chromewebstore.google.com/detail/{id}"));
                         ChromeSetup::Instructions
                     }
+                    Ok(()) => ChromeSetup::Repaired,
                     Err(error) => ChromeSetup::Error(
                         locale
                             .message("could-not-set-up-chrome", &[("error", (error).to_string())]),
