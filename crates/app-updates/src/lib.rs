@@ -27,6 +27,138 @@ use velopack::{
 pub mod components;
 pub mod runtimes;
 
+/// A validated stable GitHub release of the official desktop application.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfficialRelease {
+    pub version: Version,
+    pub url: String,
+}
+
+#[derive(Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    html_url: String,
+    draft: bool,
+    prerelease: bool,
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Deserialize)]
+struct GithubAsset {
+    name: String,
+}
+
+fn newest_compatible_release(
+    body: &str,
+    installer_suffix: &str,
+) -> io::Result<Option<OfficialRelease>> {
+    let releases: Vec<GithubRelease> =
+        serde_json::from_str(body).map_err(|e| io::Error::other(e.to_string()))?;
+    let mut candidates = releases
+        .into_iter()
+        .filter_map(|release| {
+            if release.draft
+                || release.prerelease
+                || !release.tag_name.starts_with('v')
+                || release
+                    .html_url
+                    .strip_prefix("https://github.com/acourtiol/sonafolio/releases/tag/")
+                    .is_none_or(|tag| tag != release.tag_name)
+            {
+                return None;
+            }
+            let version = Version::parse(release.tag_name.strip_prefix('v')?).ok()?;
+            let installer = format!("Sonafolio-{version}-{installer_suffix}");
+            if version.pre.is_empty()
+                && version.build.is_empty()
+                && release.assets.iter().any(|asset| asset.name == installer)
+            {
+                Some(OfficialRelease {
+                    version,
+                    url: release.html_url,
+                })
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by(|a, b| b.version.cmp(&a.version));
+    Ok(candidates.into_iter().next())
+}
+
+#[cfg(test)]
+mod official_release_tests {
+    use super::*;
+
+    #[test]
+    fn official_release_must_be_stable_and_have_the_exact_platform_installer() {
+        let body = r#"[
+            {"tag_name":"v3.0.0-rc.1","html_url":"https://github.com/acourtiol/sonafolio/releases/tag/v3.0.0-rc.1","draft":false,"prerelease":true,"assets":[{"name":"Sonafolio-3.0.0-rc.1-windows-x64.exe"}]},
+            {"tag_name":"v2.0.0","html_url":"https://github.com/acourtiol/sonafolio/releases/tag/v2.0.0","draft":false,"prerelease":false,"assets":[{"name":"Sonafolio-2.0.0-macos-arm64.dmg"}]},
+            {"tag_name":"v1.9.0","html_url":"https://github.com/acourtiol/sonafolio/releases/tag/v1.9.0","draft":false,"prerelease":false,"assets":[{"name":"Sonafolio-1.9.0-windows-x64.exe"}]},
+            {"tag_name":"release-9.0.0","html_url":"https://github.com/acourtiol/sonafolio/releases/tag/release-9.0.0","draft":false,"prerelease":false,"assets":[{"name":"Sonafolio-9.0.0-windows-x64.exe"}]}
+        ]"#;
+        let release = newest_compatible_release(body, "windows-x64.exe")
+            .unwrap()
+            .unwrap();
+        assert_eq!(release.version, Version::new(1, 9, 0));
+        assert!(is_official_release_newer(&release, "1.8.9"));
+        assert!(!is_official_release_newer(&release, "1.9.0"));
+        assert!(
+            newest_compatible_release(body, "macos-arm64.dmg")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            newest_compatible_release(body, "wrong-installer.exe")
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+/// Compare an official stable release with the installed application version.
+pub fn is_official_release_newer(release: &OfficialRelease, installed: &str) -> bool {
+    let installed = installed.strip_prefix('v').unwrap_or(installed);
+    Version::parse(installed).is_ok_and(|version| release.version > version)
+}
+
+/// Find the newest compatible stable release from the official repository.
+///
+/// This deliberately returns a release page URL: installing remains an explicit action through
+/// the signed platform installer, while Velopack remains available to managed deployments.
+pub fn latest_official_release() -> io::Result<Option<OfficialRelease>> {
+    let response = reqwest::blocking::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(concat!("Sonafolio/", env!("CARGO_PKG_VERSION")))
+        .timeout(FEED_TIMEOUT)
+        .build()
+        .map_err(|e| io::Error::other(e.to_string()))?
+        .get("https://api.github.com/repos/acourtiol/sonafolio/releases?per_page=100")
+        .send()
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let response = response
+        .error_for_status()
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    let mut body = String::new();
+    response
+        .take(MAX_FEED_BYTES as u64 + 1)
+        .read_to_string(&mut body)?;
+    if body.len() > MAX_FEED_BYTES {
+        return Err(invalid("The official release response is too large."));
+    }
+    let installer_suffix = if cfg!(target_os = "windows") {
+        "windows-x64.exe"
+    } else {
+        "macos-arm64.dmg"
+    };
+    newest_compatible_release(&body, installer_suffix)
+}
+
 const PACKAGE_ID: &str = "SonafolioDesktop";
 const MAX_SOURCE_LENGTH: usize = 2_048;
 const MAX_FEED_BYTES: usize = 2 * 1024 * 1024;

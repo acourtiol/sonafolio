@@ -461,7 +461,7 @@ impl Reader {
             draft.requested = Some(path);
             return;
         }
-        if self.folder_context_busy() || self.editing_notebook() || self.app_updates.applying() {
+        if self.folder_context_busy() || self.editing_notebook() {
             self.status = language(cx)
                 .text("finish-the-current-task-before-opening-another")
                 .into();
@@ -1001,9 +1001,7 @@ impl Render for Reader {
         } else if let Some(target) = &self.trash_target {
             body = body.child(self.render_trash_confirmation(target, cx));
         } else if self.settings_open {
-            body = if self.app_updates.applying() {
-                body.child(self.render_update_status(cx))
-            } else if self.model_library.open {
+            body = if self.model_library.open {
                 body.child(self.render_model_library(width < px(860.), cx))
             } else {
                 body.child(self.render_settings(cx))

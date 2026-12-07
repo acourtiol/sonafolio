@@ -90,6 +90,6 @@ The local server uses standard input and output. A connected AI client may send 
 
 ## Updates and troubleshooting
 
-On Windows and macOS, choose **Settings → App updates** to check a trusted release feed. Automatic checks and downloads are off by default. Linux users install an updated package from the release page.
+On Windows and macOS, open **Settings → General → App updates** to check for a new Sonafolio release. Choose Manual, Every startup, or a daily, weekly, or monthly check at startup. When an update is available, open its release page to get the installer. Linux users install an updated package from the release page.
 
 If recording or a model download fails, open **Diagnostics** in Sonafolio and copy the latest error for a support request. Do not send recordings, calendar links, or access tokens with a report.

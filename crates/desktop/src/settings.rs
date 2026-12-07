@@ -61,7 +61,7 @@ impl Reader {
     }
 
     pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
-        if self.app_updates.applying() || self.loading {
+        if self.loading {
             return;
         }
         if self
@@ -77,7 +77,6 @@ impl Reader {
         }
         self.global_vocabulary_editor = None;
         self.global_vocabulary_message.clear();
-        self.app_updates.close_editor();
         self.stop_microphone_test(cx);
         self.export_filename_editor = None;
         self.local_identity_editor = None;

@@ -17,9 +17,6 @@ impl Reader {
                     if reader.onboarding.is_some() && !cfg!(windows) {
                         return true;
                     }
-                    if reader.app_updates.applying() {
-                        return false;
-                    }
                     if reader
                         .system_tray
                         .as_ref()
@@ -134,7 +131,7 @@ impl Reader {
     }
 
     fn request_application_quit(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.app_updates.applying() || (self.trash_target.is_some() && self.loading) {
+        if self.trash_target.is_some() && self.loading {
             return false;
         }
         if self.projection_maintenance_busy() {

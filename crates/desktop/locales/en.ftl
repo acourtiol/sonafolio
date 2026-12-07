@@ -2006,3 +2006,13 @@ document-ask-question = What would you like to know about these pages?
 document-ask-question-limit = Enter a short question about the selected pages.
 document-ask-no-evidence = I couldn’t find an answer in the selected pages.
 document-ask-failed = Could not answer the question: { $error }
+
+update-check-cadence = Check for updates
+on-every-startup = On every startup
+daily = Daily
+weekly = Weekly
+monthly = Monthly
+official-release-available = Sonafolio { $version } is available.
+open-release-page = Open release page
+app-is-up-to-date = Sonafolio is up to date.
+no-compatible-release-found = No compatible official release was found.

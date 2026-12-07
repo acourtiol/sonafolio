@@ -110,10 +110,6 @@ fn due_meeting(meetings: &[Meeting], now: i64) -> Option<&Meeting> {
 }
 
 impl Agenda {
-    pub(super) fn drive_busy(&self) -> bool {
-        self.drive_op.is_some()
-    }
-
     pub fn new(cx: &mut Context<Reader>) -> Self {
         let path = preference_file().map(|p| p.with_file_name("google-agenda.json"));
         let (cache, message) = match path

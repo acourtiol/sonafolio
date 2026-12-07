@@ -340,10 +340,7 @@ impl Reader {
             || (!self.settings_open
                 && self.trash_target.is_none()
                 && self.recording.recording_page())
-            || (self.settings_open
-                && !self.model_library.open
-                && !self.recording.visible
-                && !self.app_updates.applying())
+            || (self.settings_open && !self.model_library.open && !self.recording.visible)
     }
 
     pub(super) fn mobile_navigation(

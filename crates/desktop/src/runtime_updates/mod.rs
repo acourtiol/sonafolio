@@ -670,7 +670,6 @@ impl Reader {
             && !self.chat_working()
             && !self.related_search_working()
             && !self.speaker_detection_running()
-            && !self.app_updates.applying()
             && !self.local_setup.installing()
             && !self.recording.downloading_tools()
             && !self.assistant_testing()
