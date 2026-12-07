@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { nativeConnectionError } from './native-channel.js';
 import * as utils from './capture-utils.js';
 
 async function page(mode, capability = 800, meetingLabels = [], denyMedia = false, language = 'en', approval = false, storage = undefined, selectMode = undefined, fault = undefined) {
@@ -33,7 +34,7 @@ async function page(mode, capability = 800, meetingLabels = [], denyMedia = fals
     }
   };
   const env = {
-    ...utils, URL, location: { href: 'chrome-extension://test/capture.html?tab=7' },
+    ...utils, nativeConnectionError, URL, location: { href: 'chrome-extension://test/capture.html?tab=7' },
     document: { querySelectorAll: () => Object.values(elements), createElement: () => ({}) },
     chrome: { runtime: { connectNative: () => port, getURL: p => p },
       tabs: { async get() { return { url: 'https://meet.google.com/abc-defg-hij' }; }, async getCurrent() { return { id: 8 }; },
@@ -68,7 +69,7 @@ async function page(mode, capability = 800, meetingLabels = [], denyMedia = fals
     setTimeout(callback, ms) { return ms === 750 || (fault === "status-timeout" && posted.at(-1)?.kind === "audio-start" && ms === 5000) ? queueMicrotask(callback) : setTimeout(callback, ms); }, clearTimeout,
     window: { localStorage: storage, addEventListener() {} }, btoa: value => Buffer.from(value, 'binary').toString('base64')
   };
-  const source = fs.readFileSync(new URL('capture.js', import.meta.url), 'utf8').replace(/^import .*;\r?\n/, '');
+  const source = fs.readFileSync(new URL('capture.js', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '');
   new Function(...Object.keys(env), source)(...Object.values(env));
   if (selectMode) elements['capture-mode'].value = selectMode;
   await elements['capture-mode'].listeners.change();

@@ -1,3 +1,4 @@
+import { nativeErrorCode, nativeStatus } from "./native-channel.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { providerFor, normalizedCrop, difference, jpegPayload, MAX_IMAGE_BYTES, captureOptions, audioPacketSamples, AudioInputActivity } from "./capture-utils.js";
@@ -106,4 +107,13 @@ test("audio activity distinguishes silence, real input and stalled transport wit
   assert.match(activity.describe(20200), /This tab is quiet/);
   assert.match(activity.describe(23000), /Waiting for tab audio packets/);
   assert.deepEqual(Object.keys(activity).sort(), ["lastPacketAt", "lastSoundAt", "startedAt"]);
+});
+
+test("native host authorization failures have actionable English and French copy", () => {
+  const forbidden = "Access to the specified native messaging host is forbidden.";
+  assert.equal(nativeErrorCode(forbidden), "host-forbidden");
+  assert.match(nativeStatus[nativeErrorCode(forbidden)][0], /Update the desktop app/);
+  assert.match(nativeStatus[nativeErrorCode(forbidden)][1], /Mettez à jour.*Connexions/);
+  assert.equal(nativeErrorCode("Specified native messaging host not found."), "host-missing");
+  assert.equal(nativeErrorCode("unknown runtime failure"), "bridge-disconnected");
 });

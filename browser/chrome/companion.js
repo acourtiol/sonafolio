@@ -1,3 +1,4 @@
+import { nativeStatus } from "./native-channel.js";
 import { normalizedCrop } from "./capture-utils.js";
 
 const ui = Object.fromEntries([...document.querySelectorAll("[id]")].map(node => [node.id, node]));
@@ -9,6 +10,10 @@ if (fr) {
   ui.tabs.setAttribute("aria-label", "Outils de réunion");
 }
 const statuses = {
+  ...nativeStatus,
+  "bridge-timeout": nativeStatus["bridge-disconnected"],
+  "bridge-busy": ["Sonafolio is busy. Try again.", "Sonafolio est occupé. Réessayez."],
+  "invalid-message": ["This version uses classic capture.", "Cette version utilise la capture classique."],
   "initializing": ["Sonafolio is opening…", "Sonafolio s’ouvre…"],
   "app-unavailable": ["Looking for Sonafolio…", "Connexion à Sonafolio…"],
   "trust-required": ["Allow this Chrome profile in Sonafolio.", "Autorisez ce profil Chrome dans Sonafolio."],
@@ -38,10 +43,11 @@ const statuses = {
 };
 const status = code => {
   if (!code) return "";
-  const pair = statuses[code];
+  const pair = Object.hasOwn(statuses, code) && statuses[code];
   if (pair) return pair[fr ? 1 : 0];
   const split = code.indexOf(" / ");
-  return split >= 0 ? (fr ? code.slice(split + 3) : code.slice(0, split)) : code;
+  if (split >= 0) return fr ? code.slice(split + 3) : code.slice(0, split);
+  return tr("Sonafolio couldn’t complete the request. Try again.", "Sonafolio n’a pas pu terminer cette action. Réessayez.");
 };
 const clock = ms => {
   const sec = Math.floor(ms / 1000);
@@ -181,7 +187,7 @@ async function hello() {
   const reply = await call("hello");
   connected = reply.ok;
   ui.trust.hidden = reply.status !== "trust-required";
-  ui.legacy.hidden = reply.ok || reply.companion === 1;
+  ui.legacy.hidden = reply.ok || reply.companion === 1 || reply.status !== "invalid-message";
   ui.retry.hidden = reply.ok;
   if (!reply.ok) {
     ui["setup-status"].textContent = status(reply.status);

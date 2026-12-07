@@ -1,5 +1,42 @@
 const HOST = "ai.sonafolio.meeting";
 
+const nativeErrors = {
+  "access to the specified native messaging host is forbidden": "host-forbidden",
+  "specified native messaging host not found": "host-missing",
+  "failed to start native messaging host": "host-start-failed",
+  "native host has exited": "bridge-disconnected",
+};
+
+export function nativeErrorCode(message) {
+  const key = String(message ?? "").trim().toLowerCase().replace(/\.$/, "");
+  return Object.hasOwn(nativeErrors, key) ? nativeErrors[key] : "bridge-disconnected";
+}
+
+export const nativeStatus = {
+  "host-forbidden": [
+    "Chrome can’t connect to this version of Sonafolio. Update the desktop app, then open Settings → Connections → Add to Chrome.",
+    "Chrome ne peut pas se connecter à cette version de Sonafolio. Mettez à jour l’application de bureau, puis ouvrez Paramètres → Connexions → Ajouter à Chrome.",
+  ],
+  "host-missing": [
+    "Open Sonafolio and choose Settings → Connections → Add to Chrome.",
+    "Ouvrez Sonafolio, puis choisissez Paramètres → Connexions → Ajouter à Chrome.",
+  ],
+  "host-start-failed": [
+    "Chrome couldn’t start the Sonafolio connection. Open Sonafolio and try again.",
+    "Chrome n’a pas pu établir la connexion. Ouvrez Sonafolio et réessayez.",
+  ],
+  "bridge-disconnected": [
+    "The connection to Sonafolio was interrupted. Try again.",
+    "La connexion à Sonafolio a été interrompue. Réessayez.",
+  ],
+};
+
+export function nativeConnectionError(message, french) {
+  const code = nativeErrorCode(message);
+  if (message) console.warn("Sonafolio native messaging:", message);
+  return new Error(nativeStatus[code][french ? 1 : 0]);
+}
+
 // Native messaging preserves order. Give media and UI independent ports so a
 // loading view or large note edit cannot run ahead of PCM in the same queue.
 export class NativeChannel {
@@ -34,18 +71,23 @@ export class NativeChannel {
           this.#pump();
         });
         port.onDisconnect.addListener(() => {
-          const message = chrome.runtime.lastError?.message || "bridge-disconnected";
-          if (this.#port === port) this.close(message);
+          const message = chrome.runtime.lastError?.message;
+          if (this.#port === port) this.#fail(message);
         });
       } catch (error) {
-        this.close(error.message);
+        this.#fail(error.message);
         return;
       }
     }
     const item = this.#current = this.#waiting.shift();
     item.timer = setTimeout(() => this.close("bridge-timeout"), item.deadline);
     try { this.#port.postMessage(item.message); }
-    catch (error) { this.close(error.message); }
+    catch (error) { this.#fail(error.message); }
+  }
+
+  #fail(message) {
+    if (message) console.warn("Sonafolio native messaging:", message);
+    this.close(nativeErrorCode(message));
   }
 
   discardWaiting(reason = "capture-ended") {

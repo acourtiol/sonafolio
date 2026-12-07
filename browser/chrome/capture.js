@@ -1,3 +1,4 @@
+import { nativeConnectionError } from "./native-channel.js";
 import { providerFor, meetingCue, normalizedCrop, difference, jpegPayload, captureOptions, audioPacketSamples, AudioInputActivity } from "./capture-utils.js";
 
 const targetId = Number(new URL(location.href).searchParams.get("tab"));
@@ -50,7 +51,9 @@ async function native(kind, extra = {}) {
     sessionId: binding?.sessionId, ...extra
   };
   if (!nativePort) {
-    const port = chrome.runtime.connectNative("ai.sonafolio.meeting");
+    let port;
+    try { port = chrome.runtime.connectNative("ai.sonafolio.meeting"); }
+    catch (error) { throw nativeConnectionError(error.message, french); }
     nativePort = port;
     port.onMessage.addListener(reply => {
       if (port !== nativePort) return;
@@ -61,7 +64,7 @@ async function native(kind, extra = {}) {
       pumpNative();
     });
     port.onDisconnect.addListener(() => {
-      const error = new Error(chrome.runtime.lastError?.message || "Browser bridge disconnected");
+      const error = nativeConnectionError(chrome.runtime.lastError?.message, french);
       resetNative(port, error);
     });
   }
@@ -96,7 +99,7 @@ function pumpNative() {
   request.timeout = setTimeout(() => failed(new Error("Browser bridge timed out")), request.message.kind === "audio-start" ? 35000 : 5000);
   if (["audio", "speaker", "speaker-clear"].includes(request.message.kind))
     request.message.captureAgeMs += Math.round(performance.now() - request.enqueuedAt);
-  try { port.postMessage(request.message); } catch (error) { failed(error); }
+  try { port.postMessage(request.message); } catch (error) { failed(nativeConnectionError(error.message, french)); }
 }
 
 function showAudioActivity() {
