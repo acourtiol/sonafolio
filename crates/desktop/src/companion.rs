@@ -19,7 +19,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "macos")]
+mod material;
 pub(crate) mod transcript;
+pub(crate) mod ui;
 mod view;
 
 type Message = (Envelope, Instant, mpsc::SyncSender<Value>);

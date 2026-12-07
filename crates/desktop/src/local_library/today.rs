@@ -142,6 +142,9 @@ impl Reader {
                 .leading_icon(glyph(icon!("mic"), 15., p.accent)),
             );
         }
+        if !busy && !self.chrome_owns_recording() {
+            controls = controls.child(self.companion_button(cx));
+        }
         let hero =
             div()
                 .w_full()

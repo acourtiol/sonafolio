@@ -37,7 +37,7 @@ while True:
         reply = {'companion': 1, 'ok': True, 'status': phase}
         if kind == 'trust':
             state['trusted'] = True
-        elif not state['trusted']:
+        elif not state['trusted'] or control.get('requireTrust'):
             reply = {'companion': 1, 'ok': False, 'status': 'trust-required'}
         elif kind == 'hello':
             if phase != 'ready' and state.get('document') == request['document']:
@@ -59,14 +59,17 @@ while True:
                          answer=[], answered=False, captionStatus='captions-live',
                          audioState=['listening', 'quiet'])
         elif kind == 'notes':
-            if state['revision'] != request['revision'] or state['notes'] != request['before']:
+            if control.get('rejectNotes') or state['revision'] != request['revision'] or state['notes'] != request['before']:
                 reply.update(ok=False, status='notes-conflict')
             else:
                 state['notes'] = request['after']
                 state['revision'] += 1
                 reply['revision'] = state['revision']
         elif kind == 'stop':
-            state['phase'] = 'saved'
+            if control.get('rejectStop'):
+                reply.update(ok=False, status='bridge-busy')
+            else:
+                state['phase'] = 'saved'
         elif kind == 'pause':
             state['phase'] = 'paused'
         elif kind == 'resume':

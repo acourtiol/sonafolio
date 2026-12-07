@@ -188,32 +188,20 @@ impl UiTheme {
             Self::Light => false,
             Self::Dark => true,
         };
-        if dark {
-            Palette {
-                background: rgb(0x171e2b),
-                text: rgb(0xf5f2ea),
-                muted: rgb(0xb9c3d1),
-                surface: rgb(0x242e3e),
-                border: rgb(0x465368),
-                accent: rgb(0xf5a27f),
-                accent_hover: rgb(0xffba97),
-                on_accent: rgb(0x202d45),
-                selected: rgb(0x343e50),
-                warning: rgb(0xf5b88d),
-            }
-        } else {
-            Palette {
-                background: rgb(0xf8f6f1),
-                text: rgb(0x202d45),
-                muted: rgb(0x546273),
-                surface: rgb(0xfffdfa),
-                border: rgb(0xd5d7d6),
-                accent: rgb(0x9c432e),
-                accent_hover: rgb(0x823321),
-                on_accent: rgb(0xffffff),
-                selected: rgb(0xf4e3d8),
-                warning: rgb(0x89452e),
-            }
+        let colors = &crate::companion::ui::definition().colors;
+        let theme = if dark { &colors.dark } else { &colors.light };
+        use crate::companion::ui::color;
+        Palette {
+            background: color(&theme.canvas),
+            text: color(&theme.ink),
+            muted: color(&theme.muted),
+            surface: color(&theme.surface),
+            border: color(&theme.line),
+            accent: color(&theme.action),
+            accent_hover: rgb(if dark { 0xffba97 } else { 0x823321 }),
+            on_accent: color(&theme.on_action),
+            selected: color(&theme.selected),
+            warning: rgb(if dark { 0xf5b88d } else { 0x89452e }),
         }
     }
 }

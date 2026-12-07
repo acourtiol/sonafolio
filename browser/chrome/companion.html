@@ -10,36 +10,42 @@
 </head>
 <body>
   <header>
-    <div class="topline">
-      <h1>Sonafolio</h1>
-      <button id="privacy" type="button" hidden>Hide content</button>
+    <h1 class="wordmark" data-fr="Compagnon de réunion">Meeting companion</h1>
+    <div id="recording-status" class="livebar">
+      <span id="phase-label" role="status"></span>
+      <time id="elapsed" aria-live="off"></time>
+      <span id="source-name"></span>
     </div>
-    <p id="recording-status" role="status"></p>
+    <p id="capture-input-status" class="source-status" role="status" hidden></p>
     <p id="audio-status" role="status" hidden></p>
-    <p id="capture-input-status" role="status" hidden></p>
-    <div id="controls" class="row" hidden>
-      <button id="pause" type="button"></button>
-      <button id="reconnect" type="button" data-fr="Reconnecter l’onglet" hidden>Reconnect tab</button>
-      <button id="stop" type="button" data-fr="Arrêter et enregistrer">Stop and save</button>
+    <div class="header-actions">
+      <div id="controls" class="row" hidden>
+        <button id="pause" type="button"></button>
+        <button id="stop" type="button" data-fr="Arrêter et enregistrer">Stop and save</button>
+        <button id="reconnect" type="button" data-fr="Reconnecter l’onglet" hidden>Reconnect tab</button>
+      </div>
+      <button id="privacy" type="button" aria-controls="workspace" aria-expanded="true" hidden>Hide content</button>
     </div>
   </header>
 
+  <p id="setup-status" role="status"></p>
   <section id="setup">
-    <p id="setup-status" role="status"></p>
     <div id="setup-actions" class="row">
-      <button id="trust" type="button" data-fr="Connecter Sonafolio" hidden>Connect Sonafolio</button>
+      <a id="desktop-install" class="install-link" href="https://sonafolio.acourtiol.com/docs/install/" target="_blank" rel="noopener noreferrer" data-fr="Obtenir Sonafolio" hidden>Get Sonafolio</a>
+      <button id="trust" class="primary" type="button" data-fr="Connecter Sonafolio" hidden>Connect Sonafolio</button>
       <button id="legacy" type="button" data-fr="Ouvrir la capture classique" hidden>Open capture window</button>
       <button id="retry" type="button" data-fr="Réessayer" hidden>Retry</button>
       <button id="new-meeting" type="button" data-fr="Nouvelle réunion" hidden>New meeting</button>
       <button id="open-notebook" type="button" data-fr="Ouvrir le carnet" hidden>Open notebook</button>
     </div>
     <form id="start-form" hidden>
-      <label for="mode" data-fr="Source">Capture mode</label>
+      <label for="mode" data-fr="Source de réunion">Meeting source</label>
       <select id="mode">
         <option value="audio-only" data-fr="Audio de cet onglet + micro">This tab’s audio + microphone</option>
         <option value="slides-audio" data-fr="Audio, micro et présentation">Tab audio, microphone and slides</option>
         <option value="slides" data-fr="Présentation uniquement">Slides only</option>
       </select>
+      <p id="mode-hint" class="hint" aria-live="polite"></p>
       <details id="output-settings">
         <summary data-fr="Sortie audio">Audio output</summary>
         <label for="output" data-fr="Appareil de sortie">Output device</label>
@@ -49,17 +55,17 @@
           <span data-fr="Utiliser la sortie par défaut si le casque se déconnecte">Use the default output if the headset disconnects</span>
         </label>
       </details>
-      <button class="primary" id="start" type="submit" data-fr="Démarrer">Start</button>
+      <button class="primary" id="start" type="submit" data-fr="Démarrer l’enregistrement">Start recording</button>
     </form>
   </section>
 
   <div id="workspace" hidden>
     <nav id="tabs" role="tablist" aria-label="Meeting workspace">
-      <button id="tab-notes" type="button" role="tab" aria-controls="notes-panel" data-view="notes" data-fr="Notes">Notes</button>
-      <button id="tab-prep" type="button" role="tab" aria-controls="prep-panel" data-view="prep" data-fr="Préparation">Prep</button>
-      <button id="tab-transcript" type="button" role="tab" aria-controls="transcript-panel" data-view="transcript" data-fr="Transcription">Transcript</button>
-      <button id="tab-summary" type="button" role="tab" aria-controls="summary-panel" data-view="summary" data-fr="Résumé">Summary</button>
-      <button id="tab-ask" type="button" role="tab" aria-controls="ask-panel" data-view="ask" data-fr="Question">Ask</button>
+      <button id="tab-notes" type="button" role="tab" aria-controls="notes-panel" data-view="notes"><span class="tab-icon" aria-hidden="true"></span><span>Notes</span></button>
+      <button id="tab-prep" type="button" role="tab" aria-controls="prep-panel" data-view="prep"><span class="tab-icon" aria-hidden="true"></span><span data-fr="Préparation">Prep</span></button>
+      <button id="tab-transcript" type="button" role="tab" aria-controls="transcript-panel" data-view="transcript"><span class="tab-icon" aria-hidden="true"></span><span data-fr="Transcription">Transcript</span></button>
+      <button id="tab-summary" type="button" role="tab" aria-controls="summary-panel" data-view="summary"><span class="tab-icon" aria-hidden="true"></span><span data-fr="Résumé">Recap</span></button>
+      <button id="tab-ask" type="button" role="tab" aria-controls="ask-panel" data-view="ask"><span class="tab-icon" aria-hidden="true"></span><span data-fr="Question">Ask</span></button>
     </nav>
 
     <section id="notes-panel" role="tabpanel" aria-labelledby="tab-notes">
@@ -81,7 +87,7 @@
       <ol id="transcript" tabindex="0"></ol>
     </section>
     <section id="summary-panel" role="tabpanel" aria-labelledby="tab-summary">
-      <h2 data-fr="Résumé jusqu’ici">Summary so far</h2>
+      <h2 data-fr="Résumé jusqu’ici">Recap so far</h2>
       <p id="summary-status" role="status"></p>
       <ul id="recap"></ul>
       <button id="summary-settings" type="button" data-fr="Configurer l’assistant local" hidden>Set up local assistant</button>

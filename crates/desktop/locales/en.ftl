@@ -1867,7 +1867,7 @@ companion-title = Meeting companion
 companion-notes = Notes
 companion-prep = Prep
 companion-transcript = Transcript
-companion-summary = Summary
+companion-summary = Recap
 companion-ask = Ask
 companion-revoke = Disconnect trusted Chrome profiles
 companion-trust-prompt = Allow this Chrome profile to start selected meeting captures and show their private notes and transcript?
@@ -2062,5 +2062,8 @@ find-runtime-download = Find download
 download-awaiting-assistant-model = Install an assistant model to test this engine.
 rocm-fallback-in-use = Using { $backend } while ROCm is unavailable.
 
+open-meeting-companion = Open meeting companion
+source-options = Source options
+companion-private-notes = Private notes
 repair-chrome-connection = Repair Chrome connection
 chrome-connection-repaired = Chrome connection repaired. Open Sonafolio from the toolbar on your meeting tab.

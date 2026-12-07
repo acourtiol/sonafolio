@@ -3,8 +3,76 @@ import { nativeStatus } from "./native-channel.js";
 import { normalizedCrop } from "./capture-utils.js";
 
 const ui = Object.fromEntries([...document.querySelectorAll("[id]")].map(node => [node.id, node]));
+const header = document.querySelector("header");
+const updateHeaderHeight = () => document.documentElement.style.setProperty("--companion-header-height", `${header.getBoundingClientRect().height}px`);
+new ResizeObserver(updateHeaderHeight).observe(header);
+updateHeaderHeight();
 const fr = navigator.language.toLowerCase().startsWith("fr");
 const tr = (en, french) => fr ? french : en;
+const revealUnsavedNotes = tr("Show content to review your unsaved notes.", "Affichez le contenu pour vérifier vos notes non enregistrées.");
+const revealNotesToCopy = tr("Show content to copy your unsaved notes before closing.", "Affichez le contenu pour copier vos notes non enregistrées avant de fermer.");
+let companionUI;
+const colorScheme = matchMedia("(prefers-color-scheme: dark)");
+function applyUIPalette() {
+  if (!companionUI?.colors) return;
+  const palette = colorScheme.matches ? companionUI.colors.dark : companionUI.colors.light;
+  for (const [key, value] of Object.entries(palette)) document.documentElement.style.setProperty(`--${key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)}`, value);
+}
+colorScheme.addEventListener("change", applyUIPalette);
+function decorateButton(button, icon) {
+  if (!button || !companionUI?.icons?.[icon]) return;
+  let mark = button.querySelector(":scope > .action-icon");
+  if (!mark) { mark = document.createElement("span"); mark.className = "action-icon"; mark.setAttribute("aria-hidden", "true"); button.prepend(mark); }
+  if (mark.dataset.icon === icon) return;
+  mark.dataset.icon = icon;
+  mark.innerHTML = companionUI.icons[icon];
+  if (mark.firstElementChild?.getAttribute("stroke") === "black") mark.firstElementChild.setAttribute("stroke", "currentColor");
+  mark.querySelectorAll("[stroke='black']").forEach(node => node.setAttribute("stroke", "currentColor"));
+}
+async function loadCompanionUI() {
+  try {
+    const response = await fetch(chrome.runtime.getURL("companion-ui.json"));
+    if (!response.ok) return;
+    companionUI = await response.json();
+    applyUIPalette();
+    let index = 0;
+    for (const tab of companionUI.tabs) {
+      const button = ui[`tab-${tab.id}`];
+      if (!button) continue;
+      button.querySelector(".tab-icon").innerHTML = companionUI.icons[tab.icon] || "";
+      button.querySelector(".tab-icon svg")?.setAttribute("focusable", "false");
+      button.querySelector(".tab-icon svg")?.setAttribute("aria-hidden", "true");
+      if (button.querySelector(".tab-icon svg")?.getAttribute("stroke") === "black") button.querySelector(".tab-icon svg").setAttribute("stroke", "currentColor");
+      button.querySelector(".tab-icon svg")?.querySelectorAll("[stroke='black']").forEach(node => node.setAttribute("stroke", "currentColor"));
+      button.lastElementChild.textContent = tab.label[fr ? "fr" : "en"];
+      if (ui.tabs.children[index] !== button) ui.tabs.insertBefore(button, ui.tabs.children[index] ?? null);
+      index++;
+    }
+    for (const [id, icon] of [["start", "record"], ["stop", "stop"], ["pause", phase === "paused" ? "resume" : "pause"], ["privacy", hidden ? "show" : "hide"], ["agenda", "calendar"], ["choose-output", "speaker"], ["retry", "link"], ["trust", "link"], ["open-notebook", "notes"], ["new-meeting", "record"], ["reconnect", "link"], ["ask", "ask"]]) decorateButton(ui[id], icon);
+  } catch { /* Keep readable text and CSS defaults if a local UI asset is unavailable. */ }
+}
+void loadCompanionUI();
+
+function updateText(node, value) {
+  if (node.textContent !== value) node.textContent = value;
+}
+
+function updateButtonLabel(button, value) {
+  const text = button.lastChild;
+  if (text?.nodeType === Node.TEXT_NODE) {
+    if (text.nodeValue !== value) text.nodeValue = value;
+  } else {
+    button.append(value);
+  }
+}
+
+function updateRecordingStatus(label, elapsed) {
+  updateText(ui["phase-label"], label);
+  const timer = ui.elapsed;
+  timer.hidden = elapsed === undefined;
+  if (!timer.hidden) updateText(timer, clock(elapsed));
+}
+
 if (fr) {
   document.documentElement.lang = "fr";
   for (const node of document.querySelectorAll("[data-fr]")) node.textContent = node.dataset.fr;
@@ -72,6 +140,7 @@ let captureMode;
 let hidden = false;
 let following = true;
 let polling = false;
+let disconnected = false;
 let starting = false;
 let mediaActive = false;
 let noteBase = "";
@@ -133,16 +202,21 @@ port.onMessage.addListener(reply => {
   }
 });
 port.onDisconnect.addListener(() => {
+  disconnected = true;
   for (const resolve of pending.values()) resolve({ ok: false, status: "tab-changed" });
   pending.clear();
   ui["setup-status"].textContent = status("tab-changed");
-  connected = linked = mediaActive = false;
-  ui.workspace.hidden = ui.controls.hidden = ui["start-form"].hidden = true;
+  connected = linked = false;
+  clearRecordingStatus();
+  ui.workspace.hidden = ui.privacy.hidden = ui.setup.hidden = true;
   if (ui.note.value !== noteBase) {
-    ui.workspace.hidden = false;
+    ui.workspace.hidden = hidden;
+    ui.privacy.hidden = false;
     select("notes");
+    for (const tab of ui.tabs.querySelectorAll("[data-view]")) tab.disabled = tab.dataset.view !== "notes";
     ui.note.readOnly = true;
     ui["note-status"].textContent = tr("Copy your unsaved changes before closing.", "Copiez vos modifications avant de fermer.");
+    if (hidden) updateText(ui["setup-status"], revealNotesToCopy);
   }
 });
 
@@ -157,12 +231,22 @@ function select(view) {
   if (view === "transcript" && following) jump();
 }
 select("prep");
+function updateModeHint() {
+  const hints = {
+    "audio-only": tr("Captures audio from this meeting tab and your microphone.", "Capture le son de cet onglet de réunion et votre micro."),
+    "slides-audio": tr("Captures meeting audio, your microphone, and presentation changes from this tab.", "Capture le son de la réunion, votre micro et les changements de présentation de cet onglet."),
+    slides: tr("Captures presentation changes from the active meeting tab.", "Capture les changements de présentation de l’onglet de réunion actif.")
+  };
+  ui["mode-hint"].textContent = hints[ui.mode.value] || "";
+}
+ui.mode.addEventListener("change", updateModeHint);
+updateModeHint();
 ui.tabs.addEventListener("click", event => {
   const button = event.target.closest("[data-view]");
   if (button) select(button.dataset.view);
 });
 ui.tabs.addEventListener("keydown", event => {
-  const tabs = [...ui.tabs.querySelectorAll("button")];
+  const tabs = [...ui.tabs.querySelectorAll("button:not(:disabled)")];
   const index = tabs.indexOf(event.target);
   if (index < 0 || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
   event.preventDefault();
@@ -174,42 +258,83 @@ ui.tabs.addEventListener("keydown", event => {
 ui.privacy.addEventListener("click", () => {
   hidden = !hidden;
   ui.workspace.hidden = hidden;
-  ui.privacy.textContent = hidden ? tr("Show content", "Afficher le contenu") : tr("Hide content", "Masquer le contenu");
+  ui.privacy.setAttribute("aria-expanded", String(!hidden));
+  updateButtonLabel(ui.privacy, hidden ? tr("Show content", "Afficher le contenu") : tr("Hide content", "Masquer le contenu"));
+  decorateButton(ui.privacy, hidden ? "show" : "hide");
+  const prompt = ui["setup-status"].textContent;
+  if (!hidden && (prompt === revealUnsavedNotes || prompt === revealNotesToCopy)) {
+    updateText(ui["setup-status"], disconnected ? status("tab-changed") : "");
+    select("notes");
+  }
 });
 
 function controls() {
   const live = ["recording", "paused"].includes(phase);
+  ui.setup.hidden = live;
   ui.controls.hidden = !live;
-  ui.pause.textContent = phase === "paused" ? tr("Resume", "Reprendre") : tr("Pause", "Pause");
+  updateButtonLabel(ui.pause, phase === "paused" ? tr("Resume", "Reprendre") : tr("Pause", "Pause"));
+  ui.pause.dataset.icon = phase === "paused" ? "resume" : "pause";
+  decorateButton(ui.pause, ui.pause.dataset.icon);
+  ui.stop.dataset.icon = "stop";
+  decorateButton(ui.stop, "stop");
   ui.reconnect.hidden = !live || phase === "paused" || mediaActive || starting;
   ui["audio-status"].hidden = !live;
   ui["open-notebook"].hidden = phase !== "saved";
   ui["new-meeting"].hidden = phase !== "saved";
   ui["recording-status"].dataset.live = String(phase === "recording");
+  ui["recording-status"].dataset.state = phase || "";
   ui.cues.hidden = !live || !mediaActive;
   ui.slides.hidden = !live || !mediaActive || captureMode === "audio-only";
 }
 
+function clearRecordingStatus() {
+  phase = undefined;
+  mediaActive = false;
+  controls();
+  updateRecordingStatus("");
+  updateText(ui["source-name"], "");
+  updateText(ui["audio-status"], "");
+  ui["capture-input-status"].hidden = true;
+}
+
 async function hello() {
   const reply = await call("hello");
+  if (disconnected) return;
   connected = reply.ok;
   ui.trust.hidden = reply.status !== "trust-required";
   ui.legacy.hidden = reply.ok || reply.companion === 1 || reply.status !== "invalid-message";
-  ui.retry.hidden = reply.ok;
+  ui.retry.hidden = reply.ok || !ui.trust.hidden;
+  ui["desktop-install"].hidden = reply.status !== "host-missing";
   if (!reply.ok) {
-    ui["setup-status"].textContent = status(reply.status);
+    linked = false;
+    clearRecordingStatus();
+    ui.workspace.hidden = ui.privacy.hidden = true;
+    const message = reply.status === "host-missing"
+      ? tr("Chrome can’t find Sonafolio. Already installed? Open Settings → Connections → Repair Chrome connection.", "Chrome ne trouve pas Sonafolio. Déjà installé ? Ouvrez Paramètres → Connexions → Réparer la connexion Chrome.")
+      : reply.status === "trust-required"
+        ? tr("Connect this Chrome profile, then approve it in the Sonafolio desktop app.", "Connectez ce profil Chrome, puis approuvez-le dans l’application Sonafolio.")
+        : status(reply.status);
+    updateText(ui["setup-status"], message);
     ui["start-form"].hidden = true;
     return;
   }
   ui["setup-status"].textContent = "";
   linked = reply.status === "connected";
+  if (!linked) {
+    clearRecordingStatus();
+    ui.workspace.hidden = ui.privacy.hidden = true;
+  }
   const provider = reply.provider || "";
-  ui["recording-status"].textContent = provider;
+  updateText(ui["source-name"], provider);
+  if (!linked) updateRecordingStatus(tr("Ready to record", "Prêt à enregistrer"));
   ui["start-form"].hidden = linked;
-  ui["start"].textContent = reply.active ? tr("Connect to recording", "Connecter à l’enregistrement") : tr("Start", "Démarrer");
+  updateButtonLabel(ui.start, reply.active ? tr("Connect to recording", "Connecter à l’enregistrement") : tr("Start recording", "Démarrer l’enregistrement"));
   const existing = ui.mode.querySelector('[value="slides"]');
   existing.disabled = !reply.active;
-  if (existing.selected && existing.disabled) ui.mode.value = "audio-only";
+  if (existing.selected && existing.disabled) {
+    ui.mode.value = "audio-only";
+    updateModeHint();
+  }
   if (reply.prep || linked) {
     ui.workspace.hidden = hidden;
     ui.privacy.hidden = false;
@@ -225,7 +350,7 @@ function disableUnavailableTabs(idle) {
 }
 
 async function poll() {
-  if (polling) return;
+  if (polling || disconnected) return;
   polling = true;
   try {
     if (!linked) {
@@ -233,6 +358,7 @@ async function poll() {
       return;
     }
     const reply = await call("snapshot", { cursor, summary: showing === "summary" && !hidden && !document.hidden, view: showing });
+    if (disconnected) return;
     if (!reply.ok) {
       ui["setup-status"].textContent = status(reply.status);
       ui["capture-input-status"].hidden = true;
@@ -261,11 +387,11 @@ async function poll() {
         waiting: tr("Waiting for audio", "En attente de son"),
       })[state] ?? tr("Unknown", "Inconnu");
       const message = tr("Microphone", "Micro") + " · " + label(states[0])
-        + "    " + tr("Meeting audio", "Son de la réunion") + " · " + label(states[1]);
+        + "  |  " + tr("Meeting audio", "Son de la réunion") + " · " + label(states[1]);
       if (audio.textContent !== message) audio.textContent = message;
     }
     if (phase === "saved" || phase === "saving") {
-      ui["recording-status"].textContent = phase === "saved" ? tr("Saved on this device", "Enregistré sur cet appareil") : tr("Saving…", "Enregistrement…");
+      updateRecordingStatus(phase === "saved" ? tr("Recording saved", "Enregistrement sauvegardé") : tr("Saving…", "Enregistrement…"));
       ui["start-form"].hidden = true;
       disableUnavailableTabs(true);
       ui.workspace.hidden = true;
@@ -276,7 +402,7 @@ async function poll() {
     ui.workspace.hidden = hidden;
     ui.privacy.hidden = false;
     disableUnavailableTabs(false);
-    ui["recording-status"].textContent = (phase === "paused" ? tr("Paused", "En pause") : tr("Recording", "Enregistrement")) + " · " + clock(reply.elapsed);
+    updateRecordingStatus(phase === "paused" ? tr("Paused", "En pause") : tr("Recording", "Enregistrement"), reply.elapsed);
     ui["caption-status"].textContent = [status(reply.captionStatus), status(reply.speakerStatus)].filter(Boolean).join(" · ");
     ui.prep.textContent = reply.prep || tr("Choose a meeting in Agenda to see its preparation.", "Choisissez une réunion dans l’ordre du jour.");
     cursor = reply.cursor;
@@ -427,11 +553,13 @@ async function saveNote() {
   const after = ui.note.value;
   const reply = await call("notes", { before: noteBase, after, revision: noteRevision });
   notesSaving = false;
+  if (disconnected) return;
   if (reply.ok) {
     noteBase = after;
     noteRevision = reply.revision;
     ui["note-status"].textContent = tr("Saved on this device", "Enregistré sur cet appareil");
     if (ui.note.value !== noteBase) void saveNote();
+    else if (ui["setup-status"].textContent === revealUnsavedNotes) updateText(ui["setup-status"], "");
   } else if (reply.status === "notes-conflict") {
     setConflict();
   } else {
@@ -496,14 +624,30 @@ ui.pause.addEventListener("click", async () => {
   await poll();
 });
 ui.stop.addEventListener("click", async () => {
-  await saveNote();
-  if (notesSaving || ui.note.value !== noteBase) {
-    ui["note-status"].textContent = tr("Save or copy your draft before stopping.", "Enregistrez ou copiez votre brouillon avant d’arrêter.");
-    select("notes");
-    return;
+  if (ui.stop.disabled) return;
+  ui.stop.disabled = true;
+  try {
+    await saveNote();
+    if (disconnected) return;
+    if (notesSaving || ui.note.value !== noteBase) {
+      ui["note-status"].textContent = tr("Save or copy your draft before stopping.", "Enregistrez ou copiez votre brouillon avant d’arrêter.");
+      if (hidden) updateText(ui["setup-status"], revealUnsavedNotes);
+      else select("notes");
+      return;
+    }
+    const reply = await call("stop");
+    if (disconnected) return;
+    if (!reply.ok) {
+      updateText(ui["setup-status"], status(reply.status));
+      return;
+    }
+    updateText(ui["setup-status"], "");
+    phase = "saving";
+    updateRecordingStatus(tr("Saving…", "Enregistrement…"));
+    controls();
+  } finally {
+    ui.stop.disabled = false;
   }
-  const reply = await call("stop");
-  if (reply.ok) { phase = "saving"; controls(); }
 });
 ui["open-notebook"].addEventListener("click", () => void call("open-notebook"));
 ui["new-meeting"].addEventListener("click", async () => {

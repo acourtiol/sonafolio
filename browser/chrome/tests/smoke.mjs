@@ -2,7 +2,7 @@
 // Requires Node 22+, Python 3 and agent-browser. No real meeting or user profile is opened.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, mkdir, readFile, writeFile, copyFile, chmod, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile, copyFile, chmod, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +27,7 @@ const extension = resolve(here, "..");
 const id = "dpcehelioamjefefinbbbmmglebpobae";
 const root = await mkdtemp(join(tmpdir(), "sonafolio-browser-smoke-"));
 const profile = join(root, "profile");
+const hostManifest = join(profile, "NativeMessagingHosts", "ai.sonafolio.meeting.json");
 const session = "sonafolio-smoke-" + process.pid;
 const measurements = [];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -95,7 +96,11 @@ async function click(sessionId, selector) {
 }
 async function targets() { return (await cdp.call("Target.getTargets")).targetInfos; }
 async function attach(targetId) { return (await cdp.call("Target.attachToTarget", { targetId, flatten: true })).sessionId; }
-async function control(sessionId, paused = false, legacyPackets = false) { await writeFile(join(profile, "control.json"), JSON.stringify({ sessionId, paused, legacyPackets })); }
+async function control(sessionId, paused = false, legacyPackets = false, companion = {}) {
+  const next = join(profile, "control.next.json");
+  await writeFile(next, JSON.stringify({ sessionId, paused, legacyPackets, ...companion }));
+  await rename(next, join(profile, "control.json"));
+}
 async function events() {
   try { return (await readFile(join(profile, "events.jsonl"), "utf8")).trim().split("\n").filter(Boolean).map(JSON.parse); }
   catch { return []; }
@@ -170,13 +175,35 @@ async function openMeetingPanel(targetId) {
 
 async function exerciseCompanion() {
   await control("companion-silent");
+  const manifest = JSON.parse(await readFile(hostManifest, "utf8"));
+  await rm(hostManifest);
   const source = await callPage("https://meet.google.com/abc-defg-hij");
   let panel = await openMeetingPanel(source.targetId);
+  await waitFor(panel.sessionId, "!document.getElementById('desktop-install').hidden && document.getElementById('setup-status').textContent.includes('Repair Chrome connection')", "missing desktop host offers installation and repair");
+  await writeFile(hostManifest, JSON.stringify({ ...manifest, allowed_origins: ["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"] }));
+  await waitFor(panel.sessionId, "document.getElementById('desktop-install').hidden && !document.getElementById('retry').hidden && document.getElementById('setup-status').textContent.includes('Update the desktop app')", "forbidden host offers update and repair");
+  await writeFile(hostManifest, JSON.stringify(manifest));
+  await waitFor(panel.sessionId, "Boolean(document.querySelector('#tab-notes .tab-icon svg'))", "shared pictogram navigation");
+  assert.equal(await evaluate(panel.sessionId, "getComputedStyle(document.documentElement).getPropertyValue('--selected').trim() !== ''"), true, "shared companion palette is loaded");
   await waitFor(panel.sessionId, "!document.getElementById('trust').hidden", "desktop trust action");
   await click(panel.sessionId, "#trust");
   await waitFor(panel.sessionId, "!document.getElementById('start-form').hidden", "ready to start");
+  assert.ok((await evaluate(panel.sessionId, "document.getElementById('mode-hint').textContent")).includes("microphone"), "capture mode explains its sources before Start");
+  await waitFor(panel.sessionId, "!document.getElementById('workspace').hidden && ['notes','transcript','summary','ask'].every(name => document.getElementById('tab-' + name).disabled)", "only Prep is available before recording");
+  await evaluate(panel.sessionId, "document.getElementById('tab-prep').focus()");
+  await cdp.call("Input.dispatchKeyEvent", {
+    type: "rawKeyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39,
+  }, panel.sessionId);
+  assert.equal(await evaluate(panel.sessionId, "document.activeElement.id"), "tab-prep", "arrow keys skip disabled tabs");
   await click(panel.sessionId, "#start");
   await waitFor(panel.sessionId, "document.getElementById('recording-status').dataset.live === 'true' && document.getElementById('reconnect').hidden", "active tab audio capture");
+  assert.ok(await evaluate(panel.sessionId, "document.documentElement.scrollWidth <= innerWidth"), "live companion fits the side panel");
+  await evaluate(panel.sessionId, "document.getElementById('tab-notes').focus()");
+  await cdp.call("Input.dispatchKeyEvent", {
+    type: "rawKeyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39,
+  }, panel.sessionId);
+  await waitFor(panel.sessionId, "document.getElementById('tab-prep').getAttribute('aria-selected') === 'true'", "keyboard navigation to Prep");
+  await click(panel.sessionId, "#tab-notes");
   await evaluate(panel.sessionId, `(()=>{const note=document.getElementById('note');note.value='Fixture private note';note.dispatchEvent(new Event('input'));})()`);
   await waitFor(panel.sessionId, "!document.getElementById('capture-input-status').hidden && document.getElementById('capture-input-status').textContent.includes('Meeting audio · Quiet')", "separate microphone and meeting audio status");
   await waitFor(panel.sessionId, "document.getElementById('note-status').textContent.includes('Saved')", "private note acknowledgement");
@@ -195,11 +222,27 @@ async function exerciseCompanion() {
   panel = await openMeetingPanel(source.targetId);
   await waitFor(panel.sessionId, "document.getElementById('note')?.value === 'Fixture private note'", "restored private note");
   await click(panel.sessionId, "#pause");
-  await waitFor(panel.sessionId, "document.getElementById('recording-status').textContent.includes('Paused')", "paused recording");
+  await waitFor(panel.sessionId, "document.getElementById('recording-status').dataset.state === 'paused' && document.querySelector('#pause .action-icon')?.dataset.icon === 'resume'", "paused recording with Resume control");
   await waitFor(workerSession, "(async()=> !(await chrome.tabCapture.getCapturedTabs()).some(tab => ['active', 'pending'].includes(tab.status)) && !(await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT']})).length)()", "capture stopped");
   await click(panel.sessionId, "#pause");
 
   await waitFor(workerSession, "(async()=> (await chrome.tabCapture.getCapturedTabs()).some(tab => tab.status === 'active'))()", "tab captured after Resume");
+  await control("companion-silent", false, false, { rejectNotes: true, rejectStop: true });
+  await click(panel.sessionId, "#tab-notes");
+  await evaluate(panel.sessionId, `(()=>{const note=document.getElementById('note');note.value='Unsent private draft';note.dispatchEvent(new Event('input'));})()`);
+  await waitFor(panel.sessionId, "!document.getElementById('use-saved').hidden", "fixture note conflict");
+  await click(panel.sessionId, "#tab-prep");
+  await click(panel.sessionId, "#privacy");
+  await waitFor(panel.sessionId, "document.getElementById('workspace').hidden && document.getElementById('privacy').getAttribute('aria-expanded') === 'false' && document.querySelector('#privacy .action-icon')?.dataset.icon === 'show'", "private workspace collapsed");
+  await click(panel.sessionId, "#stop");
+  await waitFor(panel.sessionId, "document.getElementById('setup-status').textContent.includes('Show content') && document.getElementById('workspace').hidden", "stopping keeps the unsaved draft hidden");
+  await click(panel.sessionId, "#privacy");
+  await waitFor(panel.sessionId, "document.getElementById('tab-notes').getAttribute('aria-selected') === 'true' && !document.getElementById('workspace').hidden && !document.getElementById('setup-status').textContent && document.getElementById('privacy').getAttribute('aria-expanded') === 'true' && document.querySelector('#privacy .action-icon')?.dataset.icon === 'hide'", "show content takes the user to the draft and clears the prompt");
+  await click(panel.sessionId, "#use-saved");
+  await waitFor(panel.sessionId, "document.getElementById('note').value === 'Fixture private note'", "discard fixture draft");
+  await click(panel.sessionId, "#stop");
+  await waitFor(panel.sessionId, "document.getElementById('setup-status').textContent.includes('busy') && !document.getElementById('stop').disabled", "a failed stop offers a retry");
+  await control("companion-silent");
   await click(panel.sessionId, "#stop");
   await waitFor(panel.sessionId, "!document.getElementById('open-notebook').hidden", "saved notebook");
   await waitFor(workerSession, "(async()=> !(await chrome.tabCapture.getCapturedTabs()).some(tab => ['active', 'pending'].includes(tab.status)) && !(await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT']})).length)()", "capture stopped");
@@ -207,11 +250,21 @@ async function exerciseCompanion() {
   panel = await openMeetingPanel(zoom.targetId);
   await waitFor(panel.sessionId, "!document.getElementById('start-form').hidden", "Zoom web start");
   assert.ok(!(await evaluate(panel.sessionId, "document.body.innerText")).includes("Fixture private note"));
+  await waitFor(panel.sessionId, "document.querySelector('#start .action-icon svg') && !document.getElementById('start').disabled", "Zoom web controls ready");
   await click(panel.sessionId, "#start");
   await waitFor(workerSession, "(async()=> (await chrome.tabCapture.getCapturedTabs()).some(tab => tab.status === 'active'))()", "Zoom web tab captured");
   await cdp.call("Page.navigate", { url: "about:blank" }, zoom.sessionId);
   await waitFor(workerSession, "(async()=> !(await chrome.tabCapture.getCapturedTabs()).some(tab => ['active', 'pending'].includes(tab.status)) && !(await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT']})).length)()", "navigation revoked capture");
-  console.log("Chrome companion passed silent fixture: trust, Start, notes, citations, close/reopen, pause, Resume, Stop, Zoom web and navigation revocation.");
+  const recovery = await callPage("https://meet.google.com/xyz-abcd-efg");
+  panel = await openMeetingPanel(recovery.targetId);
+  await waitFor(panel.sessionId, "!document.getElementById('start-form').hidden && document.querySelector('#start .action-icon svg')", "ready to start recovery fixture");
+  await evaluate(panel.sessionId, "document.getElementById('start').click()");
+  await waitFor(panel.sessionId, "document.getElementById('recording-status').dataset.state === 'recording'", "recovery fixture recording");
+  await click(panel.sessionId, "#pause");
+  await waitFor(panel.sessionId, "document.getElementById('recording-status').dataset.state === 'paused'", "recovery fixture paused");
+  await control("companion-silent", false, false, { requireTrust: true });
+  await waitFor(panel.sessionId, "['setup','trust'].every(id => !document.getElementById(id).hidden) && ['controls','workspace','privacy'].every(id => document.getElementById(id).hidden)", "approval visible after losing profile trust");
+  console.log("Chrome companion passed silent fixture: trust, keyboard navigation, Start, notes, citations, close/reopen, privacy and draft recovery, Pause, Resume, Stop retry, Zoom web, and navigation/trust revocation.");
 }
 
 async function selectCrop(sessionId) {
@@ -372,7 +425,7 @@ try {
   const fixture = join(profile, "native-fixture.py");
   await copyFile(join(here, "native-fixture.py"), fixture); await chmod(fixture, 0o700);
   await control("setup");
-  await writeFile(join(profile, "NativeMessagingHosts", "ai.sonafolio.meeting.json"), JSON.stringify({
+  await writeFile(hostManifest, JSON.stringify({
     name: "ai.sonafolio.meeting", description: "Isolated Sonafolio synthetic test peer", path: fixture,
     type: "stdio", allowed_origins: [`chrome-extension://${id}/`]
   }));

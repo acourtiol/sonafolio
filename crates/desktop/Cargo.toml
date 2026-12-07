@@ -74,7 +74,7 @@ windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Secu
 gpui-platform = { package = "gpui-pre-platform", version = "0.3.15", features = ["runtime_shaders"] }
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSView", "NSWindow", "NSWorkspace", "block2", "std"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSApplication", "NSView", "NSWindow", "NSWorkspace", "block2", "std"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSError", "NSNotification", "NSFileManager", "NSOperation", "NSString", "NSURL", "block2", "std"] }
 raw-window-handle = "=0.6.2"
 security-framework = "3.7"

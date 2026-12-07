@@ -1654,7 +1654,17 @@ impl RecordingPanel {
                     self.meeting_audio.preference() == Some(AudioPreference::Browser),
                     |s| s.children(reader.render_chrome_setup(cx)),
                 )
-                .child(self.render_audio_setup_actions(cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_3()
+                        .child(self.render_audio_setup_actions(cx))
+                        .when(!reader.chrome_owns_recording(), |actions| {
+                            actions.child(reader.companion_button(cx))
+                        }),
+                )
                 .when_some(
                     self.notepad
                         .as_ref()
