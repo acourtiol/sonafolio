@@ -10,6 +10,7 @@ use sonafolio_notebook::{
     search::{SearchHit, SearchQuery},
     semantic_search::{self, Chunk, ScoredHit, VectorCache},
 };
+use sonafolio_speech::managed_runtime::Compute;
 use sonafolio_speech::{catalog::EmbeddingModel, verify_embedding_model};
 use std::{
     collections::HashMap,
@@ -33,6 +34,7 @@ pub(super) struct Configuration {
     pub executable: PathBuf,
     pub weights: PathBuf,
     pub model: EmbeddingModel,
+    pub gpu_backend: Option<Compute>,
 }
 
 pub(super) struct Material {
@@ -151,6 +153,7 @@ struct Loaded {
     configuration: Configuration,
     stamp: (Option<SystemTime>, Option<SystemTime>),
     session: Session,
+    using_gpu: bool,
 }
 
 fn run_worker(mailbox: &Mailbox) {
@@ -213,12 +216,17 @@ fn run(loaded: &mut Option<Loaded>, work: &Work) -> Result<Output, SummaryError>
     }
     let query = &work.material.query.text;
     let query = &query[..query.floor_char_boundary(MAX_QUERY_BYTES)];
-    let query_vector = connection(loaded, &work.config, &work.cancel)?
-        .embed(InputKind::Query, &[query], &work.cancel)?
-        .pop()
-        .ok_or_else(|| {
-            SummaryError::Generation("The local search model did not return a query vector.".into())
-        })?;
+    let query_vector = embed(
+        loaded,
+        &work.config,
+        InputKind::Query,
+        &[query],
+        &work.cancel,
+    )?
+    .pop()
+    .ok_or_else(|| {
+        SummaryError::Generation("The local search model did not return a query vector.".into())
+    })?;
     let mut ranked = Vec::<(usize, ScoredHit)>::new();
     let mut indexed = 0;
     let mut rebuild_failed = false;
@@ -314,7 +322,9 @@ fn embed_passages(
         chunks,
         &work.cancel,
         |texts| {
-            connection(loaded, &work.config, &work.cancel)?.embed(
+            embed(
+                loaded,
+                &work.config,
                 InputKind::Passage,
                 texts,
                 &work.cancel,
@@ -353,20 +363,117 @@ fn connection<'a>(
                 SummaryError::Generation("The local search model could not be verified.".into())
             }
         })?;
-        let session = Session::start(
-            &config.executable,
-            &config.weights,
-            config.model.into(),
-            config.model.dimensions(),
-            cancel,
-        )?;
+        let gpu = if let Some(backend) = config.gpu_backend {
+            Session::start_with_gpu_offload(
+                &config.executable,
+                &config.weights,
+                config.model.into(),
+                config.model.dimensions(),
+                backend,
+                cancel,
+            )
+            .and_then(|mut session| {
+                qualify_gpu_embeddings(&mut session, config, cancel)?;
+                Ok(session)
+            })
+            .ok()
+        } else {
+            None
+        };
+        let using_gpu = gpu.is_some();
+        let session = match gpu {
+            Some(session) => session,
+            None => cpu_session(config, cancel)?,
+        };
         *loaded = Some(Loaded {
             configuration: config.clone(),
             stamp,
             session,
+            using_gpu,
         });
     }
     Ok(&mut loaded.as_mut().expect("the local model is ready").session)
+}
+
+fn cpu_session(config: &Configuration, cancel: &AtomicBool) -> Result<Session, SummaryError> {
+    Session::start(
+        &config.executable,
+        &config.weights,
+        config.model.into(),
+        config.model.dimensions(),
+        cancel,
+    )
+}
+
+fn embed(
+    loaded: &mut Option<Loaded>,
+    config: &Configuration,
+    kind: InputKind,
+    texts: &[&str],
+    cancel: &AtomicBool,
+) -> Result<Vec<Vec<f32>>, SummaryError> {
+    let result = connection(loaded, config, cancel)?.embed(kind, texts, cancel);
+    if result
+        .as_ref()
+        .is_err_and(|e| !matches!(e, SummaryError::Cancelled))
+        && let Some(loaded) = loaded.as_mut().filter(|loaded| loaded.using_gpu)
+    {
+        loaded.session = cpu_session(config, cancel)?;
+        loaded.using_gpu = false;
+        return loaded.session.embed(kind, texts, cancel);
+    }
+    result
+}
+
+fn qualify_gpu_embeddings(
+    gpu: &mut Session,
+    config: &Configuration,
+    cancel: &AtomicBool,
+) -> Result<(), SummaryError> {
+    const QUERIES: [&str; 2] = [
+        "When is the project delivery scheduled?",
+        "Who owns the remaining test action?",
+    ];
+    const PASSAGES: [&str; 2] = [
+        "The team plans to deliver the project on Friday.",
+        "Morgan will complete the remaining tests by Wednesday.",
+    ];
+    let mut cpu = cpu_session(config, cancel)?;
+    for (kind, texts) in [
+        (InputKind::Query, QUERIES.as_slice()),
+        (InputKind::Passage, PASSAGES.as_slice()),
+    ] {
+        let expected = cpu.embed(kind, texts, cancel)?;
+        let actual = gpu.embed(kind, texts, cancel)?;
+        if expected.len() != actual.len()
+            || expected
+                .iter()
+                .zip(&actual)
+                .any(|(left, right)| !embedding_vectors_match(left, right))
+        {
+            return Err(SummaryError::Generation(
+                "GPU embedding parity check failed for the selected model.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn embedding_vectors_match(left: &[f32], right: &[f32]) -> bool {
+    if left.is_empty() || left.len() != right.len() {
+        return false;
+    }
+    let mut dot = 0.0f64;
+    let mut left_norm = 0.0f64;
+    let mut right_norm = 0.0f64;
+    for (&left, &right) in left.iter().zip(right) {
+        let left = f64::from(left);
+        let right = f64::from(right);
+        dot += left * right;
+        left_norm += left * left;
+        right_norm += right * right;
+    }
+    left_norm > 0.0 && right_norm > 0.0 && dot / (left_norm.sqrt() * right_norm.sqrt()) >= 0.995
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
@@ -404,8 +511,7 @@ pub(super) fn ask_ranks(
         cancel,
         RESULT_LIMIT,
         || {
-            connection(&mut loaded, config, cancel)?
-                .embed(InputKind::Query, &[query], cancel)?
+            embed(&mut loaded, config, InputKind::Query, &[query], cancel)?
                 .pop()
                 .ok_or_else(|| {
                     SummaryError::Generation(
@@ -441,6 +547,18 @@ pub(super) fn prepare_catalog_embeddings(
         &recipe,
         legacy.as_ref(),
         cancel,
-        |texts| connection(&mut loaded, config, cancel)?.embed(InputKind::Passage, texts, cancel),
+        |texts| embed(&mut loaded, config, InputKind::Passage, texts, cancel),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::embedding_vectors_match;
+
+    #[test]
+    fn embedding_parity_requires_equal_dimensions_and_cosine_similarity() {
+        assert!(embedding_vectors_match(&[1.0, 0.0], &[1.0, 0.0001]));
+        assert!(!embedding_vectors_match(&[1.0, 0.0], &[0.0, 1.0]));
+        assert!(!embedding_vectors_match(&[1.0], &[1.0, 0.0]));
+    }
 }

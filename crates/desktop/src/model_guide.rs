@@ -269,19 +269,9 @@ impl ModelGuide {
     }
 
     pub fn automatic_configuration(&self, live: bool) -> Option<(Configuration, Option<Engine>)> {
-        if let Some(configuration) = self.calibrated_configuration(live) {
-            return Some(configuration);
-        }
-        if self.choice != ModelChoice::Automatic {
-            return None;
-        }
-        let model = self.automatic_candidate(live, false)?;
-        let target = self
-            .scan
-            .as_ref()?
-            .benchmarks
-            .target_for_model(&model, live)?;
-        Some((target.configuration.clone(), target.engine.clone()))
+        (self.choice == ModelChoice::Automatic)
+            .then(|| self.calibrated_configuration(live))
+            .flatten()
     }
 
     fn automatic_candidate(&self, live: bool, include_downloads: bool) -> Option<ModelCandidate> {

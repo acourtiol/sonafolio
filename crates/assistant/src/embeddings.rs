@@ -5,7 +5,9 @@
 
 use crate::{SummaryError, inference::inference_server as server};
 use serde_json::{Value, json};
-use sonafolio_speech::{calibration::ProcessUsage, catalog::EmbeddingModel};
+use sonafolio_speech::{
+    calibration::ProcessUsage, catalog::EmbeddingModel, managed_runtime::Compute,
+};
 use std::{
     collections::VecDeque,
     env,
@@ -18,7 +20,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -89,6 +91,26 @@ impl Session {
         dimensions: usize,
         cancelled: &AtomicBool,
     ) -> Result<Self, SummaryError> {
+        Self::start_with_gpu_offload(
+            executable,
+            model,
+            flavor,
+            dimensions,
+            Compute::Cpu,
+            cancelled,
+        )
+    }
+
+    /// Starts an embedding server that may use its GPU backend. Kept separate
+    /// from `start` so existing callers retain their CPU-only behavior.
+    pub fn start_with_gpu_offload(
+        executable: &Path,
+        model: &Path,
+        flavor: Flavor,
+        dimensions: usize,
+        expected_backend: Compute,
+        cancelled: &AtomicBool,
+    ) -> Result<Self, SummaryError> {
         check_cancelled(cancelled)?;
         validate_configuration(executable, model, flavor, dimensions)?;
 
@@ -127,7 +149,11 @@ impl Session {
                 "--offline",
                 "--no-ui",
                 "-lv",
-                "3",
+                if expected_backend == Compute::Cpu {
+                    "3"
+                } else {
+                    "4"
+                },
                 "--parallel",
                 "1",
                 "--cors-origins",
@@ -139,9 +165,13 @@ impl Session {
                 "--cors-headers",
                 "Authorization,Content-Type",
                 "--no-cors-credentials",
-                "-ngl",
-                "0",
             ])
+            .arg("-ngl")
+            .arg(if expected_backend == Compute::Cpu {
+                "0"
+            } else {
+                "99"
+            })
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -154,8 +184,13 @@ impl Session {
             SummaryError::Generation("Could not monitor the local embedding server.".into())
         })?;
         let ready = Arc::new(AtomicBool::new(false));
-        let stderr_reader =
-            drain_server_stderr(stderr, format!("listening on {origin}"), ready.clone())?;
+        let gpu_layers = Arc::new(AtomicUsize::new(0));
+        let stderr_reader = drain_server_stderr(
+            stderr,
+            format!("listening on {origin}"),
+            ready.clone(),
+            gpu_layers.clone(),
+        )?;
         let curl_executable = server::curl_path()?.to_owned();
 
         let started = Instant::now();
@@ -170,6 +205,14 @@ impl Session {
                 break;
             }
             thread::sleep(POLL);
+        }
+        if expected_backend != Compute::Cpu && gpu_layers.load(Ordering::Acquire) == 0 {
+            child.stop();
+            let _ = stderr_reader.join();
+            return Err(SummaryError::Generation(format!(
+                "The embedding runtime did not offload any layers to the selected {} backend.",
+                expected_backend.as_str()
+            )));
         }
 
         Ok(Self {
@@ -366,17 +409,29 @@ fn drain_server_stderr(
     mut stderr: std::process::ChildStderr,
     marker: String,
     ready: Arc<AtomicBool>,
+    gpu_layers: Arc<AtomicUsize>,
 ) -> io::Result<thread::JoinHandle<()>> {
     let marker = marker.into_bytes();
     thread::Builder::new()
         .name("sonafolio-embedding-server-log-drain".into())
         .spawn(move || {
             let mut matcher = StreamMarker::new(marker);
+            let mut line = Vec::with_capacity(256);
             let mut buffer = [0u8; 1024];
             loop {
                 match stderr.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(count) => {
+                        for byte in &buffer[..count] {
+                            if *byte == b'\n' {
+                                if let Some(layers) = parse_gpu_layers(&line) {
+                                    gpu_layers.fetch_max(layers, Ordering::Release);
+                                }
+                                line.clear();
+                            } else if line.len() < 8192 {
+                                line.push(*byte);
+                            }
+                        }
                         if !ready.load(Ordering::Relaxed) && matcher.feed(&buffer[..count]) {
                             ready.store(true, Ordering::Release);
                         }
@@ -384,6 +439,13 @@ fn drain_server_stderr(
                 }
             }
         })
+}
+
+fn parse_gpu_layers(line: &[u8]) -> Option<usize> {
+    let line = std::str::from_utf8(line).ok()?;
+    let (_, rest) = line.split_once("offloaded ")?;
+    let (layers, _) = rest.split_once('/')?;
+    layers.trim().parse().ok()
 }
 
 struct StreamMarker {
@@ -599,6 +661,19 @@ fn invalid(message: &str) -> SummaryError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_nonzero_gpu_layer_offload_report() {
+        assert_eq!(
+            parse_gpu_layers(b"llama: offloaded 17/33 layers to GPU"),
+            Some(17)
+        );
+        assert_eq!(
+            parse_gpu_layers(b"llama: offloaded 0/33 layers to GPU"),
+            Some(0)
+        );
+        assert_eq!(parse_gpu_layers(b"llama: loaded model"), None);
+    }
 
     #[test]
     fn readiness_marker_is_bounded_and_can_cross_read_boundaries() {

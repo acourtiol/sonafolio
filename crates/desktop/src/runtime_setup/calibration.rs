@@ -12,9 +12,7 @@ use gpui::{AnyElement, Context, Role, div, prelude::*};
 use serde::{Deserialize, Serialize};
 use sonafolio_assistant::{
     SummaryError, SummaryRuntime,
-    calibration::{
-        CONTEXT, Measurement, SEARCH_CONTEXT, Task, measure, measure_search, verify_model,
-    },
+    calibration::{CONTEXT, Measurement, SEARCH_CONTEXT, Task, measure, verify_model},
 };
 use sonafolio_speech::{
     calibration::local_engine_signature,
@@ -327,12 +325,13 @@ impl Drop for State {
 
 struct Run {
     model: BenchmarkModel,
+    backend: Option<Compute>,
     cancelled: AtomicBool,
     phase: AtomicUsize,
 }
 
 impl LocalSetup {
-    fn calibration_assets(&self, model: BenchmarkModel) -> Option<(Compute, &Path, &Path)> {
+    fn calibration_assets(&self, model: BenchmarkModel) -> Option<(Compute, PathBuf, &Path)> {
         match model {
             BenchmarkModel::Generation(choice) => {
                 let (engine, executable) = self.engine()?;
@@ -341,18 +340,16 @@ impl LocalSetup {
                     .models
                     .iter()
                     .find(|(model, _)| *model == choice)?;
-                Some((engine, executable, model))
+                Some((engine, executable.to_owned(), model))
             }
             BenchmarkModel::Search(choice) => {
-                let executable = self
-                    .embedding_engine()
-                    .filter(|_| self.managed_embeddings())?;
+                let (engine, executable) = self.embedding_calibration_engine(choice)?;
                 let (_, model) = self
                     .inventory
                     .embedding_models
                     .iter()
                     .find(|(model, _)| *model == choice)?;
-                Some((Compute::Cpu, executable, model))
+                Some((engine, executable, model))
             }
         }
     }
@@ -455,6 +452,7 @@ impl Reader {
         let total = candidates.len() * Task::GENERATION.len();
         let run = Arc::new(Run {
             model: BenchmarkModel::Generation(model),
+            backend: None,
             cancelled: AtomicBool::new(false),
             phase: AtomicUsize::new(0),
         });
@@ -705,11 +703,12 @@ impl Reader {
             return;
         };
         let Some(store) = profile_path() else { return };
-        let runtime = assistant_runtime(engine, executable);
+        let runtime = assistant_runtime(engine, &executable);
         let model_path = model_path.to_owned();
         let total = model.tasks().len();
         let run = Arc::new(Run {
             model,
+            backend: matches!(model, BenchmarkModel::Search(_)).then_some(engine),
             cancelled: AtomicBool::new(false),
             phase: AtomicUsize::new(0),
         });
@@ -825,7 +824,13 @@ fn test_model(
         let result = match run.model {
             BenchmarkModel::Generation(_) => measure(runtime, model, task, &run.cancelled),
             BenchmarkModel::Search(choice) => {
-                measure_search(&runtime.executable, model, choice, &run.cancelled)
+                sonafolio_assistant::calibration::measure_search_on_backend(
+                    &runtime.executable,
+                    model,
+                    choice,
+                    run.backend.unwrap_or(Compute::Cpu),
+                    &run.cancelled,
+                )
             }
         };
         if run.cancelled.load(Relaxed) {

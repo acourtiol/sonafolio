@@ -199,11 +199,28 @@ impl Benchmarks {
                     .iter()
                     .any(|other| other.model.family != Family::Parakeet)
         };
+        let eligible = |target: &Target| {
+            target.profile.as_ref().map_or_else(
+                || target.eligible_without_profile(),
+                |profile| target.eligible_factor(profile, live).is_some(),
+            )
+        };
+        let preferred_tier = self
+            .targets
+            .iter()
+            .filter(|target| {
+                !family.is_some_and(|family| family != target.model.family)
+                    && !restricts_language(target)
+                    && eligible(target)
+            })
+            .map(Target::device_tier)
+            .min()?;
         self.targets
             .iter()
             .filter_map(|target| {
                 if family.is_some_and(|family| family != target.model.family)
                     || restricts_language(target)
+                    || target.device_tier() != preferred_tier
                 {
                     return None;
                 }
@@ -240,30 +257,6 @@ impl Benchmarks {
                     .then(b.1.measured_at.cmp(&a.1.measured_at))
             })
             .map(|(target, _, _, _)| target)
-    }
-
-    pub fn target_for_model(&self, model: &ModelCandidate, live: bool) -> Option<&Target> {
-        self.targets
-            .iter()
-            .filter(|target| target.model.path == model.path)
-            .filter(|target| {
-                target
-                    .profile
-                    .as_ref()
-                    .is_none_or(|profile| target.eligible_factor(profile, live).is_some())
-            })
-            .min_by(|a, b| {
-                let speed = |target: &Target| {
-                    target
-                        .profile
-                        .as_ref()
-                        .and_then(|profile| target.eligible_factor(profile, live))
-                        .unwrap_or(f64::INFINITY)
-                };
-                a.device_tier()
-                    .cmp(&b.device_tier())
-                    .then_with(|| speed(a).total_cmp(&speed(b)))
-            })
     }
 
     fn for_choice(&self, choice: ModelChoice) -> impl Iterator<Item = &Target> {
@@ -337,6 +330,24 @@ impl Target {
         } else {
             Some(final_factor(profile))
         }
+    }
+
+    fn eligible_without_profile(&self) -> bool {
+        if with_headroom(self.model.file_bytes()) > self.hardware.available_ram {
+            return false;
+        }
+        if cfg!(windows)
+            && matches!(
+                self.engine.as_ref().map(|engine| engine.backend),
+                Some(Compute::Vulkan | Compute::Cuda | Compute::Rocm)
+            )
+        {
+            return self
+                .hardware
+                .gpu_budget
+                .is_some_and(|budget| with_headroom(self.model.file_bytes()) <= budget);
+        }
+        true
     }
 
     pub fn is_current(&self, language: LanguagePreference, device: &str) -> bool {
@@ -1095,5 +1106,57 @@ mod tests {
                 .family,
             Family::Parakeet
         );
+    }
+
+    #[test]
+    fn calibrated_automatic_ranking_keeps_gpu_ahead_of_faster_cpu() {
+        let cpu = target(Family::Base, 0.1, 0.1);
+        let mut gpu = target(Family::Base, 1.0, 1.0);
+        let engine = Engine {
+            path: "test-whisper-vulkan".into(),
+            backend: Compute::Vulkan,
+        };
+        gpu.configuration = whisper_configuration(&engine, gpu.model.path.clone(), false, None);
+        gpu.engine = Some(engine);
+        let profile = gpu.profile.as_mut().unwrap();
+        profile.backend = "vulkan".into();
+        profile.peak_gpu_bytes = Some(1024 * 1024 * 1024);
+        gpu.hardware.gpu_budget = Some(8 * 1024 * 1024 * 1024);
+
+        let bench = Benchmarks {
+            device: String::new(),
+            targets: vec![cpu, gpu],
+        };
+        let preferences = ModelPreferences {
+            language: LanguagePreference::FRENCH,
+            priority: Priority::Speed,
+        };
+        let selected = bench.best(None, preferences, HARDWARE, false).unwrap();
+        assert_eq!(selected.engine.as_ref().unwrap().backend, Compute::Vulkan);
+    }
+
+    #[test]
+    fn measured_cpu_does_not_override_eligible_unmeasured_vulkan() {
+        let cpu = target(Family::Base, 0.1, 0.1);
+        let mut vulkan = target(Family::Base, 1.0, 1.0);
+        let engine = Engine {
+            path: "test-whisper-vulkan".into(),
+            backend: Compute::Vulkan,
+        };
+        vulkan.configuration =
+            whisper_configuration(&engine, vulkan.model.path.clone(), false, None);
+        vulkan.engine = Some(engine);
+        vulkan.profile = None;
+        vulkan.hardware.gpu_budget = Some(8 * 1024 * 1024 * 1024);
+
+        let bench = Benchmarks {
+            device: String::new(),
+            targets: vec![cpu, vulkan],
+        };
+        let preferences = ModelPreferences {
+            language: LanguagePreference::FRENCH,
+            priority: Priority::Speed,
+        };
+        assert!(bench.best(None, preferences, HARDWARE, false).is_none());
     }
 }

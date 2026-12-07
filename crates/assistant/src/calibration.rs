@@ -3,7 +3,8 @@
 use crate::{SummaryError, SummaryRuntime, embeddings, inference, sha256_file};
 use serde::{Deserialize, Serialize};
 use sonafolio_speech::{
-    calibration::ProcessUsage, catalog::EmbeddingModel, verify_embedding_model,
+    calibration::ProcessUsage, catalog::EmbeddingModel, managed_runtime::Compute,
+    verify_embedding_model,
 };
 use std::{io, path::Path, process::Child, sync::atomic::AtomicBool, time::Instant};
 
@@ -117,6 +118,16 @@ pub fn measure_search(
     choice: EmbeddingModel,
     cancelled: &AtomicBool,
 ) -> Result<Measurement, SummaryError> {
+    measure_search_on_backend(executable, model, choice, Compute::Cpu, cancelled)
+}
+
+pub fn measure_search_on_backend(
+    executable: &Path,
+    model: &Path,
+    choice: EmbeddingModel,
+    backend: Compute,
+    cancelled: &AtomicBool,
+) -> Result<Measurement, SummaryError> {
     verify_embedding_model(choice, model, cancelled).map_err(|error| {
         if error.kind() == io::ErrorKind::Interrupted {
             SummaryError::Cancelled
@@ -125,13 +136,24 @@ pub fn measure_search(
         }
     })?;
     let started = Instant::now();
-    let mut session = embeddings::Session::start(
-        executable,
-        model,
-        choice.into(),
-        choice.dimensions(),
-        cancelled,
-    )?;
+    let mut session = if backend == Compute::Cpu {
+        embeddings::Session::start(
+            executable,
+            model,
+            choice.into(),
+            choice.dimensions(),
+            cancelled,
+        )?
+    } else {
+        embeddings::Session::start_with_gpu_offload(
+            executable,
+            model,
+            choice.into(),
+            choice.dimensions(),
+            backend,
+            cancelled,
+        )?
+    };
     let load_ms = elapsed_ms(started);
     let started = Instant::now();
     let vectors = session.embed(
@@ -145,15 +167,15 @@ pub fn measure_search(
             "The local model did not return a usable search vector.".into(),
         ));
     }
-    let mut process = ProcessUsage::new(false);
+    let mut process = ProcessUsage::new(backend != Compute::Cpu);
     session.sample_usage(&mut process);
     Ok(Measurement {
         task: Task::Search,
-        backend: "cpu".into(),
+        backend: backend.as_str().into(),
         load_ms: Some(load_ms),
         inference_ms: inference_ms.max(1),
         peak_process_bytes: process.peak_ram(),
-        peak_gpu_bytes: None,
+        peak_gpu_bytes: process.peak_gpu(),
         gpu_buffer_bytes: None,
     })
 }

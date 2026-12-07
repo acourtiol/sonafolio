@@ -199,11 +199,13 @@ impl Inventory {
             .unwrap_or_else(|error| panic!("Could not inspect local hardware: {error}"));
         system.refresh_memory();
         let available_ram = system.available_memory();
+        // Vulkan is the default GPU candidate on AMD. ROCm remains available and
+        // measured benchmarks can promote it when it performs better.
         let acceleration = [
             Compute::Metal,
             Compute::Cuda,
-            Compute::Rocm,
             Compute::Vulkan,
+            Compute::Rocm,
         ]
         .into_iter()
         .filter_map(|backend| {
@@ -404,13 +406,47 @@ impl LocalSetup {
         if !self.semantic.enabled {
             return None;
         }
-        let executable = self.embedding_engine()?.to_owned();
         let (model, weights) = self.embedding_model()?;
+        let (executable, gpu_backend) = self.embedding_engine_for(model)?;
         Some(semantic_search::Configuration {
             executable,
             weights: weights.to_owned(),
             model,
+            gpu_backend,
         })
+    }
+
+    fn embedding_engine_for(&self, model: EmbeddingModel) -> Option<(PathBuf, Option<Compute>)> {
+        if let Some(path) = self
+            .custom
+            .executable
+            .as_deref()
+            .filter(|path| embedding_engine(path))
+        {
+            return Some((path.to_owned(), None));
+        }
+        let minimum = model.bytes().saturating_add(GIB);
+        let gpu = [
+            Compute::Vulkan,
+            Compute::Rocm,
+            Compute::Cuda,
+            Compute::Metal,
+        ]
+        .into_iter()
+        .find_map(|backend| {
+            let budget = self.acceleration_budget(backend);
+            (budget >= minimum)
+                .then(|| self.installed_engine(backend))
+                .flatten()
+                .filter(|(_, path)| embedding_engine(path))
+                .map(|(backend, path)| (path.to_owned(), Some(backend)))
+        });
+        gpu.or_else(|| self.embedding_engine().map(|path| (path.to_owned(), None)))
+    }
+
+    fn embedding_calibration_engine(&self, model: EmbeddingModel) -> Option<(Compute, PathBuf)> {
+        let (path, backend) = self.embedding_engine_for(model)?;
+        Some((backend.unwrap_or(Compute::Cpu), path))
     }
 
     fn embedding_engine(&self) -> Option<&Path> {
@@ -1793,6 +1829,34 @@ mod tests {
             assert_eq!(route.primary, primary);
             assert_eq!(route.fallback, Some(cpu));
         }
+    }
+
+    #[test]
+    fn semantic_search_uses_an_installed_gpu_engine_when_its_budget_fits() {
+        let directory = tempfile::tempdir().unwrap();
+        let vulkan = directory.path().join("vulkan/llama-server");
+        let rocm = directory.path().join("rocm/llama-server");
+        let cpu = directory.path().join("cpu/llama-server");
+        for path in [&vulkan, &rocm, &cpu] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"runtime").unwrap();
+        }
+        let model = EmbeddingModel::Gemma;
+        let weights = directory.path().join("embedding.gguf");
+        let file = std::fs::File::create(&weights).unwrap();
+        file.set_len(model.bytes()).unwrap();
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.inventory.available_ram = 16 * GIB;
+        setup.inventory.embedding_models = vec![(model, weights)];
+        setup.inventory.assistant_engines = vec![
+            (Compute::Cpu, cpu),
+            (Compute::Rocm, rocm),
+            (Compute::Vulkan, vulkan.clone()),
+        ];
+        setup.inventory.acceleration = vec![(Compute::Vulkan, 12 * GIB), (Compute::Rocm, 12 * GIB)];
+        let config = setup.semantic_configuration().unwrap();
+        assert_eq!(config.executable, vulkan);
+        assert_eq!(config.gpu_backend, Some(Compute::Vulkan));
     }
 
     #[test]
