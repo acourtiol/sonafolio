@@ -569,15 +569,14 @@ impl Render for CompanionWindow {
                 header = header.child(meters);
             }
         }
-        if let Some(progress) = &progress {
-            if live
-                && !progress.microphone_mute_pending
-                && !progress.microphone_device_muted
-                && phase == Some(Phase::Recording)
-                && let Some(message) = reader.meeting_mute.message(progress.microphone_muted, l)
-            {
-                header = header.child(div().text_sm().text_color(p.warning).child(message));
-            }
+        if let Some(progress) = &progress
+            && live
+            && !progress.microphone_mute_pending
+            && !progress.microphone_device_muted
+            && phase == Some(Phase::Recording)
+            && let Some(message) = reader.meeting_mute.message(progress.microphone_muted, l)
+        {
+            header = header.child(div().text_sm().text_color(p.warning).child(message));
         }
         if live {
             if let Some(progress) = &progress {
