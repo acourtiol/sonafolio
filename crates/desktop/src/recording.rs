@@ -2174,9 +2174,14 @@ fn render_captions(
     if let Some(error) = snapshot.last_error {
         panel = panel.child(div().text_sm().text_color(palette.muted).child(error));
     }
-    for caption in snapshot.captions.into_iter().rev().take(8).rev() {
+    for caption in crate::companion::transcript::paragraphs(&snapshot.captions)
+        .into_iter()
+        .rev()
+        .take(8)
+        .rev()
+    {
         let source = match caption.source {
-            CaptionSource::Microphone => "Microphone",
+            CaptionSource::Microphone => locale.text("companion-mic-label"),
             CaptionSource::Meeting => locale.text("meeting-audio"),
         };
         panel = panel.child(
@@ -2188,7 +2193,7 @@ fn render_captions(
                     div()
                         .text_sm()
                         .text_color(palette.muted)
-                        .child(format!("{} · {source}", timestamp(caption.start_ms))),
+                        .child(format!("{} · {source}", timestamp(caption.starts[0]))),
                 )
                 .child(caption.text),
         );

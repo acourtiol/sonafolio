@@ -7,7 +7,7 @@ use sonafolio_browser_bridge::{
     companion::{Command, ENDPOINT, Envelope},
     companion_origin_allowed, desktop_ipc,
 };
-use sonafolio_recorder::{CaptionSource, CaptionStatus, Phase};
+use sonafolio_recorder::{Caption, CaptionSource, CaptionStatus, Phase};
 use std::{
     sync::{
         Arc,
@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod transcript;
 mod view;
 
 type Message = (Envelope, Instant, mpsc::SyncSender<Value>);
@@ -75,7 +76,8 @@ struct Live {
     notes: String,
     note_revision: u64,
     cursor: [usize; 2],
-    rows: Vec<TranscriptLine>,
+    rows: Vec<Caption>,
+    paragraphs: Arc<[transcript::Paragraph]>,
     recap_offset: usize,
     recap: Vec<live::Item>,
     recap_at: Option<Instant>,
@@ -555,12 +557,8 @@ impl Reader {
         let (rows, next) = active.live_caption_page(live.cursor);
         if next != live.cursor {
             live.cursor = next;
-            live.rows.extend(rows.into_iter().map(|row| TranscriptLine {
-                at_ms: row.start_ms,
-                speaker: String::new(),
-                text: row.text,
-                marker: false,
-            }));
+            live.rows.extend(rows);
+            live.paragraphs = transcript::paragraphs(&live.rows).into();
             cx.notify();
         }
         let show_summary = self.companion.desktop_summary
@@ -645,11 +643,16 @@ impl Reader {
         } else {
             (live.recap_offset + 24).min(live.rows.len())
         };
-        let rows = if is_question {
-            live.rows.clone()
-        } else {
-            live.rows[live.recap_offset..end].to_vec()
-        };
+        let start = if is_question { 0 } else { live.recap_offset };
+        let rows: Vec<_> = live.rows[start..end]
+            .iter()
+            .map(|row| TranscriptLine {
+                at_ms: row.start_ms,
+                speaker: String::new(),
+                text: row.text.clone(),
+                marker: false,
+            })
+            .collect();
         let prior = if is_question {
             Vec::new()
         } else {

@@ -1918,6 +1918,7 @@ show-more-timeline = Show more of the timeline
 
 companion-audio-inputs = Microphone · { $mic }    Meeting audio · { $meeting }
 recording-controlled-in-chrome = Controlled in Chrome
+companion-mic-label = Microphone
 companion-mic-status = Microphone · { $state }
 companion-meeting-status = Meeting audio · { $state }
 companion-audio-unavailable = Unavailable

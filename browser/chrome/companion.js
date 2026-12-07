@@ -1,3 +1,4 @@
+import { transcriptParagraphs } from "./live-transcript.js";
 import { nativeStatus } from "./native-channel.js";
 import { normalizedCrop } from "./capture-utils.js";
 
@@ -60,6 +61,9 @@ let connected = false;
 let linked = false;
 let showing = "prep";
 let cursor = [0, 0];
+const transcriptCaptions = [];
+const transcriptAnchors = new Map();
+let displayedParagraphs = [];
 let phase;
 let captureMode;
 let hidden = false;
@@ -293,22 +297,51 @@ async function poll() {
 
 function appendTranscript(rows) {
   if (!rows.length) return;
-  for (const row of rows) {
+  const list = ui.transcript;
+  const listTop = list.getBoundingClientRect().top;
+  const anchor = following ? null : [...list.children].find(entry => entry.getBoundingClientRect().bottom > listTop);
+  const anchorOffset = anchor ? anchor.getBoundingClientRect().top - listTop : 0;
+  const focusedAt = list.contains(document.activeElement) ? document.activeElement.dataset.at : undefined;
+  transcriptCaptions.push(...rows);
+  const paragraphs = transcriptParagraphs(transcriptCaptions);
+  // A new chunk normally changes only the last paragraph. Leave earlier DOM
+  // nodes in place so their scroll position and selection survive live updates.
+  let first = 0;
+  while (first < paragraphs.length && first < displayedParagraphs.length) {
+    const next = paragraphs[first];
+    const previous = displayedParagraphs[first];
+    if (next.text !== previous.text || next.mic !== previous.mic
+        || next.starts.length !== previous.starts.length
+        || !next.starts.every((at, index) => at === previous.starts[index])) break;
+    first++;
+  }
+  for (const previous of displayedParagraphs.slice(first)) {
+    const entry = list.children[first];
+    for (const at of previous.starts) {
+      if (transcriptAnchors.get(at) === entry) transcriptAnchors.delete(at);
+    }
+    entry.remove();
+  }
+  const entries = paragraphs.slice(first).map(row => {
     const entry = document.createElement("li");
-    entry.dataset.at = row.atMs;
+    entry.dataset.at = row.starts[0];
     entry.tabIndex = -1;
     const label = document.createElement("time");
-    label.textContent = clock(row.atMs) + " · " + (row.mic ? tr("Microphone", "Micro") : tr("Meeting", "Réunion"));
+    label.textContent = clock(row.starts[0]) + " · " + (row.mic ? tr("Microphone", "Micro") : tr("Meeting", "Réunion"));
     entry.append(label, document.createElement("br"), document.createTextNode(row.text));
-    const entries = ui.transcript.children;
-    let low = 0;
-    let high = entries.length;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (Number(entries[middle].dataset.at) <= row.atMs) low = middle + 1;
-      else high = middle;
+    for (const at of row.starts) {
+      if (!transcriptAnchors.has(at)) transcriptAnchors.set(at, entry);
     }
-    ui.transcript.insertBefore(entry, entries[low] || null);
+    return entry;
+  });
+  list.append(...entries);
+  displayedParagraphs = paragraphs;
+  if (anchor) {
+    const next = transcriptAnchors.get(Number(anchor.dataset.at));
+    if (next) list.scrollTop += next.getBoundingClientRect().top - listTop - anchorOffset;
+  }
+  if (focusedAt !== undefined && !list.contains(document.activeElement)) {
+    transcriptAnchors.get(Number(focusedAt))?.focus({ preventScroll: true });
   }
   if (following && showing === "transcript") jump();
 }
@@ -333,7 +366,7 @@ function items(list, rows) {
       button.addEventListener("click", () => {
         following = false;
         select("transcript");
-        const line = ui.transcript.querySelector(`[data-at="${Number(row.at_ms)}"]`);
+        const line = transcriptAnchors.get(Number(row.at_ms));
         line?.scrollIntoView({ block: "center" });
         line?.focus({ preventScroll: true });
       });
@@ -459,6 +492,9 @@ ui["new-meeting"].addEventListener("click", async () => {
   linked = noteReady = false;
   phase = undefined;
   cursor = [0, 0];
+  displayedParagraphs = [];
+  transcriptCaptions.length = 0;
+  transcriptAnchors.clear();
   ui.transcript.replaceChildren();
   lastRecap = lastAnswer = undefined;
   ui.recap.replaceChildren();

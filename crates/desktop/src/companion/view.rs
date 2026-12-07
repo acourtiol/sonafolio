@@ -479,13 +479,7 @@ impl Render for CompanionWindow {
         let captions = reader.companion_caption_status();
         let notes = reader.companion_note_input();
         let prep = reader.agenda.companion_prep(None, l);
-        let transcript = if self.tab == Tab::Transcript {
-            let mut rows = reader.companion.live.rows.clone();
-            rows.sort_by_key(|row| row.at_ms);
-            rows
-        } else {
-            Vec::new()
-        };
+        let transcript = reader.companion.live.paragraphs.clone();
         let phase = progress.as_ref().map(|p| p.phase);
         let saved = reader.can_open_saved_recording();
         let saving = reader.recording_is_saving();
@@ -573,6 +567,16 @@ impl Render for CompanionWindow {
                         .child(div().text_xs().text_color(p.muted).child(meeting_label));
                 }
                 header = header.child(meters);
+            }
+        }
+        if let Some(progress) = &progress {
+            if live
+                && !progress.microphone_mute_pending
+                && !progress.microphone_device_muted
+                && phase == Some(Phase::Recording)
+                && let Some(message) = reader.meeting_mute.message(progress.microphone_muted, l)
+            {
+                header = header.child(div().text_sm().text_color(p.warning).child(message));
             }
         }
         if live {
@@ -700,14 +704,6 @@ impl Render for CompanionWindow {
             }
         }
         if let Some(progress) = &progress {
-            if live
-                && !progress.microphone_mute_pending
-                && !progress.microphone_device_muted
-                && phase == Some(Phase::Recording)
-                && let Some(message) = reader.meeting_mute.message(progress.microphone_muted, l)
-            {
-                header = header.child(div().text_sm().text_color(p.warning).child(message));
-            }
             if progress.low_disk_space {
                 header = header.child(
                     div()
@@ -784,7 +780,7 @@ impl Render for CompanionWindow {
                 }
                 let limit = self
                     .timestamp
-                    .and_then(|time| transcript.iter().position(|row| row.at_ms == time))
+                    .and_then(|time| transcript.iter().position(|row| row.starts.contains(&time)))
                     .map_or(transcript.len(), |index| (index + 15).min(transcript.len()));
                 let start = limit.saturating_sub(self.rows);
                 let mut controls = div()
@@ -841,7 +837,9 @@ impl Render for CompanionWindow {
                     .flex_col()
                     .gap_2();
                 for (index, row) in transcript[start..limit].iter().enumerate() {
-                    let cited = self.timestamp == Some(row.at_ms);
+                    let cited = self
+                        .timestamp
+                        .is_some_and(|time| row.starts.contains(&time));
                     if cited && self.scroll_to_citation {
                         self.scroll.scroll_to_item(index);
                         self.scroll_to_citation = false;
@@ -850,7 +848,15 @@ impl Render for CompanionWindow {
                         div()
                             .text_sm()
                             .when(cited, |row| row.bg(p.selected))
-                            .child(format!("{}  {}", timestamp(row.at_ms), row.text)),
+                            .child(format!(
+                                "{} · {}",
+                                timestamp(row.starts[0]),
+                                l.text(match row.source {
+                                    CaptionSource::Microphone => "companion-mic-label",
+                                    CaptionSource::Meeting => "meeting-audio",
+                                })
+                            ))
+                            .child(div().child(row.text.clone())),
                     );
                 }
                 if self.follow {

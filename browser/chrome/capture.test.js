@@ -1,3 +1,4 @@
+import { transcriptParagraphs } from "./live-transcript.js";
 import { nativeErrorCode, nativeStatus } from "./native-channel.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -116,4 +117,19 @@ test("native host authorization failures have actionable English and French copy
   assert.match(nativeStatus[nativeErrorCode(forbidden)][1], /Mettez à jour.*Connexions/);
   assert.equal(nativeErrorCode("Specified native messaging host not found."), "host-missing");
   assert.equal(nativeErrorCode("unknown runtime failure"), "bridge-disconnected");
+});
+
+test("live transcript joins short pauses and keeps timestamps for late captions", () => {
+  const caption = (mic, atMs, endMs, text) => ({ mic, atMs, endMs, text });
+  const result = transcriptParagraphs([
+    caption(true, 1700, 2000, " ça va marcher."),
+    caption(false, 2300, 2400, "Oui."),
+    caption(true, 0, 900, "Bonjour, je pense que "),
+    caption(true, 950, 1000, " "),
+    caption(false, 4001, 4200, "Autre sujet."),
+  ]);
+  assert.deepEqual(result.map(row => row.text), ["Bonjour, je pense que ça va marcher.", "Oui.", "Autre sujet."]);
+  assert.deepEqual(result[0].starts, [0, 1700]);
+  const long = "é".repeat(280);
+  assert.equal(transcriptParagraphs([caption(true, 0, 900, long), caption(true, 1000, 2000, "suite")]).length, 2);
 });
