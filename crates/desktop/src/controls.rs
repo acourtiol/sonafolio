@@ -210,20 +210,23 @@ where
         .flex()
         .gap_3()
         .items_center()
-        .p_3()
+        .justify_between()
+        .px_4()
+        .py_3()
         .border_1()
         .border_color(p.border)
         .rounded_md()
         .bg(p.surface)
         .hover(|style| style.bg(p.selected))
         .focus_visible(|style| style.border_color(p.accent))
+        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(label))
         .child(
             div()
                 .w(px(14.))
+                .flex_shrink_0()
                 .text_color(p.muted)
                 .child(if expanded { "▾" } else { "▸" }),
         )
-        .child(label)
 }
 
 pub(super) fn download_progress(

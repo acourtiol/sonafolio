@@ -133,6 +133,7 @@ struct Reader {
     connections_advanced: bool,
     models_tools_open: bool,
     settings_tab_focus: [FocusHandle; 6],
+    settings_scroll: [gpui::ScrollHandle; 6],
     chrome_setup: chrome_setup::ChromeSetup,
     onboarding: Option<onboarding::Onboarding>,
     consent_notice: Option<onboarding::ConsentNotice>,
@@ -332,6 +333,7 @@ impl Reader {
             connections_advanced: false,
             models_tools_open: false,
             settings_tab_focus: std::array::from_fn(|_| cx.focus_handle()),
+            settings_scroll: std::array::from_fn(|_| gpui::ScrollHandle::new()),
             chrome_setup: Default::default(),
             onboarding: preferences
                 .onboarding_progress
@@ -1002,7 +1004,7 @@ impl Render for Reader {
             body = if self.model_library.open {
                 body.child(self.render_model_library(width < px(860.), cx))
             } else {
-                body.child(self.render_settings(cx))
+                body.child(self.render_settings(width >= px(1100.), cx))
             };
         } else if self.recording.visible {
             body = body.child(self.recording.render(self, cx));

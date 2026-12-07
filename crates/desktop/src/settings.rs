@@ -40,6 +40,18 @@ impl Section {
     }
 }
 
+fn expanded_settings(border: gpui::Rgba) -> gpui::Div {
+    div()
+        .ml_3()
+        .pl_4()
+        .py_4()
+        .border_l_1()
+        .border_color(border)
+        .flex()
+        .flex_col()
+        .gap_5()
+}
+
 impl Reader {
     pub(super) fn show_settings(&mut self, cx: &mut Context<Self>) {
         if !self.loading
@@ -221,7 +233,11 @@ impl Reader {
             })
     }
 
-    pub(super) fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_settings(
+        &self,
+        sidebar: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let locale = language(cx);
 
         let title = locale.text("settings");
@@ -291,8 +307,11 @@ impl Reader {
             .flex()
             .min_w_0()
             .flex_shrink_0()
-            .flex_wrap()
-            .border_b_1()
+            .gap_1()
+            .when(sidebar, |s| {
+                s.flex_col().w(gpui::px(216.)).border_r_1().pr_4().pt_1()
+            })
+            .when(!sidebar, |s| s.flex_wrap().border_b_1().pb_3())
             .border_color(palette.border);
         for (i, section) in Section::ALL.into_iter().enumerate() {
             let label = section.label(locale);
@@ -311,8 +330,10 @@ impl Reader {
                 .on_key_down(cx.listener(move |r, e: &gpui::KeyDownEvent, window, c| {
                     let count = Section::ALL.len();
                     let next = match e.keystroke.key.as_str() {
-                        "left" => (i + count - 1) % count,
-                        "right" => (i + 1) % count,
+                        "left" if !sidebar => (i + count - 1) % count,
+                        "right" if !sidebar => (i + 1) % count,
+                        "up" if sidebar => (i + count - 1) % count,
+                        "down" if sidebar => (i + 1) % count,
                         "home" => 0,
                         "end" => count - 1,
                         _ => return,
@@ -323,10 +344,20 @@ impl Reader {
                     c.notify();
                 }))
                 .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_start()
+                .gap_2()
                 .px_3()
                 .py_2()
+                .min_h(gpui::px(36.))
                 .text_sm()
-                .whitespace_nowrap()
+                .rounded_md()
+                .bg(if selected {
+                    palette.selected
+                } else {
+                    palette.background
+                })
                 .font_weight(if selected {
                     gpui::FontWeight::SEMIBOLD
                 } else {
@@ -337,15 +368,27 @@ impl Reader {
                 } else {
                     palette.muted
                 })
-                .border_b_2()
+                .border_1()
                 .border_color(if selected {
-                    palette.accent
+                    palette.border
                 } else {
-                    palette.background
+                    gpui::rgba(0)
                 })
                 .hover(|s| s.bg(palette.surface))
                 .focus_visible(|s| s.border_color(palette.text))
-                .child(label),
+                .child(label)
+                .when(
+                    section == Section::Downloads && self.downloads_need_attention(),
+                    |tab| {
+                        tab.child(
+                            div()
+                                .size(gpui::px(6.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(palette.accent),
+                        )
+                    },
+                ),
             );
         }
         let page = div()
@@ -354,7 +397,7 @@ impl Reader {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .gap_3()
+            .gap_5()
             .child(
                 div()
                     .flex()
@@ -362,58 +405,55 @@ impl Reader {
                     .justify_between()
                     .child(crate::workspace::heading("settings-heading", title))
                     .child(button("close-settings", back, Reader::close_settings, cx)),
-            )
-            .child(sections);
+            );
+        let current = self.settings_section as usize;
         let panel = div()
-            .id(("settings-panel", self.settings_section as usize))
+            .id(("settings-panel", current))
             .role(Role::TabPanel)
             .aria_label(self.settings_section.label(locale))
             .flex()
             .flex_col()
             .flex_1()
+            .min_w_0()
             .min_h_0()
+            .track_scroll(&self.settings_scroll[current])
             .overflow_y_scroll()
-            .gap_4()
-            .pt_2();
+            .px_1();
+        let body = div()
+            .w_full()
+            .max_w(gpui::px(860.))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .pb_10()
+            .child(
+                div()
+                    .id("settings-section-heading")
+                    .role(Role::Heading)
+                    .aria_level(2)
+                    .text_xl()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(self.settings_section.label(locale)),
+            );
+        let group = || {
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap_4()
+                .pt_5()
+                .border_t_1()
+                .border_color(palette.border)
+        };
         let content = match self.settings_section {
-            Section::General => panel
+            Section::General => body
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id("language-heading")
-                                .role(Role::Heading)
-                                .aria_level(3)
-                                .aria_label(language_title)
-                                .child(language_title),
-                        )
-                        .child(languages),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id("appearance-heading")
-                                .role(Role::Heading)
-                                .aria_level(3)
-                                .aria_label(appearance_title)
-                                .child(appearance_title),
-                        )
-                        .child(themes),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(locale.text("motion"))
-                        .child(
+                    group()
+                        .child(crate::controls::field(language_title, languages))
+                        .child(crate::controls::field(appearance_title, themes))
+                        .child(crate::controls::field(
+                            locale.text("motion"),
                             gpui_base::RadioGroup::new("motion-options")
                                 .aria_label(locale.text("motion"))
                                 .axis(gpui::Axis::Horizontal)
@@ -450,33 +490,31 @@ impl Reader {
                                     },
                                     cx,
                                 )),
-                        ),
+                        )),
                 )
-                .child(button(
+                .child(group().child(self.render_local_identity(cx)))
+                .when_some(self.render_login_item(cx), |panel, login| {
+                    panel.child(group().child(login))
+                })
+                .when_some(self.render_app_updates(cx), |panel, updates| {
+                    panel.child(group().child(updates))
+                })
+                .child(group().items_start().child(button(
                     "general-device-setup",
                     locale.text("reopen-onboarding").into(),
                     Reader::reopen_onboarding,
                     cx,
-                ))
-                .child(self.render_local_identity(cx))
-                .when_some(self.render_login_item(cx), |panel, login| {
-                    panel.child(login)
-                })
-                .when_some(self.render_app_updates(cx), |panel, updates| {
-                    panel.child(updates)
-                }),
-            Section::Capture => panel
+                ))),
+            Section::Capture => body
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
+                    group()
                         .child(
                             div()
                                 .id("recording-settings-heading")
                                 .role(Role::Heading)
                                 .aria_level(3)
-                                .child(language(cx).text("recording-recording")),
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(locale.text("recording-recording")),
                         )
                         .child(self.recording.render_microphone(cx))
                         .child(self.render_microphone_test(cx))
@@ -499,67 +537,97 @@ impl Reader {
                             cx,
                         )),
                 )
-                .child(self.render_audio_retention(cx))
+                .child(group().child(self.render_audio_retention(cx)))
                 .when_some(self.render_capture_privacy(cx), |panel, privacy| {
-                    panel.child(privacy)
+                    panel.child(group().child(privacy))
                 })
-                .child(self.render_indicator_settings(cx))
-                .child(self.render_live_speaker_settings(cx))
+                .child(
+                    group()
+                        .child(self.render_indicator_settings(cx))
+                        .child(self.render_live_speaker_settings(cx)),
+                )
                 .when_some(
                     self.render_meeting_advisory_settings(cx),
-                    |panel, settings| panel.child(settings),
+                    |panel, settings| panel.child(group().child(settings)),
                 )
                 .when_some(self.render_meeting_mute_settings(cx), |panel, settings| {
-                    panel.child(settings)
+                    panel.child(group().child(settings))
                 })
-                .child(crate::controls::disclosure(
-                    "capture-advanced",
-                    locale.text("advanced-recording-settings"),
-                    self.capture_advanced,
-                    |reader, cx| {
-                        reader.capture_advanced = !reader.capture_advanced;
-                        cx.notify();
-                    },
-                    cx,
-                ))
-                .when(self.capture_advanced, |s| {
-                    s.child(self.render_slide_text_settings(cx))
-                        .child(self.render_voice_settings(cx))
-                }),
-            Section::Models => panel.child(self.render_models_settings(cx)),
-            Section::Library => panel
-                .child(self.render_transcript_timestamps(cx))
-                .child(self.render_global_vocabulary(cx))
-                .child(self.render_export_filename_settings(cx))
-                .child(self.render_projection_maintenance(cx))
-                .child(self.render_library_catalog(cx))
-                .child(self.render_diagnostics(cx)),
-            Section::Connections => panel
-                .child(self.google_connections(cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(crate::controls::disclosure(
+                            "capture-advanced",
+                            locale.text("advanced-recording-settings"),
+                            self.capture_advanced,
+                            |reader, cx| {
+                                reader.capture_advanced = !reader.capture_advanced;
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                        .when(self.capture_advanced, |s| {
+                            s.child(
+                                expanded_settings(palette.border)
+                                    .child(self.render_slide_text_settings(cx))
+                                    .child(group().child(self.render_voice_settings(cx))),
+                            )
+                        }),
+                ),
+            Section::Models => body.child(self.render_models_settings(cx)),
+            Section::Library => body
+                .child(group().child(self.render_transcript_timestamps(cx)))
+                .child(group().child(self.render_global_vocabulary(cx)))
+                .child(group().child(self.render_export_filename_settings(cx)))
+                .child(group().child(self.render_projection_maintenance(cx)))
+                .child(group().child(self.render_library_catalog(cx)))
+                .child(group().child(self.render_diagnostics(cx))),
+            Section::Connections => body
+                .child(group().child(self.google_connections(cx)))
                 .when_some(self.render_chrome_setup(cx), |panel, chrome| {
-                    panel.child(chrome)
+                    panel.child(group().child(chrome))
                 })
-                .child(self.render_shared_folder_settings(cx))
-                .child(crate::controls::disclosure(
-                    "connections-advanced",
-                    locale.text("advanced-connection-settings"),
-                    self.connections_advanced,
-                    |reader, cx| {
-                        reader.connections_advanced = !reader.connections_advanced;
-                        cx.notify();
-                    },
-                    cx,
-                ))
-                .when(self.connections_advanced, |s| {
-                    s.when_some(self.render_recording_link_settings(cx), |panel, links| {
-                        panel.child(links)
-                    })
-                    .child(self.render_remote_settings(cx))
-                    .child(self.render_mcp_settings(cx))
-                }),
-            Section::Downloads => panel.child(self.render_downloads(cx)),
+                .child(group().child(self.render_shared_folder_settings(cx)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(crate::controls::disclosure(
+                            "connections-advanced",
+                            locale.text("advanced-connection-settings"),
+                            self.connections_advanced,
+                            |reader, cx| {
+                                reader.connections_advanced = !reader.connections_advanced;
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                        .when(self.connections_advanced, |s| {
+                            s.child(
+                                expanded_settings(palette.border)
+                                    .when_some(
+                                        self.render_recording_link_settings(cx),
+                                        |panel, links| panel.child(links),
+                                    )
+                                    .child(self.render_remote_settings(cx))
+                                    .child(group().child(self.render_mcp_settings(cx))),
+                            )
+                        }),
+                ),
+            Section::Downloads => body.child(self.render_downloads(cx)),
         };
-        page.child(content)
+        page.child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .gap_5()
+                .when(!sidebar, |layout| layout.flex_col())
+                .child(sections)
+                .child(panel.child(content)),
+        )
     }
 
     fn render_models_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -569,8 +637,8 @@ impl Reader {
             div()
                 .flex()
                 .flex_col()
-                .gap_3()
-                .pt_4()
+                .gap_4()
+                .pt_5()
                 .border_t_1()
                 .border_color(p.border)
         };
@@ -582,7 +650,7 @@ impl Reader {
             || self.assistant_testing();
         let testing = recording.model_guide.testing_models() || self.assistant_testing();
         let tools_open = self.models_tools_open || testing;
-        let mut page = div().flex().flex_col().gap_4().child(
+        let mut page = div().flex().flex_col().gap_5().child(
             div()
                 .flex()
                 .flex_wrap()
@@ -622,9 +690,7 @@ impl Reader {
             |reader, _, cx| reader.toggle_assistant(cx),
             cx,
         ));
-        if setup.installing() {
-            assistant = assistant.child(setup.render_transfer(cx));
-        } else if self.assistant.enabled {
+        if self.assistant.enabled {
             assistant = assistant.child(setup.render_assistant(
                 AssistantTask::Question,
                 true,
@@ -637,45 +703,42 @@ impl Reader {
         {
             assistant = assistant.child(self.render_component_download(&id, cx));
         }
-        page = page.child(assistant);
-        if self.downloads_need_attention() {
-            page = page.child(button(
-                "models-downloads",
-                l.text("downloads").into(),
-                Reader::open_downloads,
-                cx,
-            ));
-        }
-        page = page.child(crate::controls::disclosure(
-            "models-advanced-tools",
-            l.text("model-tests-and-tools"),
-            tools_open,
-            |reader, cx| {
-                reader.models_tools_open = !reader.models_tools_open;
-                cx.notify();
-            },
-            cx,
-        ));
-        if tools_open {
-            page = page
-                .child(divider().child(recording.model_guide.render_calibration(cx)))
-                .child(self.render_assistant_calibration(cx))
-                .child(divider().child(setup.render_semantic_search(cx)))
-                .when(!setup.installing(), |page| {
-                    page.child(
-                        divider()
-                            .child(
-                                div()
-                                    .id("media-settings-heading")
-                                    .role(Role::Heading)
-                                    .aria_level(3)
-                                    .child(l.text("media-imports")),
-                            )
-                            .child(setup.render_media(cx)),
+        page.child(assistant)
+            .child(
+                divider()
+                    .child(
+                        div()
+                            .id("media-settings-heading")
+                            .role(Role::Heading)
+                            .aria_level(3)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(l.text("media-imports")),
                     )
-                });
-        }
-        page
+                    .child(setup.render_media(cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(crate::controls::disclosure(
+                        "models-advanced-tools",
+                        l.text("model-tests-and-tools"),
+                        tools_open,
+                        |reader, cx| {
+                            reader.models_tools_open = !reader.models_tools_open;
+                            cx.notify();
+                        },
+                        cx,
+                    ))
+                    .when(tools_open, |section| {
+                        section.child(
+                            expanded_settings(p.border)
+                                .child(recording.model_guide.render_calibration(cx))
+                                .child(self.render_assistant_calibration(cx))
+                                .child(divider().child(setup.render_semantic_search(cx))),
+                        )
+                    }),
+            )
     }
 
     fn save_appearance(&mut self, cx: &mut Context<Self>) {
