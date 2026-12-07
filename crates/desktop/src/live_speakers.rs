@@ -4,6 +4,25 @@ use sonafolio_recorder::{
     NativeCueProblem, Phase, RememberedVoiceStatus, TeamsWindow, teams_windows,
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum LiveSpeakerMode {
+    #[default]
+    Automatic,
+    On,
+    Off,
+}
+
+impl LiveSpeakerMode {
+    pub(super) fn enabled(self, threads: usize, available_ram: u64) -> bool {
+        match self {
+            Self::Automatic => threads >= 8 && available_ram >= 8 * 1024 * 1024 * 1024,
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct SpeakerCuePanel {
     selected: Option<String>,
@@ -28,6 +47,7 @@ impl SpeakerCuePanel {
         problem: Option<NativeCueProblem>,
         meeting_audio: bool,
         voices: Option<RememberedVoiceStatus>,
+        live_labels: bool,
         cx: &mut Context<Reader>,
     ) -> impl IntoElement {
         let locale = language(cx);
@@ -109,7 +129,7 @@ impl SpeakerCuePanel {
                     }),
             );
         }
-        if meeting_audio {
+        if meeting_audio && !live_labels {
             let label = if self.remembered {
                 locale.text("stop-using-saved-voices")
             } else {
@@ -144,6 +164,53 @@ impl SpeakerCuePanel {
 }
 
 impl Reader {
+    pub(super) fn render_live_speaker_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let locale = language(cx);
+        let options = [
+            (LiveSpeakerMode::Automatic, "automatic"),
+            (LiveSpeakerMode::On, "on"),
+            (LiveSpeakerMode::Off, "off"),
+        ]
+        .into_iter()
+        .map(|(mode, label)| (mode, locale.text(label).into(), true))
+        .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(crate::controls::select(
+                "live-speaker-labels",
+                locale.text("live-speaker-labels"),
+                Some(self.recording.live_speaker_labels),
+                options,
+                None,
+                |reader, mode, cx| {
+                    reader.recording.live_speaker_labels = mode;
+                    reader.save_preferences();
+                    cx.notify();
+                },
+                cx,
+            ))
+            .child(
+                div()
+                    .text_sm()
+                    .child(locale.text("live-speaker-labels-help")),
+            )
+    }
+
+    pub(super) fn start_live_speaker_labels(&self, recording: &sonafolio_recorder::Recording) {
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        if recording.captions().is_some()
+            && self
+                .recording
+                .live_speaker_labels
+                .enabled(threads, self.local_setup.available_ram())
+            && let Ok(path) = crate::speakers::profile_path()
+        {
+            let _ = recording.label_live_speakers(path);
+        }
+    }
+
     fn toggle_live_saved_voices(&mut self, cx: &mut Context<Self>) {
         let Some(recording) = &self.recording.active else {
             return;
@@ -240,4 +307,19 @@ fn cue_status(id: &'static str, text: String) -> impl IntoElement {
         .aria_label(text.clone())
         .text_sm()
         .child(text)
+}
+
+#[cfg(test)]
+mod live_label_tests {
+    use super::*;
+
+    #[test]
+    fn automatic_live_labels_require_threads_and_memory_headroom() {
+        let gib = 1024 * 1024 * 1024;
+        assert!(LiveSpeakerMode::Automatic.enabled(8, 8 * gib));
+        assert!(!LiveSpeakerMode::Automatic.enabled(7, 16 * gib));
+        assert!(!LiveSpeakerMode::Automatic.enabled(16, 8 * gib - 1));
+        assert!(LiveSpeakerMode::On.enabled(2, 4 * gib));
+        assert!(!LiveSpeakerMode::Off.enabled(16, 16 * gib));
+    }
 }

@@ -176,6 +176,10 @@ pub struct LiveCaptions {
 }
 
 impl LiveCaptions {
+    pub(crate) fn has_backlog(&self) -> bool {
+        lock(&self.state).pending.iter().sum::<usize>() > 1
+    }
+
     pub fn start(config: Configuration) -> io::Result<(Self, LiveFeed)> {
         Self::start_mode(config, false)
     }
@@ -473,6 +477,7 @@ struct ActiveWindow {
 }
 
 pub(crate) struct WindowBuilder {
+    max_samples: usize,
     source: CaptionSource,
     expected_sample: Option<u64>,
     frame_start: u64,
@@ -484,7 +489,12 @@ pub(crate) struct WindowBuilder {
 
 impl WindowBuilder {
     pub(crate) fn new(source: CaptionSource) -> Self {
+        Self::with_max_samples(source, MAX_WINDOW_SAMPLES)
+    }
+
+    pub(crate) fn with_max_samples(source: CaptionSource, max_samples: usize) -> Self {
         Self {
+            max_samples,
             source,
             expected_sample: None,
             frame_start: 0,
@@ -573,7 +583,7 @@ impl WindowBuilder {
                 if let Some(window) = self.close_active(true) {
                     windows.push(window);
                 }
-            } else if active.samples.len() >= MAX_WINDOW_SAMPLES
+            } else if active.samples.len() >= self.max_samples
                 && let Some(window) = self.split_active()
             {
                 windows.push(window);

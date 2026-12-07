@@ -22,7 +22,8 @@ pub use import::{
 };
 pub use live::{Caption, CaptionSnapshot, CaptionSource, CaptionStatus};
 use live::{LiveCaptions, LiveFeed};
-pub use live_voice::RememberedVoiceStatus;
+pub use live_voice::{LiveSpeaker, LiveSpeakerSpan, RememberedVoiceStatus, caption_speaker};
+use live_voice::{Update as VoiceUpdate, VoiceConfig};
 pub use power::PowerControl;
 use remote::{MeetingCapture, NativeInput};
 pub use remote::{PlaybackOpenError, RemoteAudio, RemoteChange};
@@ -116,6 +117,8 @@ pub struct Progress {
     pub speaker_hint: Option<String>,
     pub native_speaker_problem: Option<NativeCueProblem>,
     pub remembered_voices: Option<RememberedVoiceStatus>,
+    pub live_speakers_enabled: bool,
+    pub live_speaker_spans: Arc<Vec<LiveSpeakerSpan>>,
     /// Intentional microphone state, after the capture worker acknowledges the transition.
     pub microphone_muted: bool,
     /// The open input device reports that its endpoint is muted.
@@ -142,6 +145,8 @@ impl Progress {
             speaker_hint: None,
             native_speaker_problem: None,
             remembered_voices: None,
+            live_speakers_enabled: false,
+            live_speaker_spans: Arc::default(),
             microphone_muted: false,
             microphone_device_muted: false,
             microphone_mute_pending: false,
@@ -192,7 +197,7 @@ enum Control {
     BeginTeamsSlides(StartSlides),
     SaveTeamsSlide(SaveSlide),
     TeamsSpeakerWindow(Option<TeamsWindow>),
-    RememberedVoices(Option<PathBuf>),
+    RememberedVoices(Option<VoiceConfig>),
     Stop,
     StopForShutdown(mpsc::SyncSender<()>),
 }
@@ -502,6 +507,13 @@ impl Recording {
         self.send(Control::TeamsSpeakerWindow(target))
     }
 
+    pub fn label_live_speakers(&self, profile_path: PathBuf) -> io::Result<()> {
+        self.send(Control::RememberedVoices(Some(VoiceConfig {
+            profile_path,
+            speakers: Some(Default::default()),
+        })))
+    }
+
     pub fn watch_remembered_voices(&self, profiles: Option<PathBuf>) -> io::Result<()> {
         if profiles.is_some() {
             let progress = self.progress();
@@ -512,7 +524,12 @@ impl Recording {
                 ));
             }
         }
-        self.send(Control::RememberedVoices(profiles))
+        self.send(Control::RememberedVoices(profiles.map(|profile_path| {
+            VoiceConfig {
+                profile_path,
+                speakers: None,
+            }
+        })))
     }
 
     /// Queue a microphone mute transition and return immediately. The receiver resolves only
@@ -856,7 +873,7 @@ fn run(
     let mut teams: Option<Arc<SlideSession>> = None;
     let mut speaker_hints = speaker_hints::Timeline::default();
     let mut native_speaker = speaker_hints::NativeSampler::default();
-    let mut voice_profiles = None;
+    let mut voice_profiles: Option<VoiceConfig> = None;
     let mut voice_worker_error = None;
     let outcome = (|| {
         loop {
@@ -926,7 +943,17 @@ fn run(
                     native_speaker.select(target, elapsed);
                 }
                 Ok(Control::RememberedVoices(profiles)) if !paused || profiles.is_none() => {
+                    if voice_profiles
+                        .as_ref()
+                        .is_some_and(|config| config.speakers.is_some())
+                    {
+                        continue;
+                    }
                     voice_profiles = profiles;
+                    let enabled = voice_profiles
+                        .as_ref()
+                        .is_some_and(|config| config.speakers.is_some());
+                    update(state, |progress| progress.live_speakers_enabled = enabled);
                     speaker_hints.clear_remembered();
                     voice_worker_error = set_live_voices(&mut writer, voice_profiles.clone());
                 }
@@ -1212,8 +1239,20 @@ fn run(
             if !paused {
                 native_speaker.poll(elapsed, &mut speaker_hints);
                 if let Some(voice) = &mut writer.live_voice {
-                    voice.drain(|hint| {
-                        speaker_hints.observe_remembered(hint, elapsed.as_millis() as u64);
+                    voice.drain(|event| match event {
+                        VoiceUpdate::Hint(hint) => {
+                            speaker_hints.observe_remembered(hint, elapsed.as_millis() as u64)
+                        }
+                        VoiceUpdate::Speaker(span) => update(state, |progress| {
+                            let spans = Arc::make_mut(&mut progress.live_speaker_spans);
+                            if spans.last().is_none_or(|last| last.end_ms <= span.start_ms) {
+                                if spans.len() == 4096 {
+                                    spans.drain(..32);
+                                }
+                                spans.push(span);
+                            }
+                        }),
+                        VoiceUpdate::Status(_) => {}
                     });
                 }
             }
@@ -1298,7 +1337,7 @@ fn run(
 
 fn set_live_voices(
     writer: &mut SessionWriter,
-    profiles: Option<PathBuf>,
+    profiles: Option<VoiceConfig>,
 ) -> Option<RememberedVoiceStatus> {
     writer.live_voice = None;
     if let Some(profiles) = profiles {
@@ -1316,7 +1355,11 @@ fn finish_live_voices(
     now: Duration,
 ) {
     if let Some(mut voice) = writer.live_voice.take() {
-        voice.drain(|hint| speaker_hints.observe_remembered(hint, now.as_millis() as u64));
+        voice.drain(|event| {
+            if let VoiceUpdate::Hint(hint) = event {
+                speaker_hints.observe_remembered(hint, now.as_millis() as u64);
+            }
+        });
     }
 }
 
@@ -1725,6 +1768,8 @@ mod mute_boundary_tests {
                 speaker_hint: None,
                 native_speaker_problem: None,
                 remembered_voices: None,
+                live_speakers_enabled: false,
+                live_speaker_spans: Arc::default(),
                 microphone_muted: false,
                 microphone_device_muted: false,
                 microphone_mute_pending: false,
@@ -1777,6 +1822,8 @@ mod mute_boundary_tests {
             speaker_hint: None,
             native_speaker_problem: None,
             remembered_voices: None,
+            live_speakers_enabled: false,
+            live_speaker_spans: Arc::default(),
             microphone_muted: true,
             microphone_device_muted: false,
             microphone_mute_pending: false,

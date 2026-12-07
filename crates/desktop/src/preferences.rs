@@ -32,6 +32,7 @@ pub(super) struct Preferences {
     pub local_identity: LocalIdentity,
     pub microphone_id: Option<String>,
     pub live_captions: Option<bool>,
+    pub live_speaker_labels: super::live_speakers::LiveSpeakerMode,
     pub recording_audio: Option<AudioPreference>,
     pub audio_preference_version: u8,
     pub last_recording_audio: Option<AudioPreference>,

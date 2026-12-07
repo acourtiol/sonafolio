@@ -1,14 +1,14 @@
 use crate::live::{CaptionSource, Window, WindowBuilder};
 use sonafolio_notebook::speaker_hints::SpeakerHint;
 use sonafolio_speakers::{
-    LocalSpeakers,
+    LocalSpeakers, OnlineSpeakers,
     profiles::{EMBEDDING_METHOD, VoiceProfileStore},
 };
 use std::{
     io,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
@@ -26,9 +26,46 @@ pub enum RememberedVoiceStatus {
     Unavailable,
 }
 
-enum Update {
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(untagged)]
+pub enum LiveSpeaker {
+    Person(u32),
+    Known(String),
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSpeakerSpan {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub speaker: LiveSpeaker,
+}
+
+pub fn caption_speaker(spans: &[LiveSpeakerSpan], start: u64, end: u64) -> Option<&LiveSpeaker> {
+    let duration = end.saturating_sub(start).max(1);
+    let first = spans.partition_point(|span| span.end_ms <= start);
+    spans[first..]
+        .iter()
+        .take_while(|span| span.start_ms < end)
+        .find(|span| {
+            let overlap = end
+                .min(span.end_ms)
+                .saturating_sub(start.max(span.start_ms));
+            overlap.saturating_mul(5) >= duration.saturating_mul(3)
+        })
+        .map(|span| &span.speaker)
+}
+
+#[derive(Clone)]
+pub(crate) struct VoiceConfig {
+    pub(crate) profile_path: PathBuf,
+    pub(crate) speakers: Option<Arc<Mutex<OnlineSpeakers>>>,
+}
+
+pub(crate) enum Update {
     Status(RememberedVoiceStatus),
     Hint(SpeakerHint),
+    Speaker(LiveSpeakerSpan),
 }
 
 /// One optional in-memory feed for the meeting track. Invalid or slow voice inference
@@ -42,7 +79,12 @@ pub(crate) struct LiveVoiceSuggestions {
 }
 
 impl LiveVoiceSuggestions {
-    pub(crate) fn start(profile_path: PathBuf) -> io::Result<Self> {
+    pub(crate) fn start(config: VoiceConfig) -> io::Result<Self> {
+        let windows = if config.speakers.is_some() {
+            WindowBuilder::with_max_samples(CaptionSource::Meeting, 3 * RATE as usize)
+        } else {
+            WindowBuilder::new(CaptionSource::Meeting)
+        };
         let (input, remote_speech) = mpsc::sync_channel(1);
         let (suggestions, output) = mpsc::sync_channel(4);
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -50,15 +92,21 @@ impl LiveVoiceSuggestions {
         thread::Builder::new()
             .name("sonafolio-live-voices".into())
             .spawn(move || {
-                let profiles = VoiceProfileStore::new(profile_path);
-                let status = match watch(&profiles, remote_speech, &suggestions, &stop) {
+                let profiles = VoiceProfileStore::new(config.profile_path);
+                let status = match watch(
+                    &profiles,
+                    config.speakers.as_deref(),
+                    remote_speech,
+                    &suggestions,
+                    &stop,
+                ) {
                     Ok(status) => status,
                     Err(_) => RememberedVoiceStatus::Unavailable,
                 };
                 let _ = suggestions.try_send(Update::Status(status));
             })?;
         Ok(Self {
-            windows: WindowBuilder::new(CaptionSource::Meeting),
+            windows,
             input,
             output,
             cancelled,
@@ -79,11 +127,11 @@ impl LiveVoiceSuggestions {
         }
     }
 
-    pub(crate) fn drain(&mut self, mut suggest: impl FnMut(SpeakerHint)) {
+    pub(crate) fn drain(&mut self, mut suggest: impl FnMut(Update)) {
         for update in self.output.try_iter() {
             match update {
                 Update::Status(status) => self.status = status,
-                Update::Hint(hint) => suggest(hint),
+                update => suggest(update),
             }
         }
     }
@@ -97,6 +145,7 @@ impl Drop for LiveVoiceSuggestions {
 
 fn watch(
     profiles: &VoiceProfileStore,
+    speakers: Option<&Mutex<OnlineSpeakers>>,
     speech: Receiver<Window>,
     updates: &SyncSender<Update>,
     cancelled: &Arc<AtomicBool>,
@@ -107,7 +156,7 @@ fn watch(
             .iter()
             .any(|voice| voice.method == EMBEDDING_METHOD)
     });
-    if !has_voices {
+    if !has_voices && speakers.is_none() {
         return Ok(RememberedVoiceStatus::NoVoices);
     }
     let local = LocalSpeakers::discover()?;
@@ -128,12 +177,32 @@ fn watch(
             .as_mut()
             .expect("voice stream started")
             .embed(&samples)?;
-        // A voice removed during inference cannot create a new suggestion.
-        if !cancelled.load(Ordering::Acquire)
-            && let Some(suggestion) = profiles.load()?.suggest(&vector)
-        {
+        if cancelled.load(Ordering::Acquire) {
+            break;
+        }
+        // Reload after inference so a removed voice cannot create a new suggestion.
+        let name = profiles
+            .load()?
+            .suggest(&vector)
+            .map(|person| person.person_name);
+        if let Some(speakers) = speakers {
+            let speaker = name.map(LiveSpeaker::Known).or_else(|| {
+                speakers
+                    .lock()
+                    .ok()?
+                    .classify(vector)
+                    .map(LiveSpeaker::Person)
+            });
+            if let Some(speaker) = speaker {
+                let _ = updates.try_send(Update::Speaker(LiveSpeakerSpan {
+                    start_ms: start,
+                    end_ms: end,
+                    speaker,
+                }));
+            }
+        } else if let Some(name) = name {
             let _ = updates.try_send(Update::Hint(SpeakerHint {
-                name: suggestion.person_name,
+                name,
                 source: "Remembered voice suggestion".into(),
                 process_id: 0,
                 window_handle: 0,

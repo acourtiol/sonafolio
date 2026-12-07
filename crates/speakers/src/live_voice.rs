@@ -31,6 +31,38 @@ struct Request {
     response: SyncSender<io::Result<Vec<f32>>>,
 }
 
+/// Session-local identities for unknown voices. The oldest examples are retained
+/// so a speaker who returns after a pause keeps the same number.
+#[derive(Default)]
+pub struct OnlineSpeakers {
+    exemplars: Vec<Vec<f32>>,
+}
+
+impl OnlineSpeakers {
+    pub fn classify(&mut self, voice: Vec<f32>) -> Option<u32> {
+        let mut scores = self
+            .exemplars
+            .iter()
+            .enumerate()
+            .map(|(index, example)| (index, crate::profiles::cosine(example, &voice)))
+            .collect::<Vec<_>>();
+        scores.sort_by(|left, right| right.1.total_cmp(&left.1));
+        if let Some(&(index, score)) = scores.first()
+            && score >= 0.65
+        {
+            if scores.get(1).is_some_and(|(_, next)| score - next < 0.08) {
+                return None;
+            }
+            return Some(index as u32 + 1);
+        }
+        if self.exemplars.len() >= 32 {
+            return None;
+        }
+        self.exemplars.push(voice);
+        Some(self.exemplars.len() as u32)
+    }
+}
+
 /// A persistent isolated CAM++ process for short live voice samples. Audio and vectors travel
 /// only through memory and private pipes; this type never writes them to disk.
 pub struct LiveVoiceStream {
@@ -372,5 +404,19 @@ mod tests {
         let error = stream.embed(&[0.0; MIN_SAMPLES]).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(stream.requests.is_none());
+    }
+}
+
+#[cfg(test)]
+mod online_tests {
+    use super::*;
+
+    #[test]
+    fn recurring_unknown_voices_keep_session_numbers_and_ambiguous_audio_is_unlabeled() {
+        let mut speakers = OnlineSpeakers::default();
+        assert_eq!(speakers.classify(vec![1., 0.]), Some(1));
+        assert_eq!(speakers.classify(vec![0., 1.]), Some(2));
+        assert_eq!(speakers.classify(vec![0.9, 0.1]), Some(1));
+        assert_eq!(speakers.classify(vec![1., 1.]), None);
     }
 }

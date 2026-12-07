@@ -504,6 +504,7 @@ impl Reader {
                     panel.child(privacy)
                 })
                 .child(self.render_indicator_settings(cx))
+                .child(self.render_live_speaker_settings(cx))
                 .when_some(
                     self.render_meeting_advisory_settings(cx),
                     |panel, settings| panel.child(settings),

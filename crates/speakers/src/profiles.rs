@@ -485,7 +485,7 @@ fn valid_embedding(vector: &[f32]) -> bool {
         && vector.iter().any(|value| *value != 0.0)
 }
 
-fn cosine(left: &[f32], right: &[f32]) -> f64 {
+pub(crate) fn cosine(left: &[f32], right: &[f32]) -> f64 {
     if !valid_embedding(left) || !valid_embedding(right) || left.len() != right.len() {
         return 0.0;
     }

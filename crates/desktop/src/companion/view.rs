@@ -827,6 +827,14 @@ impl Render for CompanionWindow {
                         },
                     ));
                 }
+                if progress.as_ref().is_some_and(|p| {
+                    p.live_speakers_enabled
+                        && p.remembered_voices
+                            == Some(sonafolio_recorder::RememberedVoiceStatus::Unavailable)
+                }) {
+                    controls =
+                        controls.child(div().text_sm().child(l.text("live-speakers-unavailable")));
+                }
                 let mut list = div()
                     .id("companion-caption-list")
                     .track_scroll(&self.scroll)
@@ -844,18 +852,26 @@ impl Render for CompanionWindow {
                         self.scroll.scroll_to_item(index);
                         self.scroll_to_citation = false;
                     }
+                    let speaker = match &row.speaker {
+                        Some(sonafolio_recorder::LiveSpeaker::Person(number)) => {
+                            l.message("live-speaker-person", &[("number", number.to_string())])
+                        }
+                        Some(sonafolio_recorder::LiveSpeaker::Known(name)) if name.is_empty() => {
+                            l.text("live-speaker-you").to_owned()
+                        }
+                        Some(sonafolio_recorder::LiveSpeaker::Known(name)) => name.clone(),
+                        None => l
+                            .text(match row.source {
+                                CaptionSource::Microphone => "companion-mic-label",
+                                CaptionSource::Meeting => "meeting-audio",
+                            })
+                            .to_owned(),
+                    };
                     list = list.child(
                         div()
                             .text_sm()
                             .when(cited, |row| row.bg(p.selected))
-                            .child(format!(
-                                "{} · {}",
-                                timestamp(row.starts[0]),
-                                l.text(match row.source {
-                                    CaptionSource::Microphone => "companion-mic-label",
-                                    CaptionSource::Meeting => "meeting-audio",
-                                })
-                            ))
+                            .child(format!("{} · {speaker}", timestamp(row.starts[0])))
                             .child(div().child(row.text.clone())),
                     );
                 }

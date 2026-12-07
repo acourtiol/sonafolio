@@ -156,6 +156,7 @@ pub(super) struct RecordingPanel {
     scanning_microphones: bool,
     microphone_error: Option<String>,
     live_captions: bool,
+    pub(super) live_speaker_labels: crate::live_speakers::LiveSpeakerMode,
     meeting_audio: MeetingAudio,
     default_meeting_audio: AudioPreference,
     last_recording_audio: Option<AudioPreference>,
@@ -357,6 +358,7 @@ impl RecordingPanel {
             library: preferences.recording_library.clone(),
             microphone: preferences.microphone_id.clone(),
             live_captions: preferences.live_captions.unwrap_or(true),
+            live_speaker_labels: preferences.live_speaker_labels,
             audio_retention: preferences.audio_retention,
             default_meeting_audio: if migrated_microphone {
                 AudioPreference::Automatic
@@ -388,6 +390,7 @@ impl RecordingPanel {
         preferences.recording_library = self.library.clone();
         preferences.microphone_id = self.microphone.clone();
         preferences.live_captions = Some(self.live_captions);
+        preferences.live_speaker_labels = self.live_speaker_labels;
         preferences.audio_preference_version = 1;
         preferences.recording_audio = Some(self.default_meeting_audio);
         preferences.last_recording_audio = self.last_recording_audio;
@@ -1578,6 +1581,7 @@ impl RecordingPanel {
                     progress.native_speaker_problem,
                     progress.levels.meeting.is_some(),
                     progress.remembered_voices,
+                    progress.live_speakers_enabled,
                     cx,
                 ));
             }
@@ -2159,7 +2163,7 @@ fn render_captions(
                 .child(status),
         );
     }
-    for caption in crate::companion::transcript::paragraphs(&snapshot.captions)
+    for caption in crate::companion::transcript::paragraphs(&snapshot.captions, &[], None)
         .into_iter()
         .rev()
         .take(8)
@@ -3341,6 +3345,7 @@ impl Reader {
                         let progress = active.progress();
                         reader.diagnostics.recording_changed(&progress);
                         reader.recording.reported_remote = Some(progress.remote);
+                        reader.start_live_speaker_labels(&active);
                         reader.recording.active = Some(active);
                         if let Some(pad) = &reader.recording.notepad {
                             pad.set_recording_layout(true, cx);

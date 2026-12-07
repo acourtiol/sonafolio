@@ -3,7 +3,7 @@
 mod live_voice;
 pub mod profiles;
 pub mod qualification;
-pub use live_voice::LiveVoiceStream;
+pub use live_voice::{LiveVoiceStream, OnlineSpeakers};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

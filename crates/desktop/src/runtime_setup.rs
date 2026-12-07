@@ -685,6 +685,10 @@ impl LocalSetup {
             .map_or(0, |(_, bytes)| *bytes)
     }
 
+    pub(super) fn available_ram(&self) -> u64 {
+        self.inventory.available_ram
+    }
+
     fn engine_budget(&self, backend: Compute) -> u64 {
         if backend == Compute::Cpu {
             self.inventory.available_ram

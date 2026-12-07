@@ -1,4 +1,4 @@
-import { transcriptParagraphs } from "./live-transcript.js";
+import { captionSpeaker, transcriptParagraphs } from "./live-transcript.js";
 import { nativeStatus } from "./native-channel.js";
 import { normalizedCrop } from "./capture-utils.js";
 
@@ -30,6 +30,7 @@ const statuses = {
   "tab-audio-active": ["Tab audio connected", "Audio de l’onglet connecté"],
   "slides-active": ["Presentation capture connected", "Capture de présentation connectée"],
   "connecting": ["Connecting the tab…", "Connexion de l’onglet…"],
+  "live-speakers-unavailable": ["Live speaker labels are unavailable.", "L’identification des intervenants en direct est indisponible."],
   "captions-live": ["Live transcript", "Transcription en direct"],
   "captions-paused": ["Transcription paused", "Transcription en pause"],
   "caption-gaps": ["Some speech may be missing from the live transcript.", "Il peut manquer des passages dans la transcription en direct."],
@@ -64,6 +65,8 @@ let cursor = [0, 0];
 const transcriptCaptions = [];
 const transcriptAnchors = new Map();
 let displayedParagraphs = [];
+let speakerSnapshot;
+let microphoneLabel;
 let phase;
 let captureMode;
 let hidden = false;
@@ -274,10 +277,10 @@ async function poll() {
     ui.privacy.hidden = false;
     disableUnavailableTabs(false);
     ui["recording-status"].textContent = (phase === "paused" ? tr("Paused", "En pause") : tr("Recording", "Enregistrement")) + " · " + clock(reply.elapsed);
-    ui["caption-status"].textContent = status(reply.captionStatus);
+    ui["caption-status"].textContent = [status(reply.captionStatus), status(reply.speakerStatus)].filter(Boolean).join(" · ");
     ui.prep.textContent = reply.prep || tr("Choose a meeting in Agenda to see its preparation.", "Choisissez une réunion dans l’ordre du jour.");
     cursor = reply.cursor;
-    appendTranscript(reply.rows);
+    appendTranscript(reply.rows, reply.speakerSpans, reply.micName);
     if (!noteReady || !notesSaving && !conflict && ui.note.value === noteBase
       || !notesSaving && !conflict && ui.note.value === reply.notes) {
       noteBase = reply.notes;
@@ -295,14 +298,27 @@ async function poll() {
   } finally { polling = false; }
 }
 
-function appendTranscript(rows) {
-  if (!rows.length) return;
+function appendTranscript(rows, spans = [], micName = null) {
+  const snapshot = JSON.stringify(spans);
+  const speakersChanged = speakerSnapshot !== snapshot;
+  if (!rows.length && !speakersChanged && microphoneLabel === micName) return;
+  speakerSnapshot = snapshot;
+  const microphoneChanged = microphoneLabel !== micName;
+  microphoneLabel = micName;
   const list = ui.transcript;
   const listTop = list.getBoundingClientRect().top;
   const anchor = following ? null : [...list.children].find(entry => entry.getBoundingClientRect().bottom > listTop);
   const anchorOffset = anchor ? anchor.getBoundingClientRect().top - listTop : 0;
   const focusedAt = list.contains(document.activeElement) ? document.activeElement.dataset.at : undefined;
-  transcriptCaptions.push(...rows);
+  for (const row of rows) transcriptCaptions.push({ ...row, speaker: row.speaker ?? undefined });
+  if (speakersChanged && spans.length) {
+    for (let index = transcriptCaptions.length - 1; index >= 0; index--) {
+      const row = transcriptCaptions[index];
+      if (!row.mic && row.speaker === undefined) {
+        row.speaker = captionSpeaker(spans, row.atMs, row.endMs);
+      }
+    }
+  }
   const paragraphs = transcriptParagraphs(transcriptCaptions);
   // A new chunk normally changes only the last paragraph. Leave earlier DOM
   // nodes in place so their scroll position and selection survive live updates.
@@ -310,7 +326,7 @@ function appendTranscript(rows) {
   while (first < paragraphs.length && first < displayedParagraphs.length) {
     const next = paragraphs[first];
     const previous = displayedParagraphs[first];
-    if (next.text !== previous.text || next.mic !== previous.mic
+    if ((next.mic && microphoneChanged) || next.text !== previous.text || next.mic !== previous.mic || next.speaker !== previous.speaker
         || next.starts.length !== previous.starts.length
         || !next.starts.every((at, index) => at === previous.starts[index])) break;
     first++;
@@ -327,7 +343,11 @@ function appendTranscript(rows) {
     entry.dataset.at = row.starts[0];
     entry.tabIndex = -1;
     const label = document.createElement("time");
-    label.textContent = clock(row.starts[0]) + " · " + (row.mic ? tr("Microphone", "Micro") : tr("Meeting", "Réunion"));
+    const speaker = row.mic
+      ? micName === null ? tr("Microphone", "Micro") : micName || tr("You", "Vous")
+      : typeof row.speaker === "number" ? tr("Person ", "Personne ") + row.speaker
+        : row.speaker || tr("Meeting", "Réunion");
+    label.textContent = clock(row.starts[0]) + " · " + speaker;
     entry.append(label, document.createElement("br"), document.createTextNode(row.text));
     for (const at of row.starts) {
       if (!transcriptAnchors.has(at)) transcriptAnchors.set(at, entry);
@@ -493,6 +513,7 @@ ui["new-meeting"].addEventListener("click", async () => {
   phase = undefined;
   cursor = [0, 0];
   displayedParagraphs = [];
+  speakerSnapshot = microphoneLabel = undefined;
   transcriptCaptions.length = 0;
   transcriptAnchors.clear();
   ui.transcript.replaceChildren();

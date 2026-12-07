@@ -72,11 +72,13 @@ On Linux, save a full backup ZIP and transfer it with the Drive website in your 
 
 ## Meeting companion
 
-Open **Meeting companion** from Agenda or from the live recording controls. Move the narrow window beside Zoom, Teams, or another call. Windows and macOS can keep the companion on top. On Linux, tile it with the meeting window. **Hide content** is useful when sharing an entire display.
+Starting a desktop recording opens **Meeting companion** by default. Keep browsing your notebooks or Agenda in the main window. Closing the companion leaves capture running. Reopen it from the recording bar or tray. Move the window beside your call and use **Hide content** when sharing your display. Windows and macOS can keep the companion on top.
 
 Use **Notes**, **Prep**, **Transcript**, **Summary**, and **Ask** while the call is visible. The transcript and assistant run on your device. Summary catches up from captured speech and refreshes while you view it. Open a timestamp to see the source. Stop saves the meeting to your local library.
 
-In Chrome, use the Sonafolio side panel on Google Meet, Teams web, or Zoom Web App. Connect the Chrome profile once, then start from the panel in each meeting. Closing the panel leaves an approved capture running. [Chrome companion setup](chrome-capture.md)
+Choose **Settings → Recording → Live speaker labels** for the next recording. **Automatic** uses the local speaker runtime when there are at least eight available CPU threads and 8 GiB of available memory. **On** runs when the runtime is available. The transcript can show your configured name on the microphone track, match enrolled voices on the meeting track, or use labels such as **Person 1**. Short or ambiguous turns can stay unlabeled.
+
+In Chrome, the Sonafolio side panel is the companion for Google Meet, Teams web, and Zoom Web App. Connect the Chrome profile once, then start from the panel in each meeting. Closing the panel leaves an approved capture running. [Chrome companion setup](chrome-capture.md)
 
 ## External tools
 

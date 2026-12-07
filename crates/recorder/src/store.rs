@@ -770,10 +770,10 @@ impl SessionWriter {
                 (CaptionSource::Meeting, remote)
             }
         };
-        let voice = self
-            .live_voice
-            .as_mut()
-            .filter(|_| source == CaptionSource::Meeting);
+        let voice = self.live_voice.as_mut().filter(|_| {
+            source == CaptionSource::Meeting
+                && self.live.as_ref().is_none_or(|live| !live.has_backlog())
+        });
         if let Some((start_sample, pcm)) =
             track.append(&packet, at, self.live.is_some() || voice.is_some())?
         {

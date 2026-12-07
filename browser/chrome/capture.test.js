@@ -1,4 +1,4 @@
-import { transcriptParagraphs } from "./live-transcript.js";
+import { captionSpeaker, transcriptParagraphs } from "./live-transcript.js";
 import { nativeErrorCode, nativeStatus } from "./native-channel.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -132,4 +132,17 @@ test("live transcript joins short pauses and keeps timestamps for late captions"
   assert.deepEqual(result[0].starts, [0, 1700]);
   const long = "é".repeat(280);
   assert.equal(transcriptParagraphs([caption(true, 0, 900, long), caption(true, 1000, 2000, "suite")]).length, 2);
+});
+
+test("late speaker spans label captions and separate speakers in the same meeting track", () => {
+  const spans = [
+    { startMs: 1000, endMs: 2200, speaker: 1 },
+    { startMs: 2200, endMs: 3200, speaker: "Camille" },
+  ];
+  const rows = [
+    { mic: false, atMs: 1200, endMs: 2050, text: "Bonjour." },
+    { mic: false, atMs: 2200, endMs: 3200, text: "Salut." },
+  ].map(row => ({ ...row, speaker: captionSpeaker(spans, row.atMs, row.endMs) }));
+  assert.deepEqual(transcriptParagraphs(rows).map(row => row.speaker), [1, "Camille"]);
+  assert.equal(captionSpeaker(spans, 1800, 2600), undefined);
 });

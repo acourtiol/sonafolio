@@ -7,7 +7,9 @@ use sonafolio_browser_bridge::{
     companion::{Command, ENDPOINT, Envelope},
     companion_origin_allowed, desktop_ipc,
 };
-use sonafolio_recorder::{Caption, CaptionSource, CaptionStatus, Phase};
+use sonafolio_recorder::{
+    Caption, CaptionSource, CaptionStatus, LiveSpeakerSpan, Phase, caption_speaker,
+};
 use std::{
     sync::{
         Arc,
@@ -78,6 +80,8 @@ struct Live {
     cursor: [usize; 2],
     rows: Vec<Caption>,
     paragraphs: Arc<[transcript::Paragraph]>,
+    speaker_spans: Arc<Vec<LiveSpeakerSpan>>,
+    mic_label: Option<String>,
     recap_offset: usize,
     recap: Vec<live::Item>,
     recap_at: Option<Instant>,
@@ -382,7 +386,9 @@ impl Reader {
                 connection.last_summary_view = summary.then(Instant::now);
                 let (rows, next) = recording.live_caption_page(cursor);
                 let rows: Vec<_> = rows.into_iter().map(|row| {
-                    json!({"atMs": row.start_ms, "endMs": row.end_ms, "mic": row.source == CaptionSource::Microphone, "text": row.text})
+                    json!({"atMs": row.start_ms, "endMs": row.end_ms, "mic": row.source == CaptionSource::Microphone,
+                        "text": row.text, "speaker": caption_speaker(&progress.live_speaker_spans, row.start_ms, row.end_ms)
+                            .filter(|_| row.source == CaptionSource::Meeting)})
                 }).collect();
                 let (notes, revision) = self.companion_notes(cx);
                 let live = &self.companion.live;
@@ -395,6 +401,11 @@ impl Reader {
                     "recap": live.recap, "through": live.through,
                     "answer": live.answer, "answered": live.answer_ready, "question": live.question,
                     "ai": live.status, "captionStatus": self.companion_caption_status(),
+                    "micName": progress.live_speakers_enabled.then(|| self.local_identity.name.trim()),
+                    "speakerSpans": &progress.live_speaker_spans[progress.live_speaker_spans.len().saturating_sub(32)..],
+                    "speakerStatus": (progress.live_speakers_enabled
+                        && progress.remembered_voices == Some(sonafolio_recorder::RememberedVoiceStatus::Unavailable))
+                        .then_some("live-speakers-unavailable"),
                     "audioState": companion_audio_state(&progress),
                 })
             }
@@ -555,10 +566,21 @@ impl Reader {
         let assistant_busy = self.assistant_queue.running() || self.speaker_detection_running();
         let live = &mut self.companion.live;
         let (rows, next) = active.live_caption_page(live.cursor);
-        if next != live.cursor {
+        let progress = active.progress();
+        let mic_label = progress
+            .live_speakers_enabled
+            .then(|| self.local_identity.name.trim().to_owned());
+        if next != live.cursor
+            || !Arc::ptr_eq(&live.speaker_spans, &progress.live_speaker_spans)
+            || mic_label != live.mic_label
+        {
             live.cursor = next;
             live.rows.extend(rows);
-            live.paragraphs = transcript::paragraphs(&live.rows).into();
+            live.speaker_spans = progress.live_speaker_spans.clone();
+            live.mic_label = mic_label;
+            live.paragraphs =
+                transcript::paragraphs(&live.rows, &live.speaker_spans, live.mic_label.as_deref())
+                    .into();
             cx.notify();
         }
         let show_summary = self.companion.desktop_summary
@@ -568,7 +590,6 @@ impl Reader {
                 .as_ref()
                 .and_then(|conn| conn.last_summary_view)
                 .is_some_and(|last| last.elapsed() < Duration::from_secs(3));
-        let progress = active.progress();
         let backlog = active.pending_live_caption_windows() > 1;
         if let Some((question, cancel)) = &live.job {
             if backlog
