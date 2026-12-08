@@ -512,6 +512,7 @@ impl Reader {
                             .filter(|_| row.source == CaptionSource::Meeting)})
                 }).collect();
                 let (notes, revision) = self.companion_notes(cx);
+                let (caption_status, captions_fell_behind) = self.companion_caption_status();
                 let live = &self.companion.live;
                 let mut reply = json!({
                     "ok": true, "companion": 1, "status": if progress.phase == Phase::Paused { "paused" } else { "recording" },
@@ -521,7 +522,7 @@ impl Reader {
                         .or_else(|| self.agenda.companion_prep(Some(&request.url), language(cx))),
                     "recap": live.recap, "through": live.through,
                     "answer": live.answer, "answered": live.answer_ready, "question": live.question,
-                    "ai": live.status, "captionStatus": self.companion_caption_status(),
+                    "ai": live.status, "captionStatus": caption_status, "captionsFellBehind": captions_fell_behind,
                     "micName": progress.live_speakers_enabled.then(|| self.local_identity.name.trim()),
                     "speakerSpans": &progress.live_speaker_spans[progress.live_speaker_spans.len().saturating_sub(32)..],
                     "speakerStatus": (progress.live_speakers_enabled
@@ -650,19 +651,21 @@ impl Reader {
         (current, live.note_revision)
     }
 
-    fn companion_caption_status(&self) -> &'static str {
-        match self
+    fn companion_caption_status(&self) -> (&'static str, bool) {
+        let Some(snapshot) = self
             .recording
             .active
             .as_ref()
             .and_then(|active| active.captions())
-            .map(|snapshot| snapshot.status)
-        {
-            Some(CaptionStatus::Degraded) => "caption-gaps",
-            Some(CaptionStatus::Paused) => "captions-paused",
-            Some(_) => "captions-live",
-            None => "captions-unavailable",
-        }
+        else {
+            return ("captions-unavailable", false);
+        };
+        let status = match snapshot.status {
+            CaptionStatus::Degraded => "caption-gaps",
+            CaptionStatus::Paused => "captions-paused",
+            _ => "captions-live",
+        };
+        (status, snapshot.dropped_windows > 0)
     }
 
     pub(crate) fn can_use_companion_prep(&self) -> bool {

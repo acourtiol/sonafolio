@@ -76,6 +76,7 @@ pub struct CaptionSnapshot {
     pub status: CaptionStatus,
     /// A bounded tail for the live display, ordered by absolute session time.
     pub captions: Vec<Caption>,
+    /// Windows lost to queue pressure or an inference deadline.
     pub dropped_windows: u64,
     pub pending_windows: usize,
     pub last_error: Option<String>,
@@ -776,7 +777,7 @@ fn transcription_worker(
                 &state,
                 window.source,
                 &format!("Live transcription failed: {}", error),
-                false,
+                error.kind() == io::ErrorKind::TimedOut,
             ),
         }
         lock(&state).pending[window.source.index()] -= 1;
@@ -962,6 +963,44 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_inference_window_counts_as_dropped() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("whisper-cli");
+        fs::write(&executable, "#!/bin/sh\nexec sleep 5\n").unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let config = Configuration {
+            executable,
+            model: dir.path().join("test-model.bin"),
+            language: None,
+            prompt: None,
+            runtime: Runtime::WhisperCpp { cpu_only: true },
+            fallbacks: Vec::new(),
+            timeout: Duration::from_millis(100),
+        };
+        let (mut live, feed) = LiveCaptions::start(config).unwrap();
+        live.submit(
+            vec![Window {
+                source: CaptionSource::Microphone,
+                start_sample: 0,
+                emit_after_sample: 0,
+                samples: vec![1000; FRAME_SAMPLES],
+            }],
+            None,
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while feed.pending_windows() > 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let snapshot = feed.snapshot();
+        assert_eq!(snapshot.status, CaptionStatus::Degraded);
+        assert_eq!(snapshot.dropped_windows, 1);
+        assert_eq!(snapshot.pending_windows, 0);
+    }
 
     #[test]
     fn voiced_windows_do_not_mask_quiet_signal_outside_them() {

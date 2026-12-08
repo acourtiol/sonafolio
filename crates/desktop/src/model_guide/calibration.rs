@@ -18,7 +18,7 @@ use sonafolio_speech::{
     },
     has_coreml_encoder,
     managed_runtime::Compute,
-    routing::{Device, OFFLINE_OFFLOAD_LIMIT, reported_device},
+    routing::{Device, reported_device},
 };
 use std::{
     cmp::Ordering,
@@ -49,11 +49,18 @@ pub(super) struct Target {
     signature: String,
     hardware: HardwareBudget,
     profile: Option<Profile>,
+    estimate_fits: bool,
 }
 
 pub(super) struct Benchmarks {
     pub device: String,
     targets: Vec<Target>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HardwareShortfall {
+    Memory,
+    Live,
 }
 
 pub(in crate::model_guide) fn device_identity(
@@ -114,14 +121,9 @@ impl Benchmarks {
                 signature,
                 hardware,
                 profile,
+                estimate_fits,
             };
-            if estimate_fits
-                || target
-                    .profile
-                    .as_ref()
-                    .and_then(|profile| target.eligible_factor(profile, false))
-                    .is_some()
-            {
+            if estimate_fits || target.profile.is_some() {
                 targets.push(target);
             }
         };
@@ -203,35 +205,22 @@ impl Benchmarks {
         hardware: HardwareBudget,
         live: bool,
     ) -> Option<&Target> {
-        let restricts_language = |target: &Target| {
-            family.is_none()
-                && matches!(
-                    preference.language,
-                    LanguagePreference::Detect | LanguagePreference::ENGLISH
-                )
-                && target.model.family == Family::Parakeet
-                && self
-                    .targets
-                    .iter()
-                    .any(|other| other.model.family != Family::Parakeet)
-        };
-        let measured = self.targets.iter().filter_map(|target| {
-            if family.is_some_and(|family| family != target.model.family)
-                || restricts_language(target)
-            {
-                return None;
-            }
-            let profile = target.profile.as_ref()?;
-            let factor = target.eligible_factor(profile, live)?;
-            let rank = recommendation_rank(
-                target.model.family,
-                preference,
-                hardware.gpu_budget.is_some(),
-                hardware,
-            );
-            Some((target, profile, factor, rank))
-        });
-        let best = measured.clone().min_by(|a, b| {
+        let measured = self
+            .for_selection(family, preference.language)
+            .filter_map(|target| {
+                let profile = target.profile.as_ref()?;
+                let factor = target.eligible_factor(profile, live)?;
+                let rank = recommendation_rank(
+                    target.model.family,
+                    preference,
+                    hardware.gpu_budget.is_some(),
+                    hardware,
+                );
+                Some((target, profile, factor, rank))
+            });
+        let best = measured.min_by(|a, b| {
+            let device =
+                |profile: &Profile| reported_device(&profile.backend).unwrap_or(Device::Cpu);
             let by_speed = || a.2.total_cmp(&b.2).then(a.3.cmp(&b.3));
             let by_family = || a.3.cmp(&b.3).then_with(|| a.2.total_cmp(&b.2));
             let order = match preference.priority {
@@ -248,73 +237,76 @@ impl Benchmarks {
                         .then_with(|| a.2.total_cmp(&b.2))
                 }
             };
-            order.then(b.1.measured_at.cmp(&a.1.measured_at))
+            device(a.1)
+                .cmp(&device(b.1))
+                .then(order)
+                .then(b.1.measured_at.cmp(&a.1.measured_at))
         })?;
-        let Some(best_device) = reported_device(&best.1.backend) else {
-            return Some(best.0);
-        };
-        // Automatic Speed can switch models to move work off the CPU. An
-        // already offloaded model can move tiers without changing its weights.
-        let speed_preset = best_device == Device::Cpu
-            && family.is_none()
-            && preference.priority == Priority::Speed;
-        let offload = measured
-            .filter_map(|candidate| {
-                let device = reported_device(&candidate.1.backend)?;
-                // Managed OpenVINO FP16 exports and their GGML catalog entries
-                // share a model path and original Whisper checkpoint.
-                let comparable_openvino = family.is_none()
-                    && matches!(preference.priority, Priority::Speed | Priority::Balanced)
-                    && candidate.0.configuration.model == best.0.configuration.model
-                    && matches!(
-                        candidate.0.configuration.runtime,
-                        Runtime::WhisperOpenVino { .. }
-                    );
-                (device < best_device
-                    && (speed_preset
-                        || comparable_openvino
-                        || same_model_artifact(&candidate.0.configuration, &best.0.configuration))
-                    && (live || candidate.2 <= best.2 * f64::from(OFFLINE_OFFLOAD_LIMIT))
-                    && (preference.priority != Priority::Balanced
-                        || best.2 > 1.0
-                        || candidate.2 <= 1.0))
-                    .then_some((candidate, device))
-            })
-            .min_by(|(a, a_device), (b, b_device)| {
-                a_device
-                    .cmp(b_device)
-                    .then_with(|| a.2.total_cmp(&b.2))
-                    .then(b.1.measured_at.cmp(&a.1.measured_at))
-            })
-            .map(|((target, _, _, _), _)| target);
-        Some(offload.unwrap_or(best.0))
+        Some(best.0)
     }
 
-    pub(super) fn tested_routes_miss_live_budget(&self, choice: ModelChoice) -> bool {
-        if matches!(choice, ModelChoice::AudioOnly | ModelChoice::Custom) {
-            return false;
-        }
-        let mut has_slow_route = false;
-        let all_known = self.for_choice(choice).all(|target| {
-            let Some(profile) = &target.profile else {
-                return false;
-            };
+    pub(super) fn hardware_shortfall(
+        &self,
+        choice: ModelChoice,
+        language: LanguagePreference,
+        live: bool,
+    ) -> Option<HardwareShortfall> {
+        let family = match choice {
+            ModelChoice::AudioOnly | ModelChoice::Custom => return None,
+            ModelChoice::Family(family) => Some(family),
+            ModelChoice::Automatic => None,
+        };
+        let mut shortfall = None;
+        for target in self.for_selection(family, language) {
+            let profile = target.profile.as_ref()?;
             if !target.accepts_backend(&profile.backend) {
-                return false;
+                return None;
             }
-            if target.eligible_factor(profile, false).is_none() {
-                return true;
+            if !target.memory_fits(profile)? {
+                shortfall = shortfall.or(Some(HardwareShortfall::Memory));
+            } else if live && live_factor(profile)? > LIVE_REALTIME_LIMIT {
+                shortfall = Some(HardwareShortfall::Live);
+            } else {
+                return None;
             }
-            let is_slow = live_factor(profile).is_some_and(|factor| factor > LIVE_REALTIME_LIMIT);
-            has_slow_route |= is_slow;
-            is_slow
-        });
-        all_known && has_slow_route
+        }
+        shortfall
+    }
+
+    fn for_selection(
+        &self,
+        family: Option<Family>,
+        language: LanguagePreference,
+    ) -> impl Iterator<Item = &Target> {
+        let skip_parakeet = family.is_none()
+            && matches!(
+                language,
+                LanguagePreference::Detect | LanguagePreference::ENGLISH
+            )
+            && self.targets.iter().any(|target| {
+                target.model.family != Family::Parakeet
+                    && target
+                        .profile
+                        .as_ref()
+                        .map_or(target.estimate_fits, |profile| {
+                            target.eligible_factor(profile, false).is_some()
+                        })
+            });
+        self.targets.iter().filter(move |target| {
+            family.is_none_or(|family| family == target.model.family)
+                && !(skip_parakeet && target.model.family == Family::Parakeet)
+        })
     }
 
     fn for_choice(&self, choice: ModelChoice) -> impl Iterator<Item = &Target> {
         self.targets.iter().filter(move |target| {
             !matches!(choice, ModelChoice::Family(family) if family != target.model.family)
+                && (target.estimate_fits
+                    || target
+                        .profile
+                        .as_ref()
+                        .and_then(|profile| target.eligible_factor(profile, false))
+                        .is_some())
         })
     }
 
@@ -326,12 +318,6 @@ impl Benchmarks {
             .map(|factor| (factor * 1_000_000.0) as u64)
             .min()
     }
-}
-
-fn same_model_artifact(left: &Configuration, right: &Configuration) -> bool {
-    left.model == right.model
-        && matches!(left.runtime, Runtime::WhisperOpenVino { .. })
-            == matches!(right.runtime, Runtime::WhisperOpenVino { .. })
 }
 
 impl Target {
@@ -367,10 +353,19 @@ impl Target {
     }
 
     fn eligible_factor(&self, profile: &Profile, live: bool) -> Option<f64> {
-        if !self.accepts_backend(&profile.backend)
-            || with_headroom(profile.peak_ram_bytes) > self.hardware.available_ram
-        {
+        if !self.accepts_backend(&profile.backend) || !self.memory_fits(profile)? {
             return None;
+        }
+        if live {
+            live_factor(profile).filter(|factor| *factor <= LIVE_REALTIME_LIMIT)
+        } else {
+            Some(final_factor(profile))
+        }
+    }
+
+    fn memory_fits(&self, profile: &Profile) -> Option<bool> {
+        if with_headroom(profile.peak_ram_bytes) > self.hardware.available_ram {
+            return Some(false);
         }
         if cfg!(any(target_os = "windows", target_os = "linux"))
             && reported_device(&profile.backend) == Some(Device::Gpu)
@@ -379,14 +374,14 @@ impl Target {
                 .peak_gpu_bytes
                 .filter(|bytes| *bytes > 0)
                 .unwrap_or_else(|| self.model.estimated_working_memory());
-            if self
-                .hardware
-                .gpu_budget
-                .is_some_and(|budget| with_headroom(peak) > budget)
-                || (cfg!(target_os = "windows") && self.hardware.gpu_budget.is_none())
-            {
+            if cfg!(windows) && self.hardware.gpu_budget.is_none() {
                 return None;
             }
+            return Some(
+                self.hardware
+                    .gpu_budget
+                    .is_none_or(|budget| with_headroom(peak) <= budget),
+            );
         }
         // On Apple silicon, the model and decoder share RAM with Metal. The
         // process peak is a conservative proxy where a GPU peak is unavailable.
@@ -394,16 +389,11 @@ impl Target {
             && (matches!(profile.backend.as_str(), "metal" | "coreml" | "mlx")
                 || (self.configuration.runtime == Runtime::WhisperCppCoreMl
                     && profile.backend == "npu"))
-            && with_headroom(profile.peak_gpu_bytes.unwrap_or(profile.peak_ram_bytes))
-                > self.hardware.gpu_budget?
         {
-            return None;
+            let peak = profile.peak_gpu_bytes.unwrap_or(profile.peak_ram_bytes);
+            return Some(with_headroom(peak) <= self.hardware.gpu_budget?);
         }
-        if live {
-            live_factor(profile).filter(|factor| *factor <= LIVE_REALTIME_LIMIT)
-        } else {
-            Some(final_factor(profile))
-        }
+        Some(true)
     }
 
     pub fn is_current(&self, language: LanguagePreference, device: &str) -> bool {
@@ -1086,6 +1076,7 @@ mod tests {
             engine: Some(engine),
             signature: "test".into(),
             hardware: HARDWARE,
+            estimate_fits: true,
             profile: Some(Profile {
                 signature: "test".into(),
                 backend: "cpu".into(),
@@ -1195,14 +1186,14 @@ mod tests {
     }
 
     #[test]
-    fn offline_speech_offload_respects_latency_and_pinned_model_family() {
+    fn offline_speech_prefers_gpu_even_when_cpu_is_faster_and_honors_pinned_family() {
         let preferences = ModelPreferences {
             language: LanguagePreference::FRENCH,
             priority: Priority::Speed,
         };
         for (pinned, gpu_family, gpu_seconds, expected) in [
-            (None, Family::Base, 2.01, Compute::Cpu),
-            (None, Family::Base, 1.8, Compute::Vulkan),
+            (None, Family::Base, 10.0, Compute::Vulkan),
+            (Some(Family::Base), Family::Base, 10.0, Compute::Vulkan),
             (None, Family::Turbo, 1.8, Compute::Vulkan),
             (Some(Family::Base), Family::Turbo, 1.8, Compute::Cpu),
         ] {
@@ -1240,32 +1231,87 @@ mod tests {
                 .unwrap()
                 .backend
         };
-        assert_eq!(backend(&bench, false), Compute::Cpu);
+        assert_eq!(backend(&bench, false), Compute::Vulkan);
         assert_eq!(backend(&bench, true), Compute::Vulkan);
         bench.targets[1].profile.as_mut().unwrap().live_seconds = Some(3.0);
         assert_eq!(backend(&bench, true), Compute::Cpu);
     }
 
     #[test]
-    fn only_a_complete_slow_live_calibration_supports_a_performance_warning() {
+    fn complete_known_routes_distinguish_memory_from_live_performance_shortfalls() {
         let mut bench = Benchmarks {
             device: String::new(),
             targets: vec![target(Family::Base, 1.0, 3.0)],
         };
-        assert!(bench.tested_routes_miss_live_budget(ModelChoice::Automatic));
-        assert!(!bench.tested_routes_miss_live_budget(ModelChoice::AudioOnly));
-        assert!(!bench.tested_routes_miss_live_budget(ModelChoice::Family(Family::Small)));
+        let shortfall = |bench: &Benchmarks, choice, live| {
+            bench.hardware_shortfall(choice, LanguagePreference::FRENCH, live)
+        };
+        let automatic = ModelChoice::Automatic;
+        assert_eq!(
+            shortfall(&bench, automatic, true),
+            Some(HardwareShortfall::Live)
+        );
+        assert_eq!(shortfall(&bench, automatic, false), None);
+        assert_eq!(shortfall(&bench, ModelChoice::AudioOnly, true), None);
+        assert_eq!(
+            shortfall(&bench, ModelChoice::Family(Family::Small), true),
+            None
+        );
         bench.targets.push(vulkan_target(Family::Base, 1.0, 1.0));
-        assert!(!bench.tested_routes_miss_live_budget(ModelChoice::Automatic));
+        assert_eq!(shortfall(&bench, automatic, true), None);
         bench.targets[1].profile = None;
-        assert!(!bench.tested_routes_miss_live_budget(ModelChoice::Automatic));
+        assert_eq!(shortfall(&bench, automatic, true), None);
         let mut oversized = target(Family::Small, 1.0, 1.0);
         oversized.profile.as_mut().unwrap().peak_ram_bytes = HARDWARE.available_ram;
         bench.targets[1] = oversized;
-        assert!(bench.tested_routes_miss_live_budget(ModelChoice::Automatic));
+        assert_eq!(
+            shortfall(&bench, automatic, true),
+            Some(HardwareShortfall::Live)
+        );
+        assert_eq!(shortfall(&bench, automatic, false), None);
         bench.targets[0].profile.as_mut().unwrap().live_seconds = None;
+        assert_eq!(shortfall(&bench, automatic, true), None);
+        bench.targets[0].profile.as_mut().unwrap().peak_ram_bytes = HARDWARE.available_ram;
+        assert_eq!(
+            shortfall(&bench, automatic, true),
+            Some(HardwareShortfall::Memory)
+        );
+        assert_eq!(
+            shortfall(&bench, automatic, false),
+            Some(HardwareShortfall::Memory)
+        );
         bench.targets.pop();
-        assert!(!bench.tested_routes_miss_live_budget(ModelChoice::Automatic));
+        assert_eq!(
+            shortfall(&bench, automatic, true),
+            Some(HardwareShortfall::Memory)
+        );
+    }
+
+    #[test]
+    fn a_whisper_memory_overrun_leaves_parakeet_eligible_without_a_warning() {
+        let mut whisper = target(Family::Base, 1.0, 1.0);
+        whisper.estimate_fits = false;
+        whisper.profile.as_mut().unwrap().peak_ram_bytes = HARDWARE.available_ram;
+        let bench = Benchmarks {
+            device: String::new(),
+            targets: vec![whisper, target(Family::Parakeet, 1.0, 1.0)],
+        };
+        let preference = ModelPreferences {
+            language: LanguagePreference::ENGLISH,
+            priority: Priority::Balanced,
+        };
+        assert_eq!(
+            bench
+                .best(None, preference, HARDWARE, true)
+                .unwrap()
+                .model
+                .family,
+            Family::Parakeet
+        );
+        assert_eq!(
+            bench.hardware_shortfall(ModelChoice::Automatic, preference.language, true),
+            None
+        );
     }
 
     #[test]
@@ -1288,7 +1334,7 @@ mod tests {
                 make_target(
                     sonafolio_speech::OpenVinoDevice::Npu,
                     Compute::OpenVinoNpu,
-                    1.8,
+                    5.0,
                 ),
             ],
         };
@@ -1316,7 +1362,7 @@ mod tests {
                 .best(Some(Family::Base), preference, HARDWARE, false)
                 .unwrap()
                 .measured_backend(),
-            Some("cpu")
+            Some("npu")
         );
         let bench = Benchmarks {
             device: String::new(),
@@ -1340,23 +1386,6 @@ mod tests {
                 .measured_backend(),
             Some("npu")
         );
-    }
-
-    #[test]
-    fn openvino_ties_only_with_the_same_converted_model() {
-        use sonafolio_speech::OpenVinoDevice;
-
-        let ggml = target(Family::Base, 1.0, 1.0).configuration;
-        let mut gpu = ggml.clone();
-        gpu.runtime = Runtime::WhisperOpenVino {
-            device: OpenVinoDevice::Gpu,
-        };
-        let mut npu = gpu.clone();
-        npu.runtime = Runtime::WhisperOpenVino {
-            device: OpenVinoDevice::Npu,
-        };
-        assert!(same_model_artifact(&gpu, &npu));
-        assert!(!same_model_artifact(&gpu, &ggml));
     }
 
     #[test]
@@ -1393,12 +1422,12 @@ mod tests {
     }
 
     #[test]
-    fn core_ml_unknown_device_keeps_its_measured_speed_rank() {
+    fn opaque_core_ml_placement_does_not_outrank_a_confirmed_gpu() {
         let mut coreml = target(Family::Base, 1.0, 1.0);
         coreml.engine.as_mut().unwrap().backend = Compute::CoreMl;
         coreml.profile.as_mut().unwrap().backend = "coreml".into();
         coreml.hardware.gpu_budget = Some(HARDWARE.available_ram);
-        let bench = Benchmarks {
+        let mut bench = Benchmarks {
             device: String::new(),
             targets: vec![
                 target(Family::Base, 1.04, 1.04),
@@ -1410,6 +1439,9 @@ mod tests {
             language: LanguagePreference::FRENCH,
             priority: Priority::Speed,
         };
+        let selected = bench.best(None, preferences, HARDWARE, false).unwrap();
+        assert_eq!(selected.engine.as_ref().unwrap().backend, Compute::Vulkan);
+        bench.targets.pop();
         let selected = bench.best(None, preferences, HARDWARE, false).unwrap();
         assert_eq!(selected.engine.as_ref().unwrap().backend, Compute::CoreMl);
     }
@@ -1433,14 +1465,14 @@ mod tests {
     }
 
     #[test]
-    fn detail_prefers_eligible_turbo_weights_over_base_on_npu() {
+    fn detail_prefers_qualified_npu_and_falls_back_to_gpu_for_live() {
         let mut npu = target(Family::Base, 0.5, 0.2);
         npu.configuration.runtime = Runtime::WhisperOpenVino {
             device: sonafolio_speech::OpenVinoDevice::Npu,
         };
         npu.engine.as_mut().unwrap().backend = Compute::OpenVinoNpu;
         npu.profile.as_mut().unwrap().backend = "npu".into();
-        let bench = Benchmarks {
+        let mut bench = Benchmarks {
             device: String::new(),
             targets: vec![npu, vulkan_target(Family::Turbo, 1.0, 0.5)],
         };
@@ -1451,6 +1483,15 @@ mod tests {
         assert_eq!(
             bench
                 .best(None, preferences, HARDWARE, false)
+                .unwrap()
+                .model
+                .family,
+            Family::Base
+        );
+        bench.targets[0].profile.as_mut().unwrap().live_seconds = Some(3.0);
+        assert_eq!(
+            bench
+                .best(None, preferences, HARDWARE, true)
                 .unwrap()
                 .model
                 .family,

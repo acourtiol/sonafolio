@@ -1668,6 +1668,11 @@ impl RecordingPanel {
                     self.meeting_audio.preference() == Some(AudioPreference::Browser),
                     |s| s.children(reader.render_chrome_setup(cx)),
                 )
+                .children(self.model_guide.render_hardware_warning(
+                    "recording-hardware-warning",
+                    self.needs_live_transcription(),
+                    cx,
+                ))
                 .child(
                     div()
                         .flex()
@@ -1825,6 +1830,13 @@ impl RecordingPanel {
                 .p_3()
                 .bg(colors(cx).surface)
                 .child(locale.text("transcribe-locally"))
+                .when(!is_recording, |panel| {
+                    panel.children(self.model_guide.render_hardware_warning(
+                        "recording-hardware-warning",
+                        live,
+                        cx,
+                    ))
+                })
                 .child(self.model_guide.render(is_recording || is_import, live, cx))
                 .when(self.model_guide.choice != ModelChoice::AudioOnly, |panel| {
                     panel
@@ -2169,6 +2181,9 @@ fn render_captions(
         CaptionStatus::Paused if phase == Phase::Paused => Some(locale.text("captions-paused")),
         CaptionStatus::Paused => None,
         CaptionStatus::Stopped => Some(locale.text("saving-the-transcript")),
+        CaptionStatus::Degraded if snapshot.dropped_windows > 0 => {
+            Some(locale.text("live-captions-fell-behind"))
+        }
         CaptionStatus::Degraded => Some(locale.text("caption-gaps")),
         CaptionStatus::Listening if snapshot.pending_windows > 0 => {
             Some(locale.text("transcribing-live-audio"))

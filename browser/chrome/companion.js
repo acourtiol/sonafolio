@@ -116,6 +116,7 @@ const statuses = {
   "captions-live": ["Live transcript", "Transcription en direct"],
   "captions-paused": ["Transcription paused", "Transcription en pause"],
   "caption-gaps": ["Some speech may be missing from the live transcript.", "Il peut manquer des passages dans la transcription en direct."],
+  "live-captions-fell-behind": ["Live captions fell behind and may have missed speech. Try a smaller model or record audio and transcribe it later.", "Le sous-titrage en direct a pris du retard et certains passages peuvent manquer. Essayez un modèle plus léger ou enregistrez l’audio pour le transcrire plus tard."],
   "captions-unavailable": ["Live transcription is unavailable.", "La transcription en direct est indisponible."],
   "companion-thinking": ["Working on this device…", "Traitement sur cet appareil…"],
   "companion-model-unavailable": ["Local assistant setup is needed.", "Configurez l’assistant local."],
@@ -444,7 +445,8 @@ async function poll() {
     ui.privacy.hidden = false;
     disableUnavailableTabs(false);
     updateRecordingStatus(phase === "paused" ? tr("Paused", "En pause") : tr("Recording", "Enregistrement"), reply.elapsed);
-    ui["caption-status"].textContent = [status(reply.captionStatus), status(reply.speakerStatus)].filter(Boolean).join(" · ");
+    const captionStatus = reply.captionsFellBehind ? "live-captions-fell-behind" : reply.captionStatus;
+    ui["caption-status"].textContent = [status(captionStatus), status(reply.speakerStatus)].filter(Boolean).join(" · ");
     ui.prep.textContent = reply.prep || tr("Choose a meeting in Agenda to see its preparation.", "Choisissez une réunion dans l’ordre du jour.");
     cursor = reply.cursor;
     appendTranscript(reply.rows, reply.speakerSpans, reply.micName);
@@ -461,7 +463,7 @@ async function poll() {
     }
     noteReady = true;
     ui.note.readOnly = false;
-    renderAssistant(reply);
+    renderAssistant(reply, captionStatus);
   } finally { polling = false; }
 }
 
@@ -564,14 +566,16 @@ function items(list, rows) {
   list.replaceChildren(...nodes);
 }
 
-function renderAssistant(reply) {
+function renderAssistant(reply, captionStatus) {
   const recap = JSON.stringify(reply.recap);
   const answer = JSON.stringify(reply.answer);
   if (recap !== lastRecap) { lastRecap = recap; items(ui.recap, reply.recap); }
   if (answer !== lastAnswer) { lastAnswer = answer; items(ui.answer, reply.answer); }
   const time = reply.recap.length ? tr("Captured through ", "Transcrit jusqu’à ") + clock(reply.through) : "";
+  const captionWarning = ["caption-gaps", "live-captions-fell-behind"].includes(captionStatus)
+    ? status(captionStatus) : "";
   ui["summary-status"].textContent = [time, status(reply.ai || (!time ? "waiting" : "")),
-    reply.captionStatus === "caption-gaps" ? status("caption-gaps") : ""].filter(Boolean).join(" · ");
+    captionWarning].filter(Boolean).join(" · ");
   if (reply.ai || reply.answered || reply.question) questionPending = !!reply.question || reply.ai === "companion-thinking";
   ui["answer-status"].textContent = status(reply.ai || answerStatus)
     || (reply.answered && !reply.answer.length ? tr("The captured speech does not answer this question.", "La transcription disponible ne permet pas de répondre.") : "");

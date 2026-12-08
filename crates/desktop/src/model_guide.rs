@@ -388,18 +388,25 @@ impl ModelGuide {
         cx: &Context<Reader>,
     ) -> Option<impl IntoElement> {
         let warning = self.scan.as_ref().and_then(|scan| {
+            if self.choice == ModelChoice::AudioOnly {
+                return None;
+            }
             if scan.below_speech_floor {
                 Some("local-hardware-memory-warning")
-            } else if check_live && scan.benchmarks.tested_routes_miss_live_budget(self.choice) {
-                Some("local-live-performance-warning")
             } else {
-                None
+                scan.benchmarks
+                    .hardware_shortfall(self.choice, self.language, check_live)
+                    .map(|shortfall| match shortfall {
+                        calibration::HardwareShortfall::Memory => "local-tested-memory-warning",
+                        calibration::HardwareShortfall::Live => "local-live-performance-warning",
+                    })
             }
         });
         warning.map(|message| {
             div()
                 .id(id)
                 .role(Role::Status)
+                .aria_label(language(cx).text(message))
                 .text_sm()
                 .text_color(colors(cx).warning)
                 .child(language(cx).text(message))
@@ -771,9 +778,6 @@ impl ModelGuide {
                     .text_sm()
                     .child(summary),
             )
-            .when(self.choice != ModelChoice::AudioOnly, |view| {
-                view.children(self.render_hardware_warning("recording-hardware-warning", live, cx))
-            })
             .child(
                 div()
                     .flex()

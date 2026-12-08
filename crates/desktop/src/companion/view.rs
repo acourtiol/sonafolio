@@ -542,7 +542,10 @@ impl Render for CompanionWindow {
         let answer = reader.companion.live.answer.clone();
         let answered = reader.companion.live.answer_ready;
         let status = reader.companion.live.status;
-        let captions = reader.companion_caption_status();
+        let (mut captions, fell_behind) = reader.companion_caption_status();
+        if fell_behind {
+            captions = "live-captions-fell-behind";
+        }
         let notes = reader.companion_note_input();
         let prep = reader.agenda.companion_prep(None, l);
         let transcript = reader.companion.live.paragraphs.clone();
