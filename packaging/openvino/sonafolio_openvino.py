@@ -46,6 +46,24 @@ def supported_devices(core):
     return devices, details
 
 
+def pipeline_options(device):
+    if device.split(".")[0] not in {"GPU", "NPU"}:
+        return {}
+    if os.name == "nt":
+        default = Path.home() / "AppData" / "Local"
+        root = Path(os.environ.get("LOCALAPPDATA", default))
+    else:
+        default = Path.home() / ".cache"
+        root = Path(os.environ.get("XDG_CACHE_HOME", default))
+    cache = (root if root.is_absolute() else default) / "Sonafolio" / "OpenVINO"
+    try:
+        cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError:
+        # A read-only profile can still run the graph without disk caching.
+        return {}
+    return {"CACHE_DIR": str(cache)}
+
+
 class ForwardReader:
     """Allow wave to skip ancillary RIFF chunks on a pipe without retaining the audio."""
 
@@ -81,6 +99,7 @@ def transcribe(stream, pipe, np, language, prompt):
     if prompt:
         settings["initial_prompt"] = prompt
     segments = []
+    detected = set()
     offset = 0
     with wave.open(stream, "rb") as wav:
         if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth(), wav.getcomptype()) != (RATE, 1, 2, "NONE"):
@@ -90,10 +109,13 @@ def transcribe(stream, pipe, np, language, prompt):
             if len(audio) == 0:
                 break
             result = pipe.generate(audio, **settings)
+            code = getattr(result, "language", None)
+            if isinstance(code, str) and len(code) in {2, 3} and code.isascii() and code.isalpha() and code.islower():
+                detected.add(code)
             start_ms = offset * 1000 // RATE
             offset += len(audio)
             end_ms = offset * 1000 // RATE
-            for chunk in result.chunks:
+            for chunk in result.chunks or ():
                 if not chunk.text.strip():
                     continue
                 start = start_ms + round(max(0, chunk.start_ts) * 1000) if math.isfinite(chunk.start_ts) else start_ms
@@ -104,7 +126,11 @@ def transcribe(stream, pipe, np, language, prompt):
                 text = "".join(result.texts).strip()
                 if text:
                     segments.append({"text": text, "offsets": {"from": start_ms, "to": end_ms}})
-    return {"transcription": segments, "result": {"language": language if language != "auto" else ""}}
+    # Do not stamp a single language on a meeting if its processing blocks disagree.
+    reported = language if language and language != "auto" else None
+    if reported is None and len(detected) == 1:
+        reported = next(iter(detected))
+    return {"transcription": segments, "result": {"language": reported}}
 
 
 def save_result(output, result):
@@ -137,7 +163,8 @@ def main():
     if args.device not in devices:
         raise ValueError(f"{args.device} is unavailable with the installed OpenVINO drivers.")
     # A single explicit plugin forbids the AUTO scheduler from silently using another device.
-    pipe = genai.WhisperPipeline(str(args.model), devices[args.device])
+    device = devices[args.device]
+    pipe = genai.WhisperPipeline(str(args.model), device, **pipeline_options(device))
     if args.input == "-":
         result = transcribe(ForwardReader(sys.stdin.buffer), pipe, np, args.language, args.prompt)
     else:

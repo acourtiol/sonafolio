@@ -1,12 +1,15 @@
 """Contract checks for the packaged helper that do not need an Intel accelerator."""
 import io
+import os
+from pathlib import Path
 import struct
+import tempfile
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from types import SimpleNamespace
 import wave
 
-from sonafolio_openvino import ForwardReader, supported_devices, transcribe
+from sonafolio_openvino import ForwardReader, pipeline_options, supported_devices, transcribe
 
 
 class AdapterTests(unittest.TestCase):
@@ -41,14 +44,43 @@ class AdapterTests(unittest.TestCase):
 
                 def generate(audio, **settings):
                     calls.append(settings)
-                    return SimpleNamespace(chunks=[], texts=["日本語"])
+                    return SimpleNamespace(chunks=None, texts=["日本語"], language="ja")
 
                 np = MagicMock()
                 np.frombuffer.return_value.astype.return_value.__truediv__.return_value = [1]
                 result = transcribe(input_wav, SimpleNamespace(generate=generate), np, language, "")
                 self.assertEqual(len(calls), 1)
                 self.assertEqual(calls[0].get("language"), "<|ja|>" if language == "ja" else None)
-                self.assertEqual(result["result"]["language"], "ja" if language == "ja" else "")
+                self.assertEqual(result["result"]["language"], "ja")
+
+    def test_accelerator_cache_stays_in_the_user_cache(self):
+        variable = "LOCALAPPDATA" if os.name == "nt" else "XDG_CACHE_HOME"
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {variable: root}):
+            cache = Path(root) / "Sonafolio" / "OpenVINO"
+            self.assertEqual(pipeline_options("CPU"), {})
+            self.assertFalse(cache.exists())
+            for device in ("GPU.1", "NPU"):
+                self.assertEqual(pipeline_options(device), {"CACHE_DIR": str(cache)})
+            self.assertTrue(cache.is_dir())
+
+    def test_mixed_detected_languages_are_not_reported_as_one(self):
+        input_wav = io.BytesIO()
+        with wave.open(input_wav, "wb") as writer:
+            writer.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            writer.writeframes(b"\x00\x00\x00\x00")
+        input_wav.seek(0)
+        codes = iter(("en", "fr"))
+        pipe = SimpleNamespace(
+            generate=lambda *_args, **_settings: SimpleNamespace(
+                chunks=[], texts=["speech"], language=next(codes),
+            )
+        )
+        np = MagicMock()
+        np.frombuffer.return_value.astype.return_value.__truediv__.return_value = [1]
+        with patch("sonafolio_openvino.BLOCK_FRAMES", 1):
+            result = transcribe(input_wav, pipe, np, "auto", "")
+        self.assertIsNone(result["result"]["language"])
+        self.assertEqual(len(result["transcription"]), 2)
 
     def test_wrong_input_format_is_rejected_before_inference(self):
         input_wav = io.BytesIO()
