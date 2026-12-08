@@ -162,6 +162,7 @@ let noteRevision = 0;
 let noteReady = false;
 let notesSaving = false;
 let awaitingNoteReceipt = false;
+let detachedDraft = false;
 let conflict = false;
 let questionPending = false;
 let answerStatus;
@@ -309,6 +310,21 @@ function clearRecordingStatus() {
   ui["capture-input-status"].hidden = true;
 }
 
+function showDetachedDraft(draft, canDiscard) {
+  if (draft?.after === undefined) return;
+  detachedDraft = canDiscard;
+  ui.workspace.hidden = hidden;
+  ui.privacy.hidden = false;
+  ui.note.value = draft.after;
+  ui.note.readOnly = true;
+  ui["tab-notes"].disabled = false;
+  ui["use-saved"].hidden = !canDiscard;
+  ui["retry-note"].hidden = true;
+  ui["note-status"].textContent = tr("Unsaved draft. Copy it before opening a new meeting.", "Brouillon non enregistré. Copiez-le avant de démarrer une nouvelle réunion.");
+  if (hidden) updateText(ui["setup-status"], revealUnsavedNotes);
+  else select("notes");
+}
+
 async function hello() {
   const reply = await call("hello");
   if (disconnected) return;
@@ -328,6 +344,7 @@ async function hello() {
         : status(reply.status);
     updateText(ui["setup-status"], message);
     ui["start-form"].hidden = true;
+    showDetachedDraft(reply.draft, true);
     return;
   }
   ui["setup-status"].textContent = "";
@@ -355,6 +372,7 @@ async function hello() {
     if (!linked) select("prep");
   }
   if (linked && !noteReady) select(reply.view || "notes");
+  if (!linked) showDetachedDraft(reply.draft, true);
 }
 
 function disableUnavailableTabs(idle) {
@@ -417,19 +435,11 @@ async function poll() {
       const hasDraft = reply.draft?.after !== undefined;
       ui.workspace.hidden = hidden || !hasDraft;
       ui.privacy.hidden = !hasDraft;
-      if (hasDraft) {
-        if (phase === "saved") ui["note-status"].textContent = tr("Unsaved draft. Copy it before opening a new meeting.", "Brouillon non enregistré. Copiez-le avant de démarrer une nouvelle réunion.");
-        ui.note.value = reply.draft.after;
-        ui.note.readOnly = true;
-        ui["tab-notes"].disabled = false;
-        ui["use-saved"].hidden = phase !== "saved";
-        ui["retry-note"].hidden = true;
-        if (hidden) updateText(ui["setup-status"], revealUnsavedNotes);
-        else select("notes");
-      }
+      if (hasDraft) showDetachedDraft(reply.draft, phase === "saved");
       return;
     }
     if (!Array.isArray(reply.rows)) return;
+    detachedDraft = false;
     ui.workspace.hidden = hidden;
     ui.privacy.hidden = false;
     disableUnavailableTabs(false);
@@ -616,7 +626,8 @@ ui["retry-note"].addEventListener("click", async () => {
   await saveNote();
 });
 ui["use-saved"].addEventListener("click", async () => {
-  if (phase === "saved" && (await call("drop-draft")).ok) {
+  if (detachedDraft && (await call("drop-draft")).ok) {
+    detachedDraft = false;
     ui.note.value = noteBase = "";
     awaitingNoteReceipt = false;
     await poll();

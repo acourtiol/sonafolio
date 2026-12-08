@@ -198,6 +198,9 @@ async function panelCommand(session, message) {
     }
     case "start":
     case "reconnect":
+      if (message.kind === "start" && !session.ticket && session.draft) {
+        return { ok: false, status: "notes-conflict" };
+      }
       if (capturing || releasing) return { ok: false, status: "another-meeting" };
       return start(session, message);
     case "legacy":
