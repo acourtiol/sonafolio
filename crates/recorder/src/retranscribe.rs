@@ -153,20 +153,23 @@ fn automatic_refinement_safe(
         return Ok(false);
     }
 
-    let current_weights = session
-        .get("weightsFile")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let chosen_weights = match &config.runtime {
-        Runtime::Parakeet { .. } => config.model.file_name(),
-        Runtime::FastFlowLmWhisper { .. } => Some(std::ffi::OsStr::new("model.q4nx")),
-        Runtime::MlxWhisper => Some(std::ffi::OsStr::new("model.safetensors")),
-        Runtime::WhisperCpp { .. }
-        | Runtime::WhisperCppCoreMl
-        | Runtime::WhisperOpenVino { .. } => config.model.file_name(),
-    }
-    .map(|name| name.to_string_lossy());
-    if chosen_weights.as_deref() == Some(current_weights) {
+    let current_weights = session["weightsFile"].as_str().unwrap_or_default();
+    let current_model = session["model"].as_str().unwrap_or_default();
+    let current_backend = session["backend"].as_str().unwrap_or_default();
+    let chosen_model = config.model.file_name().map(|name| name.to_string_lossy());
+    let already_used = match config.runtime {
+        Runtime::MlxWhisper => {
+            current_backend == "mlx" && chosen_model.as_deref() == Some(current_model)
+        }
+        // The managed FastFlowLM route currently has one pinned model.
+        Runtime::FastFlowLmWhisper { .. } => {
+            current_backend == "npu"
+                && current_model == "whisper-v3:turbo"
+                && current_weights == "model.q4nx"
+        }
+        _ => chosen_model.as_deref() == Some(current_weights),
+    };
+    if already_used {
         return Ok(false);
     }
 

@@ -1185,17 +1185,19 @@ fn finish_transcript(
     let mut outcome = SpeechOutcome::default();
     let mut transcriber = Transcriber::new(config);
     let mut live = live.into_iter().flatten();
-    let mut reported_cancellation = false;
+    let mut cancellation = None;
     for (source, track, captured) in tracks {
         let mut preview = live.next();
         if !captured {
             continue;
         }
-        // The live energy gate can miss quiet or brief speech. No captions
-        // means we still need to process the retained track after recording.
-        if let Some(complete) =
-            preview.take_if(|track| track.complete && !track.captions.is_empty())
-        {
+        // Live windows deliberately skip quiet frames and utterances shorter than
+        // the voice gate. A successful window does not prove that the retained
+        // source was fully transcribed, so final transcription is authoritative.
+        // Live captions remain a fallback when the final pass fails or is cancelled.
+        if let Some(complete) = preview.take_if(|track| {
+            track.complete && track.checked_audio_coverage && !track.captions.is_empty()
+        }) {
             outcome.keep_live(complete, source, duration_ms, lines);
             continue;
         }
@@ -1223,10 +1225,9 @@ fn finish_transcript(
                     outcome.keep_live(partial, source, duration_ms, lines);
                 }
                 let message = if cancelled.load(Ordering::Relaxed) {
-                    if reported_cancellation {
+                    if cancellation.is_some() {
                         continue;
                     }
-                    reported_cancellation = true;
                     if original_only {
                         "Transcription cancelled. The original imported file is available."
                             .to_owned()
@@ -1236,10 +1237,17 @@ fn finish_transcript(
                 } else {
                     format!("Could not transcribe {} audio. {error}", source.name())
                 };
-                lines.push(Line::marker(duration_ms, message.clone()));
+                if cancelled.load(Ordering::Relaxed) {
+                    cancellation = Some(message.clone());
+                } else {
+                    lines.push(Line::marker(duration_ms, message.clone()));
+                }
                 outcome.failure = Some(message);
             }
         }
+    }
+    if let Some(message) = cancellation {
+        lines.push(Line::marker(duration_ms, message));
     }
     outcome
 }

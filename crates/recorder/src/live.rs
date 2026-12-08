@@ -85,6 +85,7 @@ pub struct CaptionSnapshot {
 pub struct CaptionTrack {
     /// False means live transcription missed part of this source.
     pub complete: bool,
+    pub checked_audio_coverage: bool,
     pub captions: Vec<Caption>,
     pub backend: String,
     pub weights_file: Option<String>,
@@ -293,6 +294,7 @@ impl LiveCaptions {
             let track = &state.tracks[index];
             CaptionTrack {
                 complete: track.complete,
+                checked_audio_coverage: false,
                 captions: track.captions[cursor[index]..].to_vec(),
                 backend: track.backend.clone(),
                 weights_file: track.weights_file.clone(),
@@ -314,6 +316,18 @@ impl LiveCaptions {
                 windows.extend(builder.flush());
             }
             self.submit(windows, self.transcript_only.then_some(cancelled));
+        }
+        if self.transcript_only {
+            for builder in &self.builders {
+                if builder.omitted_signal {
+                    mark_incomplete(
+                        &self.state,
+                        builder.source,
+                        "Some audio did not reach transcription.",
+                        false,
+                    );
+                }
+            }
         }
         self.sender.take(); // disconnect after queued windows have been enqueued
 
@@ -368,6 +382,9 @@ impl LiveCaptions {
         let mut state = lock(&self.state);
         if completed && state.status != CaptionStatus::Degraded {
             state.status = CaptionStatus::Stopped;
+        }
+        for (track, builder) in state.tracks.iter_mut().zip(&self.builders) {
+            track.checked_audio_coverage = !builder.omitted_signal;
         }
         std::mem::take(&mut state.tracks)
     }
@@ -485,6 +502,8 @@ pub(crate) struct WindowBuilder {
     pre_roll: VecDeque<(u64, Vec<i16>)>,
     pre_roll_samples: usize,
     active: Option<ActiveWindow>,
+    decoded_through: u64,
+    omitted_signal: bool,
 }
 
 impl WindowBuilder {
@@ -502,6 +521,8 @@ impl WindowBuilder {
             pre_roll: VecDeque::new(),
             pre_roll_samples: 0,
             active: None,
+            decoded_through: 0,
+            omitted_signal: false,
         }
     }
 
@@ -596,24 +617,48 @@ impl WindowBuilder {
         self.pre_roll_samples += frame.len();
         self.pre_roll.push_back((start_sample, frame));
         while self.pre_roll_samples > PRE_ROLL_SAMPLES {
-            let Some((_, removed)) = self.pre_roll.pop_front() else {
+            let Some((at, removed)) = self.pre_roll.pop_front() else {
                 break;
             };
+            if self
+                .active
+                .as_ref()
+                .is_none_or(|active| active.start_sample > at)
+            {
+                self.check_omitted(at, &removed);
+            }
             self.pre_roll_samples = self.pre_roll_samples.saturating_sub(removed.len());
         }
+    }
+
+    fn check_omitted(&mut self, start: u64, samples: &[i16]) {
+        let covered = self
+            .decoded_through
+            .saturating_sub(start)
+            .min(samples.len() as u64) as usize;
+        self.omitted_signal |= samples[covered..].iter().any(|sample| *sample != 0);
     }
 
     fn close_active(&mut self, keep_tail: bool) -> Option<Window> {
         let mut active = self.active.take()?;
         if active.voiced_samples < MIN_VOICED_SAMPLES {
+            self.check_omitted(active.start_sample, &active.samples);
             return None;
         }
         if keep_tail && active.silence_samples > TAIL_SAMPLES {
             let trim = active.silence_samples - TAIL_SAMPLES;
-            active
-                .samples
-                .truncate(active.samples.len().saturating_sub(trim));
+            let kept = active.samples.len().saturating_sub(trim);
+            self.check_omitted(
+                active.start_sample.saturating_add(kept as u64),
+                &active.samples[kept..],
+            );
+            active.samples.truncate(kept);
         }
+        self.decoded_through = self.decoded_through.max(
+            active
+                .start_sample
+                .saturating_add(active.samples.len() as u64),
+        );
         Some(Window {
             source: self.source,
             start_sample: active.start_sample,
@@ -627,6 +672,7 @@ impl WindowBuilder {
         let boundary = active
             .start_sample
             .saturating_add(active.samples.len() as u64);
+        self.decoded_through = self.decoded_through.max(boundary);
         let window = Window {
             source: self.source,
             start_sample: active.start_sample,
@@ -654,7 +700,9 @@ impl WindowBuilder {
         if let Some(window) = self.close_active(false) {
             windows.push(window);
         }
-        self.pre_roll.clear();
+        while let Some((start, frame)) = self.pre_roll.pop_front() {
+            self.check_omitted(start, &frame);
+        }
         self.pre_roll_samples = 0;
         self.frame = Vec::with_capacity(FRAME_SAMPLES);
         self.expected_sample = None;
@@ -901,6 +949,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_signal_discard_is_distinguished_from_silence() {
+        let mut builder = WindowBuilder::new(CaptionSource::Microphone);
+        builder.push(0, &[0; FRAME_SAMPLES]);
+        assert!(builder.flush().is_empty());
+        assert!(!builder.omitted_signal);
+        builder.push(FRAME_SAMPLES as u64, &[2000; FRAME_SAMPLES]);
+        assert!(builder.flush().is_empty());
+        assert!(builder.omitted_signal);
+    }
 
     #[test]
     fn caption_pages_keep_late_rows_from_each_source() {
