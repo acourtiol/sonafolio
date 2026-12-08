@@ -97,7 +97,9 @@ pub(super) fn transcribe(
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
     if cpu_only {
-        command.arg("--no-gpu");
+        command
+            .args(["--no-gpu", "--threads"])
+            .arg(whisper_cpu_threads().to_string());
     }
     let mut process = ChildGuard(command.spawn()?);
     let pid = process.0.id();

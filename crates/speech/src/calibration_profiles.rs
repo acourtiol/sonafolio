@@ -89,6 +89,12 @@ pub fn signature(
             );
             hash_field(&mut hash, runtime_name);
             hash_field(&mut hash, &[u8::from(cpu_only)]);
+            if cpu_only {
+                hash_field(
+                    &mut hash,
+                    &(crate::whisper_cpu_threads() as u64).to_le_bytes(),
+                );
+            }
             stamp_required(&mut hash, "whisper-executable", &config.executable)?;
             stamp_required(&mut hash, "whisper-model", &config.model)?;
             #[cfg(target_os = "macos")]

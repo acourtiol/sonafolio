@@ -830,6 +830,12 @@ fn whisper_model_identity(path: &Path) -> (String, String) {
     (weights.into_owned(), model)
 }
 
+fn whisper_cpu_threads() -> usize {
+    // CPU fallback shares cores with the capture pipeline and foreground apps.
+    let available = thread::available_parallelism().map_or(1, usize::from);
+    (available / 2).clamp(1, 4)
+}
+
 fn command_for(
     config: &Configuration,
     wav: &Path,
@@ -856,7 +862,9 @@ fn command_for(
                 command.arg("--prompt").arg(prompt);
             }
             if matches!(config.runtime, Runtime::WhisperCpp { cpu_only: true }) {
-                command.arg("-ng");
+                command
+                    .args(["-ng", "-t"])
+                    .arg(whisper_cpu_threads().to_string());
             }
             let (weights, model) = whisper_model_identity(&config.model);
             Ok((command, weights, model))
