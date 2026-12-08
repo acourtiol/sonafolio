@@ -49,7 +49,7 @@ try {
       <div class="sample-heading">
         <p class="eyebrow">Bilingual sample</p>
         <h2 id="sample-title">See how a decision gets into the minutes</h2>
-        <p>Listen to a short fictional meeting and choose what to include in the minutes.</p>
+        <p>Listen to a short synthetic meeting and choose what to include in the minutes.</p>
       </div>
       <div class="sample-workspace">
         <div class="sample-player">
@@ -66,10 +66,10 @@ try {
           <p class="sample-now" aria-live="polite">Select a transcript moment to hear the source.</p>
           <ol class="sample-moments">
             <li><button type="button" data-time="0" data-end="3.834"><span>00:00</span><span>For the pilot, we agreed to test the new design on Friday.</span></button></li>
-            <li><button type="button" data-time="4.434" data-end="9.034"><span>00:04</span><span>Je prépare le prototype jeudi. Alex présentera les résultats vendredi.</span></button></li>
+            <li><button type="button" data-time="4.434" data-end="9.034"><span>00:04</span><span>Je prépare le prototype jeudi. Les résultats seront présentés vendredi.</span></button></li>
           </ol>
         </div>
-        <figure class="sample-slide" id="sample-slide"><img src="/pilot-sample.jpg" width="960" height="500" loading="lazy" alt="A fictional pilot schedule slide: prepare the prototype Thursday and present test results Friday"><figcaption>Presentation captured during the conversation</figcaption></figure>
+        <figure class="sample-slide" id="sample-slide"><img src="/pilot-sample.jpg" width="960" height="500" loading="lazy" alt="A fictional pilot schedule slide: prepare the prototype Thursday and present test results Friday"><figcaption>Example presentation slide</figcaption></figure>
       </div>
       <fieldset class="minutes-picker">
         <legend>Preview the minutes you would share</legend>
@@ -112,7 +112,9 @@ try {
       <div class="calendar-copy">
         <h2 id="calendar-title">Connect Google Calendar</h2>
         <p>Open <strong>Settings → Connections</strong> and choose <strong>Connect Google Calendar</strong>. Agenda shows the next 14 days from your primary calendar. Open an event to prepare a brief on your device.</p>
-        <p>Public Calendar linking will be available after Google approves Calendar access. You can also choose <strong>Use a calendar link</strong> in Agenda.</p>
+        {desktopRelease.available
+          ? <p>You can also choose <strong>Use a calendar link</strong> in Agenda.</p>
+          : <p>Public Calendar linking will be available after Google approves Calendar access and the desktop installers are published. You can also choose <strong>Use a calendar link</strong> in Agenda.</p>}
         <a href="/privacy/#google-data">How Sonafolio handles Calendar data</a>
       </div>
       <a class="screenshot" href="/screenshots/agenda.webp" aria-label="Open the Agenda screenshot at full size">

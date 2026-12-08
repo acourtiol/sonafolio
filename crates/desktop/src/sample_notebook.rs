@@ -246,7 +246,7 @@ fn write_sample(path: &Path) -> io::Result<()> {
     write_new_json(&path.join("meta.json"), &metadata)?;
     let transcript = concat!(
         "{\"seq\":0,\"kind\":\"Segment\",\"source\":\"Remote\",\"startMs\":0,\"endMs\":3834,\"text\":\"For the pilot, we agreed to test the new design on Friday.\",\"lang\":\"en\",\"speakerLabel\":\"Remote\"}\n",
-        "{\"seq\":1,\"kind\":\"Segment\",\"source\":\"Remote\",\"startMs\":4434,\"endMs\":9034,\"text\":\"Je prépare le prototype jeudi. Alex présentera les résultats vendredi.\",\"lang\":\"fr\",\"speakerLabel\":\"Remote\"}\n"
+        "{\"seq\":1,\"kind\":\"Segment\",\"source\":\"Remote\",\"startMs\":4434,\"endMs\":9034,\"text\":\"Je prépare le prototype jeudi. Les résultats seront présentés vendredi.\",\"lang\":\"fr\",\"speakerLabel\":\"Remote\"}\n"
     );
     write_new(
         path.join("transcript.jsonl").as_path(),
@@ -456,7 +456,7 @@ mod tests {
         );
         assert_eq!(
             notebook.transcript[1].text,
-            "Je prépare le prototype jeudi. Alex présentera les résultats vendredi."
+            "Je prépare le prototype jeudi. Les résultats seront présentés vendredi."
         );
         assert_eq!(notebook.audio, vec![path.join("remote.flac")]);
         assert_eq!(notebook.slides.len(), 1);

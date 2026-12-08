@@ -6,7 +6,7 @@ Automatic prefers a qualified NPU, then a qualified GPU, then the CPU. The model
 
 Open **Settings → Models & hardware** to change engines or manage downloads. Use **Model tests and tools…** to see how transcription runs on your computer. After a driver update, restart Sonafolio and run the test again. Sonafolio shows a warning when known system memory falls below the estimated requirement for its smallest multilingual transcription model or when the tested local routes fall behind the live-caption budget. You can still record in **Audio only** mode.
 
-See the [hardware routing decisions and issue checklist](runtime-routing-decisions.md) for measured results and predicted routes to try on other systems.
+See the [automatic routing and qualification guide](runtime-routing-decisions.md) for device preference, workload requirements and diagnostic details.
 
 ## Transcription
 
