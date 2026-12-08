@@ -495,8 +495,8 @@ fn publish_verified_payload(
     }
 }
 
-#[cfg(target_os = "linux")]
-static ALL_PACKAGES: [&Package; 7] = [
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+static ALL_PACKAGES: [&Package; 10] = [
     &LLAMA_CPU,
     &LLAMA_VULKAN,
     &LLAMA_CUDA,
@@ -504,8 +504,11 @@ static ALL_PACKAGES: [&Package; 7] = [
     &LLAMA_METAL,
     &FFMPEG,
     &LLAMA_LINUX_CPU,
+    &LLAMA_LINUX_VULKAN,
+    &LLAMA_LINUX_CUDA,
+    &LLAMA_LINUX_ROCM,
 ];
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 static ALL_PACKAGES: [&Package; 6] = [
     &LLAMA_CPU,
     &LLAMA_VULKAN,
@@ -1321,6 +1324,17 @@ mod tests {
     use std::io::Cursor;
     use tar::{Builder as TarBuilder, EntryType, Header};
     use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn all_advertised_packages_pass_the_installer_pin_check() {
+        for package in PACKAGES {
+            assert!(
+                all_packages().contains(&package),
+                "missing pin {}",
+                package.id
+            );
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
