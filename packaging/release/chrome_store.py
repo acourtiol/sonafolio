@@ -78,7 +78,7 @@ class Store:
         url = f"{API}{prefix}/v2/{self.name}:{operation}{query}"
         headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/json"}
         if upload:
-            headers.update({"Content-Type": "application/zip", "X-Goog-Upload-Protocol": "raw"})
+            headers["Content-Type"] = "application/zip"
         elif body is not None:
             headers["Content-Type"] = "application/json"
         request = Request(url, data=body, headers=headers)
@@ -96,9 +96,21 @@ class Store:
     def status(self):
         return self.request("fetchStatus")
 
+    def publish(self, version):
+        result = self.request("publish", json.dumps({
+            "publishType": "DEFAULT_PUBLISH",
+            "skipReview": False,
+        }).encode())
+        state = result.get("state")
+        if state not in {"PENDING_REVIEW", "PUBLISHED"}:
+            raise RuntimeError(f"Chrome Web Store did not accept automatic publication ({state or 'unknown'}). Check the Developer Dashboard.")
+        return f"Submitted {version} to the Chrome Web Store ({state})"
+
     def submit(self, path, version, sleep=time.sleep):
         selected = version_tuple(version)
         status = self.status()
+        if status.get("takenDown") or status.get("warned"):
+            raise RuntimeError("The Chrome Web Store item has a policy warning or takedown. Check the Developer Dashboard.")
         published = status.get("publishedItemRevisionStatus") or {}
         submitted = status.get("submittedItemRevisionStatus") or {}
 
@@ -106,9 +118,15 @@ class Store:
             return {version_tuple(channel["crxVersion"]) for channel in revision.get("distributionChannels", [])}
 
         if selected in versions(published):
+            if published.get("state") == "PUBLISHED_TO_TESTERS":
+                raise RuntimeError("This Store revision is published only to testers. Check the item's distribution settings.")
+            if published.get("state") != "PUBLISHED":
+                raise RuntimeError("The Store returned an unexpected published revision state. Check the Developer Dashboard.")
             return "Version already published"
         if submitted.get("state") in ACTIVE_SUBMISSION:
             if selected in versions(submitted):
+                if submitted["state"] == "STAGED":
+                    raise RuntimeError("The matching revision is staged in the Store. Verify the draft before publishing it in the Developer Dashboard.")
                 return f"Version already submitted ({submitted['state']})"
             raise RuntimeError("The Store is already reviewing or staging a different revision")
         if selected in versions(submitted) and submitted.get("state") == "REJECTED":
@@ -133,14 +151,7 @@ class Store:
         if state != "SUCCEEDED":
             raise RuntimeError(f"Chrome Web Store upload did not succeed ({state or 'unknown'})")
 
-        result = self.request("publish", json.dumps({
-            "publishType": "DEFAULT_PUBLISH",
-            "skipReview": False,
-        }).encode())
-        state = result.get("state")
-        if state not in ACTIVE_SUBMISSION | {"PUBLISHED", "PUBLISHED_TO_TESTERS"}:
-            raise RuntimeError(f"Chrome Web Store did not accept the submission ({state or 'unknown'})")
-        return f"Submitted {version} to the Chrome Web Store ({state})"
+        return self.publish(version)
 
 
 def main():
