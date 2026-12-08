@@ -2238,6 +2238,27 @@ mod tests {
     }
 
     #[test]
+    fn disabled_index_is_respected_by_new_readers_and_writers() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let policy = IndexSettings::lock(root.path()).unwrap();
+        let marker = policy.marker.clone();
+        let mut index = LibraryIndex::open(root.path()).unwrap();
+        index.clear().unwrap();
+        drop(index);
+        policy.disable().unwrap();
+        drop(policy);
+        assert!(LibraryIndex::open(root.path()).is_err());
+        assert!(LibraryIndex::open_read_only(root.path()).is_err());
+        assert!(LibraryIndex::open(other.path()).is_ok());
+        let policy = IndexSettings::lock(root.path()).unwrap();
+        policy.enable().unwrap();
+        drop(policy);
+        assert!(LibraryIndex::open(root.path()).is_ok());
+        fs::remove_dir_all(marker.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn clear_reclaims_private_text_from_database_and_wal() {
         let directory = tempfile::tempdir().unwrap();
         let private = "synthetic note for the index clear regression";
