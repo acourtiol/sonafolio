@@ -50,6 +50,8 @@ def main():
     if len(matches) > 1:
         raise ValueError(f"Multiple releases already use {tag}")
     release = matches[0] if matches else None
+    if release is not None and release.get("prerelease"):
+        raise ValueError(f"{tag} already names a prerelease. Verify the release before publishing.")
     if release is None:
         notes = (f"Download the installer for your operating system. "
                  f"[Installation and first-launch instructions](https://github.com/{repo}/blob/{tag}/docs/install.md).\n\n"
@@ -73,7 +75,10 @@ def main():
         return
     gh("release", "upload", tag, "--repo", repo, "--clobber", *map(str, files))
     route = f"{releases}/{int(release['id'])}"
-    verify_assets(json.loads(gh("api", route).stdout), files)
+    draft = json.loads(gh("api", route).stdout)
+    if draft.get("tag_name") != tag or not draft.get("draft") or draft.get("prerelease"):
+        raise ValueError("The release changed while the draft was being prepared")
+    verify_assets(draft, files)
     if gh("api", f"repos/{repo}/commits/{tag}", "--jq", ".sha").stdout.strip() != commit:
         raise ValueError("The tag moved while the draft was being prepared")
     gh("api", route, "--method", "PATCH", "-F", "draft=false")

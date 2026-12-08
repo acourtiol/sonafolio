@@ -75,6 +75,19 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn(("api", "repos/team/app/releases/41", "--method", "PATCH", "-F", "draft=false"), calls)
         self.assertFalse(any("POST" in args for args in calls))
 
+    def test_existing_prerelease_cannot_be_treated_as_a_stable_release(self):
+        collect(self.input, self.dest, self.value)
+        (self.dest / "SHA256SUMS.sigstore.json").write_text("test bundle")
+        tag = "v" + self.value
+        release = {"id": 41, "tag_name": tag, "draft": False, "prerelease": True}
+        env = {"GITHUB_REPOSITORY": "team/app", "GITHUB_REF_NAME": tag, "GITHUB_SHA": "commit"}
+        replies = [SimpleNamespace(stdout="commit"), SimpleNamespace(stdout=json.dumps([[release]]))]
+        with patch.dict(os.environ, env), patch("sys.argv", ["publish", str(self.dest)]), \
+                patch.object(publish, "gh", side_effect=replies) as github:
+            with self.assertRaisesRegex(ValueError, "already names a prerelease"):
+                publish.main()
+            self.assertEqual(github.call_count, 2)
+
     def test_missing_and_duplicate_formats_stop_publication(self):
         nested = self.input / "other"
         nested.mkdir()
