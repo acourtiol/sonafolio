@@ -63,6 +63,15 @@ const MAX_FEEDBACK_JSON_BYTES: usize = 6 * MAX_FEEDBACK_BYTES + 1024;
 struct SharedCopy {
     item_id: Uuid,
     parent: Option<Uuid>,
+    #[serde(default)]
+    pending: Option<PendingRevision>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct PendingRevision {
+    revision_id: Uuid,
+    parent: Option<Uuid>,
+    files: BTreeMap<String, String>,
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -369,6 +378,7 @@ fn allowed_path(name: &str) -> bool {
             | "transcript.md"
             | "transcript.txt"
             | "session.txt"
+            | "session.md"
             | "summary.md"
             | "local.flac"
             | "remote.flac"
@@ -629,6 +639,9 @@ impl Library {
 
     /// Publish the local notebook against the revision this copy came from.
     pub fn publish_notebook(&self, source: &Path) -> io::Result<Revision> {
+        let source_root = source.canonicalize()?;
+        let source = source_root.as_path();
+        let _session = sonafolio_notebook::lock_session(source)?;
         notebook_id(source)?;
         if self
             .root
@@ -653,14 +666,59 @@ impl Library {
                 let copy = SharedCopy {
                     item_id: Uuid::new_v4(),
                     parent: None,
+                    pending: None,
                 };
                 save_copy(&state, &copy)?;
                 copy
             }
             Err(error) => return Err(error),
         };
-        let revision = self.publish(copy.item_id, copy.parent, source)?;
+        let mut replayed = None;
+        if let Some(pending) = &copy.pending {
+            match self.read_revision(copy.item_id, pending.revision_id) {
+                Ok(revision) => {
+                    if revision.parents != pending.parent.into_iter().collect::<Vec<_>>()
+                        || revision.files != pending.files
+                    {
+                        return Err(invalid(
+                            "The published revision does not match the pending publication.",
+                        ));
+                    }
+                    copy.parent = Some(revision.revision_id);
+                    copy.pending = None;
+                    save_copy(&state, &copy)?;
+                    replayed = Some(revision);
+                }
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound
+                        && !self
+                            .revisions(copy.item_id)
+                            .join(format!("{}.json", pending.revision_id))
+                            .exists() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let mut revision = self.stage_revision(copy.item_id, copy.parent, source)?;
+        if let Some(replayed) = replayed
+            && replayed.files == revision.files
+        {
+            return Ok(replayed);
+        }
+        if let Some(pending) = &copy.pending
+            && pending.parent == copy.parent
+            && pending.files == revision.files
+        {
+            revision.revision_id = pending.revision_id;
+        }
+        copy.pending = Some(PendingRevision {
+            revision_id: revision.revision_id,
+            parent: copy.parent,
+            files: revision.files.clone(),
+        });
+        save_copy(&state, &copy)?;
+        self.write_manifest(&revision)?;
         copy.parent = Some(revision.revision_id);
+        copy.pending = None;
         save_copy(&state, &copy)?;
         Ok(revision)
     }
@@ -693,6 +751,7 @@ impl Library {
             &SharedCopy {
                 item_id,
                 parent: Some(revision_id),
+                pending: None,
             },
         )?;
         rename_directory_noclobber(&copy, &destination)?;
@@ -907,6 +966,23 @@ impl Library {
         parent: Option<Uuid>,
         source: &Path,
     ) -> io::Result<Revision> {
+        let source = source.canonicalize()?;
+        let _session = source
+            .join("session.json")
+            .is_file()
+            .then(|| sonafolio_notebook::lock_session(&source))
+            .transpose()?;
+        let revision = self.stage_revision(item_id, parent, &source)?;
+        self.write_manifest(&revision)?;
+        Ok(revision)
+    }
+
+    fn stage_revision(
+        &self,
+        item_id: Uuid,
+        parent: Option<Uuid>,
+        source: &Path,
+    ) -> io::Result<Revision> {
         if !source.is_dir() {
             return Err(invalid("snapshot source must be a directory"));
         }
@@ -945,7 +1021,13 @@ impl Library {
                     .join("objects")
                     .join(format!(".{}.tmp", Uuid::new_v4()));
                 let copied = (|| {
-                    fs::copy(entry.path(), &temp)?;
+                    let mut staged = OpenOptions::new()
+                        .create_new(true)
+                        .write(true)
+                        .open(&temp)?;
+                    io::copy(&mut File::open(entry.path())?, &mut staged)?;
+                    staged.sync_all()?;
+                    drop(staged);
                     if digest(&temp)? != hash {
                         return Err(invalid("source changed while copying"));
                     }
@@ -967,35 +1049,100 @@ impl Library {
             files.insert(name, hash);
         }
         validate_paths(files.keys())?;
-        let revision = Revision {
+        if files.contains_key("session.json") {
+            self.verify_snapshot_seals(&files)?;
+        }
+        Ok(Revision {
             schema_version: 1,
             library_id: self.library_id,
             item_id,
             revision_id: Uuid::new_v4(),
             parents: parent.into_iter().collect(),
             files,
-        };
-        self.write_manifest(&revision)?;
-        Ok(revision)
+        })
+    }
+
+    fn verify_snapshot_seals(&self, files: &BTreeMap<String, String>) -> io::Result<()> {
+        let descriptor: serde_json::Value =
+            serde_json::from_reader(File::open(self.object(&files["session.json"]))?)
+                .map_err(io::Error::other)?;
+        let session_id = descriptor["id"]
+            .as_str()
+            .ok_or_else(|| invalid("Invalid notebook identifier."))?;
+        for (name, hash) in files {
+            if name != "manifest.json"
+                && !(name.starts_with("versions/") && name.ends_with("/manifest.json"))
+            {
+                continue;
+            }
+            let manifest: serde_json::Value =
+                serde_json::from_reader(File::open(self.object(hash))?)
+                    .map_err(io::Error::other)?;
+            let version = if name == "manifest.json" {
+                "v1"
+            } else {
+                name.strip_prefix("versions/")
+                    .and_then(|path| path.strip_suffix("/manifest.json"))
+                    .filter(|version| !version.contains('/'))
+                    .ok_or_else(|| invalid("Invalid version seal path."))?
+            };
+            if manifest["schemaVersion"] != 1
+                || manifest["sessionId"] != session_id
+                || manifest["versionId"] != version
+            {
+                return Err(invalid("Invalid notebook seal identity."));
+            }
+            let entries = manifest["files"]
+                .as_array()
+                .ok_or_else(|| invalid("Invalid notebook seal."))?;
+            for entry in entries {
+                let name = entry["name"]
+                    .as_str()
+                    .ok_or_else(|| invalid("Invalid notebook seal path."))?;
+                if name
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|component| component.eq_ignore_ascii_case("embeddings.json"))
+                {
+                    continue;
+                }
+                let object = files
+                    .get(name)
+                    .filter(|hash| {
+                        entry["sha256"]
+                            .as_str()
+                            .is_some_and(|expected| hash.eq_ignore_ascii_case(expected))
+                    })
+                    .ok_or_else(|| {
+                        invalid("The shared snapshot does not match its notebook seal.")
+                    })?;
+                if Some(self.object(object).metadata()?.len()) != entry["sizeBytes"].as_u64() {
+                    return Err(invalid(
+                        "The shared snapshot does not match its notebook seal.",
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn write_manifest(&self, revision: &Revision) -> io::Result<()> {
         let dir = self.revisions(revision.item_id);
         fs::create_dir_all(&dir)?;
-        let temp = dir.join(format!(".{}.tmp", Uuid::new_v4()));
-        let result: io::Result<()> = (|| {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)?;
-            serde_json::to_writer(&mut f, revision).map_err(io::Error::other)?;
-            f.flush()?;
-            f.sync_all()?;
-            fs::rename(&temp, dir.join(format!("{}.json", revision.revision_id)))?;
-            Ok(())
-        })();
-        let _ = fs::remove_file(temp);
-        result
+        let mut temporary = tempfile::NamedTempFile::new_in(&dir)?;
+        serde_json::to_writer(&mut temporary, revision).map_err(io::Error::other)?;
+        temporary.flush()?;
+        temporary.as_file().sync_all()?;
+        let destination = dir.join(format!("{}.json", revision.revision_id));
+        if path_entry_exists(&destination)? {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
+        // The per-copy ancestry lease serializes retries of this UUID. Use
+        // rename because some supported shared folders do not support links.
+        temporary
+            .persist(destination)
+            .map_err(|error| error.error)?;
+        Ok(())
     }
 
     fn read_manifest(&self, item: Uuid, id: Uuid) -> io::Result<Revision> {
@@ -1472,6 +1619,44 @@ mod tests {
         assert_eq!(catalog.revisions.len(), 1);
         assert_eq!(catalog.revisions[0].revision_id, healthy.revision_id);
         assert!(library.heads(damaged).is_err());
+    }
+
+    #[test]
+    fn retry_after_manifest_publication_uses_that_revision_as_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let library = Library::initialize(&tmp.path().join("shared")).unwrap();
+        let source = tmp.path().join("local");
+        fs::create_dir(&source).unwrap();
+        fs::write(
+            source.join("session.json"),
+            br#"{"id":"meeting","endedAtUtc":"2026-12-01T10:00:00Z"}"#,
+        )
+        .unwrap();
+        fs::write(source.join("transcript.txt"), "Initial").unwrap();
+        let original = library.publish_notebook(&source).unwrap();
+        fs::write(source.join("transcript.txt"), "First change").unwrap();
+        let interrupted = library
+            .stage_revision(original.item_id, Some(original.revision_id), &source)
+            .unwrap();
+        let state = library.local_state_path(&source);
+        save_copy(
+            &state,
+            &SharedCopy {
+                item_id: original.item_id,
+                parent: Some(original.revision_id),
+                pending: Some(PendingRevision {
+                    revision_id: interrupted.revision_id,
+                    parent: Some(original.revision_id),
+                    files: interrupted.files.clone(),
+                }),
+            },
+        )
+        .unwrap();
+        library.write_manifest(&interrupted).unwrap();
+        fs::write(source.join("transcript.txt"), "Second change").unwrap();
+        let recovered = library.publish_notebook(&source).unwrap();
+        assert_eq!(recovered.parents, [interrupted.revision_id]);
+        assert_eq!(library.branch_tips(original.item_id).unwrap().len(), 1);
     }
 
     #[test]
