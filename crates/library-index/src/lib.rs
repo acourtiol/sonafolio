@@ -84,10 +84,95 @@ pub struct LibraryIndex {
     freshness: BTreeMap<String, String>,
 }
 
+fn disabled_index_marker(root: &Path) -> io::Result<PathBuf> {
+    let directory = sonafolio_notebook::vocabulary::store::user_settings_dir()
+        .ok_or_else(|| io::Error::other("The per-user search index settings are unavailable."))?;
+    let key = Sha256::digest(root.as_os_str().as_encoded_bytes());
+    Ok(directory
+        .join("search-index")
+        .join(hex::encode(key))
+        .join("disabled"))
+}
+
+fn marker_enabled(marker: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(marker) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn indexing_enabled(root: &Path) -> io::Result<bool> {
+    marker_enabled(&disabled_index_marker(&canonical_library(root)?)?)
+}
+
+/// Serialize background indexing and user-requested clearing for the same library.
+pub struct IndexSettings {
+    marker: PathBuf,
+    _lease: fs::File,
+}
+
+impl IndexSettings {
+    pub fn lock(root: &Path) -> io::Result<Self> {
+        let marker = disabled_index_marker(&canonical_library(root)?)?;
+        let directory = marker.parent().expect("settings marker has a parent");
+        fs::create_dir_all(directory)?;
+        let _lease = sonafolio_notebook::lock_session(directory)?;
+        Ok(Self { marker, _lease })
+    }
+
+    pub fn enabled(&self) -> io::Result<bool> {
+        marker_enabled(&self.marker)
+    }
+
+    pub fn disable(&self) -> io::Result<()> {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&self.marker)
+        {
+            Ok(marker) => marker.sync_all(),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn clear(&self, root: &Path) -> io::Result<()> {
+        let root = canonical_library(root)?;
+        if self.marker != disabled_index_marker(&root)? {
+            return Err(invalid_data(
+                "Search index settings do not belong to this library.",
+            ));
+        }
+        if root.join(".sonafolio-index").exists() {
+            LibraryIndex::open_inner(root)?.clear()?;
+        }
+        Ok(())
+    }
+
+    pub fn enable(&self) -> io::Result<()> {
+        match fs::remove_file(&self.marker) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
 impl LibraryIndex {
     /// Open a writable index on the local library volume, outside all session folders.
     pub fn open(root: &Path) -> io::Result<Self> {
         let root = canonical_library(root)?;
+        if !marker_enabled(&disabled_index_marker(&root)?)? {
+            return Err(io::Error::new(
+                ErrorKind::NotFound,
+                "The search index is disabled.",
+            ));
+        }
+        Self::open_inner(root)
+    }
+
+    fn open_inner(root: PathBuf) -> io::Result<Self> {
         if remote_mount(&root) {
             return Err(io::Error::new(
                 ErrorKind::Unsupported,
@@ -139,6 +224,12 @@ impl LibraryIndex {
     /// Open an existing cache without creating or changing any index data.
     pub fn open_read_only(root: &Path) -> io::Result<Self> {
         let root = canonical_library(root)?;
+        if !marker_enabled(&disabled_index_marker(&root)?)? {
+            return Err(io::Error::new(
+                ErrorKind::NotFound,
+                "The search index is disabled.",
+            ));
+        }
         if remote_mount(&root) {
             return Err(io::Error::new(
                 ErrorKind::Unsupported,

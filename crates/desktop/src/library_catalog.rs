@@ -147,13 +147,19 @@ impl Monitor {
         paused: bool,
         embedding: Option<crate::semantic_search::Configuration>,
     ) -> Self {
+        let policy = sonafolio_library_index::indexing_enabled(&root);
+        let enabled = matches!(policy, Ok(true));
         let signal = Arc::new(Signal {
             state: Mutex::new(State {
-                pending: Some(Operation::Refresh),
-                enabled: true,
+                pending: enabled.then_some(Operation::Refresh),
+                enabled,
                 paused,
                 stopped: false,
-                status: Status::Pending,
+                status: match policy {
+                    Ok(true) => Status::Pending,
+                    Ok(false) => Status::Cleared,
+                    Err(_) => Status::Unavailable,
+                },
                 embedding,
             }),
             wake: Condvar::new(),
@@ -169,15 +175,23 @@ impl Monitor {
                 while let Some(op) = worker.next() {
                     worker.set_status(Status::Working);
                     let result = (|| -> io::Result<Status> {
-                        let mut index = LibraryIndex::open(&folder)?;
+                        let policy = sonafolio_library_index::IndexSettings::lock(&folder)?;
                         if op == Operation::Clear {
                             watcher = None;
-                            index.clear()?;
+                            policy.disable()?;
+                            policy.clear(&folder)?;
+                            return Ok(Status::Cleared);
+                        }
+                        if op == Operation::Refresh && !policy.enabled()? {
+                            watcher = None;
                             return Ok(Status::Cleared);
                         }
                         if op == Operation::Rebuild {
-                            index.clear()?;
+                            policy.disable()?;
+                            policy.clear(&folder)?;
+                            policy.enable()?;
                         }
+                        let mut index = LibraryIndex::open(&folder)?;
                         if watcher.is_none() {
                             watcher = watch(&folder, &worker);
                         }
