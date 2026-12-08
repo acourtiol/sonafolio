@@ -16,6 +16,7 @@ use sonafolio_speech::{
     download_assistant_model, download_catalog_component,
     managed_runtime::{Compute, RuntimeAsset},
     model_storage::{CatalogModel, SlideTextModel},
+    routing::{Device, reported_device},
     runtime_tools::{self, Package, Tool},
 };
 use std::{
@@ -33,7 +34,6 @@ const GIB: u64 = 1024 * 1024 * 1024;
 pub(super) const LIVE_ASSISTANT_ATTEMPT: Duration = Duration::from_secs(22);
 
 mod calibration;
-use calibration::OffloadBudget;
 
 pub(super) struct LocalSetup {
     custom: RuntimeFiles,
@@ -455,11 +455,12 @@ impl LocalSetup {
             return Some((path.to_owned(), None));
         }
         let engines: Vec<_> = self.embedding_candidates(model).collect();
-        let measured = self.inventory.benchmarks.preferred_engine(
-            engines.iter().copied(),
-            OffloadBudget::Search,
-            |backend| self.inventory.benchmarks.search_ms(backend, model),
-        );
+        let measured = self
+            .inventory
+            .benchmarks
+            .preferred_engine(engines.iter().copied(), |backend| {
+                self.inventory.benchmarks.search_ms(backend, model)
+            });
         measured
             .map(|(engine, _)| engine)
             .or_else(|| engines.first().copied())
@@ -545,7 +546,15 @@ impl LocalSetup {
                 calibration::order_measured(&mut eligible, |model| self.search_speed(model));
             }
         }
-        eligible.into_iter().find_map(installed)
+        eligible
+            .into_iter()
+            .filter_map(installed)
+            .min_by_key(|(model, _)| {
+                self.embedding_engine_for(*model)
+                    .map_or((true, Device::Cpu), |(_, backend)| {
+                        (false, device_priority(backend.unwrap_or(Compute::Cpu)))
+                    })
+            })
     }
 
     pub fn render_semantic_search(&self, cx: &mut Context<Reader>) -> impl IntoElement {
@@ -730,13 +739,11 @@ impl LocalSetup {
         &self,
         model: AssistantModel,
         task: AssistantTask,
-        budget: OffloadBudget,
     ) -> Option<(InstalledEngine<'_>, u64)> {
         let needed = assistant_memory(model.bytes());
         self.inventory.benchmarks.preferred_engine(
             self.automatic_engines()
                 .filter(|(backend, _)| needed <= self.engine_budget(*backend)),
-            budget,
             |backend| {
                 self.inventory.benchmarks.generation_ms(
                     backend,
@@ -759,7 +766,7 @@ impl LocalSetup {
         let task = AssistantTask::Question;
         let (backend, _) = self.engine()?;
         if self.compute == Compute::Automatic && backend != Compute::Automatic {
-            self.measured_engine(model, task, OffloadBudget::Offline)
+            self.measured_engine(model, task)
                 .map(|(_, elapsed)| elapsed)
         } else {
             self.inventory.benchmarks.generation_ms(
@@ -794,11 +801,9 @@ impl LocalSetup {
     fn search_speed(&self, model: EmbeddingModel) -> Option<u64> {
         self.inventory
             .benchmarks
-            .preferred_engine(
-                self.embedding_candidates(model),
-                OffloadBudget::Search,
-                |backend| self.inventory.benchmarks.search_ms(backend, model),
-            )
+            .preferred_engine(self.embedding_candidates(model), |backend| {
+                self.inventory.benchmarks.search_ms(backend, model)
+            })
             .map(|(_, elapsed)| elapsed)
     }
 
@@ -848,20 +853,17 @@ impl LocalSetup {
                             .is_none_or(|ms| u128::from(ms) <= LIVE_ASSISTANT_ATTEMPT.as_millis())
                 })
         };
-        let budget = if live {
-            OffloadBudget::Live
-        } else {
-            OffloadBudget::Offline
-        };
         let pick = |exclude| {
             let candidates = || eligible().filter(|engine| Some(*engine) != exclude);
             self.inventory
                 .benchmarks
-                .preferred_engine(candidates(), budget, measured)
+                .preferred_engine(candidates(), measured)
                 .map(|(engine, _)| engine)
                 .or_else(|| candidates().next())
         };
         let primary = pick(None)?;
+        // The inference job has one startup retry. Keep an independent CPU
+        // route available when offload fails because of the driver or device.
         let fallback = eligible()
             .find(|engine| engine.0 == Compute::Cpu && *engine != primary)
             .or_else(|| pick(Some(primary)));
@@ -914,14 +916,13 @@ impl LocalSetup {
             let task = AssistantTask::Question;
             calibration::order_measured(&mut order, |model| {
                 if self.compute == Compute::Automatic && engine != Compute::Automatic {
-                    // Rank models by their speed before choosing the device
-                    // for the selected model and the actual request.
-                    self.measured_engine(model, task, OffloadBudget::Fastest)
-                        .map(|(_, elapsed)| elapsed)
+                    self.measured_engine(model, task)
+                        .map(|((backend, _), elapsed)| (device_priority(backend), elapsed))
                 } else {
                     self.inventory
                         .benchmarks
                         .generation_ms(engine, model, task, u64::MAX)
+                        .map(|elapsed| (device_priority(engine), elapsed))
                 }
             });
         }
@@ -966,10 +967,15 @@ impl LocalSetup {
         let reserve_headroom = live
             && cfg!(all(target_os = "macos", target_arch = "aarch64"))
             && self.inventory.total_ram <= 16 * GIB;
-        self.assistant_models(reserve_headroom).find_map(|model| {
+        let mut routes = self.assistant_models(reserve_headroom).filter_map(|model| {
             self.assistant_route(default, model, task, live)
                 .map(|route| (route, model.0, model.1))
-        })
+        });
+        if self.compute == Compute::Automatic {
+            routes.min_by_key(|(route, _, _)| device_priority(route.primary.0))
+        } else {
+            routes.next()
+        }
     }
 
     pub fn assistant(&self, task: AssistantTask) -> Option<AssistantEngine> {
@@ -1447,6 +1453,10 @@ fn preferred_models(accelerated: u64, ram: u64, priority: Priority) -> Vec<Assis
 
 pub(super) fn assistant_memory(bytes: u64) -> u64 {
     bytes.saturating_add(bytes / 4).saturating_add(3 * GIB / 2)
+}
+
+fn device_priority(backend: Compute) -> Device {
+    reported_device(backend.as_str()).unwrap_or(Device::Cpu)
 }
 
 fn cpu_layers(backend: Compute) -> Option<u32> {
@@ -2105,6 +2115,41 @@ mod tests {
     }
 
     #[test]
+    fn automatic_generation_prefers_a_gpu_capable_model_over_cpu_only_detail() {
+        let directory = tempfile::tempdir().unwrap();
+        let fixture = |name| {
+            let path = directory.path().join(name);
+            std::fs::write(&path, b"fixture").unwrap();
+            path
+        };
+        let large = AssistantModel::Gemma12B;
+        let small = AssistantModel::Qwen4B;
+        let large_weights = fixture("large.gguf");
+        let small_weights = fixture("small.gguf");
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.priority = Priority::Detail;
+        setup.inventory.available_ram = 32 * GIB;
+        setup.inventory.acceleration = vec![(Compute::Vulkan, assistant_memory(small.bytes()))];
+        setup.inventory.assistant_engines = vec![
+            (Compute::Vulkan, fixture("vulkan-server")),
+            (Compute::Cpu, fixture("cpu-server")),
+        ];
+        setup.inventory.models = vec![
+            (large, large_weights.clone()),
+            (small, small_weights.clone()),
+        ];
+        assert_eq!(setup.model().unwrap().1, large_weights);
+        let automatic = setup.assistant(AssistantTask::Question).unwrap();
+        assert_eq!(automatic.model, small_weights);
+        assert_eq!(automatic.runtime.gpu_layers, None);
+
+        setup.model = Some(large);
+        let pinned = setup.assistant(AssistantTask::Question).unwrap();
+        assert_eq!(pinned.model, large_weights);
+        assert_eq!(pinned.runtime.gpu_layers, Some(0));
+    }
+
+    #[test]
     fn semantic_search_uses_an_installed_gpu_engine_when_its_budget_fits() {
         let directory = tempfile::tempdir().unwrap();
         let vulkan = directory.path().join("vulkan/llama-server");
@@ -2120,16 +2165,26 @@ mod tests {
         file.set_len(model.bytes()).unwrap();
         let mut setup = LocalSetup::from_preferences(&Preferences::default());
         setup.inventory.available_ram = 16 * GIB;
-        setup.inventory.embedding_models = vec![(model, weights)];
+        let large = EmbeddingModel::Qwen3;
+        let large_weights = directory.path().join("large.gguf");
+        std::fs::write(&large_weights, b"model").unwrap();
+        setup.inventory.embedding_models = vec![(large, large_weights), (model, weights)];
         setup.inventory.assistant_engines = vec![
             (Compute::Cpu, cpu),
             (Compute::Rocm, rocm),
             (Compute::Vulkan, vulkan.clone()),
         ];
-        setup.inventory.acceleration = vec![(Compute::Vulkan, 12 * GIB), (Compute::Rocm, 12 * GIB)];
+        let budget = model.bytes() + GIB;
+        assert!(large.bytes() + GIB > budget);
+        setup.inventory.acceleration = vec![(Compute::Vulkan, budget), (Compute::Rocm, budget)];
         let config = setup.semantic_configuration().unwrap();
+        assert_eq!(config.model, model);
         assert_eq!(config.executable, vulkan);
         assert_eq!(config.gpu_backend, Some(Compute::Vulkan));
+        setup.semantic.model = Some(large);
+        let pinned = setup.semantic_configuration().unwrap();
+        assert_eq!(pinned.model, large);
+        assert_eq!(pinned.gpu_backend, None);
     }
 
     #[test]

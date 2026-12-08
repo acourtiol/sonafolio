@@ -1,6 +1,6 @@
 use super::{
     AssistantTask, InstalledEngine, LocalSetup, assistant_memory, assistant_runtime, backend_label,
-    managed_embedding_engine, preference_file, size_label, valid,
+    device_priority, managed_embedding_engine, preference_file, size_label, valid,
 };
 use crate::{
     Reader,
@@ -18,7 +18,6 @@ use sonafolio_speech::{
     calibration::local_engine_signature,
     catalog::{AssistantModel, EmbeddingModel},
     managed_runtime::Compute,
-    routing::{Device, OFFLINE_OFFLOAD_LIMIT, reported_device},
 };
 use std::{
     collections::HashSet,
@@ -35,29 +34,6 @@ use std::{
 const MAX_PROFILES: usize = 96;
 const MAX_BYTES: u64 = 128 * 1024;
 const MAX_AUTOMATIC_TRIALS: usize = 8;
-
-#[derive(Clone, Copy)]
-pub(super) enum OffloadBudget {
-    Fastest,
-    // The caller has already checked the live assistant deadline.
-    Live,
-    Offline,
-    Search,
-}
-
-impl OffloadBudget {
-    fn maximum_ms(self, fastest: u64) -> u64 {
-        let relative = fastest.saturating_mul(u64::from(OFFLINE_OFFLOAD_LIMIT));
-        match self {
-            Self::Fastest => fastest,
-            Self::Live => u64::MAX,
-            Self::Offline => relative,
-            // Compare warm search measurements and preserve a viable baseline
-            // when every backend already exceeds the interactive budget.
-            Self::Search => fastest.max(relative.clamp(75, 250)),
-        }
-    }
-}
 
 #[derive(Default)]
 pub(super) struct Benchmarks {
@@ -244,23 +220,11 @@ impl Benchmarks {
     pub(super) fn preferred_engine<'a>(
         &self,
         engines: impl Iterator<Item = InstalledEngine<'a>>,
-        budget: OffloadBudget,
         duration: impl Fn(Compute) -> Option<u64>,
     ) -> Option<(InstalledEngine<'a>, u64)> {
-        let measured: Vec<_> = engines
+        engines
             .filter_map(|engine| Some((engine, duration(engine.0)?)))
-            .collect();
-        let fastest = measured.iter().map(|(_, elapsed)| *elapsed).min()?;
-        let maximum = budget.maximum_ms(fastest);
-        measured
-            .into_iter()
-            .filter(|(_, elapsed)| *elapsed <= maximum)
-            .min_by_key(|((engine, _), elapsed)| {
-                (
-                    reported_device(engine.as_str()).unwrap_or(Device::Cpu),
-                    *elapsed,
-                )
-            })
+            .min_by_key(|((engine, _), elapsed)| (device_priority(*engine), *elapsed))
     }
 
     fn result(&self, engine: Compute, model: BenchmarkModel, task: Task) -> Option<&Measurement> {
@@ -276,14 +240,14 @@ fn generation_task(task: AssistantTask) -> Task {
     }
 }
 
-pub(super) fn order_measured<T: Copy>(models: &mut [T], duration: impl Fn(T) -> Option<u64>) {
+pub(super) fn order_measured<T: Copy, K: Ord>(models: &mut [T], key: impl Fn(T) -> Option<K>) {
     let (positions, mut measured): (Vec<_>, Vec<_>) = models
         .iter()
         .copied()
         .enumerate()
-        .filter_map(|(index, model)| Some((index, (duration(model)?, model))))
+        .filter_map(|(index, model)| Some((index, (key(model)?, model))))
         .unzip();
-    measured.sort_by_key(|(duration, _)| *duration);
+    measured.sort_by(|(left, _), (right, _)| left.cmp(right));
     // A missing benchmark retains the hardware-based position for that model.
     for (position, (_, model)) in positions.into_iter().zip(measured) {
         models[position] = model;
@@ -1183,7 +1147,7 @@ mod tests {
         assert_eq!(during_capture(&setup), Compute::Cpu);
         assert_eq!(
             route(&setup, AssistantTask::Summary),
-            (Compute::Cpu, Some(Compute::Vulkan))
+            (Compute::Vulkan, Some(Compute::Cpu))
         );
 
         setup.compute = Compute::Cuda;
@@ -1197,55 +1161,43 @@ mod tests {
     }
 
     #[test]
-    fn offline_offload_accepts_a_bounded_slowdown_and_requires_a_measurement() {
+    fn automatic_generation_prefers_the_measured_gpu_over_a_faster_cpu() {
         let measured = Benchmarks::default();
         let cpu = (Compute::Cpu, Path::new("cpu"));
         let metal = (Compute::Metal, Path::new("metal"));
         let cuda = (Compute::Cuda, Path::new("cuda"));
         assert_eq!(
-            measured.preferred_engine(
-                [cuda, metal, cpu].into_iter(),
-                OffloadBudget::Offline,
-                |engine| match engine {
-                    Compute::Metal => Some(1_300),
-                    Compute::Cpu => Some(1_000),
-                    _ => None,
-                }
-            ),
+            measured.preferred_engine([cuda, metal, cpu].into_iter(), |engine| match engine {
+                Compute::Metal => Some(1_300),
+                Compute::Cpu => Some(1_000),
+                _ => None,
+            }),
             Some((metal, 1_300))
         );
         assert_eq!(
-            measured.preferred_engine(
-                [cuda, metal, cpu].into_iter(),
-                OffloadBudget::Offline,
-                |engine| match engine {
-                    Compute::Metal => Some(2_001),
-                    Compute::Cpu => Some(1_000),
-                    _ => None,
-                }
-            ),
-            Some((cpu, 1_000))
+            measured.preferred_engine([cuda, metal, cpu].into_iter(), |engine| match engine {
+                Compute::Metal => Some(2_001),
+                Compute::Cpu => Some(1_000),
+                _ => None,
+            }),
+            Some((metal, 2_001))
         );
     }
 
     #[test]
-    fn warm_search_uses_an_interactive_ceiling_and_preserves_a_baseline() {
+    fn warm_search_also_prefers_a_qualified_gpu() {
         let measured = Benchmarks::default();
         let cpu = (Compute::Cpu, Path::new("cpu"));
         let metal = (Compute::Metal, Path::new("metal"));
-        for (cpu_ms, metal_ms, expected) in [(8, 22, metal), (140, 251, cpu), (300, 301, cpu)] {
-            let selected = measured.preferred_engine(
-                [metal, cpu].into_iter(),
-                OffloadBudget::Search,
-                |engine| {
-                    Some(if engine == Compute::Cpu {
-                        cpu_ms
-                    } else {
-                        metal_ms
-                    })
-                },
-            );
-            assert_eq!(selected.map(|(engine, _)| engine), Some(expected));
+        for (cpu_ms, metal_ms) in [(8, 22), (140, 251), (300, 301)] {
+            let selected = measured.preferred_engine([metal, cpu].into_iter(), |engine| {
+                Some(if engine == Compute::Cpu {
+                    cpu_ms
+                } else {
+                    metal_ms
+                })
+            });
+            assert_eq!(selected, Some((metal, metal_ms)));
         }
     }
 
