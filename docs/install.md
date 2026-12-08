@@ -54,14 +54,14 @@ When the sample opens, review the recording source before recording a real meeti
 
 Open **Today** for recent meetings and your next recording. During a recording, use the private notepad and mark actions, decisions, questions, or bookmarks. Afterward, review the transcript and use **Share minutes** to choose what to export.
 
-Google has verified Sonafolio's branding. Its review of Calendar access is still pending, so Google Calendar linking is not available yet. To use Google Drive, choose a dedicated synced folder in **Settings → Shared notebooks** on Windows or macOS. On Linux, save a full backup ZIP and transfer it through the Drive website. See [Drive setup](https://sonafolio.acourtiol.com/#drive).
+Google Calendar linking requires a desktop release with Google Calendar enabled. You can also add a calendar link in Agenda. To use Google Drive, choose a dedicated synced folder in **Settings → Shared notebooks** on Windows or macOS. On Linux, save a full backup ZIP and transfer it through the Drive website. [Calendar connection guide and release status](https://sonafolio.acourtiol.com/#calendar) · [Drive setup](https://sonafolio.acourtiol.com/#drive)
 
 ## Verify a download
 
-Each tagged release includes a checksum file and a Sigstore signature bundle. To verify the release signature, install Cosign 3 and replace `v0.1.0` below with the release tag. The command checks that GitHub Actions signed the checksum file for this repository and tag.
+Each tagged release includes a checksum file and a Sigstore signature bundle. To verify the release signature, install Cosign 3 and use the exact tag for your installer. This example verifies version 1.0.0.
 
 ```sh
-cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity "https://github.com/acourtiol/sonafolio/.github/workflows/desktop-preview.yml@refs/tags/v0.1.0" --certificate-oidc-issuer "https://token.actions.githubusercontent.com" SHA256SUMS
+cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity "https://github.com/acourtiol/sonafolio/.github/workflows/desktop-preview.yml@refs/tags/v1.0.0" --certificate-oidc-issuer "https://token.actions.githubusercontent.com" SHA256SUMS
 ```
 
 Then compare your installer with its entry in `SHA256SUMS`. Use `shasum -a 256 <filename>` on Mac, `Get-FileHash -Algorithm SHA256 <filename>` in PowerShell, or `sha256sum <filename>` on Linux. Discard the installer if the checksum differs. [Sigstore verification](https://docs.sigstore.dev/cosign/verifying/verify/)

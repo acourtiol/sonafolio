@@ -141,6 +141,13 @@ CI clean-installs Windows Setup in release runs and compares the installed binar
 
 On a clean install of each supported platform, record a synthetic meeting, review its transcript, restore a local backup, and test the update path. Confirm that an external MCP client cannot read an excluded collection. [Browser companion checks](../browser/chrome/tests/QUALIFICATION.md)
 
+### Publish the desktop and Chrome releases
+
+1. Prepare the version in the desktop Cargo manifest and lockfile. Keep the Chrome manifest version independent so the companion and desktop can receive updates separately.
+2. After Google approves Calendar access, run a signed rehearsal from `main` and qualify the installers with the production OAuth client. Enable `SONAFOLIO_GOOGLE_OAUTH_APPROVED` in the protected release environment after those checks pass.
+3. Tag the qualified commit `v1.0.0` for the first desktop release. Use the matching version tag for later releases. The workflow publishes the Windows EXE, macOS DMG, DEB and RPM with the signed checksums, then dispatches Pages. The Pages job waits for the complete installer set before refreshing the download links.
+4. Configure the Chrome Web Store publishing identity and run the read-only access check from `main`. Use a matching `chrome-v1.0.0` tag for the first official companion update. Google reviews the submission before publishing it. Verify the Store listing and the native host connection from an installed desktop build. [Chrome Store release steps](../browser/chrome/STORE.md)
+
 ### Qualify local inference backends
 
 Qualify new candidates on representative hardware with the same recordings. Rank them on workload quality, end-to-end latency and memory use with recording active. Use NPU, GPU and CPU preference for comparable results. Record the model and provider versions, confirm where inference executed, and exercise fallback on a machine without the accelerator. Keep inference and recording data on the device. CI package checks establish installability. Device measurements require the relevant hardware.
