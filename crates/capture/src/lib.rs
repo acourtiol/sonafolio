@@ -85,6 +85,7 @@ pub struct Capture {
     microphone_mute_watch: Option<DeviceMuteWatch>,
     sender: SyncSender<CaptureEvent>,
     epoch: Instant,
+    native_target: RemoteTarget,
     #[cfg(target_os = "linux")]
     _monitor: Option<Stream>,
     #[cfg(windows)]
@@ -225,6 +226,7 @@ impl Capture {
                 microphone_mute_watch,
                 sender,
                 epoch,
+                native_target: target,
                 #[cfg(target_os = "linux")]
                 _monitor: monitor,
                 #[cfg(windows)]
@@ -274,6 +276,41 @@ impl Capture {
     /// Rebuild only the selected native meeting/system capture source. This never changes the
     /// microphone stream and deliberately refuses Browser, which must be re-paired by its user.
     pub fn restart_remote(&mut self, target: RemoteTarget) -> io::Result<()> {
+        if matches!(target, RemoteTarget::None | RemoteTarget::Browser) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "This remote source cannot be restarted as native audio capture.",
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        if target != RemoteTarget::System {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Isolated application audio is unavailable on Linux.",
+            ));
+        }
+        let previous = self.native_target;
+        #[cfg(windows)]
+        drop(self._process.take());
+        #[cfg(target_os = "macos")]
+        drop(self._tap.take());
+        #[cfg(target_os = "linux")]
+        drop(self._monitor.take());
+        match self.open_native(target) {
+            Ok(()) => {
+                self.native_target = target;
+                Ok(())
+            }
+            Err(error) => {
+                if matches!(previous, RemoteTarget::System | RemoteTarget::Process(_)) {
+                    let _ = self.open_native(previous);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn open_native(&mut self, target: RemoteTarget) -> io::Result<()> {
         match target {
             RemoteTarget::System | RemoteTarget::Process(_) => {
                 #[cfg(windows)]
