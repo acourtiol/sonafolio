@@ -8,6 +8,32 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const IO_CHUNK: usize = 16 * 1024;
 
 #[cfg(unix)]
+pub(crate) fn private_directory() -> std::io::Result<std::path::PathBuf> {
+    use std::{
+        fs::{self, DirBuilder},
+        io,
+        os::unix::fs::{DirBuilderExt, MetadataExt},
+        path::Path,
+    };
+
+    let user = unsafe { libc::geteuid() };
+    let directory = Path::new("/tmp").join(format!(".sonafolio-desktop-{user}"));
+    match DirBuilder::new().mode(0o700).create(&directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    let metadata = fs::symlink_metadata(&directory)?;
+    if !metadata.is_dir() || metadata.uid() != user || metadata.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "The desktop socket directory must be private to this user.",
+        ));
+    }
+    Ok(directory)
+}
+
+#[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;

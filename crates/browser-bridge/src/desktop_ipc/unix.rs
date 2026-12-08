@@ -1,15 +1,15 @@
 use super::{IO_CHUNK, MAX_REQUEST, POLL_INTERVAL, READ_TIMEOUT};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, DirBuilder, File, OpenOptions, TryLockError},
+    fs::{self, File, OpenOptions, TryLockError},
     io::{self, Read, Write},
     ops::Range,
     os::fd::AsRawFd,
     os::unix::{
-        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
+        fs::{FileTypeExt, OpenOptionsExt},
         net::{UnixListener, UnixStream},
     },
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -165,21 +165,7 @@ pub fn exchange(name: &str, request: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 fn endpoint(name: &str) -> io::Result<PathBuf> {
-    let user = unsafe { libc::geteuid() };
-    // macOS also bounds Unix socket paths to a small fixed buffer.
-    let directory = Path::new("/tmp").join(format!(".sonafolio-desktop-{user}"));
-    match DirBuilder::new().mode(0o700).create(&directory) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
-    }
-    let metadata = fs::symlink_metadata(&directory)?;
-    if !metadata.is_dir() || metadata.uid() != user || metadata.mode() & 0o077 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "The desktop socket directory must be private to this user.",
-        ));
-    }
+    let directory = super::private_directory()?;
     let digest = hex::encode(Sha256::digest(name));
     Ok(directory.join(format!("{}.sock", &digest[..40])))
 }

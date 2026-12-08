@@ -6,7 +6,7 @@ mod platform {
     use std::{
         fs, io,
         os::unix::{
-            fs::{FileTypeExt, PermissionsExt},
+            fs::{FileTypeExt, MetadataExt, PermissionsExt},
             net::{UnixListener, UnixStream},
         },
         path::PathBuf,
@@ -16,11 +16,21 @@ mod platform {
 
     const FRAME_IO_TIMEOUT: Duration = Duration::from_secs(1);
 
-    fn directory() -> PathBuf {
-        std::env::temp_dir().join(format!("sonafolio-browser-{}", unsafe { libc::geteuid() }))
+    fn path() -> io::Result<PathBuf> {
+        Ok(crate::desktop_ipc::private_directory()?.join("bridge.sock"))
     }
-    fn path() -> PathBuf {
-        directory().join("bridge.sock")
+
+    fn verify_socket(metadata: &fs::Metadata) -> io::Result<()> {
+        if !metadata.file_type().is_socket()
+            || metadata.uid() != unsafe { libc::geteuid() }
+            || metadata.mode() & 0o077 != 0
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Media socket must be private to this user",
+            ));
+        }
+        Ok(())
     }
 
     pub struct Listener(UnixListener);
@@ -37,18 +47,20 @@ mod platform {
     }
 
     pub fn bind() -> io::Result<Listener> {
-        let dir = directory();
-        fs::create_dir_all(&dir)?;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-        let socket = path();
-        if let Ok(metadata) = fs::symlink_metadata(&socket) {
-            if !metadata.file_type().is_socket() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "Bridge path is not a socket",
-                ));
+        let socket = path()?;
+        match fs::symlink_metadata(&socket) {
+            Ok(metadata) => {
+                if !metadata.file_type().is_socket() || metadata.uid() != unsafe { libc::geteuid() }
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "The existing media endpoint is not a socket owned by this user.",
+                    ));
+                }
+                fs::remove_file(&socket)?;
             }
-            fs::remove_file(&socket)?;
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
         let listener = UnixListener::bind(&socket)?;
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
@@ -57,7 +69,9 @@ mod platform {
     }
 
     pub fn connect() -> io::Result<UnixStream> {
-        UnixStream::connect(path())
+        let socket = path()?;
+        verify_socket(&fs::symlink_metadata(&socket)?)?;
+        UnixStream::connect(socket)
     }
     pub fn wake_listener() {
         if let Ok(mut stream) = connect() {
