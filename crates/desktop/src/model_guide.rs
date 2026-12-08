@@ -34,6 +34,7 @@ use std::{
 
 struct Scan {
     hardware: HardwareBudget,
+    below_speech_floor: bool,
     device_label: String,
     models: Vec<ModelCandidate>,
     downloads: Vec<ModelCandidate>,
@@ -77,6 +78,7 @@ impl Scan {
             .unwrap_or_else(|error| panic!("Could not inspect local hardware: {error}"));
         system.refresh_memory();
         let available_ram = system.available_memory();
+        let below_speech_floor = below_speech_floor(system.total_memory());
         let mut models = directory.map_or_else(Vec::new, |path| installed_models(path, mlx));
         let openvino_only = matches!(
             compute_preference,
@@ -152,6 +154,7 @@ impl Scan {
         );
         Self {
             hardware,
+            below_speech_floor,
             device_label,
             models,
             downloads,
@@ -159,6 +162,24 @@ impl Scan {
             benchmarks,
         }
     }
+}
+
+fn below_speech_floor(total_ram: u64) -> bool {
+    total_ram > 0
+        && choose_model(
+            &catalog_models(Path::new("")),
+            None,
+            ModelPreferences {
+                language: LanguagePreference::Detect,
+                priority: Priority::Speed,
+            },
+            HardwareBudget {
+                available_ram: total_ram,
+                gpu_budget: None,
+                cpu_threads: 1,
+            },
+        )
+        .is_none()
 }
 
 impl ModelGuide {
@@ -358,6 +379,31 @@ impl ModelGuide {
 
     pub(super) fn onboarding_device_label(&self) -> Option<&str> {
         self.scan.as_ref().map(|scan| scan.device_label.as_str())
+    }
+
+    pub(super) fn render_hardware_warning(
+        &self,
+        id: &'static str,
+        check_live: bool,
+        cx: &Context<Reader>,
+    ) -> Option<impl IntoElement> {
+        let warning = self.scan.as_ref().and_then(|scan| {
+            if scan.below_speech_floor {
+                Some("local-hardware-memory-warning")
+            } else if check_live && scan.benchmarks.tested_routes_miss_live_budget(self.choice) {
+                Some("local-live-performance-warning")
+            } else {
+                None
+            }
+        });
+        warning.map(|message| {
+            div()
+                .id(id)
+                .role(Role::Status)
+                .text_sm()
+                .text_color(colors(cx).warning)
+                .child(language(cx).text(message))
+        })
     }
 
     pub(super) fn onboarding_stages(&self) -> [Option<ModelCandidate>; 2] {
@@ -725,6 +771,9 @@ impl ModelGuide {
                     .text_sm()
                     .child(summary),
             )
+            .when(self.choice != ModelChoice::AudioOnly, |view| {
+                view.children(self.render_hardware_warning("recording-hardware-warning", live, cx))
+            })
             .child(
                 div()
                     .flex()
@@ -1428,6 +1477,13 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimum_memory_warning_uses_known_total_ram_and_a_multilingual_cpu_model() {
+        assert!(!below_speech_floor(0));
+        assert!(below_speech_floor(768 * 1024 * 1024));
+        assert!(!below_speech_floor(2 * 1024 * 1024 * 1024));
+    }
 
     #[test]
     fn recording_setup_keeps_a_ready_scan_until_a_new_scan_replaces_it() {

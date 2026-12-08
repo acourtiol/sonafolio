@@ -178,6 +178,9 @@ impl Reader {
                     .flex_col()
                     .gap_3()
                     .child(match (draft.estimated_bytes, &draft.estimated_device) {
+                        (Some(0), _) if draft.stages.iter().all(Option::is_none) => {
+                            l.text("local-processing-setup").into()
+                        }
                         (Some(0), _) => l.text("your-local-setup-is-ready").into(),
                         (Some(_), Some(device)) => {
                             l.message("recommended-for", &[("device", (device).to_string())])
@@ -185,6 +188,11 @@ impl Reader {
                         (Some(_), None) => l.text("recommended-for-this-device").into(),
                         (None, _) => l.text("checking-this-device").into(),
                     })
+                    .children(self.recording.model_guide.render_hardware_warning(
+                        "onboarding-hardware-warning",
+                        true,
+                        cx,
+                    ))
                     .when(draft.estimated_fastflowlm_runtime.is_some(), |card| {
                         card.child(
                             div()

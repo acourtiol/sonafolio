@@ -290,6 +290,28 @@ impl Benchmarks {
         Some(offload.unwrap_or(best.0))
     }
 
+    pub(super) fn tested_routes_miss_live_budget(&self, choice: ModelChoice) -> bool {
+        if matches!(choice, ModelChoice::AudioOnly | ModelChoice::Custom) {
+            return false;
+        }
+        let mut has_slow_route = false;
+        let all_known = self.for_choice(choice).all(|target| {
+            let Some(profile) = &target.profile else {
+                return false;
+            };
+            if !target.accepts_backend(&profile.backend) {
+                return false;
+            }
+            if target.eligible_factor(profile, false).is_none() {
+                return true;
+            }
+            let is_slow = live_factor(profile).is_some_and(|factor| factor > LIVE_REALTIME_LIMIT);
+            has_slow_route |= is_slow;
+            is_slow
+        });
+        all_known && has_slow_route
+    }
+
     fn for_choice(&self, choice: ModelChoice) -> impl Iterator<Item = &Target> {
         self.targets.iter().filter(move |target| {
             !matches!(choice, ModelChoice::Family(family) if family != target.model.family)
@@ -1217,6 +1239,28 @@ mod tests {
         assert_eq!(backend(&bench, true), Compute::Vulkan);
         bench.targets[1].profile.as_mut().unwrap().live_seconds = Some(3.0);
         assert_eq!(backend(&bench, true), Compute::Cpu);
+    }
+
+    #[test]
+    fn only_a_complete_slow_live_calibration_supports_a_performance_warning() {
+        let mut bench = Benchmarks {
+            device: String::new(),
+            targets: vec![target(Family::Base, 1.0, 3.0)],
+        };
+        assert!(bench.tested_routes_miss_live_budget(ModelChoice::Automatic));
+        assert!(!bench.tested_routes_miss_live_budget(ModelChoice::AudioOnly));
+        assert!(!bench.tested_routes_miss_live_budget(ModelChoice::Family(Family::Small)));
+        bench.targets.push(vulkan_target(Family::Base, 1.0, 1.0));
+        assert!(!bench.tested_routes_miss_live_budget(ModelChoice::Automatic));
+        bench.targets[1].profile = None;
+        assert!(!bench.tested_routes_miss_live_budget(ModelChoice::Automatic));
+        let mut oversized = target(Family::Small, 1.0, 1.0);
+        oversized.profile.as_mut().unwrap().peak_ram_bytes = HARDWARE.available_ram;
+        bench.targets[1] = oversized;
+        assert!(bench.tested_routes_miss_live_budget(ModelChoice::Automatic));
+        bench.targets[0].profile.as_mut().unwrap().live_seconds = None;
+        bench.targets.pop();
+        assert!(!bench.tested_routes_miss_live_budget(ModelChoice::Automatic));
     }
 
     #[test]

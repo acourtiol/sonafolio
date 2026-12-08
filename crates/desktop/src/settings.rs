@@ -670,6 +670,11 @@ impl Reader {
         );
         page = page.child(
             divider()
+                .children(recording.model_guide.render_hardware_warning(
+                    "settings-hardware-warning",
+                    true,
+                    cx,
+                ))
                 .child(
                     recording
                         .engines
