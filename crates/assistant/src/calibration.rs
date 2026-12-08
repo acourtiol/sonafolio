@@ -94,9 +94,9 @@ pub fn measure(
         |_| {},
         Some(&mut observation),
     )?;
-    if !response.transcript.chars().any(char::is_alphanumeric) {
+    if !preserves_fixture_facts(task, &response.transcript) {
         return Err(SummaryError::Invalid(
-            "The local model did not return a usable response to the test.".into(),
+            "The local model omitted required facts from the test response.".into(),
         ));
     }
     let load_ms = observation.load_ms;
@@ -112,6 +112,19 @@ pub fn measure(
     })
 }
 
+fn preserves_fixture_facts(task: Task, response: &str) -> bool {
+    let response = response.to_ascii_lowercase();
+    let words = response.split(|character: char| !character.is_alphanumeric());
+    let required: &[&str] = match task {
+        Task::Question => &["bob", "wednesday"],
+        Task::Summary => &["friday", "bob", "wednesday"],
+        Task::Search => return false,
+    };
+    required
+        .iter()
+        .all(|fact| words.clone().any(|word| word == *fact))
+}
+
 pub fn measure_search(
     executable: &Path,
     model: &Path,
@@ -123,6 +136,17 @@ pub fn measure_search(
 
 pub fn measure_search_on_backend(
     executable: &Path,
+    model: &Path,
+    choice: EmbeddingModel,
+    backend: Compute,
+    cancelled: &AtomicBool,
+) -> Result<Measurement, SummaryError> {
+    measure_search_with_cpu_reference(executable, executable, model, choice, backend, cancelled)
+}
+
+pub fn measure_search_with_cpu_reference(
+    executable: &Path,
+    cpu_executable: &Path,
     model: &Path,
     choice: EmbeddingModel,
     backend: Compute,
@@ -155,6 +179,14 @@ pub fn measure_search_on_backend(
         )?
     };
     let load_ms = elapsed_ms(started);
+    if backend != Compute::Cpu {
+        if !session.reports_gpu_backend(backend) {
+            return Err(SummaryError::Generation(
+                "The local embedding server did not confirm the requested graphics backend.".into(),
+            ));
+        }
+        session.verify_gpu_parity(cpu_executable, model, cancelled)?;
+    }
     let started = Instant::now();
     let vectors = session.embed(
         embeddings::InputKind::Query,
@@ -259,5 +291,29 @@ mod tests {
         assert_eq!(gpu_buffers(log), Some(512 * 1_048_576));
         assert_eq!(gpu_buffers("CPU buffer size = 100.00 MiB"), None);
         assert_eq!(gpu_buffers("Metal buffer size = inf MiB"), None);
+    }
+
+    #[test]
+    fn generation_measurement_requires_the_requested_fixture_facts() {
+        assert!(preserves_fixture_facts(
+            Task::Question,
+            "Bob will finish on Wednesday."
+        ));
+        assert!(!preserves_fixture_facts(
+            Task::Question,
+            "I did not find the details."
+        ));
+        assert!(!preserves_fixture_facts(
+            Task::Question,
+            "Bobbette will test on Wednesday."
+        ));
+        assert!(!preserves_fixture_facts(
+            Task::Summary,
+            "Bob will test on Wednesday."
+        ));
+        assert!(preserves_fixture_facts(
+            Task::Summary,
+            "The release is Friday. Bob will finish testing on Wednesday."
+        ));
     }
 }

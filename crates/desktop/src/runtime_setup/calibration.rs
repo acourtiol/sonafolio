@@ -1,5 +1,5 @@
 use super::{
-    AssistantTask, LocalSetup, assistant_memory, assistant_runtime, backend_label,
+    AssistantTask, InstalledEngine, LocalSetup, assistant_memory, assistant_runtime, backend_label,
     managed_embedding_engine, preference_file, size_label, valid,
 };
 use crate::{
@@ -18,6 +18,7 @@ use sonafolio_speech::{
     calibration::local_engine_signature,
     catalog::{AssistantModel, EmbeddingModel},
     managed_runtime::Compute,
+    routing::{Device, OFFLINE_OFFLOAD_LIMIT, reported_device},
 };
 use std::{
     collections::HashSet,
@@ -34,6 +35,29 @@ use std::{
 const MAX_PROFILES: usize = 96;
 const MAX_BYTES: u64 = 128 * 1024;
 const MAX_AUTOMATIC_TRIALS: usize = 8;
+
+#[derive(Clone, Copy)]
+pub(super) enum OffloadBudget {
+    Fastest,
+    // The caller has already checked the live assistant deadline.
+    Live,
+    Offline,
+    Search,
+}
+
+impl OffloadBudget {
+    fn maximum_ms(self, fastest: u64) -> u64 {
+        let relative = fastest.saturating_mul(u64::from(OFFLINE_OFFLOAD_LIMIT));
+        match self {
+            Self::Fastest => fastest,
+            Self::Live => u64::MAX,
+            Self::Offline => relative,
+            // Compare warm search measurements and preserve a viable baseline
+            // when every backend already exceeds the interactive budget.
+            Self::Search => fastest.max(relative.clamp(75, 250)),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Benchmarks {
@@ -106,7 +130,7 @@ impl Benchmarks {
         for (engine, executable) in engines {
             for (model, path) in models {
                 let signature_input = format!(
-                    "assistant-v1|{hardware}|{}|{CONTEXT}|{}",
+                    "assistant-v2|{hardware}|{}|{CONTEXT}|{}",
                     engine.as_str(),
                     model.sha256()
                 );
@@ -119,13 +143,25 @@ impl Benchmarks {
                 }
             }
         }
-        if let Some(executable) = managed_embedding_engine(engines) {
+        let cpu_reference = managed_embedding_engine(engines);
+        let search_engines = engines
+            .iter()
+            .filter(|(backend, path)| *backend != Compute::Cpu && super::embedding_engine(path))
+            .map(|(backend, path)| (*backend, path.as_path()))
+            .chain(cpu_reference.map(|path| (Compute::Cpu, path)));
+        for (engine, executable) in search_engines {
             for (model, path) in search_models {
-                let signature_input =
-                    format!("search-v1|{hardware}|{SEARCH_CONTEXT}|{}", model.sha256());
-                if let Ok(signature) = local_engine_signature(executable, path, &signature_input) {
+                let signature_input = format!(
+                    "search-v2|{hardware}|{}|{SEARCH_CONTEXT}|{}",
+                    engine.as_str(),
+                    model.sha256()
+                );
+                if let Some(cpu) = cpu_reference
+                    && let Ok(reference) = local_engine_signature(cpu, path, &signature_input)
+                    && let Ok(signature) = local_engine_signature(executable, path, &reference)
+                {
                     benchmarks.targets.push(Target {
-                        engine: Compute::Cpu,
+                        engine,
                         model: BenchmarkModel::Search(*model),
                         signature,
                     });
@@ -167,11 +203,11 @@ impl Benchmarks {
         task: AssistantTask,
         memory_budget: u64,
     ) -> Option<u64> {
-        let task = match task {
-            AssistantTask::Question => Task::Question,
-            AssistantTask::Summary => Task::Summary,
-        };
-        let result = self.result(engine, BenchmarkModel::Generation(model), task)?;
+        let result = self.result(
+            engine,
+            BenchmarkModel::Generation(model),
+            generation_task(task),
+        )?;
         let estimate = assistant_memory(model.bytes());
         let memory = if engine == Compute::Cpu {
             estimate.max(result.peak_process_bytes.unwrap_or(0))
@@ -189,16 +225,54 @@ impl Benchmarks {
         })
     }
 
-    pub(super) fn order_search_by_speed(&self, models: &mut [EmbeddingModel]) {
-        order_measured(models, |model| {
-            self.result(Compute::Cpu, BenchmarkModel::Search(model), Task::Search)
-                .map(|result| result.inference_ms)
-        });
+    pub(super) fn has_generation(
+        &self,
+        engine: Compute,
+        model: AssistantModel,
+        task: AssistantTask,
+    ) -> bool {
+        self.signature(engine, BenchmarkModel::Generation(model))
+            .and_then(|signature| self.measurement(signature, generation_task(task)))
+            .is_some()
+    }
+
+    pub(super) fn search_ms(&self, engine: Compute, model: EmbeddingModel) -> Option<u64> {
+        self.result(engine, BenchmarkModel::Search(model), Task::Search)
+            .map(|result| result.inference_ms)
+    }
+
+    pub(super) fn preferred_engine<'a>(
+        &self,
+        engines: impl Iterator<Item = InstalledEngine<'a>>,
+        budget: OffloadBudget,
+        duration: impl Fn(Compute) -> Option<u64>,
+    ) -> Option<(InstalledEngine<'a>, u64)> {
+        let measured: Vec<_> = engines
+            .filter_map(|engine| Some((engine, duration(engine.0)?)))
+            .collect();
+        let fastest = measured.iter().map(|(_, elapsed)| *elapsed).min()?;
+        let maximum = budget.maximum_ms(fastest);
+        measured
+            .into_iter()
+            .filter(|(_, elapsed)| *elapsed <= maximum)
+            .min_by_key(|((engine, _), elapsed)| {
+                (
+                    reported_device(engine.as_str()).unwrap_or(Device::Cpu),
+                    *elapsed,
+                )
+            })
     }
 
     fn result(&self, engine: Compute, model: BenchmarkModel, task: Task) -> Option<&Measurement> {
         let result = self.measurement(self.signature(engine, model)?, task)?;
         (result.backend == engine.as_str()).then_some(result)
+    }
+}
+
+fn generation_task(task: AssistantTask) -> Task {
+    match task {
+        AssistantTask::Question => Task::Question,
+        AssistantTask::Summary => Task::Summary,
     }
 }
 
@@ -301,6 +375,7 @@ impl State {
 struct AutomaticCandidate {
     engine: Compute,
     executable: PathBuf,
+    cpu_reference: Option<PathBuf>,
     model: PathBuf,
     signature: String,
 }
@@ -325,33 +400,34 @@ impl Drop for State {
 
 struct Run {
     model: BenchmarkModel,
-    backend: Option<Compute>,
     cancelled: AtomicBool,
     phase: AtomicUsize,
 }
 
 impl LocalSetup {
-    fn calibration_assets(&self, model: BenchmarkModel) -> Option<(Compute, PathBuf, &Path)> {
+    fn calibration_engines(&self, model: BenchmarkModel) -> Vec<InstalledEngine<'_>> {
         match model {
-            BenchmarkModel::Generation(choice) => {
-                let (engine, executable) = self.engine()?;
-                let (_, model) = self
-                    .inventory
-                    .models
-                    .iter()
-                    .find(|(model, _)| *model == choice)?;
-                Some((engine, executable.to_owned(), model))
-            }
-            BenchmarkModel::Search(choice) => {
-                let (engine, executable) = self.embedding_calibration_engine(choice)?;
-                let (_, model) = self
-                    .inventory
-                    .embedding_models
-                    .iter()
-                    .find(|(model, _)| *model == choice)?;
-                Some((engine, executable, model))
-            }
+            BenchmarkModel::Generation(_) => self.engine().into_iter().collect(),
+            BenchmarkModel::Search(choice) => self.embedding_candidates(choice).collect(),
         }
+    }
+
+    fn calibration_weights(&self, model: BenchmarkModel) -> Option<&Path> {
+        let weights = match model {
+            BenchmarkModel::Generation(choice) => self
+                .inventory
+                .models
+                .iter()
+                .find(|(model, _)| *model == choice)
+                .map(|(_, weights)| weights),
+            BenchmarkModel::Search(choice) => self
+                .inventory
+                .embedding_models
+                .iter()
+                .find(|(model, _)| *model == choice)
+                .map(|(_, weights)| weights),
+        };
+        weights.map(PathBuf::as_path)
     }
 }
 
@@ -433,6 +509,7 @@ impl Reader {
             candidates.push(AutomaticCandidate {
                 engine,
                 executable: executable.to_owned(),
+                cpu_reference: None,
                 model: model_path.clone(),
                 signature,
             });
@@ -452,7 +529,6 @@ impl Reader {
         let total = candidates.len() * Task::GENERATION.len();
         let run = Arc::new(Run {
             model: BenchmarkModel::Generation(model),
-            backend: None,
             cancelled: AtomicBool::new(false),
             phase: AtomicUsize::new(0),
         });
@@ -463,35 +539,7 @@ impl Reader {
         cx.spawn(async move |reader, cx| {
             let worker_run = Arc::clone(&run);
             let result = cx
-                .background_spawn(async move {
-                    let mut tested = 0;
-                    let mut failure = None;
-                    for candidate in candidates {
-                        if worker_run.cancelled.load(Relaxed) {
-                            return Err(SummaryError::Cancelled);
-                        }
-                        let runtime = assistant_runtime(candidate.engine, &candidate.executable);
-                        match test_model(
-                            &runtime,
-                            &candidate.model,
-                            &store,
-                            &candidate.signature,
-                            &worker_run,
-                        ) {
-                            Ok((count, error)) => {
-                                tested += count;
-                                if failure.is_none() {
-                                    failure = error;
-                                }
-                            }
-                            Err(SummaryError::Cancelled) => return Err(SummaryError::Cancelled),
-                            Err(error) => {
-                                failure.get_or_insert(error);
-                            }
-                        }
-                    }
-                    Ok((tested, failure))
-                })
+                .background_spawn(async move { test_candidates(candidates, &store, &worker_run) })
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 let locale = language(cx);
@@ -600,7 +648,6 @@ impl Reader {
             panel = panel.children(self.calibration_group(
                 "assistant-model-tests",
                 title,
-                engine,
                 AssistantModel::ALL.map(BenchmarkModel::Generation),
                 cx,
             ));
@@ -610,7 +657,6 @@ impl Reader {
             panel = panel.children(self.calibration_group(
                 "search-model-tests",
                 title.to_owned(),
-                Compute::Cpu,
                 EmbeddingModel::ALL.map(BenchmarkModel::Search),
                 cx,
             ));
@@ -622,7 +668,6 @@ impl Reader {
         &self,
         id: &'static str,
         title: String,
-        engine: Compute,
         models: impl IntoIterator<Item = BenchmarkModel>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -631,9 +676,15 @@ impl Reader {
         let can_test = self.can_test_models();
         let mut rows = Vec::new();
         for (index, model) in models.into_iter().enumerate() {
-            let Some(signature) = tests.signature(engine, model) else {
+            let signatures: Vec<_> = self
+                .local_setup
+                .calibration_engines(model)
+                .into_iter()
+                .filter_map(|(engine, _)| Some((engine, tests.signature(engine, model)?)))
+                .collect();
+            if signatures.is_empty() {
                 continue;
-            };
+            }
             let name = model.label();
             let mut row = div()
                 .id((id, index))
@@ -649,17 +700,19 @@ impl Reader {
                     cx,
                 ));
             }
-            for &task in model.tasks() {
-                if let Some(result) = tests.measurement(signature, task) {
-                    let text = describe(result, locale);
-                    row = row.child(
-                        div()
-                            .id(("model-measurement", task as usize))
-                            .role(Role::Status)
-                            .aria_label(text.clone())
-                            .text_sm()
-                            .child(text),
-                    );
+            for (engine, signature) in signatures {
+                for &task in model.tasks() {
+                    if let Some(result) = tests.measurement(signature, task) {
+                        let text = describe(result, locale);
+                        row = row.child(
+                            div()
+                                .id((engine.as_str(), task as usize))
+                                .role(Role::Status)
+                                .aria_label(text.clone())
+                                .text_sm()
+                                .child(text),
+                        );
+                    }
                 }
             }
             rows.push(row);
@@ -691,24 +744,36 @@ impl Reader {
             return;
         }
         let setup = &self.local_setup;
-        let Some((engine, executable, model_path)) = setup.calibration_assets(model) else {
+        let Some(model_path) = setup.calibration_weights(model) else {
             return;
         };
-        let Some(signature) = setup
-            .inventory
-            .benchmarks
-            .signature(engine, model)
-            .map(str::to_owned)
-        else {
+        let candidates: Vec<_> = setup
+            .calibration_engines(model)
+            .into_iter()
+            .filter_map(|(engine, executable)| {
+                Some(AutomaticCandidate {
+                    engine,
+                    executable: executable.to_owned(),
+                    cpu_reference: match model {
+                        BenchmarkModel::Generation(_) => None,
+                        BenchmarkModel::Search(_) => setup.embedding_engine().map(Path::to_owned),
+                    },
+                    model: model_path.to_owned(),
+                    signature: setup
+                        .inventory
+                        .benchmarks
+                        .signature(engine, model)?
+                        .to_owned(),
+                })
+            })
+            .collect();
+        if candidates.is_empty() {
             return;
-        };
+        }
         let Some(store) = profile_path() else { return };
-        let runtime = assistant_runtime(engine, &executable);
-        let model_path = model_path.to_owned();
-        let total = model.tasks().len();
+        let total = model.tasks().len() * candidates.len();
         let run = Arc::new(Run {
             model,
-            backend: matches!(model, BenchmarkModel::Search(_)).then_some(engine),
             cancelled: AtomicBool::new(false),
             phase: AtomicUsize::new(0),
         });
@@ -718,9 +783,7 @@ impl Reader {
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let result = cx
-                .background_spawn(async move {
-                    test_model(&runtime, &model_path, &store, &signature, &run)
-                })
+                .background_spawn(async move { test_candidates(candidates, &store, &run) })
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 let locale = language(cx);
@@ -809,6 +872,8 @@ impl Reader {
 
 fn test_model(
     runtime: &SummaryRuntime,
+    engine: Compute,
+    cpu_reference: Option<&Path>,
     model: &Path,
     store: &Path,
     signature: &str,
@@ -824,11 +889,12 @@ fn test_model(
         let result = match run.model {
             BenchmarkModel::Generation(_) => measure(runtime, model, task, &run.cancelled),
             BenchmarkModel::Search(choice) => {
-                sonafolio_assistant::calibration::measure_search_on_backend(
+                sonafolio_assistant::calibration::measure_search_with_cpu_reference(
                     &runtime.executable,
+                    cpu_reference.unwrap_or(&runtime.executable),
                     model,
                     choice,
-                    run.backend.unwrap_or(Compute::Cpu),
+                    engine,
                     &run.cancelled,
                 )
             }
@@ -845,6 +911,40 @@ fn test_model(
         }
     }
     Ok((saved, failure))
+}
+
+fn test_candidates(
+    candidates: Vec<AutomaticCandidate>,
+    store: &Path,
+    run: &Run,
+) -> Result<(usize, Option<SummaryError>), SummaryError> {
+    let mut tested = 0;
+    let mut failure = None;
+    for candidate in candidates {
+        if run.cancelled.load(Relaxed) {
+            return Err(SummaryError::Cancelled);
+        }
+        let runtime = assistant_runtime(candidate.engine, &candidate.executable);
+        match test_model(
+            &runtime,
+            candidate.engine,
+            candidate.cpu_reference.as_deref(),
+            &candidate.model,
+            store,
+            &candidate.signature,
+            run,
+        ) {
+            Ok((count, error)) => {
+                tested += count;
+                failure = failure.or(error);
+            }
+            Err(SummaryError::Cancelled) => return Err(SummaryError::Cancelled),
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    Ok((tested, failure))
 }
 
 fn describe(result: &Measurement, locale: Language) -> String {
@@ -995,7 +1095,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_routes_within_accelerated_tier_before_cpu() {
+    fn automatic_routes_reserve_cpu_within_workload_and_memory_budgets() {
         let fixture = tempfile::tempdir().unwrap();
         let mut setup = LocalSetup::from_preferences(&Preferences::default());
         let model = AssistantModel::GemmaE4B;
@@ -1041,17 +1141,50 @@ mod tests {
 
         let route = |setup: &LocalSetup, task| {
             let default = setup.engine().unwrap();
-            let route = setup.assistant_route(default, setup.model().unwrap(), task);
+            let route = setup
+                .assistant_route(default, setup.model().unwrap(), task, false)
+                .unwrap();
             (route.primary.0, route.fallback.map(|(engine, _)| engine))
         };
         assert_eq!(
             route(&setup, AssistantTask::Question),
-            (Compute::Vulkan, Some(Compute::Cuda))
+            (Compute::Vulkan, Some(Compute::Cpu))
         );
-        assert_eq!(route(&setup, AssistantTask::Summary).0, Compute::Vulkan);
+        assert_eq!(
+            route(&setup, AssistantTask::Summary),
+            (Compute::Vulkan, Some(Compute::Cpu))
+        );
         let local = setup.assistant(AssistantTask::Summary).unwrap();
         assert_eq!(local.model, weights);
-        assert_eq!(local.runtime.gpu_layers, None);
+        assert_ne!(local.runtime.gpu_layers, Some(0));
+        let during_capture = |setup: &LocalSetup| {
+            setup
+                .assistant_route(
+                    setup.engine().unwrap(),
+                    setup.model().unwrap(),
+                    AssistantTask::Summary,
+                    true,
+                )
+                .unwrap()
+                .primary
+                .0
+        };
+        assert_eq!(during_capture(&setup), Compute::Vulkan);
+        let slow_vulkan = setup
+            .inventory
+            .benchmarks
+            .profiles
+            .iter_mut()
+            .find(|profile| {
+                profile.signature == "vulkan" && profile.measurement.task == Task::Summary
+            })
+            .unwrap();
+        slow_vulkan.measurement.inference_ms = 25_000;
+        assert_eq!(during_capture(&setup), Compute::Cpu);
+        assert_eq!(
+            route(&setup, AssistantTask::Summary),
+            (Compute::Cpu, Some(Compute::Vulkan))
+        );
 
         setup.compute = Compute::Cuda;
         assert_eq!(route(&setup, AssistantTask::Summary), (Compute::Cuda, None));
@@ -1060,6 +1193,133 @@ mod tests {
         assert_eq!(
             route(&setup, AssistantTask::Question),
             (Compute::Automatic, None)
+        );
+    }
+
+    #[test]
+    fn offline_offload_accepts_a_bounded_slowdown_and_requires_a_measurement() {
+        let measured = Benchmarks::default();
+        let cpu = (Compute::Cpu, Path::new("cpu"));
+        let metal = (Compute::Metal, Path::new("metal"));
+        let cuda = (Compute::Cuda, Path::new("cuda"));
+        assert_eq!(
+            measured.preferred_engine(
+                [cuda, metal, cpu].into_iter(),
+                OffloadBudget::Offline,
+                |engine| match engine {
+                    Compute::Metal => Some(1_300),
+                    Compute::Cpu => Some(1_000),
+                    _ => None,
+                }
+            ),
+            Some((metal, 1_300))
+        );
+        assert_eq!(
+            measured.preferred_engine(
+                [cuda, metal, cpu].into_iter(),
+                OffloadBudget::Offline,
+                |engine| match engine {
+                    Compute::Metal => Some(2_001),
+                    Compute::Cpu => Some(1_000),
+                    _ => None,
+                }
+            ),
+            Some((cpu, 1_000))
+        );
+    }
+
+    #[test]
+    fn warm_search_uses_an_interactive_ceiling_and_preserves_a_baseline() {
+        let measured = Benchmarks::default();
+        let cpu = (Compute::Cpu, Path::new("cpu"));
+        let metal = (Compute::Metal, Path::new("metal"));
+        for (cpu_ms, metal_ms, expected) in [(8, 22, metal), (140, 251, cpu), (300, 301, cpu)] {
+            let selected = measured.preferred_engine(
+                [metal, cpu].into_iter(),
+                OffloadBudget::Search,
+                |engine| {
+                    Some(if engine == Compute::Cpu {
+                        cpu_ms
+                    } else {
+                        metal_ms
+                    })
+                },
+            );
+            assert_eq!(selected.map(|(engine, _)| engine), Some(expected));
+        }
+    }
+
+    #[test]
+    fn automatic_generation_tries_small_model_after_a_measured_peak_overrun() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.priority = sonafolio_speech::catalog::Priority::Detail;
+        setup.inventory.available_ram = 16 * GIB;
+        let path = |name| {
+            let path = fixture.path().join(name);
+            fs::write(&path, b"fixture").unwrap();
+            path
+        };
+        let large = AssistantModel::Gemma12B;
+        let small = path("qwen-4b.gguf");
+        setup.inventory.assistant_engines = vec![(Compute::Cpu, path("llama-server"))];
+        setup.inventory.models = vec![
+            (large, path("gemma-12b.gguf")),
+            (AssistantModel::Qwen4B, small.clone()),
+        ];
+        setup.inventory.benchmarks.targets.push(Target {
+            engine: Compute::Cpu,
+            model: BenchmarkModel::Generation(large),
+            signature: "cpu-large".into(),
+        });
+        setup.inventory.benchmarks.profiles.push(Profile {
+            signature: "cpu-large".into(),
+            measurement: Measurement {
+                backend: "cpu".into(),
+                task: Task::Question,
+                load_ms: Some(100),
+                inference_ms: 100,
+                peak_process_bytes: Some(19 * GIB),
+                peak_gpu_bytes: None,
+                gpu_buffer_bytes: None,
+            },
+        });
+        assert_eq!(
+            setup.assistant(AssistantTask::Question).unwrap().model,
+            small
+        );
+        setup.inventory.available_ram = GIB;
+        assert!(!setup.ready());
+    }
+
+    #[test]
+    fn search_profiles_apply_only_to_the_measured_backend() {
+        let mut benchmarks = Benchmarks::default();
+        let model = BenchmarkModel::Search(EmbeddingModel::Qwen3);
+        benchmarks.targets.push(Target {
+            engine: Compute::Metal,
+            model,
+            signature: "metal".into(),
+        });
+        benchmarks.profiles.push(Profile {
+            signature: "metal".into(),
+            measurement: Measurement {
+                backend: "metal".into(),
+                task: Task::Search,
+                load_ms: Some(5_000),
+                inference_ms: 60,
+                peak_process_bytes: None,
+                peak_gpu_bytes: None,
+                gpu_buffer_bytes: None,
+            },
+        });
+        assert_eq!(
+            benchmarks.search_ms(Compute::Metal, EmbeddingModel::Qwen3),
+            Some(60)
+        );
+        assert_eq!(
+            benchmarks.search_ms(Compute::Cpu, EmbeddingModel::Qwen3),
+            None
         );
     }
 

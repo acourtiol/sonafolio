@@ -45,14 +45,6 @@ pub enum Compute {
 }
 
 impl Compute {
-    pub const fn preference_tier(self) -> u8 {
-        match self {
-            Self::FastFlowLmNpu | Self::OpenVinoNpu | Self::CoreMl => 0,
-            Self::Cuda | Self::Vulkan | Self::Rocm | Self::Metal | Self::OpenVinoGpu => 1,
-            Self::Automatic | Self::Cpu => 2,
-        }
-    }
-
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Automatic => "automatic",

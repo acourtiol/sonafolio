@@ -1225,6 +1225,7 @@ runtime-setup-install-media-decoder = Installer le décodeur multimédia · { $s
 runtime-setup-installed = Installé
 runtime-setup-media-decoder-ready = Décodeur multimédia prêt.
 runtime-setup-model = Modèle · { $name }
+assistant-model-memory-unavailable = La mémoire disponible est insuffisante pour le modèle d’assistant installé.
 runtime-setup-ready = { $model } est prêt.
 runtime-setup-transcription = transcription
 s = { " · chargement " }{ $seconds } s

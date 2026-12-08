@@ -727,7 +727,7 @@ impl Reader {
         };
         let Some(mut engine) = self
             .local_setup
-            .assistant(task)
+            .live_assistant(task)
             .filter(|_| self.assistant.enabled)
         else {
             live.status = Some("companion-model-unavailable");
@@ -735,7 +735,7 @@ impl Reader {
             return;
         };
         engine.runtime.job_timeout = Duration::from_secs(40);
-        engine.runtime.attempt_timeout = Duration::from_secs(22);
+        engine.runtime.attempt_timeout = super::runtime_setup::LIVE_ASSISTANT_ATTEMPT;
         let cancel = Arc::new(AtomicBool::new(false));
         live.job = Some((is_question, cancel.clone()));
         live.status = Some("companion-thinking");

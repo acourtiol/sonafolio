@@ -1225,6 +1225,7 @@ runtime-setup-install-media-decoder = Install media decoder · { $size }
 runtime-setup-installed = Installed
 runtime-setup-media-decoder-ready = Media decoder ready.
 runtime-setup-model = Model · { $name }
+assistant-model-memory-unavailable = Available memory is too low for the installed assistant model.
 runtime-setup-ready = { $model } ready.
 runtime-setup-transcription = transcription
 s = { " · load " }{ $seconds } s

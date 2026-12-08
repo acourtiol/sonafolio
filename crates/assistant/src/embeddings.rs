@@ -1,4 +1,4 @@
-//! CPU-only, local llama-server transport for semantic text embeddings.
+//! Local llama-server transport for semantic text embeddings.
 //!
 //! A session keeps one model server warm. Each bounded input batch is piped to curl so raw text
 //! stays in memory and never appears in process arguments, files, or logs.
@@ -19,7 +19,7 @@ use std::{
     process::{Command, Stdio},
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
@@ -62,7 +62,7 @@ pub enum InputKind {
     Passage,
 }
 
-/// One CPU-only, persistent local embedding model server.
+/// One persistent local embedding model server.
 ///
 /// This type is intentionally not `Send`; the desktop owns it on one background worker thread.
 pub struct Session {
@@ -76,6 +76,7 @@ pub struct Session {
     stderr_reader: Option<thread::JoinHandle<()>>,
     flavor: Flavor,
     dimensions: usize,
+    gpu_devices: Vec<String>,
     _thread_affine: PhantomData<Rc<()>>,
 }
 
@@ -185,11 +186,13 @@ impl Session {
         })?;
         let ready = Arc::new(AtomicBool::new(false));
         let gpu_layers = Arc::new(AtomicUsize::new(0));
+        let gpu_devices = Arc::new(Mutex::new(Vec::new()));
         let stderr_reader = drain_server_stderr(
             stderr,
             format!("listening on {origin}"),
             ready.clone(),
             gpu_layers.clone(),
+            gpu_devices.clone(),
         )?;
         let curl_executable = server::curl_path()?.to_owned();
 
@@ -215,6 +218,10 @@ impl Session {
             )));
         }
 
+        let gpu_devices = gpu_devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
         Ok(Self {
             server: child,
             #[cfg(windows)]
@@ -226,8 +233,61 @@ impl Session {
             stderr_reader: Some(stderr_reader),
             flavor,
             dimensions,
+            gpu_devices,
             _thread_affine: PhantomData,
         })
+    }
+
+    /// Ordered, startup-reported GPU devices, with changing free-memory figures removed.
+    /// An empty list means the launcher version did not provide a usable identity.
+    pub fn gpu_devices(&self) -> &[String] {
+        &self.gpu_devices
+    }
+
+    /// Whether all startup-reported GPU devices identify the requested backend.
+    pub fn reports_gpu_backend(&self, backend: Compute) -> bool {
+        !self.gpu_devices.is_empty()
+            && self
+                .gpu_devices
+                .iter()
+                .all(|device| gpu_device_matches(device, backend))
+    }
+
+    /// Check that this server's query and passage vectors can share the CPU index.
+    pub fn verify_gpu_parity(
+        &mut self,
+        executable: &Path,
+        weights: &Path,
+        cancelled: &AtomicBool,
+    ) -> Result<(), SummaryError> {
+        const QUERIES: [&str; 2] = [
+            "When is the project delivery scheduled?",
+            "Who owns the remaining test action?",
+        ];
+        const PASSAGES: [&str; 2] = [
+            "The team plans to deliver the project on Friday.",
+            "Morgan will complete the remaining tests by Wednesday.",
+        ];
+        let mut cpu = Self::start(executable, weights, self.flavor, self.dimensions, cancelled)?;
+        for (kind, texts) in [
+            (InputKind::Query, QUERIES.as_slice()),
+            (InputKind::Passage, PASSAGES.as_slice()),
+        ] {
+            let expected = cpu.embed(kind, texts, cancelled)?;
+            let actual = self.embed(kind, texts, cancelled)?;
+            if expected.len() != texts.len()
+                || actual.len() != expected.len()
+                || expected
+                    .iter()
+                    .zip(&actual)
+                    .any(|(left, right)| !embedding_vectors_match(left, right))
+            {
+                return Err(SummaryError::Generation(
+                    "GPU embedding parity check failed for the selected model.".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Embeds up to eight query or passage strings in one HTTP batch.
@@ -410,6 +470,7 @@ fn drain_server_stderr(
     marker: String,
     ready: Arc<AtomicBool>,
     gpu_layers: Arc<AtomicUsize>,
+    gpu_devices: Arc<Mutex<Vec<String>>>,
 ) -> io::Result<thread::JoinHandle<()>> {
     let marker = marker.into_bytes();
     thread::Builder::new()
@@ -427,6 +488,17 @@ fn drain_server_stderr(
                                 if let Some(layers) = parse_gpu_layers(&line) {
                                     gpu_layers.fetch_max(layers, Ordering::Release);
                                 }
+                                if !ready.load(Ordering::Relaxed)
+                                    && let Some(device) = parse_gpu_device(&line)
+                                {
+                                    let mut devices = gpu_devices
+                                        .lock()
+                                        .unwrap_or_else(|error| error.into_inner());
+                                    if devices.len() < 32 && !devices.iter().any(|id| id == device)
+                                    {
+                                        devices.push(device.to_owned());
+                                    }
+                                }
                                 line.clear();
                             } else if line.len() < 8192 {
                                 line.push(*byte);
@@ -439,6 +511,42 @@ fn drain_server_stderr(
                 }
             }
         })
+}
+
+fn parse_gpu_device(line: &[u8]) -> Option<&str> {
+    let (_, report) = std::str::from_utf8(line)
+        .ok()?
+        .split_once(": using device ")?;
+    let (device, memory) = report.rsplit_once(" - ")?;
+    (memory.trim_end().ends_with("MiB free") && !device.is_empty()).then_some(device)
+}
+
+fn gpu_device_matches(device: &str, backend: Compute) -> bool {
+    let device = device.to_ascii_lowercase();
+    match backend {
+        Compute::Metal => device.starts_with("metal") || device.starts_with("mtl"),
+        Compute::Cuda => device.starts_with("cuda"),
+        Compute::Vulkan => device.starts_with("vulkan"),
+        Compute::Rocm => device.starts_with("rocm") || device.starts_with("hip"),
+        _ => false,
+    }
+}
+
+fn embedding_vectors_match(left: &[f32], right: &[f32]) -> bool {
+    if left.is_empty() || left.len() != right.len() {
+        return false;
+    }
+    let mut dot = 0.0f64;
+    let mut left_norm = 0.0f64;
+    let mut right_norm = 0.0f64;
+    for (&left, &right) in left.iter().zip(right) {
+        let left = f64::from(left);
+        let right = f64::from(right);
+        dot += left * right;
+        left_norm += left * left;
+        right_norm += right * right;
+    }
+    left_norm > 0.0 && right_norm > 0.0 && dot / (left_norm.sqrt() * right_norm.sqrt()) >= 0.995
 }
 
 fn parse_gpu_layers(line: &[u8]) -> Option<usize> {
@@ -673,6 +781,38 @@ mod tests {
             Some(0)
         );
         assert_eq!(parse_gpu_layers(b"llama: loaded model"), None);
+    }
+
+    #[test]
+    fn parses_startup_device_identity_without_changing_free_memory() {
+        let prefix =
+            "llama_model_load_from_file_impl: using device CUDA0 (Test GPU - Board) (0000:01:00.0)";
+        let a = format!("{prefix} - 4283 MiB free");
+        let b = format!("{prefix} - 1251 MiB free");
+        assert_eq!(
+            parse_gpu_device(a.as_bytes()),
+            Some("CUDA0 (Test GPU - Board) (0000:01:00.0)")
+        );
+        assert_eq!(
+            parse_gpu_device(a.as_bytes()),
+            parse_gpu_device(b.as_bytes())
+        );
+        assert_eq!(parse_gpu_device(b"ggml_cuda_init: found device"), None);
+        assert!(gpu_device_matches(
+            "MTL0 (Apple M4) (unknown id)",
+            Compute::Metal
+        ));
+        assert!(!gpu_device_matches(
+            "Vulkan0 (Test discrete GPU)",
+            Compute::Cuda
+        ));
+    }
+
+    #[test]
+    fn embedding_parity_requires_equal_dimensions_and_cosine_similarity() {
+        assert!(embedding_vectors_match(&[1.0, 0.0], &[1.0, 0.0001]));
+        assert!(!embedding_vectors_match(&[1.0, 0.0], &[0.0, 1.0]));
+        assert!(!embedding_vectors_match(&[1.0], &[1.0, 0.0]));
     }
 
     #[test]

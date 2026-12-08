@@ -30,8 +30,10 @@ use std::{
 };
 
 const GIB: u64 = 1024 * 1024 * 1024;
+pub(super) const LIVE_ASSISTANT_ATTEMPT: Duration = Duration::from_secs(22);
 
 mod calibration;
+use calibration::OffloadBudget;
 
 pub(super) struct LocalSetup {
     custom: RuntimeFiles,
@@ -60,6 +62,8 @@ struct Inventory {
     embedding_models: Vec<(EmbeddingModel, PathBuf)>,
     acceleration: Vec<(Compute, u64)>,
     available_ram: u64,
+    total_ram: u64,
+    device: String,
     benchmarks: calibration::Benchmarks,
 }
 
@@ -300,6 +304,8 @@ impl Inventory {
             embedding_models,
             acceleration,
             available_ram,
+            total_ram: system.total_memory(),
+            device: device.to_owned(),
             benchmarks,
         }
     }
@@ -428,11 +434,14 @@ impl LocalSetup {
         }
         let (model, weights) = self.embedding_model()?;
         let (executable, gpu_backend) = self.embedding_engine_for(model)?;
+        let cpu_executable = self.embedding_engine()?.to_owned();
         Some(semantic_search::Configuration {
             executable,
+            cpu_executable,
             weights: weights.to_owned(),
             model,
             gpu_backend,
+            device: self.inventory.device.clone(),
         })
     }
 
@@ -445,28 +454,47 @@ impl LocalSetup {
         {
             return Some((path.to_owned(), None));
         }
-        let minimum = model.bytes().saturating_add(GIB);
-        let gpu = [
-            Compute::Vulkan,
-            Compute::Rocm,
-            Compute::Cuda,
-            Compute::Metal,
-        ]
-        .into_iter()
-        .find_map(|backend| {
-            let budget = self.acceleration_budget(backend);
-            (budget >= minimum)
-                .then(|| self.installed_engine(backend))
-                .flatten()
-                .filter(|(_, path)| embedding_engine(path))
-                .map(|(backend, path)| (path.to_owned(), Some(backend)))
-        });
-        gpu.or_else(|| self.embedding_engine().map(|path| (path.to_owned(), None)))
+        let engines: Vec<_> = self.embedding_candidates(model).collect();
+        let measured = self.inventory.benchmarks.preferred_engine(
+            engines.iter().copied(),
+            OffloadBudget::Search,
+            |backend| self.inventory.benchmarks.search_ms(backend, model),
+        );
+        measured
+            .map(|(engine, _)| engine)
+            .or_else(|| engines.first().copied())
+            .or_else(|| {
+                (self.semantic.model == Some(model))
+                    .then(|| self.embedding_engine().map(|path| (Compute::Cpu, path)))
+                    .flatten()
+            })
+            .map(|(backend, path)| {
+                (
+                    path.to_owned(),
+                    (backend != Compute::Cpu).then_some(backend),
+                )
+            })
     }
 
-    fn embedding_calibration_engine(&self, model: EmbeddingModel) -> Option<(Compute, PathBuf)> {
-        let (path, backend) = self.embedding_engine_for(model)?;
-        Some((backend.unwrap_or(Compute::Cpu), path))
+    fn embedding_candidates(
+        &self,
+        model: EmbeddingModel,
+    ) -> impl Iterator<Item = InstalledEngine<'_>> {
+        let gpu_minimum = model.bytes().saturating_add(GIB);
+        let cpu_minimum = model.bytes().saturating_mul(2).saturating_add(GIB);
+        self.inventory
+            .acceleration
+            .iter()
+            .filter(move |(_, budget)| {
+                *budget >= gpu_minimum && self.inventory.available_ram >= GIB
+            })
+            .filter_map(|(backend, _)| self.installed_engine(*backend))
+            .filter(|(_, path)| embedding_engine(path))
+            .chain(
+                managed_embedding_engine(&self.inventory.assistant_engines)
+                    .filter(|_| self.inventory.available_ram >= cpu_minimum)
+                    .map(|path| (Compute::Cpu, path)),
+            )
     }
 
     fn embedding_engine(&self) -> Option<&Path> {
@@ -478,9 +506,12 @@ impl LocalSetup {
     }
 
     fn managed_embeddings(&self) -> bool {
-        self.embedding_engine().is_some_and(|executable| {
-            managed_embedding_engine(&self.inventory.assistant_engines) == Some(executable)
-        })
+        !self
+            .custom
+            .executable
+            .as_deref()
+            .is_some_and(embedding_engine)
+            && managed_embedding_engine(&self.inventory.assistant_engines).is_some()
     }
 
     fn embedding_model(&self) -> Option<(EmbeddingModel, &Path)> {
@@ -511,9 +542,7 @@ impl LocalSetup {
         if self.priority == Priority::Speed {
             eligible.sort_by_key(|model| model.bytes());
             if self.managed_embeddings() {
-                self.inventory
-                    .benchmarks
-                    .order_search_by_speed(&mut eligible);
+                calibration::order_measured(&mut eligible, |model| self.search_speed(model));
             }
         }
         eligible.into_iter().find_map(installed)
@@ -697,22 +726,26 @@ impl LocalSetup {
         }
     }
 
-    fn fastest_engine(
+    fn measured_engine(
         &self,
         model: AssistantModel,
         task: AssistantTask,
+        budget: OffloadBudget,
     ) -> Option<(InstalledEngine<'_>, u64)> {
-        self.automatic_engines()
-            .filter_map(|engine| {
-                let elapsed = self.inventory.benchmarks.generation_ms(
-                    engine.0,
+        let needed = assistant_memory(model.bytes());
+        self.inventory.benchmarks.preferred_engine(
+            self.automatic_engines()
+                .filter(|(backend, _)| needed <= self.engine_budget(*backend)),
+            budget,
+            |backend| {
+                self.inventory.benchmarks.generation_ms(
+                    backend,
                     model,
                     task,
-                    self.engine_budget(engine.0),
-                )?;
-                Some((engine, elapsed))
-            })
-            .min_by_key(|((backend, _), elapsed)| (backend.preference_tier(), *elapsed))
+                    self.engine_budget(backend),
+                )
+            },
+        )
     }
 
     pub(super) fn library_assistant_rank(&self, model: AssistantModel) -> usize {
@@ -726,7 +759,8 @@ impl LocalSetup {
         let task = AssistantTask::Question;
         let (backend, _) = self.engine()?;
         if self.compute == Compute::Automatic && backend != Compute::Automatic {
-            self.fastest_engine(model, task).map(|(_, elapsed)| elapsed)
+            self.measured_engine(model, task, OffloadBudget::Offline)
+                .map(|(_, elapsed)| elapsed)
         } else {
             self.inventory.benchmarks.generation_ms(
                 backend,
@@ -742,7 +776,7 @@ impl LocalSetup {
         if by_speed || self.priority == Priority::Speed {
             order.sort_by_key(|model| model.bytes());
             if self.managed_embeddings() {
-                self.inventory.benchmarks.order_search_by_speed(&mut order);
+                calibration::order_measured(&mut order, |model| self.search_speed(model));
             }
         } else if self.inventory.available_ram >= 8 * GIB {
             order = [
@@ -757,17 +791,29 @@ impl LocalSetup {
             .unwrap_or_default()
     }
 
+    fn search_speed(&self, model: EmbeddingModel) -> Option<u64> {
+        self.inventory
+            .benchmarks
+            .preferred_engine(
+                self.embedding_candidates(model),
+                OffloadBudget::Search,
+                |backend| self.inventory.benchmarks.search_ms(backend, model),
+            )
+            .map(|(_, elapsed)| elapsed)
+    }
+
     fn assistant_route<'a>(
         &'a self,
         default: InstalledEngine<'a>,
         model: (Option<AssistantModel>, &Path),
         task: AssistantTask,
-    ) -> AssistantRoute<'a> {
+        live: bool,
+    ) -> Option<AssistantRoute<'a>> {
         if self.compute == default.0 || default.0 == Compute::Automatic {
-            return AssistantRoute {
+            return Some(AssistantRoute {
                 primary: default,
                 fallback: None,
-            };
+            });
         }
 
         let bytes = model.0.map_or_else(
@@ -775,25 +821,51 @@ impl LocalSetup {
             AssistantModel::bytes,
         );
         let needed = assistant_memory(bytes);
+        let measured = |backend| {
+            model.0.and_then(|model| {
+                self.inventory.benchmarks.generation_ms(
+                    backend,
+                    model,
+                    task,
+                    self.engine_budget(backend),
+                )
+            })
+        };
         let eligible = || {
             self.automatic_engines()
                 .filter(move |(backend, _)| needed <= self.engine_budget(*backend))
+                .filter(|(backend, _)| {
+                    !model.0.is_some_and(|model| {
+                        self.inventory
+                            .benchmarks
+                            .has_generation(*backend, model, task)
+                            && measured(*backend).is_none()
+                    })
+                })
+                .filter(|(backend, _)| {
+                    !live
+                        || measured(*backend)
+                            .is_none_or(|ms| u128::from(ms) <= LIVE_ASSISTANT_ATTEMPT.as_millis())
+                })
         };
-        let best_tier = eligible()
-            .map(|(backend, _)| backend.preference_tier())
-            .min();
-        let preferred = eligible()
-            .find(|(backend, _)| Some(backend.preference_tier()) == best_tier)
-            .unwrap_or(default);
-        let primary = model
-            .0
-            .and_then(|model| self.fastest_engine(model, task))
-            .filter(|(engine, _)| engine.0.preference_tier() == preferred.0.preference_tier())
-            .map_or(preferred, |(engine, _)| engine);
+        let budget = if live {
+            OffloadBudget::Live
+        } else {
+            OffloadBudget::Offline
+        };
+        let pick = |exclude| {
+            let candidates = || eligible().filter(|engine| Some(*engine) != exclude);
+            self.inventory
+                .benchmarks
+                .preferred_engine(candidates(), budget, measured)
+                .map(|(engine, _)| engine)
+                .or_else(|| candidates().next())
+        };
+        let primary = pick(None)?;
         let fallback = eligible()
-            .filter(|engine| *engine != primary)
-            .min_by_key(|(backend, _)| backend.preference_tier());
-        AssistantRoute { primary, fallback }
+            .find(|engine| engine.0 == Compute::Cpu && *engine != primary)
+            .or_else(|| pick(Some(primary)));
+        Some(AssistantRoute { primary, fallback })
     }
 
     fn recommended_engine(&self) -> Option<&'static Package> {
@@ -842,7 +914,10 @@ impl LocalSetup {
             let task = AssistantTask::Question;
             calibration::order_measured(&mut order, |model| {
                 if self.compute == Compute::Automatic && engine != Compute::Automatic {
-                    self.fastest_engine(model, task).map(|(_, elapsed)| elapsed)
+                    // Rank models by their speed before choosing the device
+                    // for the selected model and the actual request.
+                    self.measured_engine(model, task, OffloadBudget::Fastest)
+                        .map(|(_, elapsed)| elapsed)
                 } else {
                     self.inventory
                         .benchmarks
@@ -854,23 +929,59 @@ impl LocalSetup {
     }
 
     fn model(&self) -> Option<(Option<AssistantModel>, &Path)> {
-        if let Some(path) = self.custom.model.as_deref().filter(|path| valid(path)) {
-            return Some((None, path));
-        }
-        self.model_order().into_iter().find_map(|model| {
+        self.assistant_models(false).next()
+    }
+
+    fn assistant_models(
+        &self,
+        reserve_headroom: bool,
+    ) -> impl Iterator<Item = (Option<AssistantModel>, &Path)> {
+        let custom = self.custom.model.as_deref().filter(|path| valid(path));
+        let managed = self.model_order().into_iter().filter_map(move |model| {
+            if custom.is_some() {
+                return None;
+            }
+            if reserve_headroom
+                && self.model.is_none()
+                && !matches!(model, AssistantModel::Qwen4B | AssistantModel::GemmaE4B)
+            {
+                return None;
+            }
             let (_, path) = self
                 .inventory
                 .models
                 .iter()
                 .find(|(installed, _)| *installed == model)?;
             path.is_file().then_some((Some(model), path.as_path()))
+        });
+        custom.map(|path| (None, path)).into_iter().chain(managed)
+    }
+
+    fn routed_assistant(
+        &self,
+        task: AssistantTask,
+        live: bool,
+    ) -> Option<(AssistantRoute<'_>, Option<AssistantModel>, &Path)> {
+        let default = self.engine()?;
+        let reserve_headroom = live
+            && cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && self.inventory.total_ram <= 16 * GIB;
+        self.assistant_models(reserve_headroom).find_map(|model| {
+            self.assistant_route(default, model, task, live)
+                .map(|route| (route, model.0, model.1))
         })
     }
 
     pub fn assistant(&self, task: AssistantTask) -> Option<AssistantEngine> {
-        let default = self.engine()?;
-        let (choice, model) = self.model()?;
-        let route = self.assistant_route(default, (choice, model), task);
+        self.assistant_for_task(task, false)
+    }
+
+    pub fn live_assistant(&self, task: AssistantTask) -> Option<AssistantEngine> {
+        self.assistant_for_task(task, true)
+    }
+
+    fn assistant_for_task(&self, task: AssistantTask, live: bool) -> Option<AssistantEngine> {
+        let (route, choice, model) = self.routed_assistant(task, live)?;
         let mut runtime = assistant_runtime(route.primary.0, route.primary.1);
         if let Some((backend, executable)) = route.fallback {
             runtime = runtime.with_local_startup_fallback(executable, cpu_layers(backend));
@@ -883,7 +994,9 @@ impl LocalSetup {
     }
 
     pub fn ready(&self) -> bool {
-        self.engine().is_some() && self.model().is_some()
+        [AssistantTask::Question, AssistantTask::Summary]
+            .into_iter()
+            .any(|task| self.routed_assistant(task, false).is_some())
     }
 
     pub fn decoder(&self) -> Option<PathBuf> {
@@ -928,11 +1041,15 @@ impl LocalSetup {
             return panel.child(locale.text("checking-installed-tools-and-models"));
         }
         let engine = self.engine();
-        let model = self.model();
+        let routed = self.routed_assistant(task, false);
+        let model = routed
+            .as_ref()
+            .map(|(_, choice, path)| (*choice, *path))
+            .or_else(|| self.model());
         if let Some(default) = engine {
-            let backend = model.map_or(default.0, |model| {
-                self.assistant_route(default, model, task).primary.0
-            });
+            let backend = routed
+                .as_ref()
+                .map_or(default.0, |(route, _, _)| route.primary.0);
             let text = locale.message(
                 "engine",
                 &[("value1", (backend_label(backend, locale)).to_string())],
@@ -994,6 +1111,9 @@ impl LocalSetup {
             );
             panel =
                 panel.child(locale.message("runtime-setup-model", &[("name", (name).to_string())]));
+            if engine.is_some() && routed.is_none() {
+                panel = panel.child(locale.text("assistant-model-memory-unavailable"));
+            }
         } else if !busy && (engine.is_some() || advanced) {
             let choice = self.model_order()[0];
             let size = size_label(choice.bytes(), locale);
@@ -1370,7 +1490,7 @@ fn backend_label(backend: Compute, locale: Language) -> &'static str {
         Compute::Rocm => "ROCm (AMD)",
         Compute::Cuda => "CUDA (NVIDIA)",
         Compute::Metal => "Metal (Apple Silicon)",
-        Compute::CoreMl => "Core ML (Apple Neural Engine)",
+        Compute::CoreMl => "Core ML",
         Compute::FastFlowLmNpu => "AMD XDNA2 NPU · FastFlowLM",
         Compute::OpenVinoNpu => "Intel OpenVINO NPU",
         Compute::OpenVinoGpu => "OpenVINO GPU",
@@ -1959,17 +2079,26 @@ mod tests {
             let model = AssistantModel::Gemma12B;
             assert!(assistant_memory(model.bytes()) > setup.engine_budget(backend));
             let primary = (backend, executable.as_path());
-            let route =
-                setup.assistant_route(primary, (Some(model), &model_path), AssistantTask::Question);
+            let route = setup
+                .assistant_route(
+                    primary,
+                    (Some(model), &model_path),
+                    AssistantTask::Question,
+                    false,
+                )
+                .unwrap();
             assert_eq!(route.primary, cpu);
             assert_eq!(assistant_runtime(cpu.0, cpu.1).gpu_layers, Some(0));
 
             setup.inventory.acceleration = vec![(backend, 12 * GIB)];
-            let route = setup.assistant_route(
-                primary,
-                (Some(AssistantModel::Qwen4B), &model_path),
-                AssistantTask::Question,
-            );
+            let route = setup
+                .assistant_route(
+                    primary,
+                    (Some(AssistantModel::Qwen4B), &model_path),
+                    AssistantTask::Question,
+                    false,
+                )
+                .unwrap();
             assert_eq!(route.primary, primary);
             assert_eq!(route.fallback, Some(cpu));
         }
@@ -2004,6 +2133,22 @@ mod tests {
     }
 
     #[test]
+    fn explicit_embedding_model_keeps_cpu_available_under_the_automatic_budget() {
+        let directory = tempfile::tempdir().unwrap();
+        let cpu = directory.path().join("llama-server");
+        std::fs::write(&cpu, b"runtime").unwrap();
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.inventory.available_ram = GIB;
+        setup.inventory.assistant_engines = vec![(Compute::Cpu, cpu.clone())];
+        assert!(setup.embedding_engine_for(EmbeddingModel::Qwen3).is_none());
+        setup.semantic.model = Some(EmbeddingModel::Qwen3);
+        assert_eq!(
+            setup.embedding_engine_for(EmbeddingModel::Qwen3),
+            Some((cpu, None))
+        );
+    }
+
+    #[test]
     fn assistant_priority_changes_automatic_ranking_within_memory_budget() {
         assert_eq!(
             preferred_models(16 * GIB, 24 * GIB, Priority::Speed)[0],
@@ -2017,6 +2162,29 @@ mod tests {
             preferred_models(0, 4 * GIB, Priority::Detail),
             [AssistantModel::Qwen4B]
         );
+    }
+
+    #[test]
+    fn live_assistant_reserves_memory_for_recording_with_automatic_models() {
+        let directory = tempfile::tempdir().unwrap();
+        let large = directory.path().join("large.gguf");
+        let small = directory.path().join("small.gguf");
+        for path in [&large, &small] {
+            std::fs::write(path, b"model").unwrap();
+        }
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.priority = Priority::Detail;
+        setup.inventory.available_ram = 16 * GIB;
+        setup.inventory.models = vec![
+            (AssistantModel::Gemma12B, large.clone()),
+            (AssistantModel::Qwen4B, small.clone()),
+        ];
+        assert_eq!(setup.model().unwrap().1, large);
+        assert_eq!(setup.assistant_models(true).next().unwrap().1, small);
+        setup.inventory.models.pop();
+        assert!(setup.assistant_models(true).next().is_none());
+        setup.model = Some(AssistantModel::Gemma12B);
+        assert_eq!(setup.assistant_models(true).next().unwrap().1, large);
     }
 
     #[test]
