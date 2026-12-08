@@ -357,7 +357,10 @@ impl Target {
                     || matches!(backend, "coreml" | "opencl" | "sycl")
             }
             Compute::Metal => backend == "metal",
-            Compute::CoreMl => backend == "coreml",
+            Compute::CoreMl => {
+                backend == "coreml"
+                    || (self.configuration.runtime == Runtime::WhisperCppCoreMl && backend == "npu")
+            }
             Compute::FastFlowLmNpu => matches!(backend, "npu" | "fastflowlm-npu"),
             backend_choice => backend == backend_choice.as_str(),
         }
@@ -388,7 +391,9 @@ impl Target {
         // On Apple silicon, the model and decoder share RAM with Metal. The
         // process peak is a conservative proxy where a GPU peak is unavailable.
         if cfg!(all(target_os = "macos", target_arch = "aarch64"))
-            && matches!(profile.backend.as_str(), "metal" | "coreml" | "mlx")
+            && (matches!(profile.backend.as_str(), "metal" | "coreml" | "mlx")
+                || (self.configuration.runtime == Runtime::WhisperCppCoreMl
+                    && profile.backend == "npu"))
             && with_headroom(profile.peak_gpu_bytes.unwrap_or(profile.peak_ram_bytes))
                 > self.hardware.gpu_budget?
         {

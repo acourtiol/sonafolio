@@ -40,19 +40,23 @@ fn trusted(url: &Url) -> bool {
         )
 }
 
+fn publisher_redirect() -> Policy {
+    Policy::custom(|attempt| {
+        if attempt.previous().len() < 5 && trusted(attempt.url()) {
+            attempt.follow()
+        } else {
+            attempt.error("Unexpected runtime download redirect")
+        }
+    })
+}
+
 pub(super) fn client() -> io::Result<Client> {
     Client::builder()
         .user_agent("Sonafolio-runtime-updater")
         .https_only(true)
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(180))
-        .redirect(Policy::custom(|attempt| {
-            if attempt.previous().len() < 5 && trusted(attempt.url()) {
-                attempt.follow()
-            } else {
-                attempt.error("Unexpected runtime download redirect")
-            }
-        }))
+        .redirect(publisher_redirect())
         .build()
         .map_err(io::Error::other)
 }
@@ -95,7 +99,7 @@ impl Progress<'_> {
 }
 
 pub(super) fn download(
-    client: &Client,
+    _client: &Client,
     asset: &Asset,
     dest: &Path,
     cancel: &AtomicBool,
@@ -112,35 +116,46 @@ pub(super) fn download(
         return Err(invalid("Invalid upstream runtime archive metadata"));
     }
     progress.report_download(0);
-    let mut response = client
-        .get(url)
-        .send()
-        .and_then(|r| r.error_for_status())
-        .map_err(io::Error::other)?;
-    if response
-        .content_length()
-        .is_some_and(|size| size != asset.bytes)
-    {
-        return Err(invalid("Runtime archive size changed"));
-    }
-    let mut file = File::create_new(dest)?;
-    let mut digest = Sha256::new();
-    let mut received = 0;
-    let mut buf = vec![0; 128 * 1024];
-    loop {
-        check(cancel)?;
-        let n = response.read(&mut buf)?;
-        if n == 0 {
-            break;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let (received, digest) = runtime.block_on(async {
+        let client = reqwest::Client::builder()
+            .user_agent("Sonafolio-runtime-updater")
+            .https_only(true)
+            .connect_timeout(Duration::from_secs(8))
+            .read_timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(2 * 60 * 60))
+            .redirect(publisher_redirect())
+            .build().map_err(io::Error::other)?;
+        let mut response = client.get(url).send().await.and_then(|r| r.error_for_status()).map_err(io::Error::other)?;
+        if response.content_length().is_some_and(|size| size != asset.bytes) {
+            return Err(invalid("Runtime archive size changed"));
         }
-        received += n as u64;
-        if received > asset.bytes {
-            return Err(invalid("Runtime archive exceeds its published size"));
+        let mut file = File::create_new(dest)?;
+        let mut digest = Sha256::new();
+        let mut received = 0;
+        loop {
+            let chunk = tokio::select! {
+                chunk = response.chunk() => chunk.map_err(io::Error::other)?,
+                () = async {
+                    while !cancel.load(Ordering::Acquire) {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                } => return Err(io::Error::new(io::ErrorKind::Interrupted, "Runtime download cancelled.")),
+            };
+            let Some(chunk) = chunk else { break };
+            received += chunk.len() as u64;
+            if received > asset.bytes {
+                return Err(invalid("Runtime archive exceeds its published size"));
+            }
+            file.write_all(&chunk)?;
+            digest.update(&chunk);
+            progress.report_download(received);
         }
-        file.write_all(&buf[..n])?;
-        digest.update(&buf[..n]);
-        progress.report_download(received);
-    }
+        file.sync_all()?;
+        Ok((received, digest))
+    })?;
     (progress.report)(crate::runtimes::InstallProgress::Verifying);
     if received != asset.bytes
         || !hex::encode(digest.finalize()).eq_ignore_ascii_case(&asset.sha256)

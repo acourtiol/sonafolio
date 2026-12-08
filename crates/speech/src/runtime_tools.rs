@@ -1317,6 +1317,76 @@ fn zip_error(error: zip::result::ZipError) -> io::Error {
     invalid(&format!("Invalid package ZIP: {error}"))
 }
 
+/// Run a local hardware probe with bounded output and a single deadline.
+pub fn probe_output(
+    command: &mut std::process::Command,
+    timeout: std::time::Duration,
+    limit: usize,
+) -> std::io::Result<std::process::Output> {
+    use std::{
+        io::{self, Read},
+        process::Stdio,
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    fn read_pipe(
+        pipe: impl Read + Send + 'static,
+        limit: usize,
+    ) -> mpsc::Receiver<io::Result<Vec<u8>>> {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let result = pipe
+                .take(limit as u64 + 1)
+                .read_to_end(&mut bytes)
+                .and_then(|_| {
+                    if bytes.len() > limit {
+                        Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Hardware probe output exceeds its limit.",
+                        ))
+                    } else {
+                        Ok(bytes)
+                    }
+                });
+            let _ = sender.send(result);
+        });
+        receiver
+    }
+
+    let deadline = Instant::now() + timeout;
+    let timed_out = || io::Error::new(io::ErrorKind::TimedOut, "The hardware probe timed out.");
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = read_pipe(child.stdout.take().expect("piped probe stdout"), limit);
+    let stderr = read_pipe(child.stderr.take().expect("piped probe stderr"), limit);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            outcome => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(outcome.err().unwrap_or_else(timed_out));
+            }
+        }
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: stdout
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| timed_out())??,
+        stderr: stderr
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| timed_out())??,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2079,3 +2079,5 @@ source-options = Options de source
 companion-private-notes = Notes privées
 repair-chrome-connection = Réparer la connexion Chrome
 chrome-connection-repaired = Connexion Chrome réparée. Ouvrez Sonafolio depuis la barre d’outils de l’onglet de réunion.
+
+speaker-cuda-unavailable = L’accélération CUDA des locuteurs n’a pas pu être installée. L’analyse utilisera le processeur.

@@ -186,7 +186,7 @@ mod platform {
             let attributes = attributes(id);
             collection
                 .create_item(
-                    "Sonafolio Google connection",
+                    "Sonafolio credential",
                     &attributes,
                     Secret::blob(secret),
                     true,

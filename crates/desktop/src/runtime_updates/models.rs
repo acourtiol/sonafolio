@@ -125,7 +125,10 @@ mod tests {
 
     #[test]
     fn model_checks_follow_idle_policy_and_daily_cadence() {
-        let mut settings = Settings::default();
+        let mut settings = Settings {
+            mode: Mode::Automatic,
+            ..Settings::default()
+        };
         assert!(due(&settings, DAY, 0));
         assert!(!due(&settings, DAY, DAY + 3600));
         settings.last_model_check = DAY;

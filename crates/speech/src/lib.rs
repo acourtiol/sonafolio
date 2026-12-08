@@ -340,7 +340,12 @@ impl<'a> Transcriber<'a> {
                 let mut failures = vec![format!("FastFlowLM: {error}")];
                 let fallback_model = fallback_model.expect("Whisper fallback model checked");
                 for (index, fallback) in self.config.fallbacks.iter().take(2).enumerate() {
+                    let remaining = self.config.timeout.saturating_sub(started.elapsed());
+                    if remaining.is_zero() {
+                        return Err(timeout(&self.config.runtime));
+                    }
                     let mut config = fallback_configuration(self.config, fallback, fallback_model);
+                    config.timeout = remaining;
                     match transcribe_whisper(&config, input, cancelled, &mut None) {
                         Ok(transcript) => {
                             config.fallbacks = remaining_fallbacks(self.config, index);

@@ -47,13 +47,7 @@ impl Reader {
             button(
                 "review-runtime-updates",
                 label.into(),
-                |reader, cx| {
-                    reader.show_settings(cx);
-                    if reader.settings_open {
-                        reader.settings_section = crate::settings::Section::Models;
-                        cx.notify();
-                    }
-                },
+                Reader::open_downloads,
                 cx,
             )
             .into_any_element(),

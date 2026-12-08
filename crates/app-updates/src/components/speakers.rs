@@ -217,6 +217,7 @@ impl Pack {
                 });
             if result.is_err() {
                 fetch::check(cancel)?;
+                fs::write(stage.join("speaker-cuda-unavailable"), b"")?;
             }
         }
         Ok(())

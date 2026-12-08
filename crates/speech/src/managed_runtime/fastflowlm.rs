@@ -327,23 +327,14 @@ pub fn probe_device(executable: &Path) -> io::Result<DeviceValidation> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = command.spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if child.try_wait()?.is_some() {
-            break;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "FastFlowLM hardware validation exceeded 15 seconds.",
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    let output =
+        crate::runtime_tools::probe_output(&mut command, Duration::from_secs(15), 64 * 1024)?;
+    if !output.status.success() && output.stdout.is_empty() {
+        return Err(io::Error::other(format!(
+            "FastFlowLM hardware validation failed: {}",
+            output.status
+        )));
     }
-    let output = child.wait_with_output()?;
     parse_device_validation(&output.stdout)
 }
 

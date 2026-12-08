@@ -4,7 +4,7 @@ use std::{
     io::{self, Read},
     path::Path,
     process::{Command, Stdio},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -52,61 +52,79 @@ pub(super) fn verify(
             }
         }
         "speech-openvino" => {
+            use sonafolio_speech::OpenVinoDevice::{Gpu, Npu};
             let probe = sonafolio_speech::openvino::probe(path)?;
-            let device = ["NPU", "GPU"]
+            let devices: Vec<_> = [Npu, Gpu]
                 .into_iter()
-                .find(|device| probe.devices.iter().any(|reported| reported == device))
-                .ok_or_else(|| {
-                    failure("Intel OpenVINO reported no usable GPU or NPU on this device")
-                })?;
-            let model = local_whisper_candidates()?
-                .into_iter()
-                .find(|model| {
-                    matches!(
-                        model.family,
-                        sonafolio_speech::catalog::Family::Base
-                            | sonafolio_speech::catalog::Family::BaseEnglish
-                            | sonafolio_speech::catalog::Family::Small
-                            | sonafolio_speech::catalog::Family::SmallEnglish
-                    )
+                .filter(|device| {
+                    probe
+                        .devices
+                        .iter()
+                        .any(|reported| reported == device.argument())
                 })
-                .ok_or_else(|| {
-                    failure("Install a compatible Whisper Base or Small model to qualify OpenVINO.")
-                })?;
-            sonafolio_speech::verify_speech_model(&model, cancel)?;
-            sonafolio_speech::openvino::download_model(&model.path, 0, cancel, &AtomicU64::new(0))?;
-            let sample = crate::model_guide::calibration::bundled_pilot_sample(cancel)?;
-            let config = sonafolio_speech::Configuration {
-                executable: path.to_owned(),
-                model: model.path,
-                language: Some("en".into()),
-                prompt: None,
-                runtime: sonafolio_speech::Runtime::WhisperOpenVino {
-                    device: if device == "NPU" {
-                        sonafolio_speech::OpenVinoDevice::Npu
-                    } else {
-                        sonafolio_speech::OpenVinoDevice::Gpu
-                    },
-                },
-                fallbacks: Vec::new(),
-                timeout: Duration::from_secs(60),
-            };
-            let transcript = sonafolio_speech::Transcriber::new(&config)
-                .transcribe_wav_bytes(sample.full_wav_bytes().to_vec(), cancel)?;
-            let expected = if device == "NPU" {
-                sonafolio_speech::OpenVinoDevice::Npu
-            } else {
-                sonafolio_speech::OpenVinoDevice::Gpu
-            };
-            if transcript.backend != expected.backend()
-                || !transcript
-                    .segments
-                    .iter()
-                    .any(|segment| segment.text.chars().any(char::is_alphanumeric))
-            {
+                .collect();
+            if devices.is_empty() {
                 return Err(failure(
-                    "OpenVINO did not transcribe the health sample on the selected device.",
+                    "Intel OpenVINO reported no usable GPU or NPU on this device",
                 ));
+            }
+            // The runtime and model exports are separate downloads. Device calibration
+            // qualifies the selected model once its export is available locally.
+            if let Some(model) = local_whisper_candidates()?
+                .into_iter()
+                .find(|model| sonafolio_speech::openvino::model_is_installed(&model.path))
+            {
+                sonafolio_speech::verify_speech_model(&model, cancel)?;
+                sonafolio_speech::openvino::verify_local_model(&model.path, cancel)?;
+                let sample = crate::model_guide::calibration::bundled_pilot_sample(cancel)?;
+                let mut passed = Vec::new();
+                for device in devices {
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Err(io::Error::from(io::ErrorKind::Interrupted));
+                    }
+                    let config = sonafolio_speech::Configuration {
+                        executable: path.to_owned(),
+                        model: model.path.clone(),
+                        language: Some("en".into()),
+                        prompt: None,
+                        runtime: sonafolio_speech::Runtime::WhisperOpenVino { device },
+                        fallbacks: Vec::new(),
+                        timeout: Duration::from_secs(60),
+                    };
+                    let result = sonafolio_speech::Transcriber::new(&config)
+                        .transcribe_wav_bytes(sample.full_wav_bytes().to_vec(), cancel);
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(io::Error::from(io::ErrorKind::Interrupted));
+                    }
+                    match result {
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                            return Err(error);
+                        }
+                        Ok(transcript)
+                            if transcript.backend == device.backend()
+                                && transcript.segments.iter().any(|segment| {
+                                    segment.text.chars().any(char::is_alphanumeric)
+                                }) =>
+                        {
+                            passed.push(device.argument());
+                        }
+                        _ => {}
+                    }
+                }
+                if passed.is_empty() {
+                    return Err(failure(
+                        "OpenVINO did not transcribe the health sample on any reported device.",
+                    ));
+                }
+                let folder = path
+                    .parent()
+                    .ok_or_else(|| failure("The OpenVINO launcher has no runtime directory."))?;
+                let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
+                serde_json::to_writer(&mut temporary, &passed).map_err(io::Error::other)?;
+                temporary.as_file().sync_all()?;
+                temporary
+                    .persist(folder.join("sonafolio-qualified-devices.json"))
+                    .map_err(|error| error.error)?;
             }
         }
         "speech-cpu" | "speech-metal" | "speech-coreml" => {

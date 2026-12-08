@@ -442,11 +442,11 @@ impl Reader {
             self.prepare_onboarding_name(cx);
             return;
         }
-        self.start_workspace_services(cx);
+        self.start_workspace_services(false, cx);
         self.load_open_folder(requested, cx);
     }
 
-    fn start_workspace_services(&mut self, cx: &mut Context<Self>) {
+    fn start_workspace_services(&mut self, sample_only: bool, cx: &mut Context<Self>) {
         // Reuse the hardware scan if setup already ran it.
         if !self.recording.model_guide.scan_ready() {
             self.recording.engines.refresh(cx);
@@ -454,7 +454,9 @@ impl Reader {
             self.refresh_local_setup(cx);
         }
         self.start_diagnostics(cx);
-        self.check_for_updates_at_startup(cx);
+        if !sample_only {
+            self.check_for_updates_at_startup(cx);
+        }
         self.start_calendar_refreshes(cx);
         self.refresh_drive_backup_jobs(cx);
     }

@@ -53,8 +53,8 @@ use std::{
 #[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Mode {
-    #[default]
     Automatic,
+    #[default]
     Notify,
     Manual,
 }
@@ -925,8 +925,21 @@ impl Reader {
                 use crate::notifications::{Download, Outcome};
                 let updates = &mut reader.runtime_updates;
                 updates.job = None;
+                let mut detail = None;
                 let outcome = match result {
-                    Ok(_) => {
+                    Ok(path) => {
+                        if offer.id() == "speakers"
+                            && path
+                                .parent()
+                                .and_then(Path::parent)
+                                .is_some_and(|root| root.join("speaker-cuda-unavailable").is_file())
+                        {
+                            detail = Some(
+                                crate::appearance::language(cx)
+                                    .text("speaker-cuda-unavailable")
+                                    .to_owned(),
+                            );
+                        }
                         updates.approved_offers.remove(offer.id());
                         updates.requested_components.remove(offer.id());
                         updates.offers.retain(|p| p.id() != offer.id());
@@ -971,7 +984,7 @@ impl Reader {
                     Download::Publisher,
                     view::name(offer.id()),
                     outcome,
-                    None,
+                    detail,
                     cx,
                 );
             });
@@ -1033,7 +1046,10 @@ mod tests {
 
     #[test]
     fn manually_selected_package_requires_approval_even_in_automatic_mode() {
-        let mut manager = Manager::new(Settings::default());
+        let mut manager = Manager::new(Settings {
+            mode: Mode::Automatic,
+            ..Settings::default()
+        });
         let id = "assistant-rocm-gfx1201";
         manager.requested_components.insert(id.into());
         assert!(!manager.offer_is_authorized(id, 12));

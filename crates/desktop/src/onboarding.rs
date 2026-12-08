@@ -603,7 +603,7 @@ impl Reader {
         }
         self.local_setup_recommended(draft.estimated_resources, cx);
         if open_sample {
-            self.start_workspace_services(cx);
+            self.start_workspace_services(false, cx);
             self.open_sample_notebook(cx);
         } else if !draft.return_to_workspace {
             self.open_at_startup(draft.requested, cx);
@@ -613,7 +613,7 @@ impl Reader {
 
     fn open_onboarding_sample(&mut self, cx: &mut Context<Self>) {
         if self.accept_onboarding(cx).is_some() {
-            self.start_workspace_services(cx);
+            self.start_workspace_services(true, cx);
             self.open_sample_notebook(cx);
         }
     }

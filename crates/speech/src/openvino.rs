@@ -11,8 +11,7 @@ use std::{
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const MODELS: &str = include_str!("../../../build/OpenVinoModels.json");
@@ -133,6 +132,16 @@ pub fn model_is_installed(weights: &Path) -> bool {
 }
 
 /// Download only missing exports. Existing files are verified and never overwritten.
+pub fn verify_local_model(weights: &Path, cancelled: &AtomicBool) -> io::Result<()> {
+    let directory = model_directory(weights)?;
+    for artifact in &entry_for_path(&directory)?.files {
+        check_cancelled(cancelled)?;
+        validate_file(artifact)?;
+        verify_file(&directory.join(&artifact.file), artifact, cancelled)?;
+    }
+    Ok(())
+}
+
 pub fn download_model(
     weights: &Path,
     initial_completed: u64,
@@ -209,29 +218,7 @@ pub fn probe(python: &Path) -> io::Result<ProbeResult> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
-    let mut child = command.spawn()?;
-    let started = Instant::now();
-    loop {
-        if child.try_wait()?.is_some() {
-            break;
-        }
-        if started.elapsed() >= PROBE_TIMEOUT {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "OpenVINO device probe timed out.",
-            ));
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    let output = child.wait_with_output()?;
-    if output.stdout.len() > MAX_PROBE_OUTPUT || output.stderr.len() > MAX_PROBE_OUTPUT {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "OpenVINO probe returned too much data.",
-        ));
-    }
+    let output = crate::runtime_tools::probe_output(&mut command, PROBE_TIMEOUT, MAX_PROBE_OUTPUT)?;
     if !output.status.success() {
         return Err(io::Error::other(format!(
             "OpenVINO device probe failed: {}",

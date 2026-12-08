@@ -22,8 +22,6 @@ use std::{
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 use std::sync::Mutex;
-#[cfg(all(windows, target_arch = "x86_64"))]
-use std::{thread, time::Instant};
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 static AMD_GFX_ARCHITECTURE_CACHE: Mutex<Option<AmdGfxArchitectureCache>> = Mutex::new(None);
@@ -227,19 +225,30 @@ impl SpeechEngines {
             let probe_python = python.clone();
             cx.spawn(async move |reader, cx| {
                 let result = cx
-                    .background_spawn(
-                        async move { sonafolio_speech::openvino::probe(&probe_python) },
-                    )
+                    .background_spawn(async move {
+                        let probe = sonafolio_speech::openvino::probe(&probe_python)?;
+                        let qualified = probe_python
+                            .parent()
+                            .and_then(|folder| {
+                                std::fs::read(folder.join("sonafolio-qualified-devices.json")).ok()
+                            })
+                            .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok());
+                        Ok::<_, io::Error>((probe, qualified))
+                    })
                     .await;
                 _ = reader.update(cx, |reader, cx| {
                     let engines = &mut reader.recording.engines;
                     if engines.openvino_probe_request != request {
                         return;
                     }
-                    if let Ok(probe) = result {
+                    if let Ok((probe, qualified)) = result {
                         for device in [("NPU", Compute::OpenVinoNpu), ("GPU", Compute::OpenVinoGpu)]
                         {
-                            if probe.devices.iter().any(|available| available == device.0) {
+                            if probe.devices.iter().any(|available| available == device.0)
+                                && qualified.as_ref().is_none_or(|devices| {
+                                    devices.iter().any(|name| name == device.0)
+                                })
+                            {
                                 engines.installed.push(Engine {
                                     path: python.clone(),
                                     backend: device.1,
@@ -820,35 +829,13 @@ pub(super) fn check_cuda_driver() {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn run_driver_probe(argument: &str) -> Option<Vec<u8>> {
-    use std::{
-        os::windows::process::CommandExt,
-        process::{Command, Stdio},
-    };
-    let mut child = Command::new(std::env::current_exe().ok()?)
-        .arg(argument)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(0x0800_0000)
-        .spawn()
-        .ok()?;
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let output = child.wait_with_output().ok()?;
-                return (status.success() && output.stdout.len() <= 4096).then_some(output.stdout);
-            }
-            Ok(None) if started.elapsed() < Duration::from_secs(8) => {
-                thread::sleep(Duration::from_millis(25))
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
+    use std::{os::windows::process::CommandExt, process::Command};
+    let mut command = Command::new(std::env::current_exe().ok()?);
+    command.arg(argument).creation_flags(0x0800_0000);
+    let output =
+        sonafolio_speech::runtime_tools::probe_output(&mut command, Duration::from_secs(8), 4096)
+            .ok()?;
+    output.status.success().then_some(output.stdout)
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
