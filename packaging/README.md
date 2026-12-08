@@ -141,6 +141,8 @@ CI clean-installs Windows Setup in release runs and compares the installed binar
 
 On a clean install of each supported platform, record a synthetic meeting, review its transcript, restore a local backup, and test the update path. Confirm that an external MCP client cannot read an excluded collection. [Browser companion checks](../browser/chrome/tests/QUALIFICATION.md)
 
+On Windows, run slide recognition with English and French images from the installed app. The Setup EXE uses Velopack, and Microsoft's documented desktop support for `Windows.Media.Ocr` requires package identity. Check Tesseract 5 if Automatic cannot use Windows OCR. Windows App SDK `TextRecognizer` is a candidate for compatible Copilot+ PCs. Qualify its package identity, model readiness and fallback on physical hardware before enabling it. [Windows OCR support](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr) · [Windows AI OCR](https://learn.microsoft.com/en-us/windows/ai/apis/text-recognition)
+
 ### Publish the desktop and Chrome releases
 
 1. Prepare the version in the desktop Cargo manifest and lockfile. Keep the Chrome manifest version independent so the companion and desktop can receive updates separately.
