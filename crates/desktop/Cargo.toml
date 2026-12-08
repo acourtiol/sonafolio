@@ -76,5 +76,6 @@ block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSApplication", "NSView", "NSWindow", "NSWorkspace", "block2", "std"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSError", "NSNotification", "NSFileManager", "NSOperation", "NSString", "NSURL", "block2", "std"] }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLDevice", "std"] }
 raw-window-handle = "=0.6.2"
 security-framework = "3.7"

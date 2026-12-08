@@ -2,7 +2,9 @@ use super::{
     OpenedFolder, Reader,
     assistant_queue::Waiting,
     button,
-    model_guide::{ModelGuide, parakeet_configuration, whisper_configuration},
+    model_guide::{
+        ModelGuide, fastflowlm_configuration, parakeet_configuration, whisper_configuration,
+    },
     notebook_extras::moment_action,
     open_folder,
     preferences::{Preferences, RuntimeFiles},
@@ -715,44 +717,32 @@ impl RecordingPanel {
             return Ok(None);
         }
         let live = self.needs_live_transcription();
-        let dual_stage_live = matches!(&self.setup, AudioSetup::Record)
-            && self.audio_retention != AudioRetention::TranscriptOnly;
-        let automatic = self.model_guide.choice == ModelChoice::Automatic;
-        let allow_fastflow =
-            automatic || self.model_guide.choice == ModelChoice::Family(Family::Turbo);
-        // A ready NPU may have no comparable benchmark, especially FastFlowLM's service.
-        // Prefer it in Automatic when it supports the selected installed model.
-        if !self.mlx
-            && let Ok((model, family)) =
-                self.model_guide
-                    .model_file(self.model.as_deref(), false, locale)
-            && family != Some(Family::Parakeet)
-            && let Some(engine) = self.engines.ready_automatic_npu(
-                self.custom_whisper(),
-                &model,
-                self.model_guide.language_code().as_deref(),
-                allow_fastflow,
-            )
-        {
-            let model = if engine.backend == Compute::FastFlowLmNpu {
-                self.engines.fastflowlm_model_directory().unwrap_or(model)
-            } else {
-                model
-            };
-            let mut config =
-                whisper_configuration(&engine, model, false, self.model_guide.language_code());
-            config.fallbacks = self.engines.fallbacks(&engine);
-            return Ok(Some(config));
-        }
-        if let Some((mut configuration, engine)) = (if automatic && dual_stage_live {
-            self.model_guide.automatic_configuration(true)
-        } else {
-            self.model_guide.calibrated_configuration(live)
-        }) && self.configuration_available(&configuration, engine.as_ref())
+        if let Some((mut configuration, engine)) = self.model_guide.calibrated_configuration(live)
+            && self.configuration_available(&configuration, engine.as_ref())
         {
             if let Some(engine) = engine.as_ref().filter(|_| !self.mlx) {
                 configuration.fallbacks = self.engines.fallbacks(engine);
             }
+            return Ok(Some(configuration));
+        }
+        if !self.mlx
+            && self.engines.preference == Compute::FastFlowLmNpu
+            && matches!(
+                self.model_guide.choice,
+                ModelChoice::Automatic | ModelChoice::Family(Family::Turbo)
+            )
+            && let Some(engine) = self
+                .resolve_whisper()
+                .filter(|engine| engine.backend == Compute::FastFlowLmNpu)
+            && let Some(directory) = self.engines.fastflowlm_model_directory()
+        {
+            let mut configuration = fastflowlm_configuration(
+                &engine,
+                directory,
+                self.model_guide.turbo_fallback(),
+                self.model_guide.language_code(),
+            );
+            configuration.fallbacks = self.engines.fallbacks(&engine);
             return Ok(Some(configuration));
         }
         let (model, family) =
@@ -773,7 +763,7 @@ impl RecordingPanel {
                 self.custom_whisper(),
                 &model,
                 self.model_guide.language_code().as_deref(),
-                allow_fastflow,
+                family == Some(Family::Turbo),
             )
         })
         .ok_or_else(|| {
@@ -793,13 +783,21 @@ impl RecordingPanel {
                 .text("download-the-matching-openvino-base-or-small")
                 .into());
         }
-        let model = if engine.backend == Compute::FastFlowLmNpu {
-            self.engines.fastflowlm_model_directory().unwrap_or(model)
+        let mut configuration = if engine.backend == Compute::FastFlowLmNpu {
+            let directory = self.engines.fastflowlm_model_directory().ok_or_else(|| {
+                locale
+                    .text("choose-a-transcription-engine-before-proceeding")
+                    .to_owned()
+            })?;
+            fastflowlm_configuration(
+                &engine,
+                directory,
+                Some(model),
+                self.model_guide.language_code(),
+            )
         } else {
-            model
+            whisper_configuration(&engine, model, self.mlx, self.model_guide.language_code())
         };
-        let mut configuration =
-            whisper_configuration(&engine, model, self.mlx, self.model_guide.language_code());
         if !self.mlx {
             configuration.fallbacks = self.engines.fallbacks(&engine);
         }
@@ -815,30 +813,35 @@ impl RecordingPanel {
             return false;
         }
         if engine.is_some_and(|engine| {
-            configuration.executable != engine.path || !self.engines.engine_is_active(engine)
+            configuration.executable != engine.path
+                || !(self.engines.engine_is_active(engine)
+                    || self.resolve_whisper().is_some_and(|active| {
+                        active.path == engine.path && active.backend == engine.backend
+                    }))
         }) {
             return false;
         }
         let required_backend = match &configuration.runtime {
             sonafolio_speech::Runtime::WhisperCppCoreMl => Some(Compute::CoreMl),
-            sonafolio_speech::Runtime::FastFlowLmWhisper => Some(Compute::FastFlowLmNpu),
+            sonafolio_speech::Runtime::FastFlowLmWhisper { .. } => Some(Compute::FastFlowLmNpu),
             sonafolio_speech::Runtime::WhisperOpenVino { device } => Some(match device {
                 sonafolio_speech::openvino::OpenVinoDevice::Npu => Compute::OpenVinoNpu,
                 sonafolio_speech::openvino::OpenVinoDevice::Gpu => Compute::OpenVinoGpu,
             }),
             _ => None,
         };
-        if required_backend.is_some_and(|backend| {
-            !engine.is_some_and(|engine| {
-                engine.backend == backend && self.engines.engine_is_active(engine)
-            })
-        }) {
+        if required_backend
+            .is_some_and(|backend| !engine.is_some_and(|engine| engine.backend == backend))
+        {
             return false;
         }
         let model_available = match &configuration.runtime {
             sonafolio_speech::Runtime::Parakeet { directory } => directory.is_dir(),
             sonafolio_speech::Runtime::MlxWhisper => configuration.model.is_dir(),
-            sonafolio_speech::Runtime::FastFlowLmWhisper => true,
+            sonafolio_speech::Runtime::FastFlowLmWhisper { .. } => self
+                .engines
+                .fastflowlm_model_directory()
+                .is_some_and(|directory| configuration.model == directory && directory.is_dir()),
             _ => configuration.model.is_file(),
         };
         if !model_available {
@@ -853,6 +856,17 @@ impl RecordingPanel {
             }
             _ => true,
         }
+    }
+
+    fn refinement_speech_configuration(&self) -> Option<Configuration> {
+        let (mut configuration, engine) = self.model_guide.refinement_configuration()?;
+        if !self.configuration_available(&configuration, engine.as_ref()) {
+            return None;
+        }
+        if let Some(engine) = engine.as_ref().filter(|_| !self.mlx) {
+            configuration.fallbacks = self.engines.fallbacks(engine);
+        }
+        Some(configuration)
     }
 
     pub(super) fn selected_microphone_id(&self) -> Option<String> {
@@ -3630,7 +3644,7 @@ impl Reader {
         if self.recording.audio_retention == AudioRetention::TranscriptOnly {
             return false;
         }
-        let Some(config) = self.recording.model_guide.refinement_configuration() else {
+        let Some(config) = self.recording.refinement_speech_configuration() else {
             return false;
         };
         let needed = sonafolio_recorder::retranscribe::automatic_refinement_needed(path, &config)
@@ -3661,7 +3675,7 @@ impl Reader {
         let Some(notebook) = self.notebook.clone() else {
             return;
         };
-        let Some(config) = self.recording.model_guide.refinement_configuration() else {
+        let Some(config) = self.recording.refinement_speech_configuration() else {
             return;
         };
         match sonafolio_recorder::retranscribe::automatic_refinement_needed(&path, &config) {

@@ -188,6 +188,7 @@ pub(super) fn transcribe(
         segments: segments(reply.segments, duration)?,
         language: reply.language,
         backend: backend.into(),
+        initialized_ggml_backend: (backend != "unknown").then_some(backend),
         weights_file,
         model,
     })

@@ -39,7 +39,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("openvino-gpu", []) => Runtime::WhisperOpenVino {
             device: OpenVinoDevice::Gpu,
         },
-        ("fastflowlm-npu", []) => Runtime::FastFlowLmWhisper,
+        ("fastflowlm-npu", []) => Runtime::FastFlowLmWhisper {
+            fallback_model: None,
+        },
         ("parakeet", [directory]) => Runtime::Parakeet {
             directory: PathBuf::from(directory).canonicalize()?,
         },
@@ -75,8 +77,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         validate_backend(expected, &profile.backend)?;
         measurements.push(profile);
     }
-    // A separate persistent pass preserves the calibration measurements and reveals the
-    // effect of reusing the loaded engine. The file is the same normalized benchmark sample.
+    // Reuse the production transcriber. Streaming helpers can retain their loaded model,
+    // while one-shot helpers still pay startup and model loading on every request.
     let mut transcriber = Transcriber::new(&configuration);
     let mut persistent_seconds = Vec::new();
     let mut result = None;
@@ -97,11 +99,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         serde_json::to_string_pretty(&serde_json::json!({
             "requested": mode,
             "backend": transcript.backend,
+            "initialized_ggml_backend": transcript.initialized_ggml_backend,
             "model": transcript.model,
             "weights": transcript.weights_file,
             "language": transcript.language,
             "measurements": measurements,
             "persistent_seconds": persistent_seconds,
+            "reuses_loaded_helper": matches!(
+                configuration.runtime,
+                Runtime::Parakeet { .. } | Runtime::FastFlowLmWhisper { .. }
+            ),
             "segments": segments,
         }))?
     );

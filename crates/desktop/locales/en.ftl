@@ -398,6 +398,7 @@ could-not-use-the-full-window = Could not use the full window. { $error }
 could-not-verify-the-shared-notebook = Could not verify the shared notebook. { $error }
 couldn-t-reach-the-download-server-check = Couldn’t reach the download server. Check your internet connection and try again.
 cpu-engine-unavailable = CPU engine unavailable
+core-ml-encoder-metal-enabled-decoder = Core ML encoder · Metal-enabled decoder
 create-summary = Create summary
 create-transcript-version = Create transcript version
 current-correction = Current correction · { $value1 }

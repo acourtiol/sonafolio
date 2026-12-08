@@ -101,6 +101,8 @@ impl SpeechEngines {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Reader>) {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let cuda_probe_pending = CUDA_DRIVER_READY.get().is_none();
         self.graphics = graphics();
         let fingerprint = self.graphics.adapters.join("|");
         let mut amd_probe = None;
@@ -149,6 +151,29 @@ impl SpeechEngines {
             }
         }
         self.installed = installed;
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if cuda_probe_pending {
+            cx.spawn(async move |reader, cx| {
+                let nvidia = cx
+                    .background_spawn(async move {
+                        check_cuda_driver();
+                        graphics().nvidia
+                    })
+                    .await;
+                _ = reader.update(cx, |reader, cx| {
+                    let engines = &mut reader.recording.engines;
+                    if engines.hardware_probe_request == hardware_request
+                        && engines.graphics.nvidia != nvidia
+                    {
+                        engines.refresh(cx);
+                        reader.scan_models(cx);
+                        reader.refresh_local_setup(cx);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         #[cfg(all(windows, target_arch = "x86_64"))]
         if let Some((request, probe_fingerprint)) = amd_probe {
             cx.spawn(async move |reader, cx| {
@@ -284,32 +309,6 @@ impl SpeechEngines {
         }
     }
 
-    pub(super) fn ready_automatic_npu(
-        &self,
-        external: Option<&Path>,
-        model: &Path,
-        language: Option<&str>,
-        allow_fastflow: bool,
-    ) -> Option<Engine> {
-        (self.preference == Compute::Automatic && external.is_none()).then_some(())?;
-        [
-            Compute::OpenVinoNpu,
-            Compute::FastFlowLmNpu,
-            Compute::CoreMl,
-        ]
-        .into_iter()
-        .filter(|backend| {
-            *backend != Compute::FastFlowLmNpu
-                || (allow_fastflow && self.fastflowlm_engine_available())
-        })
-        .find_map(|backend| {
-            self.engine(backend).filter(|engine| {
-                engine_supports_model(engine.backend, model)
-                    && engine_supports_language(engine.backend, language)
-            })
-        })
-    }
-
     /// Resolve an installed engine that can actually consume the selected
     /// model. An unavailable accelerator-specific encoder/model falls through
     /// to another compatible GPU path and then the CPU helper.
@@ -376,6 +375,10 @@ impl SpeechEngines {
     }
 
     fn engine(&self, backend: Compute) -> Option<Engine> {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if backend == Compute::Cuda && CUDA_DRIVER_READY.get() != Some(&true) {
+            return None;
+        }
         self.installed
             .iter()
             .find(|engine| engine.backend == backend && engine.path.is_file())
@@ -385,6 +388,11 @@ impl SpeechEngines {
     pub fn engine_is_active(&self, expected: &Engine) -> bool {
         if expected.backend == Compute::Automatic {
             return expected.path.is_file();
+        }
+        if expected.backend == Compute::Cpu {
+            return self
+                .cpu_engine()
+                .is_some_and(|active| active.path == expected.path);
         }
         let Some(active) = self.engine(expected.backend) else {
             return false;
@@ -441,6 +449,7 @@ impl SpeechEngines {
     }
 
     pub fn fastflowlm_model_directory(&self) -> Option<PathBuf> {
+        self.fastflowlm_engine_available().then_some(())?;
         Some(managed_runtime::fastflowlm::model_directory(
             runtime_root()?.as_path(),
         ))
@@ -535,7 +544,10 @@ impl SpeechEngines {
                     Some(*backend) != Some(primary.backend)
                         && !matches!(
                             backend,
-                            Compute::FastFlowLmNpu | Compute::OpenVinoNpu | Compute::OpenVinoGpu
+                            Compute::CoreMl
+                                | Compute::FastFlowLmNpu
+                                | Compute::OpenVinoNpu
+                                | Compute::OpenVinoGpu
                         )
                 })
                 .find_map(|backend| self.engine(backend))
@@ -560,8 +572,12 @@ impl SpeechEngines {
                 .find(|engine| {
                     !matches!(
                         engine.backend,
-                        Compute::FastFlowLmNpu | Compute::OpenVinoNpu | Compute::OpenVinoGpu
+                        Compute::CoreMl
+                            | Compute::FastFlowLmNpu
+                            | Compute::OpenVinoNpu
+                            | Compute::OpenVinoGpu
                     ) && engine.path.is_file()
+                        && (engine.backend != Compute::Cuda || self.engine(Compute::Cuda).is_some())
                 })
                 .cloned()
                 .map(|mut engine| {
@@ -793,7 +809,7 @@ static CUDA_DRIVER_READY: std::sync::OnceLock<bool> = std::sync::OnceLock::new()
 /// Called by the background inventory scanner before it prices onboarding downloads.
 pub(super) fn check_cuda_driver() {
     #[cfg(all(windows, target_arch = "x86_64"))]
-    if graphics().nvidia.is_some() {
+    if CUDA_DRIVER_READY.get().is_none() && windows_graphics().nvidia.is_some() {
         CUDA_DRIVER_READY.get_or_init(|| {
             run_driver_probe("--probe-cuda-driver")
                 .and_then(|output| serde_json::from_slice::<i32>(&output).ok())
@@ -882,7 +898,7 @@ fn backend_label(backend: Compute, locale: Language) -> &'static str {
         Compute::Rocm => "ROCm (AMD)",
         Compute::Vulkan => "Vulkan",
         Compute::Metal => "Metal",
-        Compute::CoreMl => "Core ML encoder · CPU decoder",
+        Compute::CoreMl => locale.text("core-ml-encoder-metal-enabled-decoder"),
 
         Compute::FastFlowLmNpu => "AMD XDNA2 NPU · FastFlowLM",
         Compute::OpenVinoNpu => "Intel OpenVINO NPU",
@@ -1003,30 +1019,34 @@ fn external_whisper() -> Option<PathBuf> {
 
 fn detect_amd_npu_device() -> bool {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    return linux_hardware::npu_present("0x1022");
+    return linux_hardware::npu_present("0x1022", Some(is_amd_xdna2));
     #[cfg(windows)]
-    return detect_compute_accelerator(is_amd_manufacturer);
+    return detect_compute_accelerator(is_amd_manufacturer, Some(is_amd_xdna2_windows_id));
     #[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
     false
 }
 
 fn detect_intel_npu_device() -> bool {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    return linux_hardware::npu_present("0x8086");
+    return linux_hardware::npu_present("0x8086", None);
     #[cfg(windows)]
-    return detect_compute_accelerator(is_intel_manufacturer);
+    return detect_compute_accelerator(is_intel_manufacturer, None);
     #[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
     false
 }
 
 #[cfg(windows)]
-fn detect_compute_accelerator(matches_manufacturer: fn(&str) -> bool) -> bool {
+fn detect_compute_accelerator(
+    matches_manufacturer: fn(&str) -> bool,
+    matches_hardware_id: Option<fn(&str) -> bool>,
+) -> bool {
     #[cfg(target_os = "windows")]
     {
         use windows::{
             Win32::Devices::DeviceAndDriverInstallation::{
-                DIGCF_PRESENT, SP_DEVINFO_DATA, SPDRP_MFG, SetupDiDestroyDeviceInfoList,
-                SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW,
+                DIGCF_PRESENT, SP_DEVINFO_DATA, SPDRP_HARDWAREID, SPDRP_MFG,
+                SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+                SetupDiGetDeviceRegistryPropertyW,
             },
             core::{GUID, PCWSTR},
         };
@@ -1068,6 +1088,24 @@ fn detect_compute_accelerator(matches_manufacturer: fn(&str) -> bool) -> bool {
                     .as_deref()
                     .is_some_and(matches_manufacturer)
             {
+                if let Some(matches_hardware_id) = matches_hardware_id {
+                    let mut hardware_ids = [0; 4096];
+                    if unsafe {
+                        SetupDiGetDeviceRegistryPropertyW(
+                            devices,
+                            &device,
+                            SPDRP_HARDWAREID,
+                            None,
+                            Some(&mut hardware_ids),
+                            None,
+                        )
+                    }
+                    .is_err()
+                        || !property_strings(&hardware_ids).any(|id| matches_hardware_id(&id))
+                    {
+                        continue;
+                    }
+                }
                 found = true;
                 break;
             }
@@ -1079,14 +1117,48 @@ fn detect_compute_accelerator(matches_manufacturer: fn(&str) -> bool) -> bool {
 
 #[cfg(any(windows, test))]
 fn property_string(bytes: &[u8]) -> Option<String> {
-    let value = bytes
+    property_strings(bytes).next()
+}
+
+#[cfg(any(windows, test))]
+fn property_strings(bytes: &[u8]) -> impl Iterator<Item = String> + '_ {
+    let words = bytes
         .as_chunks::<2>()
         .0
         .iter()
         .map(|word| u16::from_le_bytes(*word))
-        .take_while(|word| *word != 0)
         .collect::<Vec<_>>();
-    (!value.is_empty()).then(|| String::from_utf16_lossy(&value))
+    let strings = words
+        .split(|word| *word == 0)
+        .take_while(|word| !word.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect::<Vec<_>>();
+    strings.into_iter()
+}
+
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64"), test))]
+fn is_amd_xdna2(device: u16, revision: u8) -> bool {
+    // The pinned FastFlowLM model requires aie2p. AMD's published driver
+    // maps these revisions to Strix, Strix Halo and Krackan/Gorgon XDNA2.
+    device == 0x17f0 && matches!(revision, 0x10 | 0x11 | 0x20)
+}
+
+#[cfg(any(windows, test))]
+fn is_amd_xdna2_windows_id(value: &str) -> bool {
+    let upper = value.to_ascii_uppercase();
+    let Some(id) = upper.strip_prefix("PCI\\VEN_1022&DEV_") else {
+        return false;
+    };
+    let mut fields = id.split('&');
+    let device = fields
+        .next()
+        .and_then(|field| u16::from_str_radix(field, 16).ok());
+    let revision = fields
+        .find_map(|field| field.strip_prefix("REV_"))
+        .and_then(|field| u8::from_str_radix(field, 16).ok());
+    device
+        .zip(revision)
+        .is_some_and(|(device, revision)| is_amd_xdna2(device, revision))
 }
 
 #[cfg(any(windows, test))]
@@ -1120,7 +1192,9 @@ fn automatic_order(
     openvino_gpu: bool,
 ) -> Vec<Compute> {
     if apple_silicon {
-        return vec![Compute::CoreMl, Compute::Metal];
+        // Core ML placement is opaque and depends on the matching encoder.
+        // A qualified Core ML route can still win the measured model selection.
+        return vec![Compute::Metal, Compute::CoreMl];
     }
     let mut order = Vec::new();
     if openvino_npu {
@@ -1132,7 +1206,8 @@ fn automatic_order(
     if graphics.nvidia.is_some_and(|bytes| bytes >= 4 * GIB) {
         order.push(Compute::Cuda);
     }
-    if openvino_gpu && graphics.amd.is_none() && graphics.nvidia.is_none() {
+    let intel_only = graphics.amd.is_none() && graphics.nvidia.is_none();
+    if openvino_gpu && intel_only {
         order.push(Compute::OpenVinoGpu);
     }
     if graphics.available.is_some() {
@@ -1140,6 +1215,9 @@ fn automatic_order(
     }
     if rocm_memory_budget(graphics).is_some_and(|bytes| bytes >= 2 * GIB) {
         order.push(Compute::Rocm);
+    }
+    if openvino_gpu && !intel_only {
+        order.push(Compute::OpenVinoGpu);
     }
     order
 }
@@ -1160,20 +1238,53 @@ fn rocm_architecture(graphics: &Graphics) -> Option<&'static str> {
 pub(super) fn graphics_memory(available_ram: u64, backend: Compute) -> Option<u64> {
     match backend {
         Compute::Cpu | Compute::FastFlowLmNpu | Compute::OpenVinoNpu => None,
-        Compute::OpenVinoGpu => graphics().available,
-        Compute::Metal | Compute::CoreMl => sonafolio_speech::supports_mlx()
-            .then(|| available_ram.saturating_sub(512 * 1024 * 1024)),
+        Compute::OpenVinoGpu => graphics().intel,
+        Compute::Metal | Compute::CoreMl => apple_graphics_memory(available_ram),
         Compute::Cuda => graphics().nvidia,
         Compute::Rocm => rocm_memory_budget(&graphics()),
         Compute::Automatic if sonafolio_speech::supports_mlx() => {
-            Some(available_ram.saturating_sub(512 * 1024 * 1024))
+            apple_graphics_memory(available_ram)
         }
         Compute::Automatic | Compute::Vulkan => graphics().available,
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn apple_graphics_memory(available_ram: u64) -> Option<u64> {
+    use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice};
+    use std::sync::OnceLock;
+
+    static WORKING_SET_LIMIT: OnceLock<Option<u64>> = OnceLock::new();
+    let limit = WORKING_SET_LIMIT.get_or_init(|| {
+        MTLCreateSystemDefaultDevice()
+            .map(|device| device.recommendedMaxWorkingSetSize())
+            .filter(|bytes| *bytes != 0)
+    });
+    let available = available_ram.saturating_sub(512 * 1024 * 1024);
+    Some(limit.map_or(available, |limit| available.min(limit)))
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+fn apple_graphics_memory(_: u64) -> Option<u64> {
+    None
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
 fn graphics() -> Graphics {
+    let mut hardware = windows_graphics();
+    if CUDA_DRIVER_READY.get() != Some(&true) {
+        hardware.nvidia = None;
+    }
+    hardware
+}
+
+#[cfg(all(windows, not(target_arch = "x86_64")))]
+fn graphics() -> Graphics {
+    windows_graphics()
+}
+
+#[cfg(windows)]
+fn windows_graphics() -> Graphics {
     use windows::{
         Win32::Graphics::Dxgi::{
             CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
@@ -1238,10 +1349,6 @@ fn graphics() -> Graphics {
     hardware.adapters.sort_unstable();
     let fingerprint = hardware.adapters.join("|");
     hardware.amd_architectures = cached_amd_gfx_architectures(&fingerprint);
-    #[cfg(target_arch = "x86_64")]
-    if CUDA_DRIVER_READY.get() == Some(&false) {
-        hardware.nvidia = None;
-    }
     hardware
 }
 
@@ -1384,6 +1491,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn core_ml_never_masquerades_as_a_cpu_helper() {
+        let directory = tempfile::tempdir().unwrap();
+        let coreml = directory.path().join("whisper-cli-coreml");
+        let metal = directory.path().join("whisper-cli-metal");
+        for path in [&coreml, &metal] {
+            std::fs::write(path, b"runtime").unwrap();
+        }
+        let mut engines = SpeechEngines::from_preference(Compute::Automatic);
+        engines.installed.push(Engine {
+            path: coreml,
+            backend: Compute::CoreMl,
+        });
+        assert!(engines.cpu_engine().is_none());
+        engines.installed.push(Engine {
+            path: metal.clone(),
+            backend: Compute::Metal,
+        });
+        let cpu = engines.cpu_engine().unwrap();
+        assert_eq!(cpu.path, metal);
+        assert_eq!(cpu.backend, Compute::Cpu);
+    }
+
+    #[test]
     fn amd_manufacturer_matching_is_conservative_for_compute_devices() {
         assert!(is_amd_manufacturer("Advanced Micro Devices, Inc."));
         assert!(is_amd_manufacturer("AMD"));
@@ -1395,6 +1525,21 @@ mod tests {
             property_string(&[b'A', 0, b'M', 0, b'D', 0, 0, 0]).as_deref(),
             Some("AMD")
         );
+    }
+
+    #[test]
+    fn amd_fastflowlm_requires_an_identified_xdna2_revision() {
+        for revision in [0x10, 0x11, 0x20] {
+            assert!(is_amd_xdna2(0x17f0, revision));
+        }
+        assert!(!is_amd_xdna2(0x1502, 0x10));
+        assert!(!is_amd_xdna2(0x17f0, 0));
+        assert!(is_amd_xdna2_windows_id(
+            r"PCI\VEN_1022&DEV_17F0&SUBSYS_00000000&REV_11"
+        ));
+        assert!(!is_amd_xdna2_windows_id(r"PCI\VEN_1022&DEV_17F0"));
+        assert!(!is_amd_xdna2_windows_id(r"PCI\VEN_1022&DEV_1502&REV_10"));
+        assert!(!is_amd_xdna2_windows_id(r"PCI\VEN_8086&DEV_17F0&REV_11"));
     }
 
     #[cfg(windows)]
@@ -1513,7 +1658,7 @@ mod tests {
     fn automatic_prefers_platform_acceleration_when_sufficient_memory_is_available() {
         assert_eq!(
             automatic_order(&Graphics::default(), true, false, false, false),
-            [Compute::CoreMl, Compute::Metal]
+            [Compute::Metal, Compute::CoreMl]
         );
         assert!(automatic_order(&Graphics::default(), false, false, false, false).is_empty());
         let amd = Graphics {
@@ -1574,7 +1719,7 @@ mod tests {
         );
         assert_eq!(
             automatic_order(&amd, false, false, false, true),
-            [Compute::Vulkan, Compute::Rocm]
+            [Compute::Vulkan, Compute::Rocm, Compute::OpenVinoGpu]
         );
         assert_eq!(
             automatic_order(&Graphics::default(), false, true, false, false),

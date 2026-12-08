@@ -18,6 +18,7 @@ use sonafolio_speech::{
     },
     has_coreml_encoder,
     managed_runtime::Compute,
+    routing::{Device, OFFLINE_OFFLOAD_LIMIT, reported_device},
 };
 use std::{
     cmp::Ordering,
@@ -35,6 +36,7 @@ const TRANSCRIPTION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 pub(in crate::model_guide) struct Inputs {
     pub engines: Vec<Engine>,
+    pub fastflowlm_model: Option<PathBuf>,
     pub mlx: bool,
     pub drivers: String,
 }
@@ -123,17 +125,31 @@ impl Benchmarks {
                 targets.push(target);
             }
         };
-        // FastFlowLM exposes a private HTTP transcription service; the current
-        // benchmark runner measures one-shot whisper.cpp processes only.
-        for engine in inputs
-            .engines
-            .iter()
-            .filter(|engine| engine.backend != Compute::FastFlowLmNpu)
-        {
+        for engine in &inputs.engines {
             let hardware = HardwareBudget {
                 gpu_budget: graphics_memory(hardware.available_ram, engine.backend),
                 ..hardware
             };
+            if engine.backend == Compute::FastFlowLmNpu {
+                if let Some(directory) = &inputs.fastflowlm_model
+                    && let Some(model) = ModelCandidate::fastflowlm(directory)
+                {
+                    let fallback = choose_model(models, Some(Family::Turbo), preference, hardware)
+                        .map(|model| model.path.clone());
+                    register(
+                        &model,
+                        fastflowlm_configuration(
+                            engine,
+                            directory.clone(),
+                            fallback,
+                            speech_language.code().map(str::to_owned),
+                        ),
+                        Some(engine.clone()),
+                        hardware,
+                    );
+                }
+                continue;
+            }
             for model in models
                 .iter()
                 .filter(|model| model.family != Family::Parakeet)
@@ -199,64 +215,79 @@ impl Benchmarks {
                     .iter()
                     .any(|other| other.model.family != Family::Parakeet)
         };
-        let eligible = |target: &Target| {
-            target.profile.as_ref().map_or_else(
-                || target.eligible_without_profile(),
-                |profile| target.eligible_factor(profile, live).is_some(),
-            )
-        };
-        let preferred_tier = self
-            .targets
-            .iter()
-            .filter(|target| {
-                !family.is_some_and(|family| family != target.model.family)
-                    && !restricts_language(target)
-                    && eligible(target)
-            })
-            .map(Target::device_tier)
-            .min()?;
-        self.targets
-            .iter()
-            .filter_map(|target| {
-                if family.is_some_and(|family| family != target.model.family)
-                    || restricts_language(target)
-                    || target.device_tier() != preferred_tier
-                {
-                    return None;
+        let measured = self.targets.iter().filter_map(|target| {
+            if family.is_some_and(|family| family != target.model.family)
+                || restricts_language(target)
+            {
+                return None;
+            }
+            let profile = target.profile.as_ref()?;
+            let factor = target.eligible_factor(profile, live)?;
+            let rank = recommendation_rank(
+                target.model.family,
+                preference,
+                hardware.gpu_budget.is_some(),
+                hardware,
+            );
+            Some((target, profile, factor, rank))
+        });
+        let best = measured.clone().min_by(|a, b| {
+            let by_speed = || a.2.total_cmp(&b.2).then(a.3.cmp(&b.3));
+            let by_family = || a.3.cmp(&b.3).then_with(|| a.2.total_cmp(&b.2));
+            let order = match preference.priority {
+                Priority::Speed => by_speed(),
+                Priority::Balanced => match (a.2 <= 1.0, b.2 <= 1.0) {
+                    (true, true) => by_family(),
+                    (true, false) => Ordering::Less,
+                    (false, true) => Ordering::Greater,
+                    (false, false) => by_speed(),
+                },
+                Priority::Detail => {
+                    a.3.cmp(&b.3)
+                        .then_with(|| b.0.model.file_bytes().cmp(&a.0.model.file_bytes()))
+                        .then_with(|| a.2.total_cmp(&b.2))
                 }
-                let profile = target.profile.as_ref()?;
-                let factor = target.eligible_factor(profile, live)?;
-                let rank = recommendation_rank(
-                    target.model.family,
-                    preference,
-                    hardware.gpu_budget.is_some(),
-                    hardware,
-                );
-                Some((target, profile, factor, rank))
+            };
+            order.then(b.1.measured_at.cmp(&a.1.measured_at))
+        })?;
+        let Some(best_device) = reported_device(&best.1.backend) else {
+            return Some(best.0);
+        };
+        // Automatic Speed can switch models to move work off the CPU. An
+        // already offloaded model can move tiers without changing its weights.
+        let speed_preset = best_device == Device::Cpu
+            && family.is_none()
+            && preference.priority == Priority::Speed;
+        let offload = measured
+            .filter_map(|candidate| {
+                let device = reported_device(&candidate.1.backend)?;
+                // Managed OpenVINO FP16 exports and their GGML catalog entries
+                // share a model path and original Whisper checkpoint.
+                let comparable_openvino = family.is_none()
+                    && matches!(preference.priority, Priority::Speed | Priority::Balanced)
+                    && candidate.0.configuration.model == best.0.configuration.model
+                    && matches!(
+                        candidate.0.configuration.runtime,
+                        Runtime::WhisperOpenVino { .. }
+                    );
+                (device < best_device
+                    && (speed_preset
+                        || comparable_openvino
+                        || same_model_artifact(&candidate.0.configuration, &best.0.configuration))
+                    && (live || candidate.2 <= best.2 * f64::from(OFFLINE_OFFLOAD_LIMIT))
+                    && (preference.priority != Priority::Balanced
+                        || best.2 > 1.0
+                        || candidate.2 <= 1.0))
+                    .then_some((candidate, device))
             })
-            .min_by(|a, b| {
-                let by_speed = || a.2.total_cmp(&b.2).then(a.3.cmp(&b.3));
-                let by_family = || a.3.cmp(&b.3).then_with(|| a.2.total_cmp(&b.2));
-                let order = match preference.priority {
-                    Priority::Speed => by_speed(),
-                    Priority::Balanced => match (a.2 <= 1.0, b.2 <= 1.0) {
-                        (true, true) => by_family(),
-                        (true, false) => Ordering::Less,
-                        (false, true) => Ordering::Greater,
-                        (false, false) => by_speed(),
-                    },
-                    Priority::Detail => {
-                        a.3.cmp(&b.3)
-                            .then_with(|| b.0.model.file_bytes().cmp(&a.0.model.file_bytes()))
-                            .then_with(|| a.2.total_cmp(&b.2))
-                    }
-                };
-                a.0.device_tier()
-                    .cmp(&b.0.device_tier())
-                    .then(order)
+            .min_by(|(a, a_device), (b, b_device)| {
+                a_device
+                    .cmp(b_device)
+                    .then_with(|| a.2.total_cmp(&b.2))
                     .then(b.1.measured_at.cmp(&a.1.measured_at))
             })
-            .map(|(target, _, _, _)| target)
+            .map(|((target, _, _, _), _)| target);
+        Some(offload.unwrap_or(best.0))
     }
 
     fn for_choice(&self, choice: ModelChoice) -> impl Iterator<Item = &Target> {
@@ -275,18 +306,13 @@ impl Benchmarks {
     }
 }
 
-impl Target {
-    fn device_tier(&self) -> u8 {
-        if matches!(self.configuration.runtime, Runtime::MlxWhisper) {
-            Compute::Metal.preference_tier()
-        } else {
-            self.engine
-                .as_ref()
-                .map_or(Compute::Cpu, |engine| engine.backend)
-                .preference_tier()
-        }
-    }
+fn same_model_artifact(left: &Configuration, right: &Configuration) -> bool {
+    left.model == right.model
+        && matches!(left.runtime, Runtime::WhisperOpenVino { .. })
+            == matches!(right.runtime, Runtime::WhisperOpenVino { .. })
+}
 
+impl Target {
     pub fn measured_backend(&self) -> Option<&str> {
         self.profile
             .as_ref()
@@ -294,20 +320,23 @@ impl Target {
     }
 
     fn accepts_backend(&self, backend: &str) -> bool {
-        if self.configuration.runtime == Runtime::MlxWhisper {
-            return backend == "mlx";
+        match self.configuration.runtime {
+            Runtime::MlxWhisper => return backend == "mlx",
+            Runtime::WhisperOpenVino { device } => return backend == device.backend(),
+            _ => {}
         }
         match self
             .engine
             .as_ref()
             .map_or(Compute::Cpu, |engine| engine.backend)
         {
-            Compute::Automatic => matches!(
-                backend,
-                "cpu" | "vulkan" | "cuda" | "rocm" | "metal" | "coreml" | "npu"
-            ),
+            Compute::Automatic => {
+                reported_device(backend).is_some()
+                    || matches!(backend, "coreml" | "opencl" | "sycl")
+            }
             Compute::Metal => backend == "metal",
             Compute::CoreMl => backend == "coreml",
+            Compute::FastFlowLmNpu => matches!(backend, "npu" | "fastflowlm-npu"),
             backend_choice => backend == backend_choice.as_str(),
         }
     }
@@ -318,9 +347,27 @@ impl Target {
         {
             return None;
         }
-        if cfg!(target_os = "windows")
-            && matches!(profile.backend.as_str(), "vulkan" | "cuda" | "rocm")
-            && with_headroom(profile.peak_gpu_bytes.filter(|bytes| *bytes > 0)?)
+        if cfg!(any(target_os = "windows", target_os = "linux"))
+            && reported_device(&profile.backend) == Some(Device::Gpu)
+        {
+            let peak = profile
+                .peak_gpu_bytes
+                .filter(|bytes| *bytes > 0)
+                .unwrap_or_else(|| self.model.estimated_working_memory());
+            if self
+                .hardware
+                .gpu_budget
+                .is_some_and(|budget| with_headroom(peak) > budget)
+                || (cfg!(target_os = "windows") && self.hardware.gpu_budget.is_none())
+            {
+                return None;
+            }
+        }
+        // On Apple silicon, the model and decoder share RAM with Metal. The
+        // process peak is a conservative proxy where a GPU peak is unavailable.
+        if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && matches!(profile.backend.as_str(), "metal" | "coreml" | "mlx")
+            && with_headroom(profile.peak_gpu_bytes.unwrap_or(profile.peak_ram_bytes))
                 > self.hardware.gpu_budget?
         {
             return None;
@@ -330,24 +377,6 @@ impl Target {
         } else {
             Some(final_factor(profile))
         }
-    }
-
-    fn eligible_without_profile(&self) -> bool {
-        if with_headroom(self.model.file_bytes()) > self.hardware.available_ram {
-            return false;
-        }
-        if cfg!(windows)
-            && matches!(
-                self.engine.as_ref().map(|engine| engine.backend),
-                Some(Compute::Vulkan | Compute::Cuda | Compute::Rocm)
-            )
-        {
-            return self
-                .hardware
-                .gpu_budget
-                .is_some_and(|budget| with_headroom(self.model.file_bytes()) <= budget);
-        }
-        true
     }
 
     pub fn is_current(&self, language: LanguagePreference, device: &str) -> bool {
@@ -375,8 +404,6 @@ pub(crate) fn whisper_configuration(
             Runtime::MlxWhisper
         } else if engine.backend == Compute::CoreMl {
             Runtime::WhisperCppCoreMl
-        } else if engine.backend == Compute::FastFlowLmNpu {
-            Runtime::FastFlowLmWhisper
         } else if engine.backend == Compute::OpenVinoNpu {
             Runtime::WhisperOpenVino {
                 device: sonafolio_speech::OpenVinoDevice::Npu,
@@ -390,6 +417,23 @@ pub(crate) fn whisper_configuration(
                 cpu_only: engine.backend == Compute::Cpu,
             }
         },
+        fallbacks: Vec::new(),
+        timeout: TRANSCRIPTION_TIMEOUT,
+    }
+}
+
+pub(crate) fn fastflowlm_configuration(
+    engine: &Engine,
+    directory: PathBuf,
+    fallback_model: Option<PathBuf>,
+    language: Option<String>,
+) -> Configuration {
+    Configuration {
+        executable: engine.path.clone(),
+        model: directory,
+        language,
+        prompt: None,
+        runtime: Runtime::FastFlowLmWhisper { fallback_model },
         fallbacks: Vec::new(),
         timeout: TRANSCRIPTION_TIMEOUT,
     }
@@ -1108,10 +1152,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn calibrated_automatic_ranking_keeps_gpu_ahead_of_faster_cpu() {
-        let cpu = target(Family::Base, 0.1, 0.1);
-        let mut gpu = target(Family::Base, 1.0, 1.0);
+    fn vulkan_target(family: Family, final_seconds: f64, live_seconds: f64) -> Target {
+        let mut gpu = target(family, final_seconds, live_seconds);
         let engine = Engine {
             path: "test-whisper-vulkan".into(),
             backend: Compute::Vulkan,
@@ -1122,32 +1164,212 @@ mod tests {
         profile.backend = "vulkan".into();
         profile.peak_gpu_bytes = Some(1024 * 1024 * 1024);
         gpu.hardware.gpu_budget = Some(8 * 1024 * 1024 * 1024);
+        gpu
+    }
 
+    #[test]
+    fn offline_speech_offload_respects_latency_and_pinned_model_family() {
+        let preferences = ModelPreferences {
+            language: LanguagePreference::FRENCH,
+            priority: Priority::Speed,
+        };
+        for (pinned, gpu_family, gpu_seconds, expected) in [
+            (None, Family::Base, 2.01, Compute::Cpu),
+            (None, Family::Base, 1.8, Compute::Vulkan),
+            (None, Family::Turbo, 1.8, Compute::Vulkan),
+            (Some(Family::Base), Family::Turbo, 1.8, Compute::Cpu),
+        ] {
+            let bench = Benchmarks {
+                device: String::new(),
+                targets: vec![
+                    target(Family::Base, 1.0, 1.0),
+                    vulkan_target(gpu_family, gpu_seconds, gpu_seconds),
+                ],
+            };
+            let selected = bench.best(pinned, preferences, HARDWARE, false).unwrap();
+            assert_eq!(selected.engine.as_ref().unwrap().backend, expected);
+        }
+    }
+
+    #[test]
+    fn live_speech_reserves_cpu_headroom_when_offload_meets_the_deadline() {
+        let preference = ModelPreferences {
+            language: LanguagePreference::FRENCH,
+            priority: Priority::Speed,
+        };
+        let mut bench = Benchmarks {
+            device: String::new(),
+            targets: vec![
+                target(Family::Base, 1.0, 0.6),
+                vulkan_target(Family::Base, 2.1, 2.0),
+            ],
+        };
+        let backend = |bench: &Benchmarks, live| {
+            bench
+                .best(None, preference, HARDWARE, live)
+                .unwrap()
+                .engine
+                .as_ref()
+                .unwrap()
+                .backend
+        };
+        assert_eq!(backend(&bench, false), Compute::Cpu);
+        assert_eq!(backend(&bench, true), Compute::Vulkan);
+        bench.targets[1].profile.as_mut().unwrap().live_seconds = Some(3.0);
+        assert_eq!(backend(&bench, true), Compute::Cpu);
+    }
+
+    #[test]
+    fn slower_npu_wins_against_gpu_for_the_same_qualified_openvino_artifact() {
+        let make_target = |device, compute: Compute, final_seconds| {
+            let mut candidate = target(Family::Base, final_seconds, 1.0);
+            candidate.configuration.runtime = Runtime::WhisperOpenVino { device };
+            candidate.engine.as_mut().unwrap().backend = compute;
+            candidate.profile.as_mut().unwrap().backend = device.backend().into();
+            candidate
+        };
         let bench = Benchmarks {
             device: String::new(),
-            targets: vec![cpu, gpu],
+            targets: vec![
+                make_target(
+                    sonafolio_speech::OpenVinoDevice::Gpu,
+                    Compute::OpenVinoGpu,
+                    1.0,
+                ),
+                make_target(
+                    sonafolio_speech::OpenVinoDevice::Npu,
+                    Compute::OpenVinoNpu,
+                    1.8,
+                ),
+            ],
+        };
+        let preference = ModelPreferences {
+            language: LanguagePreference::FRENCH,
+            priority: Priority::Balanced,
+        };
+        let selected = bench.best(None, preference, HARDWARE, false).unwrap();
+        assert_eq!(selected.measured_backend(), Some("npu"));
+
+        let cpu = target(Family::Base, 1.0, 1.0);
+        let bench = Benchmarks {
+            device: String::new(),
+            targets: vec![cpu, bench.targets[1].clone()],
+        };
+        assert_eq!(
+            bench
+                .best(None, preference, HARDWARE, false)
+                .unwrap()
+                .measured_backend(),
+            Some("npu")
+        );
+        assert_eq!(
+            bench
+                .best(Some(Family::Base), preference, HARDWARE, false)
+                .unwrap()
+                .measured_backend(),
+            Some("cpu")
+        );
+        let bench = Benchmarks {
+            device: String::new(),
+            targets: vec![
+                vulkan_target(Family::Base, 1.0, 1.0),
+                bench.targets[1].clone(),
+            ],
+        };
+        assert_eq!(
+            bench
+                .best(
+                    None,
+                    ModelPreferences {
+                        priority: Priority::Speed,
+                        ..preference
+                    },
+                    HARDWARE,
+                    false,
+                )
+                .unwrap()
+                .measured_backend(),
+            Some("npu")
+        );
+    }
+
+    #[test]
+    fn openvino_ties_only_with_the_same_converted_model() {
+        use sonafolio_speech::OpenVinoDevice;
+
+        let ggml = target(Family::Base, 1.0, 1.0).configuration;
+        let mut gpu = ggml.clone();
+        gpu.runtime = Runtime::WhisperOpenVino {
+            device: OpenVinoDevice::Gpu,
+        };
+        let mut npu = gpu.clone();
+        npu.runtime = Runtime::WhisperOpenVino {
+            device: OpenVinoDevice::Npu,
+        };
+        assert!(same_model_artifact(&gpu, &npu));
+        assert!(!same_model_artifact(&gpu, &ggml));
+    }
+
+    #[test]
+    fn native_fastflowlm_can_be_calibrated_without_ggml_weights() {
+        let fixture = tempfile::tempdir().unwrap();
+        let executable = fixture.path().join("flm");
+        std::fs::write(&executable, b"runtime").unwrap();
+        std::fs::write(fixture.path().join("model.q4nx"), b"weights").unwrap();
+        let benchmarks = Benchmarks::discover(
+            &[],
+            Inputs {
+                engines: vec![Engine {
+                    path: executable,
+                    backend: Compute::FastFlowLmNpu,
+                }],
+                fastflowlm_model: Some(fixture.path().to_owned()),
+                mlx: false,
+                drivers: String::new(),
+            },
+            None,
+            "test XDNA2 device".into(),
+            HARDWARE,
+            LanguagePreference::Detect,
+        );
+        assert_eq!(benchmarks.targets.len(), 1);
+        let target = &benchmarks.targets[0];
+        assert_eq!(target.model.family, Family::Turbo);
+        assert!(matches!(
+            target.configuration.runtime,
+            Runtime::FastFlowLmWhisper {
+                fallback_model: None
+            }
+        ));
+    }
+
+    #[test]
+    fn core_ml_unknown_device_keeps_its_measured_speed_rank() {
+        let mut coreml = target(Family::Base, 1.0, 1.0);
+        coreml.engine.as_mut().unwrap().backend = Compute::CoreMl;
+        coreml.profile.as_mut().unwrap().backend = "coreml".into();
+        coreml.hardware.gpu_budget = Some(HARDWARE.available_ram);
+        let bench = Benchmarks {
+            device: String::new(),
+            targets: vec![
+                target(Family::Base, 1.04, 1.04),
+                coreml,
+                vulkan_target(Family::Base, 1.25, 1.25),
+            ],
         };
         let preferences = ModelPreferences {
             language: LanguagePreference::FRENCH,
             priority: Priority::Speed,
         };
         let selected = bench.best(None, preferences, HARDWARE, false).unwrap();
-        assert_eq!(selected.engine.as_ref().unwrap().backend, Compute::Vulkan);
+        assert_eq!(selected.engine.as_ref().unwrap().backend, Compute::CoreMl);
     }
 
     #[test]
-    fn measured_cpu_does_not_override_eligible_unmeasured_vulkan() {
+    fn measured_cpu_remains_available_before_vulkan_calibration() {
         let cpu = target(Family::Base, 0.1, 0.1);
-        let mut vulkan = target(Family::Base, 1.0, 1.0);
-        let engine = Engine {
-            path: "test-whisper-vulkan".into(),
-            backend: Compute::Vulkan,
-        };
-        vulkan.configuration =
-            whisper_configuration(&engine, vulkan.model.path.clone(), false, None);
-        vulkan.engine = Some(engine);
+        let mut vulkan = vulkan_target(Family::Base, 1.0, 1.0);
         vulkan.profile = None;
-        vulkan.hardware.gpu_budget = Some(8 * 1024 * 1024 * 1024);
 
         let bench = Benchmarks {
             device: String::new(),
@@ -1157,6 +1379,33 @@ mod tests {
             language: LanguagePreference::FRENCH,
             priority: Priority::Speed,
         };
-        assert!(bench.best(None, preferences, HARDWARE, false).is_none());
+        let selected = bench.best(None, preferences, HARDWARE, false).unwrap();
+        assert_eq!(selected.engine.as_ref().unwrap().backend, Compute::Cpu);
+    }
+
+    #[test]
+    fn detail_prefers_eligible_turbo_weights_over_base_on_npu() {
+        let mut npu = target(Family::Base, 0.5, 0.2);
+        npu.configuration.runtime = Runtime::WhisperOpenVino {
+            device: sonafolio_speech::OpenVinoDevice::Npu,
+        };
+        npu.engine.as_mut().unwrap().backend = Compute::OpenVinoNpu;
+        npu.profile.as_mut().unwrap().backend = "npu".into();
+        let bench = Benchmarks {
+            device: String::new(),
+            targets: vec![npu, vulkan_target(Family::Turbo, 1.0, 0.5)],
+        };
+        let preferences = ModelPreferences {
+            language: LanguagePreference::FRENCH,
+            priority: Priority::Detail,
+        };
+        assert_eq!(
+            bench
+                .best(None, preferences, HARDWARE, false)
+                .unwrap()
+                .model
+                .family,
+            Family::Turbo
+        );
     }
 }

@@ -158,12 +158,13 @@ def main() -> None:
         if args.backend == "metal":
             options.extend(("-DGGML_METAL=ON", "-DGGML_METAL_EMBED_LIBRARY=ON"))
         elif args.backend == "coreml":
-            # Keep Core ML distinct from the Metal binary so execution diagnostics,
-            # model compatibility and CPU fallback remain explicit.
-            options.append("-DWHISPER_COREML=ON")
+            # Core ML replaces the encoder. Keep Metal available for decoding.
+            options.extend(("-DWHISPER_COREML=ON", "-DGGML_METAL=ON", "-DGGML_METAL_EMBED_LIBRARY=ON"))
         elif args.backend == "vulkan":
             options.append("-DGGML_VULKAN=ON")
         elif args.backend == "cpu":
+            if sys.platform == "darwin":
+                options.append("-DGGML_METAL=OFF")
             if sys.platform == "win32":
                 # CMP0091 must be NEW before the pinned project's first project()
                 # call for CMake to honor this static MSVC CRT selection.

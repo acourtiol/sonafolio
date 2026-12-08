@@ -177,6 +177,72 @@ printf '%s' '{"transcription":[{"offsets":{"from":0,"to":100},"text":"Bonjour"}]
         let result = transcribe(&unavailable, &PathBuf::from("recording.wav")).unwrap();
         assert_eq!(result.backend, "vulkan");
     }
+
+    #[test]
+    fn a_successful_fallback_skips_the_failed_helper_for_the_rest_of_the_session() {
+        let _fixture_gate = CLI_TESTS.lock().unwrap();
+        let (_primary, mut config) = fixture(r#"echo start >> "$0.calls"; exit 2"#);
+        let (_gpu, gpu) = fixture(
+            r#"if [ -f "$0.used" ]; then exit 2; fi
+touch "$0.used"
+while [ "$#" -gt 0 ]; do if [ "$1" = "-of" ]; then out="$2"; shift; fi; shift; done
+echo 'whisper_backend_init_gpu: using Vulkan0 backend' >&2
+printf '%s' '{"transcription":[]}' > "$out.json""#,
+        );
+        let (_cpu, cpu) = fixture(
+            r#"while [ "$#" -gt 0 ]; do if [ "$1" = "-of" ]; then out="$2"; shift; fi; shift; done
+printf '%s' '{"transcription":[]}' > "$out.json""#,
+        );
+        config.runtime = Runtime::WhisperCpp { cpu_only: false };
+        config.fallbacks = vec![
+            sonafolio_speech::RuntimeFallback {
+                executable: gpu.executable,
+                cpu_only: false,
+            },
+            sonafolio_speech::RuntimeFallback {
+                executable: cpu.executable,
+                cpu_only: true,
+            },
+        ];
+        let mut transcriber = sonafolio_speech::Transcriber::new(&config);
+        for expected in ["vulkan", "cpu", "cpu"] {
+            let result = transcriber
+                .transcribe_file(&PathBuf::from("recording.wav"), &AtomicBool::new(false))
+                .unwrap();
+            assert_eq!(result.backend, expected);
+        }
+        assert_eq!(
+            fs::read_to_string(config.executable.with_extension("calls")).unwrap(),
+            "start\n",
+        );
+    }
+
+    #[test]
+    fn fastflowlm_failure_retries_with_the_selected_ggml_weights() {
+        let _fixture_gate = CLI_TESTS.lock().unwrap();
+        let (dir, mut config) = fixture("exit 2");
+        let (_cpu, cpu) = fixture(
+            r#"set -eu
+while [ "$#" -gt 0 ]; do
+    case "$1" in -m) model="$2"; shift;; -of) out="$2"; shift;; esac
+    shift
+done
+[ "$model" = ggml-large-v3-turbo-q5_0.bin ]
+printf '%s' '{"transcription":[{"offsets":{"from":0,"to":100},"text":"Bonjour"}]}' > "$out.json""#,
+        );
+        config.model = dir.path().join("missing-native-fastflowlm-model");
+        config.runtime = Runtime::FastFlowLmWhisper {
+            fallback_model: Some("ggml-large-v3-turbo-q5_0.bin".into()),
+        };
+        config.fallbacks = vec![sonafolio_speech::RuntimeFallback {
+            executable: cpu.executable,
+            cpu_only: true,
+        }];
+        let transcript = transcribe(&config, &PathBuf::from("recording.wav")).unwrap();
+        assert_eq!(transcript.backend, "cpu");
+        assert_eq!(transcript.weights_file, "ggml-large-v3-turbo-q5_0.bin");
+        assert_eq!(transcript.segments[0].text, "Bonjour");
+    }
 }
 
 #[test]

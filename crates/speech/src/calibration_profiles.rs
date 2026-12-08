@@ -53,7 +53,7 @@ pub fn signature(
     hash_field(&mut hash, language.unwrap_or_default().as_bytes());
 
     match &config.runtime {
-        crate::Runtime::FastFlowLmWhisper => {
+        crate::Runtime::FastFlowLmWhisper { .. } => {
             hash_field(&mut hash, b"fastflowlm-whisper-npu");
             hash_field(
                 &mut hash,
@@ -64,6 +64,11 @@ pub fn signature(
                 crate::managed_runtime::fastflowlm::MODEL_REVISION.as_bytes(),
             );
             stamp_required(&mut hash, "fastflowlm-executable", &config.executable)?;
+            stamp_required(
+                &mut hash,
+                "fastflowlm-weights",
+                &config.model.join("model.q4nx"),
+            )?;
             hash_field(
                 &mut hash,
                 crate::managed_runtime::fastflowlm::ASSET.sha256.as_bytes(),

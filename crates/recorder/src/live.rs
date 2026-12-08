@@ -1081,6 +1081,7 @@ mod tests {
             }],
             language: Some("en".into()),
             backend: "cpu".into(),
+            initialized_ggml_backend: None,
             weights_file: "model.bin".into(),
             model: "tiny".into(),
         };
@@ -1159,6 +1160,7 @@ mod tests {
                 }],
                 language: Some("en".into()),
                 backend: "cpu".into(),
+                initialized_ggml_backend: None,
                 weights_file: "model.bin".into(),
                 model: "tiny".into(),
             },

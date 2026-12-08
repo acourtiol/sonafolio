@@ -384,6 +384,18 @@ pub struct ModelCandidate {
 }
 
 impl ModelCandidate {
+    pub fn fastflowlm(directory: &Path) -> Option<Self> {
+        let weights = directory.join("model.q4nx").metadata().ok()?;
+        (weights.is_file() && weights.len() > 0).then(|| Self {
+            family: Family::Turbo,
+            path: directory.to_owned(),
+            bytes: weights.len(),
+            variant_order: 0,
+            artifact: None,
+            revision: None,
+        })
+    }
+
     pub fn file_bytes(&self) -> u64 {
         self.bytes
     }
@@ -392,7 +404,7 @@ impl ModelCandidate {
         (self.artifact.is_some() || self.family == Family::Parakeet).then_some(self.bytes)
     }
 
-    fn working_memory(&self) -> u64 {
+    pub fn estimated_working_memory(&self) -> u64 {
         // Same planning estimate as the Windows setup. Runtime calibration can refine this.
         self.bytes
             .saturating_add(self.bytes / 2)
@@ -545,7 +557,7 @@ pub fn choose_model<'a>(
             {
                 return None;
             }
-            let memory = model.working_memory();
+            let memory = model.estimated_working_memory();
             // Leave memory for the OS, capture and document review alongside the model.
             let ram = match hardware.available_ram {
                 0 => GIB,

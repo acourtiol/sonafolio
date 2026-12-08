@@ -1613,6 +1613,16 @@ pub(crate) struct TranscriptOptions<'a> {
 }
 
 impl Session {
+    pub(crate) fn sample_calibration_usage(
+        &self,
+        usage: &mut crate::calibration_usage::ProcessUsage,
+    ) {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        usage.sample(&self.child);
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        let _ = usage;
+    }
+
     pub fn start(
         executable: &Path,
         model_directory: &Path,
@@ -1940,6 +1950,7 @@ impl Session {
                 segments,
                 language: response.language,
                 backend: "npu".into(),
+                initialized_ggml_backend: None,
                 weights_file: "model.q4nx".into(),
                 model: "whisper-v3:turbo".into(),
             })

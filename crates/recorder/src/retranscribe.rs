@@ -159,7 +159,7 @@ fn automatic_refinement_safe(
         .unwrap_or_default();
     let chosen_weights = match &config.runtime {
         Runtime::Parakeet { .. } => config.model.file_name(),
-        Runtime::FastFlowLmWhisper => Some(std::ffi::OsStr::new("model.q4nx")),
+        Runtime::FastFlowLmWhisper { .. } => Some(std::ffi::OsStr::new("model.q4nx")),
         Runtime::MlxWhisper => Some(std::ffi::OsStr::new("model.safetensors")),
         Runtime::WhisperCpp { .. }
         | Runtime::WhisperCppCoreMl

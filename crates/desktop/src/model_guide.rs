@@ -1,6 +1,8 @@
 pub(crate) mod calibration;
 
-pub(super) use calibration::{parakeet_configuration, whisper_configuration};
+pub(super) use calibration::{
+    fastflowlm_configuration, parakeet_configuration, whisper_configuration,
+};
 
 use super::{
     Reader, button,
@@ -65,6 +67,7 @@ impl Scan {
     fn directory(
         directory: Option<&Path>,
         compute: Compute,
+        compute_preference: Compute,
         allow_parakeet: bool,
         calibration_inputs: calibration::Inputs,
         language: LanguagePreference,
@@ -75,7 +78,11 @@ impl Scan {
         system.refresh_memory();
         let available_ram = system.available_memory();
         let mut models = directory.map_or_else(Vec::new, |path| installed_models(path, mlx));
-        if matches!(compute, Compute::OpenVinoNpu | Compute::OpenVinoGpu) {
+        let openvino_only = matches!(
+            compute_preference,
+            Compute::OpenVinoNpu | Compute::OpenVinoGpu
+        );
+        if openvino_only {
             models.retain(|model| {
                 matches!(
                     model.family,
@@ -91,7 +98,7 @@ impl Scan {
         let mut downloads = directory
             .filter(|path| !mlx && path.is_absolute())
             .map_or_else(Vec::new, catalog_models);
-        if matches!(compute, Compute::OpenVinoNpu | Compute::OpenVinoGpu) {
+        if openvino_only {
             downloads.retain(|model| {
                 matches!(
                     model.family,
@@ -103,18 +110,23 @@ impl Scan {
             models.retain(|model| model.family != Family::Parakeet);
             downloads.retain(|model| model.family != Family::Parakeet);
         }
-        if matches!(compute, Compute::OpenVinoNpu | Compute::OpenVinoGpu) {
+        if openvino_only {
             downloads.retain(|model| !sonafolio_speech::openvino::model_is_installed(&model.path));
-        } else if compute == Compute::CoreMl {
+        } else if compute_preference == Compute::CoreMl {
             downloads.retain(|model| {
                 accelerator_download_bytes(model, SpeechAccelerator::CoreMl)
                     > model.download_bytes().unwrap_or_default()
                     && !sonafolio_speech::has_coreml_encoder(&model.path)
             });
         }
+        let budget_backend = if compute_preference == Compute::Automatic {
+            Compute::Automatic
+        } else {
+            compute
+        };
         let hardware = HardwareBudget {
             available_ram,
-            gpu_budget: graphics_memory(available_ram, compute),
+            gpu_budget: graphics_memory(available_ram, budget_backend),
             cpu_threads: std::thread::available_parallelism().map_or(1, usize::from),
         };
         let device = calibration::device_identity(
@@ -195,6 +207,12 @@ impl ModelGuide {
         self.language.code().map(str::to_owned)
     }
 
+    pub fn turbo_fallback(&self) -> Option<PathBuf> {
+        self.selected_by_estimate(Some(Family::Turbo))
+            .filter(|model| model.path.is_file())
+            .map(|model| model.path.clone())
+    }
+
     pub(super) fn set_initial_preferences(
         &mut self,
         language: LanguagePreference,
@@ -260,13 +278,13 @@ impl ModelGuide {
     }
 
     /// Returns the measured final-recording target when it differs from the live target.
-    pub fn refinement_configuration(&self) -> Option<Configuration> {
+    pub fn refinement_configuration(&self) -> Option<(Configuration, Option<Engine>)> {
         if self.choice != ModelChoice::Automatic {
             return None;
         }
         let (live, _) = self.automatic_configuration(true)?;
-        let (final_target, _) = self.automatic_configuration(false)?;
-        distinct_configuration(&live, &final_target).then_some(final_target)
+        let (final_target, engine) = self.automatic_configuration(false)?;
+        distinct_configuration(&live, &final_target).then_some((final_target, engine))
     }
 
     pub fn automatic_configuration(&self, live: bool) -> Option<(Configuration, Option<Engine>)> {
@@ -1370,8 +1388,10 @@ impl Reader {
         let calibration_inputs = calibration::Inputs {
             mlx,
             engines: self.recording.calibration_engines(),
+            fastflowlm_model: self.recording.engines.fastflowlm_model_directory(),
             drivers: self.recording.engines.calibration_device(),
         };
+        let compute_preference = self.recording.engines.preference;
         let directory = self.speech_model_directory();
         let guide = &mut self.recording.model_guide;
         // A runtime change or newer folder selection can finish while this scan is in flight.
@@ -1383,6 +1403,7 @@ impl Reader {
                     Scan::directory(
                         directory.as_deref(),
                         compute,
+                        compute_preference,
                         allow_parakeet,
                         calibration_inputs,
                         speech_language,
@@ -1413,9 +1434,11 @@ mod tests {
         let scan = Scan::directory(
             None,
             Compute::Cpu,
+            Compute::Cpu,
             false,
             calibration::Inputs {
                 engines: Vec::new(),
+                fastflowlm_model: None,
                 mlx: false,
                 drivers: String::new(),
             },
@@ -1430,6 +1453,38 @@ mod tests {
         let second = guide.begin_scan(false);
         assert_ne!(first, second);
         assert!(!guide.scan_ready());
+    }
+
+    #[test]
+    fn automatic_model_scan_keeps_turbo_with_an_openvino_first_use_engine() {
+        let directory = tempfile::tempdir().unwrap();
+        let scan = |preference| {
+            Scan::directory(
+                Some(directory.path()),
+                Compute::OpenVinoNpu,
+                preference,
+                false,
+                calibration::Inputs {
+                    engines: Vec::new(),
+                    fastflowlm_model: None,
+                    mlx: false,
+                    drivers: String::new(),
+                },
+                LanguagePreference::Detect,
+            )
+        };
+        assert!(
+            scan(Compute::Automatic)
+                .downloads
+                .iter()
+                .any(|model| model.family == Family::Turbo)
+        );
+        assert!(
+            !scan(Compute::OpenVinoNpu)
+                .downloads
+                .iter()
+                .any(|model| model.family == Family::Turbo)
+        );
     }
 
     const GIB: u64 = 1024 * 1024 * 1024;

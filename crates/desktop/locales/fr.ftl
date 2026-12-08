@@ -398,6 +398,7 @@ could-not-use-the-full-window = Impossible d’utiliser toute la fenêtre. { $er
 could-not-verify-the-shared-notebook = Impossible de vérifier le carnet partagé. { $error }
 couldn-t-reach-the-download-server-check = Serveur de téléchargement inaccessible. Vérifiez votre connexion internet et réessayez.
 cpu-engine-unavailable = Moteur CPU indisponible
+core-ml-encoder-metal-enabled-decoder = Encodeur Core ML · Décodeur compatible Metal
 create-summary = Créer un résumé
 create-transcript-version = Créer une version de transcription
 current-correction = Correction actuelle · { $value1 }

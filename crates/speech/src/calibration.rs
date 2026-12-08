@@ -224,6 +224,7 @@ pub fn measure(
     configuration.timeout = configuration.timeout.min(Duration::from_secs(120));
     let result = match configuration.runtime {
         Runtime::Parakeet { .. } => measure_parakeet(&configuration, sample, cancelled)?,
+        Runtime::FastFlowLmWhisper { .. } => measure_fastflowlm(&configuration, sample, cancelled)?,
         _ => measure_whisper(&configuration, sample, cancelled)?,
     };
     check_cancelled(cancelled)?;
@@ -327,6 +328,55 @@ fn measure_parakeet(
     Ok(Measurement {
         final_timing,
         load_seconds: Some(load_seconds),
+        live_seconds,
+        usage,
+    })
+}
+
+fn measure_fastflowlm(
+    config: &Configuration,
+    sample: &Sample,
+    cancelled: &AtomicBool,
+) -> io::Result<Measurement> {
+    use crate::managed_runtime::fastflowlm::Session;
+
+    // Measure the exact backend directly. The recording transcriber can fall
+    // back to Whisper.cpp, which must not populate a FastFlowLM profile.
+    let start = Instant::now();
+    let mut session = Session::start(&config.executable, &config.model, config.timeout, cancelled)?;
+    let startup = start.elapsed();
+    let mut usage = ProcessUsage::new(false);
+    session.sample_calibration_usage(&mut usage);
+    let transcribe = |session: &mut Session, wav: &[u8], seconds: f64, timeout| {
+        session.transcribe_bytes(
+            wav,
+            Some((seconds * 1_000.0).round() as u64),
+            config.language.as_deref(),
+            None,
+            timeout,
+            cancelled,
+        )
+    };
+    let full = transcribe(
+        &mut session,
+        &sample.full,
+        sample.seconds,
+        config.timeout.saturating_sub(startup),
+    )?;
+    let final_timing = commit_timing(full, start)?;
+    session.sample_calibration_usage(&mut usage);
+    let live_start = Instant::now();
+    let live = transcribe(
+        &mut session,
+        &sample.live,
+        sample.seconds.min(f64::from(LIVE_AUDIO_SECONDS)),
+        config.timeout,
+    );
+    let live_seconds = live_timing(live, live_start, &final_timing.backend, cancelled)?;
+    session.sample_calibration_usage(&mut usage);
+    Ok(Measurement {
+        final_timing,
+        load_seconds: Some(startup.as_secs_f64()),
         live_seconds,
         usage,
     })

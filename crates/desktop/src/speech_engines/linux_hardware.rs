@@ -22,7 +22,14 @@ pub(super) fn detect() -> Graphics {
                 }
                 let name =
                     unsafe { CStr::from_ptr(properties.device_name.as_ptr()) }.to_string_lossy();
-                if name.to_ascii_lowercase().contains("llvmpipe") {
+                if software_renderer(&name)
+                    || !unsafe { instance.get_physical_device_queue_family_properties(device) }
+                        .iter()
+                        .any(|family| {
+                            family.queue_count > 0
+                                && family.queue_flags.contains(vk::QueueFlags::COMPUTE)
+                        })
+                {
                     continue;
                 }
                 let memory = unsafe { instance.get_physical_device_memory_properties(device) };
@@ -110,19 +117,44 @@ fn cuda_memory() -> Option<(i32, u64)> {
     }
 }
 
-pub(super) fn npu_present(vendor: &str) -> bool {
+fn software_renderer(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        "llvmpipe",
+        "lavapipe",
+        "swiftshader",
+        "basic render driver",
+        "software rasterizer",
+    ]
+    .iter()
+    .any(|software| name.contains(software))
+}
+
+pub(super) fn npu_present(vendor: &str, check_device: Option<fn(u16, u8) -> bool>) -> bool {
     let Ok(entries) = fs::read_dir("/sys/class/accel") else {
         return false;
     };
     entries.flatten().any(|entry| {
         let name = entry.file_name();
+        let device = entry.path().join("device");
         fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(Path::new("/dev/accel").join(name))
             .is_ok()
-            && fs::read_to_string(entry.path().join("device/vendor"))
-                .is_ok_and(|value| value.trim() == vendor)
+            && fs::read_to_string(device.join("vendor")).is_ok_and(|value| value.trim() == vendor)
+            && check_device.is_none_or(|check_device| {
+                let hex = |name| {
+                    fs::read_to_string(device.join(name))
+                        .ok()
+                        .and_then(|value| {
+                            u16::from_str_radix(value.trim().trim_start_matches("0x"), 16).ok()
+                        })
+                };
+                hex("device")
+                    .zip(hex("revision").and_then(|revision| u8::try_from(revision).ok()))
+                    .is_some_and(|(id, revision)| check_device(id, revision))
+            })
     })
 }
 
