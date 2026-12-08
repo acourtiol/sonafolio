@@ -186,7 +186,10 @@ pub(super) fn transcribe(
     let (weights_file, model) = whisper_model_identity(&config.model);
     Ok(Transcript {
         segments: segments(reply.segments, duration)?,
-        language: reply.language,
+        language: reply.language.map(|language| {
+            sonafolio_languages::Language::from_code_or_name(&language)
+                .map_or(language, |known| known.code.to_owned())
+        }),
         backend: backend.into(),
         initialized_ggml_backend: (backend != "unknown").then_some(backend),
         weights_file,
@@ -208,7 +211,7 @@ mod tests {
             model: std::env::var_os("SONAFOLIO_TEST_WHISPER_MODEL")
                 .expect("set SONAFOLIO_TEST_WHISPER_MODEL")
                 .into(),
-            language: Some("en".into()),
+            language: Some("fr".into()),
             prompt: None,
             runtime: Runtime::WhisperCpp { cpu_only: true },
             fallbacks: Vec::new(),
@@ -222,6 +225,7 @@ mod tests {
             .transcribe_wav_bytes(wav, &AtomicBool::new(false))
             .unwrap();
         assert_eq!(transcript.backend, "cpu");
+        assert_eq!(transcript.language.as_deref(), Some("fr"));
         assert!(
             transcript
                 .segments
