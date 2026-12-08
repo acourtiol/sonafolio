@@ -2378,8 +2378,14 @@ mod tests {
                         .output()?;
                     if !output.status.success() {
                         return Err(io::Error::other(format!(
-                            "{id} could not load: {}",
-                            String::from_utf8_lossy(&output.stderr)
+                            "{id} could not load ({}): {} {}",
+                            output.status,
+                            String::from_utf8_lossy(
+                                &output.stderr[..output.stderr.len().min(1024)]
+                            ),
+                            String::from_utf8_lossy(
+                                &output.stdout[..output.stdout.len().min(1024)]
+                            )
                         )));
                     }
                     if id == "media-ffmpeg" {

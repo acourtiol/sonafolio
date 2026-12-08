@@ -106,7 +106,7 @@ pub(super) fn verify(
                                     segment.text.chars().any(char::is_alphanumeric)
                                 }) =>
                         {
-                            passed.push(device.argument());
+                            passed.push(device.argument().to_owned());
                         }
                         _ => {}
                     }
@@ -120,7 +120,9 @@ pub(super) fn verify(
                     .parent()
                     .ok_or_else(|| failure("The OpenVINO launcher has no runtime directory."))?;
                 let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
-                serde_json::to_writer(&mut temporary, &passed).map_err(io::Error::other)?;
+                let qualification =
+                    sonafolio_speech::openvino::QualifiedDevices::from_probe(probe, passed);
+                serde_json::to_writer(&mut temporary, &qualification).map_err(io::Error::other)?;
                 temporary.as_file().sync_all()?;
                 temporary
                     .persist(folder.join("sonafolio-qualified-devices.json"))

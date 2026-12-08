@@ -3,7 +3,7 @@ use crate::{
     catalog::{self, Family},
     download,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
@@ -46,6 +46,39 @@ pub struct ProbeResult {
     pub devices: Vec<String>,
     #[serde(default)]
     pub runtime: String,
+    #[serde(default)]
+    pub device_details: Vec<ProbeDevice>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProbeDevice {
+    device: String,
+    id: String,
+    name: String,
+    #[serde(default)]
+    driver: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct QualifiedDevices {
+    reported: Vec<String>,
+    details: Vec<ProbeDevice>,
+    passed: Vec<String>,
+}
+
+impl QualifiedDevices {
+    pub fn from_probe(probe: ProbeResult, passed: Vec<String>) -> Self {
+        Self {
+            reported: probe.devices,
+            details: probe.device_details,
+            passed,
+        }
+    }
+
+    pub fn matching(self, probe: &ProbeResult) -> Option<Vec<String>> {
+        (self.reported == probe.devices && self.details == probe.device_details)
+            .then_some(self.passed)
+    }
 }
 
 #[derive(Deserialize)]

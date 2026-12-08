@@ -1395,6 +1395,33 @@ mod tests {
     use tar::{Builder as TarBuilder, EntryType, Header};
     use zip::write::SimpleFileOptions;
 
+    #[cfg(unix)]
+    #[test]
+    fn probe_drains_both_streams_with_output_and_time_limits() {
+        use std::{io::ErrorKind, process::Command, time::Duration};
+        let result = probe_output(
+            Command::new("sh").args(["-c", "head -c 32768 /dev/zero; head -c 32768 /dev/zero >&2"]),
+            Duration::from_secs(3),
+            65536,
+        )
+        .unwrap();
+        assert_eq!((result.stdout.len(), result.stderr.len()), (32768, 32768));
+        let oversized = probe_output(
+            Command::new("sh").args(["-c", "head -c 32768 /dev/zero"]),
+            Duration::from_secs(3),
+            4096,
+        )
+        .unwrap_err();
+        assert_eq!(oversized.kind(), ErrorKind::InvalidData);
+        let timeout = probe_output(
+            Command::new("sleep").arg("3"),
+            Duration::from_millis(40),
+            4096,
+        )
+        .unwrap_err();
+        assert_eq!(timeout.kind(), ErrorKind::TimedOut);
+    }
+
     #[test]
     fn all_advertised_packages_pass_the_installer_pin_check() {
         for package in PACKAGES {

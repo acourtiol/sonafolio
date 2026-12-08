@@ -42,7 +42,11 @@ def supported_devices(core):
         if family not in devices:
             devices[family] = identifier
             if family != "CPU":
-                details.append({"device": family, "id": identifier, "name": name})
+                try:
+                    driver = str(core.get_property(identifier, "DRIVER_VERSION"))
+                except (RuntimeError, ValueError):
+                    driver = None
+                details.append({"device": family, "id": identifier, "name": name, "driver": driver})
     return devices, details
 
 
