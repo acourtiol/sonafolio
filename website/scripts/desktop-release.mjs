@@ -96,8 +96,8 @@ export async function findDesktopRelease(repository, fetchPage = fetch) {
 export async function waitForDesktopRelease(repository, expectedTag, find = findDesktopRelease, wait = delay) {
   if (!tagPattern.test(expectedTag)) throw new Error("Expected a stable desktop release tag");
   const expectedVersion = expectedTag.slice(1);
-  for (let attempt = 0; attempt < 5; attempt++) {
-    if (attempt) await wait(2_000);
+  for (let attempt = 0; attempt < 6; attempt++) {
+    if (attempt) await wait(5_000);
     const release = await find(repository);
     if (release?.version.localeCompare(expectedVersion, "en", { numeric: true }) >= 0) return release;
   }

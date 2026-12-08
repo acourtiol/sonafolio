@@ -120,6 +120,8 @@ class Store:
         if selected in versions(published):
             if published.get("state") == "PUBLISHED_TO_TESTERS":
                 raise RuntimeError("This Store revision is published only to testers. Check the item's distribution settings.")
+            if published.get("state") != "PUBLISHED":
+                raise RuntimeError("The Store returned an unexpected published revision state. Check the Developer Dashboard.")
             return "Version already published"
         if submitted.get("state") in ACTIVE_SUBMISSION:
             if selected in versions(submitted):

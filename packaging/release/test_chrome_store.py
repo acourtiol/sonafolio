@@ -66,8 +66,9 @@ class StoreReleaseTest(unittest.TestCase):
 
     def test_never_overwrites_a_published_or_pending_revision(self):
         channel = [{"crxVersion": "0.13.1"}]
-        for field in ("publishedItemRevisionStatus", "submittedItemRevisionStatus"):
-            store = self.store({field: {"state": "PENDING_REVIEW", "distributionChannels": channel}})
+        for field, state in (("publishedItemRevisionStatus", "PUBLISHED"),
+                             ("submittedItemRevisionStatus", "PENDING_REVIEW")):
+            store = self.store({field: {"state": state, "distributionChannels": channel}})
             self.assertIn("already", store.submit(self.archive, "0.13.1"))
             store.request.assert_called_once_with("fetchStatus")
         store = self.store({"submittedItemRevisionStatus": {
