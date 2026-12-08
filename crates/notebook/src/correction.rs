@@ -3,7 +3,6 @@ mod split_edit;
 use crate::{
     Notebook, SpeakerEdit, TranscriptRow, invalid, lock_session, portable_component,
     projections::{read_if_present, stage_transcript_projections, version_content_dir},
-    refresh_seals,
     speaker_edit::{apply_speaker_pin, edit_documents},
 };
 use serde::Deserialize;
@@ -389,6 +388,7 @@ pub fn apply_transcript_edits<'a>(
     pins: impl IntoIterator<Item = SpeakerEdit<'a>>,
 ) -> io::Result<TextChange> {
     let _lock = lock_session(session)?;
+    crate::recover_seal_updates(session)?;
     if !portable_component(version) {
         return Err(invalid("Invalid transcript version."));
     }
@@ -514,6 +514,19 @@ pub fn apply_transcript_edits<'a>(
             "Notebook edits changed while saving.",
         ));
     }
+    let edited_version = [version.to_owned()];
+    let updates: Vec<_> = sidecars
+        .iter()
+        .map(|file| {
+            let versions = if file.name == Path::new("meta.json") {
+                &notebook.versions[..]
+            } else {
+                &edited_version[..]
+            };
+            crate::SealUpdate::new(versions, &file.name, file.original, &file.proposed)
+        })
+        .collect();
+    crate::prepare_seal_updates(session, &updates)?;
     publish_sidecars(&mut sidecars)?;
     let mut warning = None;
     let mut record = |result: io::Result<()>| {
@@ -521,15 +534,7 @@ pub fn apply_transcript_edits<'a>(
             warning.get_or_insert_with(|| format!("Could not refresh all notebook files. {error}"));
         }
     };
-    let edited_version = [version.to_owned()];
-    for file in sidecars {
-        let versions = if file.name == Path::new("meta.json") {
-            &notebook.versions[..]
-        } else {
-            &edited_version[..]
-        };
-        record(refresh_seals(session, versions, &file.name, file.original));
-    }
+    record(crate::recover_seal_updates(session));
     for projection in projections {
         record(projection.publish(session, &edited_version));
     }

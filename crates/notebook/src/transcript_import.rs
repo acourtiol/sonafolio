@@ -364,7 +364,6 @@ fn write_import(
         "session.json",
         "meta.json",
         "transcript.jsonl",
-        "notebook/notebook.json",
         "notebook/import-provenance.json",
     ];
     if let Some(original_rel) = &original_rel {

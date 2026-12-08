@@ -6730,6 +6730,7 @@ dependencies = [
  "chrono-tz",
  "hex",
  "krilla",
+ "libc",
  "lopdf",
  "regex",
  "rrule",

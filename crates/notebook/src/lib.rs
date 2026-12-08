@@ -29,7 +29,10 @@ pub use correction::{
     PartSpeakerEdit, TextChange, TranscriptEdit, TranscriptPartEdit, TranscriptSelection,
     apply_transcript_edit, apply_transcript_edits, change_transcript_text,
 };
-pub use integrity::{IntegrityReport, refresh_seals, verify_integrity};
+pub use integrity::{
+    IntegrityReport, SealUpdate, prepare_seal_updates, recover_seal_updates, refresh_seals,
+    verify_integrity,
+};
 pub use projections::{ProjectionRefreshReport, refresh_all_projections};
 pub use rich_notes::{NoteBlock, NoteBlockStyle, NoteInlineStyle, NoteSpan, RichNotes};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -767,6 +770,7 @@ impl Notebook {
         version: &str,
     ) -> io::Result<Option<String>> {
         let _lock = lock_session(path)?;
+        recover_seal_updates(path)?;
         let file = path.join("session.json");
         let previous = std::fs::read(&file)?;
         let mut session: serde_json::Value =
@@ -789,15 +793,18 @@ impl Notebook {
                 "Session metadata changed while saving.",
             ));
         }
-        temporary.persist(&file).map_err(|error| error.error)?;
-        Ok(refresh_seals(
-            path,
+        let proposed = std::fs::read(temporary.path())?;
+        let update = SealUpdate::new(
             &notebook.versions,
             Path::new("session.json"),
             Some(&previous),
-        )
-        .err()
-        .map(|error| format!("Could not refresh all transcript seals. {error}")))
+            &proposed,
+        );
+        prepare_seal_updates(path, &[update])?;
+        temporary.persist(&file).map_err(|error| error.error)?;
+        Ok(recover_seal_updates(path)
+            .err()
+            .map(|error| format!("Could not refresh all transcript seals. {error}")))
     }
 
     /// Save notes after checking the value observed by the editor.

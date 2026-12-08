@@ -1,9 +1,9 @@
 use crate::{invalid, portable_component, read_json, stage_json};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
@@ -95,12 +95,239 @@ pub(crate) fn sealed_files(
     Ok(Some(manifest.files))
 }
 
+/// Remove known invalid preview entries under the session write lease. Existing
+/// hashes for canonical files and valid projections are never replaced here.
+pub(crate) fn repair_preview_seals(session: &Path, versions: &[String]) -> io::Result<()> {
+    let descriptor: Value = read_json(&session.join("session.json"))?;
+    let id = descriptor["id"]
+        .as_str()
+        .ok_or_else(|| invalid("Invalid session identifier"))?;
+    let root = session.canonicalize()?;
+    let mut manifests = std::collections::BTreeMap::new();
+    for version in versions
+        .iter()
+        .filter(|version| portable_component(version))
+    {
+        let path = manifest_path(session, version);
+        let Ok(value) = read_json::<Value>(&path) else {
+            continue;
+        };
+        if value["schemaVersion"] == 1
+            && value["sessionId"] == id
+            && value["versionId"] == version.as_str()
+            && value["files"].is_array()
+        {
+            manifests.insert(version, value);
+        }
+    }
+
+    for (version, manifest) in &manifests {
+        let mut repaired = manifest.clone();
+        let files = repaired["files"]
+            .as_array_mut()
+            .expect("manifest file array checked");
+        let before = files.len();
+        let imported = *version == "v1"
+            && files.iter().any(|entry| {
+                entry["name"] == "notebook/import-provenance.json"
+                    && sealed_entry_matches(&root, entry)
+            });
+        files.retain(|entry| {
+            if imported && entry["name"] == "notebook/notebook.json" {
+                return false;
+            }
+            !manifests.iter().any(|(owner, owner_manifest)| {
+                owner != version
+                    && ["txt", "md"].iter().any(|extension| {
+                        let foreign = if *owner == "v1" {
+                            format!("transcript.{extension}")
+                        } else {
+                            format!("versions/{owner}/transcript.{extension}")
+                        };
+                        entry["name"] == foreign
+                            && owner_manifest["files"].as_array().is_some_and(|owned| {
+                                owned.iter().any(|candidate| {
+                                    candidate["name"] == foreign
+                                        && sealed_entry_matches(&root, candidate)
+                                })
+                            })
+                    })
+            })
+        });
+        if files.len() != before
+            && !files.is_empty()
+            && files.iter().all(|entry| sealed_entry_matches(&root, entry))
+        {
+            let path = manifest_path(session, version);
+            stage_json(&path, &repaired)?
+                .persist(path)
+                .map_err(|error| error.error)?;
+        }
+    }
+    Ok(())
+}
+
+fn sealed_entry_matches(root: &Path, entry: &Value) -> bool {
+    let path = (|| {
+        let relative = file_path(entry["name"].as_str()?).ok()?;
+        let path = root.join(relative);
+        let canonical = path.canonicalize().ok()?;
+        (canonical == path && canonical.starts_with(root)).then_some(canonical)
+    })();
+    let Some(path) = path else { return false };
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let Ok(mut file) = options.open(path) else {
+        return false;
+    };
+    file.metadata().is_ok_and(|metadata| {
+        metadata.is_file() && Some(metadata.len()) == entry["sizeBytes"].as_u64()
+    }) && file_hash(&mut file).is_ok_and(|hash| {
+        entry["sha256"]
+            .as_str()
+            .is_some_and(|expected| expected.eq_ignore_ascii_case(&hash))
+    })
+}
+
 fn manifest_path(session: &Path, version: &str) -> PathBuf {
     if version == "v1" {
         session.join("manifest.json")
     } else {
         session.join("versions").join(version).join("manifest.json")
     }
+}
+
+type ContentStamp = (u64, String);
+
+fn stamp(bytes: &[u8]) -> ContentStamp {
+    (bytes.len() as u64, hex::encode(Sha256::digest(bytes)))
+}
+
+/// Evidence for refreshing a seal after an interrupted canonical file replacement.
+#[derive(Serialize, Deserialize)]
+pub struct SealUpdate {
+    versions: Vec<String>,
+    file: PathBuf,
+    before: Option<ContentStamp>,
+    after: ContentStamp,
+}
+
+impl SealUpdate {
+    pub fn new(versions: &[String], file: &Path, before: Option<&[u8]>, after: &[u8]) -> Self {
+        Self {
+            versions: versions.to_vec(),
+            file: file.to_owned(),
+            before: before.map(stamp),
+            after: stamp(after),
+        }
+    }
+}
+
+fn seal_intent_path(session: &Path) -> io::Result<PathBuf> {
+    let path = session.canonicalize()?;
+    let key = hex::encode(Sha256::digest(path.as_os_str().as_encoded_bytes()));
+    let settings = crate::vocabulary::store::user_settings_dir()
+        .ok_or_else(|| io::Error::other("Could not locate private notebook recovery settings."))?;
+    Ok(settings
+        .join("notebook-seal-recovery")
+        .join(format!("{key}.json")))
+}
+
+fn current_stamp(root: &Path, update: &SealUpdate) -> io::Result<Option<ContentStamp>> {
+    let name = sealed_name(&update.file)?;
+    let relative = file_path(&name)?;
+    let path = root.join(relative);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_file() && path.canonicalize()? == path => {
+            let hash = file_hash(&mut File::open(path)?)?;
+            Ok(Some((metadata.len(), hash)))
+        }
+        Ok(_) => Err(invalid(
+            "The interrupted notebook change no longer points to a regular file.",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Record the evidence before publishing replacements. The caller holds the session write lease.
+pub fn prepare_seal_updates(session: &Path, updates: &[SealUpdate]) -> io::Result<()> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let intent = seal_intent_path(session)?;
+    let root = session.canonicalize()?;
+    for update in updates {
+        if current_stamp(&root, update)? != update.before {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "A sealed file changed before publication.",
+            ));
+        }
+    }
+    let parent = intent
+        .parent()
+        .expect("private notebook recovery directory");
+    fs::create_dir_all(parent)?;
+    let value = serde_json::to_value(updates).map_err(io::Error::other)?;
+    stage_json(&intent, &value)?
+        .persist_noclobber(&intent)
+        .map_err(|error| error.error)?;
+    #[cfg(unix)]
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+/// Refresh only replacements whose exact new bytes reached disk. Keep an ambiguous
+/// intent for inspection. Verification and read-only callers do not run recovery.
+pub fn recover_seal_updates(session: &Path) -> io::Result<()> {
+    let intent = seal_intent_path(session)?;
+    let updates: Vec<SealUpdate> = match fs::symlink_metadata(&intent) {
+        Ok(metadata) if metadata.file_type().is_file() => read_json(&intent)?,
+        Ok(_) => {
+            return Err(invalid(
+                "The notebook recovery intent is not a regular file.",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let root = session.canonicalize()?;
+    let mut committed = Vec::new();
+    for update in updates {
+        let current = current_stamp(&root, &update)?;
+        if current.as_ref() == Some(&update.after) {
+            committed.push(update);
+        } else if current != update.before {
+            return Err(invalid(
+                "A file changed after an interrupted notebook update. The original seals were preserved.",
+            ));
+        }
+    }
+    for update in committed {
+        refresh_seals_from_stamp(
+            &root,
+            &update.versions,
+            &update.file,
+            update.before,
+            Some(&update.after),
+        )?;
+    }
+    fs::remove_file(intent)
+}
+
+fn sealed_name(file: &Path) -> io::Result<String> {
+    file.iter()
+        .map(|part| part.to_str().filter(|part| portable_component(part)))
+        .collect::<Option<Vec<_>>>()
+        .filter(|parts| !parts.is_empty() && !file.is_absolute())
+        .map(|parts| parts.join("/"))
+        .ok_or_else(|| invalid("Invalid sealed file path"))
 }
 
 /// Refresh one deliberately changed text file in existing version seals.
@@ -111,13 +338,17 @@ pub fn refresh_seals(
     file: &Path,
     previous: Option<&[u8]>,
 ) -> io::Result<()> {
-    let name = file
-        .iter()
-        .map(|part| part.to_str().filter(|part| portable_component(part)))
-        .collect::<Option<Vec<_>>>()
-        .filter(|parts| !parts.is_empty())
-        .ok_or_else(|| invalid("Invalid sealed file path"))?
-        .join("/");
+    refresh_seals_from_stamp(session, versions, file, previous.map(stamp), None)
+}
+
+fn refresh_seals_from_stamp(
+    session: &Path,
+    versions: &[String],
+    file: &Path,
+    previous: Option<ContentStamp>,
+    expected: Option<&ContentStamp>,
+) -> io::Result<()> {
+    let name = sealed_name(file)?;
     let current = session.join(file);
     let mut input = File::open(current)?;
     let metadata = input.metadata()?;
@@ -125,6 +356,13 @@ pub fn refresh_seals(
         .format(&Rfc3339)
         .map_err(io::Error::other)?;
     let hash = file_hash(&mut input)?;
+    if let Some((length, expected_hash)) = expected
+        && (metadata.len() != *length || &hash != expected_hash)
+    {
+        return Err(invalid(
+            "The recovered file changed before its seal was refreshed.",
+        ));
+    }
     let inserted = if file.file_name().is_some_and(|name| name == "edits.json") {
         input.seek(SeekFrom::Start(0))?;
         let edits: Value = serde_json::from_reader(&mut input).map_err(io::Error::other)?;
@@ -145,7 +383,6 @@ pub fn refresh_seals(
     } else {
         None
     };
-    let previous = previous.map(|bytes| (bytes.len() as u64, hex::encode(Sha256::digest(bytes))));
     for version in versions {
         if !portable_component(version) {
             return Err(invalid("Invalid transcript version"));
@@ -223,6 +460,100 @@ fn file_hash(file: &mut File) -> io::Result<String> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn edited_import_backup_and_legacy_annotation_seal_repair() {
+        let root = tempfile::tempdir().unwrap();
+        let (session, book) = crate::transcript_import::import_transcript(
+            root.path(),
+            None,
+            "notes.txt",
+            "Example sentence from the first guest.",
+        )
+        .unwrap();
+        let annotations = fs::read(session.join("notebook/notebook.json")).unwrap();
+        let manifest_path = session.join("manifest.json");
+        let mut manifest: Value = read_json(&manifest_path).unwrap();
+        assert!(
+            manifest["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|entry| entry["name"] != "notebook/notebook.json")
+        );
+        let (size, sha) = stamp(&annotations);
+        manifest["files"].as_array_mut().unwrap().push(json!({
+            "name": "notebook/notebook.json", "sizeBytes": size, "sha256": sha,
+        }));
+        stage_json(&manifest_path, &manifest)
+            .unwrap()
+            .persist(&manifest_path)
+            .unwrap();
+        crate::Notebook::save_notes(&session, &book.notes, "My changes").unwrap();
+        assert!(crate::backup::export_backup(&session, &root.path().join("before.zip")).is_err());
+        crate::refresh_all_projections(
+            root.path(),
+            &std::sync::atomic::AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        assert!(
+            verify_integrity(&session, &book.id, "v1")
+                .unwrap()
+                .unwrap()
+                .changed
+                .is_empty()
+        );
+        crate::backup::export_backup(&session, &root.path().join("after.zip")).unwrap();
+    }
+
+    #[test]
+    fn seals_recover_only_an_exact_known_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let session = root.path();
+        let transcript = Path::new("transcript.txt");
+        fs::write(session.join(transcript), "before").unwrap();
+        let (size, hash) = stamp(b"before");
+        let manifest = session.join("manifest.json");
+        fs::write(
+            &manifest,
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1, "sessionId": "meeting", "versionId": "v1",
+                "files": [{"name": "transcript.txt", "sizeBytes": size, "sha256": hash}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let versions = ["v1".to_owned()];
+        prepare_seal_updates(
+            session,
+            &[SealUpdate::new(
+                &versions,
+                transcript,
+                Some(b"before"),
+                b"after",
+            )],
+        )
+        .unwrap();
+        fs::write(session.join(transcript), "different").unwrap();
+        assert!(recover_seal_updates(session).is_err());
+        assert_eq!(
+            verify_integrity(session, "meeting", "v1")
+                .unwrap()
+                .unwrap()
+                .changed,
+            ["transcript.txt"]
+        );
+        fs::write(session.join(transcript), "after").unwrap();
+        recover_seal_updates(session).unwrap();
+        assert!(
+            verify_integrity(session, "meeting", "v1")
+                .unwrap()
+                .unwrap()
+                .changed
+                .is_empty()
+        );
+    }
 
     #[test]
     fn detects_missing_and_same_size_changed_files() {

@@ -573,6 +573,7 @@ fn retranscribe_inner(
         // Caller-visible lock lets Rust correction and activation writes serialize through the
         // same stable sibling lock. Byte snapshots also detect external .NET writers.
         let _lock = sonafolio_notebook::lock_session(&session_dir)?;
+        sonafolio_notebook::recover_seal_updates(&session_dir)?;
         if fs::read(&session_path)? != initial_bytes
             || fs::read(&meta_path).ok() != meta_before
             || fs::read(&root_manifest_path).ok() != root_manifest_before
@@ -611,6 +612,21 @@ fn retranscribe_inner(
             }
             Err(error) => return Err(error),
         };
+        let mut version_ids = vec!["v1".to_owned()];
+        version_ids.extend(
+            updated_versions
+                .iter()
+                .filter_map(|v| v.get("id")?.as_str().map(str::to_owned)),
+        );
+        sonafolio_notebook::prepare_seal_updates(
+            &session_dir,
+            &[sonafolio_notebook::SealUpdate::new(
+                &version_ids,
+                Path::new("session.json"),
+                Some(&initial_bytes),
+                &pending_session_bytes,
+            )],
+        )?;
         check_cancelled(cancelled)?;
         match atomic_write_bytes(&session_path, &pending_session_bytes) {
             Ok(()) => committed = true,
@@ -630,18 +646,7 @@ fn retranscribe_inner(
 
         // Session metadata is now committed. Refresh only hashes matching the exact pre-commit
         // bytes in other seals; a mismatching prior hash remains a tamper finding.
-        let mut version_ids = vec!["v1".to_owned()];
-        version_ids.extend(
-            updated_versions
-                .iter()
-                .filter_map(|v| v.get("id")?.as_str().map(str::to_owned)),
-        );
-        if let Err(error) = sonafolio_notebook::refresh_seals(
-            &session_dir,
-            &version_ids,
-            Path::new("session.json"),
-            Some(&initial_bytes),
-        ) {
+        if let Err(error) = sonafolio_notebook::recover_seal_updates(&session_dir) {
             warning = Some(format!(
                 "Prior integrity seals could not be refreshed: {error}"
             ));

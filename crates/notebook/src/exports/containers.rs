@@ -185,11 +185,7 @@ fn open_archive_file(path: &Path, stamp: &FileStamp, root: &Path) -> io::Result<
 #[cfg(unix)]
 fn set_no_follow(options: &mut fs::OpenOptions) {
     use std::os::unix::fs::OpenOptionsExt;
-    #[cfg(target_os = "macos")]
-    const O_NOFOLLOW: i32 = 0x100;
-    #[cfg(not(target_os = "macos"))]
-    const O_NOFOLLOW: i32 = 0x20000;
-    options.custom_flags(O_NOFOLLOW);
+    options.custom_flags(libc::O_NOFOLLOW);
 }
 
 #[cfg(windows)]

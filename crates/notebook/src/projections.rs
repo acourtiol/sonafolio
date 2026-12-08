@@ -1,4 +1,4 @@
-use crate::{ExportFormat, Notebook, invalid, lock_session, refresh_seals};
+use crate::{ExportFormat, Notebook, invalid, lock_session};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -125,11 +125,13 @@ fn refresh_session_projections(session: &Path) -> io::Result<bool> {
     }
     let book = Notebook::open(session)?;
     let versions = book.versions.clone();
-    for version in versions.iter().map(String::as_str) {
+    crate::recover_seal_updates(session)?;
+    crate::integrity::repair_preview_seals(session, &versions)?;
+    for version in &versions {
         let projected = Notebook::open_version(session, version)?;
         let staged = stage_transcript_projections(session, version, &projected)?;
         for projection in staged {
-            projection.publish(session, &versions)?;
+            projection.publish(session, std::slice::from_ref(version))?;
         }
     }
     Ok(true)
@@ -144,13 +146,16 @@ impl StagedProjection {
                 "A transcript projection changed while saving.",
             ));
         }
-        self.temporary.persist(path).map_err(|error| error.error)?;
-        refresh_seals(
-            session,
+        let proposed = fs::read(self.temporary.path())?;
+        let update = crate::SealUpdate::new(
             versions,
             &self.relative_path,
             self.previous.as_deref(),
-        )
+            &proposed,
+        );
+        crate::prepare_seal_updates(session, &[update])?;
+        self.temporary.persist(path).map_err(|error| error.error)?;
+        crate::recover_seal_updates(session)
     }
 }
 
@@ -246,7 +251,7 @@ mod tests {
             .map(|name| {
                 let bytes = fs::read(directory.join(name)).unwrap();
                 serde_json::json!({
-                    "name": name,
+                    "name": if version == "v1" { name.to_owned() } else { format!("versions/{version}/{name}") },
                     "sha256": hex::encode(Sha256::digest(&bytes)),
                     "sizeBytes": bytes.len(),
                 })
@@ -263,6 +268,32 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn new_projections_do_not_cross_version_seals() {
+        let root = tempfile::tempdir().unwrap();
+        let session = finished_session(root.path(), "meeting", true);
+        fs::remove_file(session.join("transcript.txt")).unwrap();
+        fs::remove_file(session.join("transcript.md")).unwrap();
+        fs::remove_file(session.join("manifest.json")).unwrap();
+        let report =
+            refresh_all_projections(root.path(), &AtomicBool::new(false), |_, _| {}).unwrap();
+        assert_eq!(report.refreshed, 1);
+        let book = Notebook::open_version(&session, "v1").unwrap();
+        crate::change_transcript_text(
+            &session,
+            "v1",
+            &book.transcript[0],
+            Some("Human correction"),
+        )
+        .unwrap();
+        let check = crate::verify_integrity(&session, "meeting", "v2-review")
+            .unwrap()
+            .unwrap();
+        assert!(check.changed.is_empty());
+        assert!(check.missing.is_empty());
+        crate::backup::export_backup(&session, &root.path().join("meeting.zip")).unwrap();
     }
 
     #[test]
