@@ -177,6 +177,17 @@ async function openMeetingPanel(targetId) {
   throw new Error("Toolbar did not open the meeting side panel: " + JSON.stringify(await targets()));
 }
 
+async function activatePanelControl(panel, selector) {
+  // Side-panel coordinates can move as Chrome lays out a newly opened panel.
+  const activated = await evaluate(panel.sessionId, `(() => {
+    const control = document.querySelector(${JSON.stringify(selector)});
+    if (!control?.checkVisibility() || control.matches(":disabled")) return false;
+    control.click();
+    return true;
+  })()`);
+  assert.ok(activated, "Visible, enabled side-panel control: " + selector);
+}
+
 async function exerciseCompanion() {
   await control("companion-silent", false, false, { fault: { delayMs: 160, sequence: 4 } });
   const manifest = JSON.parse(await readFile(hostManifest, "utf8"));
@@ -190,7 +201,7 @@ async function exerciseCompanion() {
   await waitFor(panel.sessionId, "Boolean(document.querySelector('#tab-notes .tab-icon svg'))", "shared pictogram navigation");
   assert.equal(await evaluate(panel.sessionId, "getComputedStyle(document.documentElement).getPropertyValue('--selected').trim() !== ''"), true, "shared companion palette is loaded");
   await waitFor(panel.sessionId, "!document.getElementById('trust').hidden", "desktop trust action");
-  await click(panel.sessionId, "#trust");
+  await activatePanelControl(panel, "#trust");
   await waitFor(panel.sessionId, "!document.getElementById('start-form').hidden", "ready to start");
   assert.ok((await evaluate(panel.sessionId, "document.getElementById('mode-hint').textContent")).includes("microphone"), "capture mode explains its sources before Start");
   await waitFor(panel.sessionId, "!document.getElementById('workspace').hidden && ['notes','transcript','summary','ask'].every(name => document.getElementById('tab-' + name).disabled)", "only Prep is available before recording");
@@ -200,12 +211,15 @@ async function exerciseCompanion() {
   }, panel.sessionId);
   assert.equal(await evaluate(panel.sessionId, "document.activeElement.id"), "tab-prep", "arrow keys skip disabled tabs");
   await control("companion-silent", false, false, { rejectBind: true });
-  await click(panel.sessionId, "#start");
-  await waitFor(panel.sessionId, "!document.getElementById('start-form').hidden && document.getElementById('setup-status').textContent.length > 0", "failed binding returns to the Start form");
+  await activatePanelControl(panel, "#start");
+  await waitFor(panel.sessionId, "!document.getElementById('start-form').hidden && !document.getElementById('start').disabled", "failed binding returns to the Start form");
+  const bindingEvents = await events();
+  assert.ok(bindingEvents.some(event => event.kind === "bind" && event.fixtureStatus === "session-needed"));
+  assert.ok(bindingEvents.some(event => event.kind === "detach" && event.fixtureAccepted));
   const afterFailure = JSON.parse(await readFile(join(profile, "companion.json"), "utf8"));
   assert.equal(afterFailure.phase, "ready", "binding rejection detached the newly started recorder");
   await control("companion-silent", false, false, { fault: { delayMs: 160, sequence: 4 } });
-  await click(panel.sessionId, "#start");
+  await activatePanelControl(panel, "#start");
   await waitFor(panel.sessionId, "document.getElementById('recording-status').dataset.live === 'true' && document.getElementById('reconnect').hidden", "active tab audio capture");
   assert.deepEqual(await evaluate(panel.sessionId, `['pause', 'stop'].map(id => {
     const control = document.getElementById(id);
@@ -215,7 +229,13 @@ async function exerciseCompanion() {
   const delayedDeadline = Date.now() + 5000;
   const passedDelay = async () => (await events()).some(event => event.kind === "audio" && event.fixtureAccepted && event.sequence === 8);
   while (Date.now() < delayedDeadline && !await passedDelay()) await sleep(50);
-  assert.ok(await passedDelay(), "Audio remains ordered after a 160 ms native delay");
+  if (!await passedDelay()) {
+    const packets = (await events()).filter(event => event.kind === "audio").slice(-12)
+      .map(({ sequence, captureAgeMs, fixtureReceivedMs, fixtureStatus }) =>
+        ({ sequence, captureAgeMs, fixtureReceivedMs, status: fixtureStatus }));
+    const status = await evaluate(panel.sessionId, "document.getElementById('setup-status')?.textContent");
+    assert.fail("Audio remains ordered after a 160 ms native delay. " + JSON.stringify({ status, packets }));
+  }
   const settings = JSON.parse(await readFile(controlFile, "utf8"));
   delete settings.fault;
   await writeControl(settings);
@@ -225,16 +245,16 @@ async function exerciseCompanion() {
     type: "rawKeyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39,
   }, panel.sessionId);
   await waitFor(panel.sessionId, "document.getElementById('tab-prep').getAttribute('aria-selected') === 'true'", "keyboard navigation to Prep");
-  await click(panel.sessionId, "#tab-notes");
+  await activatePanelControl(panel, "#tab-notes");
   await control("companion-silent", false, false, { durableNotes: true });
   await evaluate(panel.sessionId, `(()=>{const note=document.getElementById('note');note.value='Fixture private note';note.dispatchEvent(new Event('input'));})()`);
   await waitFor(panel.sessionId, "!document.getElementById('capture-input-status').hidden && document.getElementById('capture-input-status').textContent.includes('Meeting audio · Quiet')", "separate microphone and meeting audio status");
   await waitFor(panel.sessionId, "document.getElementById('note-status').textContent.includes('Saving')", "accepted notes await their durable receipt");
   await control("companion-silent", false, false, { durableNotes: true, persistNotes: true });
   await waitFor(panel.sessionId, "document.getElementById('note-status').textContent.includes('Saved')", "private note acknowledgement");
-  await click(panel.sessionId, "#tab-summary");
+  await activatePanelControl(panel, "#tab-summary");
   await waitFor(panel.sessionId, "document.getElementById('recap').textContent.includes('Synthetic recap')", "local recap");
-  await click(panel.sessionId, ".citation");
+  await activatePanelControl(panel, ".citation");
   await waitFor(panel.sessionId, "document.getElementById('transcript').textContent.includes('Synthetic speech')", "cited transcript");
   const worker = (await targets()).find(target => target.type === "service_worker" && target.url === `chrome-extension://${id}/background.js`);
   assert.ok(worker, "The meeting extension worker is running");
@@ -246,30 +266,30 @@ async function exerciseCompanion() {
   assert.equal(await evaluate(workerSession, "(async()=> (await chrome.tabCapture.getCapturedTabs())[0]?.status)()"), "active");
   panel = await openMeetingPanel(source.targetId);
   await waitFor(panel.sessionId, "document.getElementById('note')?.value === 'Fixture private note'", "restored private note");
-  await click(panel.sessionId, "#pause");
+  await activatePanelControl(panel, "#pause");
   await waitFor(panel.sessionId, "document.getElementById('recording-status').dataset.state === 'paused' && document.querySelector('#pause .action-icon')?.dataset.icon === 'resume'", "paused recording with Resume control");
   assert.equal(await evaluate(panel.sessionId, "document.getElementById('pause').getAttribute('aria-label')"), "Resume");
   await waitFor(workerSession, "(async()=> !(await chrome.tabCapture.getCapturedTabs()).some(tab => ['active', 'pending'].includes(tab.status)) && !(await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT']})).length)()", "capture stopped");
-  await click(panel.sessionId, "#pause");
+  await activatePanelControl(panel, "#pause");
 
   await waitFor(workerSession, "(async()=> (await chrome.tabCapture.getCapturedTabs()).some(tab => tab.status === 'active'))()", "tab captured after Resume");
   await control("companion-silent", false, false, { rejectNotes: true, rejectStop: true });
-  await click(panel.sessionId, "#tab-notes");
+  await activatePanelControl(panel, "#tab-notes");
   await evaluate(panel.sessionId, `(()=>{const note=document.getElementById('note');note.value='Unsent private draft';note.dispatchEvent(new Event('input'));})()`);
   await waitFor(panel.sessionId, "!document.getElementById('use-saved').hidden", "fixture note conflict");
-  await click(panel.sessionId, "#tab-prep");
-  await click(panel.sessionId, "#privacy");
+  await activatePanelControl(panel, "#tab-prep");
+  await activatePanelControl(panel, "#privacy");
   await waitFor(panel.sessionId, "document.getElementById('workspace').hidden && document.getElementById('privacy').getAttribute('aria-expanded') === 'false' && document.querySelector('#privacy .action-icon')?.dataset.icon === 'show'", "private workspace collapsed");
-  await click(panel.sessionId, "#stop");
+  await activatePanelControl(panel, "#stop");
   await waitFor(panel.sessionId, "document.getElementById('setup-status').textContent.includes('Show content') && document.getElementById('workspace').hidden", "stopping keeps the unsaved draft hidden");
-  await click(panel.sessionId, "#privacy");
+  await activatePanelControl(panel, "#privacy");
   await waitFor(panel.sessionId, "document.getElementById('tab-notes').getAttribute('aria-selected') === 'true' && !document.getElementById('workspace').hidden && !document.getElementById('setup-status').textContent && document.getElementById('privacy').getAttribute('aria-expanded') === 'true' && document.querySelector('#privacy .action-icon')?.dataset.icon === 'hide'", "show content takes the user to the draft and clears the prompt");
-  await click(panel.sessionId, "#use-saved");
+  await activatePanelControl(panel, "#use-saved");
   await waitFor(panel.sessionId, "document.getElementById('note').value === 'Fixture private note'", "discard fixture draft");
-  await click(panel.sessionId, "#stop");
+  await activatePanelControl(panel, "#stop");
   await waitFor(panel.sessionId, "document.getElementById('setup-status').textContent.includes('busy') && !document.getElementById('stop').disabled", "a failed stop offers a retry");
   await control("companion-silent");
-  await click(panel.sessionId, "#stop");
+  await activatePanelControl(panel, "#stop");
   await waitFor(panel.sessionId, "!document.getElementById('open-notebook').hidden", "saved notebook");
   await waitFor(workerSession, "(async()=> !(await chrome.tabCapture.getCapturedTabs()).some(tab => ['active', 'pending'].includes(tab.status)) && !(await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT']})).length)()", "capture stopped");
   const zoom = await callPage("https://app.zoom.us/wc/123456789/join");
@@ -277,16 +297,16 @@ async function exerciseCompanion() {
   await waitFor(panel.sessionId, "!document.getElementById('start-form').hidden", "Zoom web start");
   assert.ok(!(await evaluate(panel.sessionId, "document.body.innerText")).includes("Fixture private note"));
   await waitFor(panel.sessionId, "document.querySelector('#start .action-icon svg') && !document.getElementById('start').disabled", "Zoom web controls ready");
-  await click(panel.sessionId, "#start");
+  await activatePanelControl(panel, "#start");
   await waitFor(workerSession, "(async()=> (await chrome.tabCapture.getCapturedTabs()).some(tab => tab.status === 'active'))()", "Zoom web tab captured");
   await cdp.call("Page.navigate", { url: "about:blank" }, zoom.sessionId);
   await waitFor(workerSession, "(async()=> !(await chrome.tabCapture.getCapturedTabs()).some(tab => ['active', 'pending'].includes(tab.status)) && !(await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT']})).length)()", "navigation revoked capture");
   const recovery = await callPage("https://meet.google.com/xyz-abcd-efg");
   panel = await openMeetingPanel(recovery.targetId);
   await waitFor(panel.sessionId, "!document.getElementById('start-form').hidden && document.querySelector('#start .action-icon svg')", "ready to start recovery fixture");
-  await evaluate(panel.sessionId, "document.getElementById('start').click()");
+  await activatePanelControl(panel, "#start");
   await waitFor(panel.sessionId, "document.getElementById('recording-status').dataset.state === 'recording'", "recovery fixture recording");
-  await click(panel.sessionId, "#pause");
+  await activatePanelControl(panel, "#pause");
   await waitFor(panel.sessionId, "document.getElementById('recording-status').dataset.state === 'paused'", "recovery fixture paused");
   await control("companion-silent", false, false, { requireTrust: true });
   await waitFor(panel.sessionId, "['setup','trust'].every(id => !document.getElementById(id).hidden) && ['controls','workspace','privacy'].every(id => document.getElementById(id).hidden)", "approval visible after losing profile trust");
