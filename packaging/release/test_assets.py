@@ -88,6 +88,13 @@ class ReleaseTests(unittest.TestCase):
             collect(self.input, self.dest, self.value)
         self.assertFalse(self.dest.exists())
 
+    def test_signed_checksums_must_name_the_tagged_version_installers(self):
+        collect(self.input, self.dest, self.value)
+        (self.dest / "SHA256SUMS.sigstore.json").write_text("test bundle")
+        self.assertEqual(len(publish.checked_files(self.dest, self.value)), 6)
+        with self.assertRaisesRegex(ValueError, "Unexpected installer in checksums"):
+            publish.checked_files(self.dest, "0.0.0")
+
     def test_rerun_authenticates_the_original_published_installers(self):
         collect(self.input, self.dest, self.value)
         (self.dest / "SHA256SUMS.sigstore.json").write_text("new signature")

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { findDesktopRelease, qualifyRelease } from "./desktop-release.mjs";
+import { findDesktopRelease, qualifyRelease, waitForDesktopRelease } from "./desktop-release.mjs";
 
 const repo = "acourtiol/sonafolio";
 
@@ -24,6 +24,17 @@ function release(version) {
     })),
   };
 }
+
+test("a release-triggered deploy waits for the expected installer set or a newer one", async () => {
+  const discovered = [null, qualifyRelease(release("1.9.0")), qualifyRelease(release("1.11.0"))];
+  const latest = await waitForDesktopRelease(repo, "v1.10.0", async () => discovered.shift(), async () => {});
+  assert.equal(latest.version, "1.11.0");
+  await assert.rejects(
+    waitForDesktopRelease(repo, "v1.10.0", async () => null, async () => {}),
+    /complete desktop release v1\.10\.0 is not available/,
+  );
+  await assert.rejects(waitForDesktopRelease(repo, "v1.10.0-rc.1"), /stable desktop release tag/);
+});
 
 test("requires a stable release with every uploaded installer and proof at the canonical URLs", () => {
   const stable = release("0.10.0");

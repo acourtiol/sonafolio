@@ -7,6 +7,11 @@ on:
     branches: [main]
     paths: ['website/**', 'docs/**', 'zensical.toml', 'requirements-docs.txt', 'packaging/release/desktop-release-fixtures.json', '.github/workflows/site.yml']
   workflow_dispatch:
+    inputs:
+      expected_desktop_tag:
+        description: Require this desktop release or a newer one before deploying
+        type: string
+        required: false
 
 permissions: {}
 
@@ -31,6 +36,7 @@ jobs:
         working-directory: website
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_DESKTOP_TAG: ${{ inputs.expected_desktop_tag }}
         run: node scripts/desktop-release.mjs
       - name: Test release discovery
         working-directory: website

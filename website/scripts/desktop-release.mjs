@@ -93,15 +93,29 @@ export async function findDesktopRelease(repository, fetchPage = fetch) {
   throw new Error("The official release feed exceeds its page limit");
 }
 
+export async function waitForDesktopRelease(repository, expectedTag, find = findDesktopRelease, wait = delay) {
+  if (!tagPattern.test(expectedTag)) throw new Error("Expected a stable desktop release tag");
+  const expectedVersion = expectedTag.slice(1);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (attempt) await wait(2_000);
+    const release = await find(repository);
+    if (release?.version.localeCompare(expectedVersion, "en", { numeric: true }) >= 0) return release;
+  }
+  throw new Error(`The complete desktop release ${expectedTag} is not available in GitHub's release feed`);
+}
+
 async function main() {
   let result = { available: false };
   const repository = process.env.GITHUB_REPOSITORY;
+  const expectedTag = process.env.EXPECTED_DESKTOP_TAG;
   if (repository === "acourtiol/sonafolio") {
     try {
-      result = await findDesktopRelease(repository) ?? result;
+      result = expectedTag
+        ? await waitForDesktopRelease(repository, expectedTag)
+        : await findDesktopRelease(repository) ?? result;
     } catch (error) {
       // A failing discovery job leaves the last published Pages artifact in place.
-      if (process.env.GITHUB_ACTIONS === "true" && process.env.GITHUB_REF === "refs/heads/main") {
+      if (expectedTag || (process.env.GITHUB_ACTIONS === "true" && process.env.GITHUB_REF === "refs/heads/main")) {
         throw error;
       }
       console.warn(`Desktop release metadata unavailable; keeping the installation guide fallback (${error.message}).`);

@@ -7,26 +7,28 @@ import subprocess
 import sys
 import tempfile
 
-from assets import version
+from assets import installer_inputs, version
 
 
 def gh(*args, check=True):
     return subprocess.run(["gh", *args], capture_output=True, text=True, check=check)
 
 
-def checked_files(directory):
+def checked_files(directory, release_version):
     files = sorted(directory.iterdir())
     sums = directory / "SHA256SUMS"
     expected = {"SHA256SUMS", "SHA256SUMS.sigstore.json"}
+    remaining = set(installer_inputs(release_version).values())
     for line in sums.read_text(encoding="ascii").splitlines():
         digest, name = line.split("  ")
-        if name != Path(name).name or name in expected:
-            raise ValueError("Unexpected filename in checksums")
+        if name not in remaining:
+            raise ValueError(f"Unexpected installer in checksums for {release_version}")
+        remaining.remove(name)
         with (directory / name).open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
                 raise ValueError(f"Checksum verification failed for {name}")
         expected.add(name)
-    if len(expected) != 6 or {p.name for p in files} != expected:
+    if remaining or {p.name for p in files} != expected:
         raise ValueError("Expected four installers, checksums and the Sigstore bundle")
     return files
 
@@ -35,11 +37,11 @@ def main():
     directory = Path(sys.argv[1])
     repo = os.environ["GITHUB_REPOSITORY"]
     tag = os.environ["GITHUB_REF_NAME"]
-    version(tag)
+    release_version = version(tag)
     commit = os.environ["GITHUB_SHA"]
     if gh("api", f"repos/{repo}/commits/{tag}", "--jq", ".sha").stdout.strip() != commit:
         raise ValueError("The tag no longer points at this workflow's commit")
-    files = checked_files(directory)
+    files = checked_files(directory, release_version)
     releases = f"repos/{repo}/releases"
     # Listing with the release token includes drafts. A tag lookup by itself
     # cannot reliably find a draft after a previous run's upload failed.
@@ -63,7 +65,7 @@ def main():
         with tempfile.TemporaryDirectory() as temp:
             original = Path(temp)
             gh("release", "download", tag, "--repo", repo, "--dir", temp)
-            verify_assets(release, checked_files(original))
+            verify_assets(release, checked_files(original, release_version))
             subprocess.run(["cosign", "verify-blob", "--bundle", str(original / "SHA256SUMS.sigstore.json"),
                             "--certificate-identity", f"https://github.com/{os.environ['GITHUB_WORKFLOW_REF']}",
                             "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com",

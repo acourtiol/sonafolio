@@ -311,4 +311,4 @@ jobs:
       - name: Dispatch the Pages build on main
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run site.yml --repo "$GITHUB_REPOSITORY" --ref main
+        run: gh workflow run site.yml --repo "$GITHUB_REPOSITORY" --ref main -f expected_desktop_tag="$GITHUB_REF_NAME"

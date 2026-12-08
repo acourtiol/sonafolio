@@ -18,16 +18,18 @@ def version(tag=None):
     return value
 
 
-def collect(source, dest, value):
-    inputs = {
+def installer_inputs(value):
+    return {
         "Sonafolio-Windows-Setup.exe": f"Sonafolio-{value}-windows-x64.exe",
         "Sonafolio-macOS-Apple-Silicon.dmg": f"Sonafolio-{value}-macos-arm64.dmg",
         f"sonafolio_{value}_amd64.deb": f"sonafolio_{value}_amd64.deb",
         f"sonafolio-{value}-1*.x86_64.rpm": f"sonafolio-{value}-1.x86_64.rpm",
     }
-    # Refuse stale artifacts or ambiguous package selections before writing anything.
+
+
+def collect(source, dest, value):
     matches = {}
-    for pattern, name in inputs.items():
+    for pattern, name in installer_inputs(value).items():
         candidates = sorted(source.rglob(pattern))
         if len(candidates) != 1 or not candidates[0].is_file() or candidates[0].stat().st_size == 0:
             raise ValueError(f"Expected one nonempty {pattern} in {source}, found {len(candidates)}")
