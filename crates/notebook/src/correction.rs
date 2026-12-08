@@ -524,8 +524,9 @@ pub fn apply_transcript_edits<'a>(
                 &edited_version[..]
             };
             crate::SealUpdate::new(versions, &file.name, file.original, &file.proposed)
+                .with_replay(&file.proposed)
         })
-        .collect();
+        .collect::<io::Result<_>>()?;
     crate::prepare_seal_updates(session, &updates)?;
     if let Err(error) = publish_sidecars(&mut sidecars) {
         let _ = crate::recover_seal_updates(session);

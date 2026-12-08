@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -237,6 +237,8 @@ pub struct SealUpdate {
     file: PathBuf,
     before: Option<ContentStamp>,
     after: ContentStamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replay: Option<String>,
 }
 
 impl SealUpdate {
@@ -246,7 +248,17 @@ impl SealUpdate {
             file: file.to_owned(),
             before: before.map(stamp),
             after: stamp(after),
+            replay: None,
         }
+    }
+
+    pub(crate) fn with_replay(mut self, bytes: &[u8]) -> io::Result<Self> {
+        self.replay = Some(
+            std::str::from_utf8(bytes)
+                .map_err(io::Error::other)?
+                .to_owned(),
+        );
+        Ok(self)
     }
 }
 
@@ -321,14 +333,50 @@ pub fn recover_seal_updates(session: &Path) -> io::Result<()> {
     };
     let root = session.canonicalize()?;
     let mut committed = Vec::new();
+    let mut waiting = Vec::new();
     for update in updates {
         let current = current_stamp(&root, &update)?;
-        if current.as_ref() == Some(&update.after) {
+        if current == update.before {
+            waiting.push(update);
+        } else if current.as_ref() == Some(&update.after) {
             committed.push(update);
-        } else if current != update.before {
+        } else {
             return Err(invalid(
                 "A file changed after an interrupted notebook update. The original seals were preserved.",
             ));
+        }
+    }
+    // A partially applied edit batch needs all of its sidecars. Leave an
+    // entirely untouched intent alone when its caller never published a file.
+    if !committed.is_empty() {
+        for update in waiting {
+            let Some(replay) = &update.replay else {
+                continue;
+            };
+            if stamp(replay.as_bytes()) != update.after
+                || current_stamp(&root, &update)? != update.before
+            {
+                return Err(invalid(
+                    "An interrupted edit does not match its saved replacement.",
+                ));
+            }
+            let target = root.join(file_path(&sealed_name(&update.file)?)?);
+            let parent = target
+                .parent()
+                .ok_or_else(|| invalid("Invalid recovery target."))?;
+            if parent.canonicalize()? != parent {
+                return Err(invalid("The recovery folder moved outside the notebook."));
+            }
+            let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+            temporary.write_all(replay.as_bytes())?;
+            temporary.as_file().sync_all()?;
+            if current_stamp(&root, &update)? != update.before {
+                return Err(invalid(
+                    "A notebook sidecar changed while finishing an interrupted edit.",
+                ));
+            }
+            temporary.persist(target).map_err(|error| error.error)?;
+            committed.push(update);
         }
     }
     for update in committed {
@@ -586,6 +634,35 @@ mod tests {
                 .changed
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn recovery_finishes_an_interrupted_sidecar_batch() {
+        let root = tempfile::tempdir().unwrap();
+        let session = root.path();
+        let edits = Path::new("edits.json");
+        let meta = Path::new("meta.json");
+        fs::write(session.join(edits), "{}").unwrap();
+        fs::write(session.join(meta), "{}").unwrap();
+        let versions = ["v1".to_owned()];
+        let proposed_edits = br#"{"schemaVersion":2}"#;
+        let proposed_meta = br#"{"title":"Updated title"}"#;
+        prepare_seal_updates(
+            session,
+            &[
+                SealUpdate::new(&versions, edits, Some(b"{}"), proposed_edits)
+                    .with_replay(proposed_edits)
+                    .unwrap(),
+                SealUpdate::new(&versions, meta, Some(b"{}"), proposed_meta)
+                    .with_replay(proposed_meta)
+                    .unwrap(),
+            ],
+        )
+        .unwrap();
+        fs::write(session.join(edits), proposed_edits).unwrap();
+        recover_seal_updates(session).unwrap();
+        assert_eq!(fs::read(session.join(meta)).unwrap(), proposed_meta);
+        assert!(recover_seal_updates(session).is_ok());
     }
 
     #[test]
