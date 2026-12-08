@@ -136,6 +136,7 @@ while True:
     request.pop('pcmBase64', None)
     request['fixtureReceivedMs'] = time.monotonic() * 1000
     request['fixtureAccepted'] = reply['ok']
+    request['fixtureStatus'] = reply.get('status')
     with (root / 'events.jsonl').open('a') as log:
         log.write(json.dumps(request) + '\n')
     response = json.dumps(reply).encode()

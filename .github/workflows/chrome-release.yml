@@ -68,10 +68,26 @@ jobs:
           node-version: '26'
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xauth
+          sudo apt-get install -y --no-install-recommends xvfb xauth pulseaudio pulseaudio-utils
           npm install --global agent-browser@0.45.0
           agent-browser install
-      - run: xvfb-run -a node browser/chrome/tests/smoke.mjs --companion-silent
+      - name: Run silent Chrome capture with a private PulseAudio sink
+        run: |
+          audio_dir=$(mktemp -d "$RUNNER_TEMP/chrome-audio.XXXXXX")
+          export PULSE_RUNTIME_PATH="$audio_dir" PULSE_STATE_PATH="$audio_dir"
+          export PULSE_SERVER="unix:$audio_dir/native"
+          pulseaudio -n --daemonize=no --use-pid-file=no --exit-idle-time=-1 \
+            -L "module-native-protocol-unix socket=$audio_dir/native auth-anonymous=1" \
+            -L "module-null-sink sink_name=sonafolio_ci" &
+          pulse_pid=$!
+          trap 'kill "$pulse_pid" 2>/dev/null || true' EXIT
+          timeout 10 bash -s -- "$pulse_pid" <<'WAIT_FOR_PULSE'
+          until [ "$(pactl get-default-sink 2>/dev/null)" = sonafolio_ci ]; do
+            kill -0 "$1" || exit 1
+            sleep 0.1
+          done
+          WAIT_FOR_PULSE
+          xvfb-run -a node browser/chrome/tests/smoke.mjs --companion-silent --private-pulse
 
   submit:
     name: Verify Store access or submit release
