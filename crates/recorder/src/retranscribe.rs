@@ -224,7 +224,12 @@ fn retranscribe_inner(
 ) -> io::Result<Retranscribed> {
     let session_dir = session_dir.canonicalize()?;
     let session_path = session_dir.join("session.json");
-    let initial_bytes = fs::read(&session_path)?;
+    let root_manifest_path = session_dir.join("manifest.json");
+    let (initial_bytes, root_manifest_before) = {
+        let _lock = sonafolio_notebook::lock_session(&session_dir)?;
+        sonafolio_notebook::recover_seal_updates(&session_dir)?;
+        (fs::read(&session_path)?, fs::read(&root_manifest_path).ok())
+    };
     let session: Value = serde_json::from_slice(&initial_bytes).map_err(invalid_json)?;
     let session_id = string(&session, "id")?;
     if !portable_component(session_id) {
@@ -337,8 +342,6 @@ fn retranscribe_inner(
         }
     };
     let corrections = vocabulary::Corrections::with_global(Some(&global), &collections);
-    let root_manifest_path = session_dir.join("manifest.json");
-    let root_manifest_before = fs::read(&root_manifest_path).ok();
     let mut published = false;
     let mut committed = false;
     let mut preserve_published = false;
@@ -621,6 +624,7 @@ fn retranscribe_inner(
                 .iter()
                 .filter_map(|v| v.get("id")?.as_str().map(str::to_owned)),
         );
+        check_cancelled(cancelled)?;
         sonafolio_notebook::prepare_seal_updates(
             &session_dir,
             &[sonafolio_notebook::SealUpdate::new(
@@ -630,7 +634,6 @@ fn retranscribe_inner(
                 &pending_session_bytes,
             )],
         )?;
-        check_cancelled(cancelled)?;
         match atomic_write_bytes(&session_path, &pending_session_bytes) {
             Ok(()) => committed = true,
             Err(error) => match fs::read(&session_path) {
@@ -638,6 +641,7 @@ fn retranscribe_inner(
                 Ok(bytes) if bytes == initial_bytes => {
                     let _ = fs::remove_dir_all(&version_dir);
                     published = false;
+                    let _ = sonafolio_notebook::recover_seal_updates(&session_dir);
                     return Err(error);
                 }
                 _ => {

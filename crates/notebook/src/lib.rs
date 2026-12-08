@@ -801,7 +801,10 @@ impl Notebook {
             &proposed,
         );
         prepare_seal_updates(path, &[update])?;
-        temporary.persist(&file).map_err(|error| error.error)?;
+        if let Err(error) = temporary.persist(&file) {
+            let _ = recover_seal_updates(path);
+            return Err(error.error);
+        }
         Ok(recover_seal_updates(path)
             .err()
             .map(|error| format!("Could not refresh all transcript seals. {error}")))

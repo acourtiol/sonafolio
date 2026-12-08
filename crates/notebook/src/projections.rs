@@ -154,7 +154,10 @@ impl StagedProjection {
             &proposed,
         );
         crate::prepare_seal_updates(session, &[update])?;
-        self.temporary.persist(path).map_err(|error| error.error)?;
+        if let Err(error) = self.temporary.persist(path) {
+            let _ = crate::recover_seal_updates(session);
+            return Err(error.error);
+        }
         crate::recover_seal_updates(session)
     }
 }
@@ -294,6 +297,50 @@ mod tests {
         assert!(check.changed.is_empty());
         assert!(check.missing.is_empty());
         crate::backup::export_backup(&session, &root.path().join("meeting.zip")).unwrap();
+    }
+
+    #[test]
+    fn refresh_repairs_only_foreign_projection_entries_in_preview_seals() {
+        let root = tempfile::tempdir().unwrap();
+        let session = finished_session(root.path(), "meeting", true);
+        let v2 = session.join("versions/v2-review/manifest.json");
+        let mut seal: serde_json::Value = crate::read_json(&v2).unwrap();
+        let foreign = fs::read(session.join("transcript.txt")).unwrap();
+        seal["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "name": "transcript.txt",
+                "sizeBytes": foreign.len(),
+                "sha256": hex::encode(Sha256::digest(&foreign)),
+            }));
+        fs::write(&v2, serde_json::to_vec(&seal).unwrap()).unwrap();
+        fs::remove_file(session.join("manifest.json")).unwrap();
+        let book = Notebook::open_version(&session, "v1").unwrap();
+        crate::change_transcript_text(
+            &session,
+            "v1",
+            &book.transcript[0],
+            Some("Human correction"),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::verify_integrity(&session, "meeting", "v2-review")
+                .unwrap()
+                .unwrap()
+                .changed,
+            ["transcript.txt"]
+        );
+        let report =
+            refresh_all_projections(root.path(), &AtomicBool::new(false), |_, _| {}).unwrap();
+        assert_eq!(report.refreshed, 1);
+        assert!(
+            crate::verify_integrity(&session, "meeting", "v2-review")
+                .unwrap()
+                .unwrap()
+                .changed
+                .is_empty()
+        );
     }
 
     #[test]

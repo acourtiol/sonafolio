@@ -136,23 +136,45 @@ pub(crate) fn repair_preview_seals(session: &Path, versions: &[String]) -> io::R
             if imported && entry["name"] == "notebook/notebook.json" {
                 return false;
             }
-            !manifests.iter().any(|(owner, owner_manifest)| {
-                owner != version
-                    && ["txt", "md"].iter().any(|extension| {
-                        let foreign = if *owner == "v1" {
-                            format!("transcript.{extension}")
-                        } else {
-                            format!("versions/{owner}/transcript.{extension}")
-                        };
-                        entry["name"] == foreign
-                            && owner_manifest["files"].as_array().is_some_and(|owned| {
-                                owned.iter().any(|candidate| {
-                                    candidate["name"] == foreign
-                                        && sealed_entry_matches(&root, candidate)
-                                })
-                            })
-                    })
-            })
+            !versions
+                .iter()
+                .filter(|owner| portable_component(owner))
+                .any(|owner| {
+                    owner != *version
+                        && ["txt", "md"].iter().any(|extension| {
+                            let foreign = if owner == "v1" {
+                                format!("transcript.{extension}")
+                            } else {
+                                format!("versions/{owner}/transcript.{extension}")
+                            };
+                            if entry["name"] != foreign {
+                                return false;
+                            }
+                            match manifests.get(owner) {
+                                Some(owner_manifest) => {
+                                    owner_manifest["files"].as_array().is_some_and(|owned| {
+                                        owned.iter().any(|candidate| {
+                                            candidate["name"] == foreign
+                                                && sealed_entry_matches(&root, candidate)
+                                        })
+                                    })
+                                }
+                                // Preview could add an entry to other seals even when the owner
+                                // did not have a seal of its own.
+                                None => {
+                                    fs::symlink_metadata(manifest_path(&root, owner))
+                                        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                                        && root
+                                            .join(if owner == "v1" {
+                                                "transcript.jsonl".to_owned()
+                                            } else {
+                                                format!("versions/{owner}/transcript.jsonl")
+                                            })
+                                            .is_file()
+                                }
+                            }
+                        })
+                })
         });
         if files.len() != before
             && !files.is_empty()
@@ -391,14 +413,25 @@ fn refresh_seals_from_stamp(
         let mut manifest: Value = match read_json(&path) {
             Ok(value) => value,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            // An unsupported or damaged seal must remain evidence and must
+            // not prevent recovery of other, valid seals in the notebook.
+            Err(error) if expected.is_some() && error.kind() == io::ErrorKind::InvalidData => {
+                continue;
+            }
             Err(error) => return Err(error),
         };
         if manifest["schemaVersion"] != 1 || manifest["versionId"] != version.as_str() {
+            if expected.is_some() {
+                continue;
+            }
             return Err(invalid("Invalid session integrity seal"));
         }
-        let files = manifest["files"]
-            .as_array_mut()
-            .ok_or_else(|| invalid("Invalid integrity seal entries"))?;
+        let Some(files) = manifest["files"].as_array_mut() else {
+            if expected.is_some() {
+                continue;
+            }
+            return Err(invalid("Invalid integrity seal entries"));
+        };
         if let Some(entry) = files.iter_mut().find(|entry| entry["name"] == name) {
             // A mismatch belongs to the previous state. Keep the seal that discloses it.
             if !previous.as_ref().is_some_and(|(len, digest)| {

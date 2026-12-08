@@ -527,7 +527,10 @@ pub fn apply_transcript_edits<'a>(
         })
         .collect();
     crate::prepare_seal_updates(session, &updates)?;
-    publish_sidecars(&mut sidecars)?;
+    if let Err(error) = publish_sidecars(&mut sidecars) {
+        let _ = crate::recover_seal_updates(session);
+        return Err(error);
+    }
     let mut warning = None;
     let mut record = |result: io::Result<()>| {
         if let Err(error) = result {
