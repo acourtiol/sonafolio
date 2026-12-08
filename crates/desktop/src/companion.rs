@@ -51,7 +51,7 @@ pub(super) struct Companion {
     trust_request: Option<(String, Instant)>,
     connection: Option<Connection>,
     attach_request: Option<(Connection, Instant)>,
-    saved_session: Option<String>,
+    saved_connection: Option<Connection>,
     live: Live,
     pub edits_notes: bool,
     window: Option<gpui::WindowHandle<view::CompanionWindow>>,
@@ -76,6 +76,10 @@ struct Connection {
 }
 
 impl Connection {
+    fn owns(&self, owner: &str, document: &str, url: &str) -> bool {
+        self.owner == owner && self.document == document && self.url == url
+    }
+
     fn controls_recording(&self, active_session: Option<&str>, busy: bool) -> bool {
         match active_session {
             Some(active) => {
@@ -112,6 +116,27 @@ impl Companion {
         Self {
             trusted,
             ..Self::default()
+        }
+    }
+
+    fn remember_saved(&mut self, id: &str) {
+        // Keep the saved notebook link without reserving the recording slot.
+        // A subsequent desktop recording needs its own tab approval.
+        self.saved_connection = if self
+            .connection
+            .as_ref()
+            .is_some_and(|connection| connection.session.as_deref() == Some(id))
+        {
+            self.connection.take()
+        } else {
+            None
+        };
+        if self
+            .attach_request
+            .as_ref()
+            .is_some_and(|(connection, _)| connection.session.as_deref() == Some(id))
+        {
+            self.attach_request = None;
         }
     }
 }
@@ -236,27 +261,22 @@ impl Reader {
             envelope.origin, request.profile
         )));
         let trusted = self.companion.trusted.contains(&owner);
-        let owns = |connection: &Connection| {
-            connection.owner == owner
-                && connection.document == request.document
-                && connection.url == request.url
+        let owns =
+            |connection: &Connection| connection.owns(&owner, &request.document, &request.url);
+        let authorized = |connection: &Connection| {
+            owns(connection) && request.ticket.as_deref() == Some(&connection.ticket)
         };
-        let authorized = self
-            .companion
-            .connection
-            .as_ref()
-            .is_some_and(|connection| {
-                owns(connection) && request.ticket.as_deref() == Some(&connection.ticket)
-            });
         if matches!(request.command, Command::Hello) {
             if !trusted {
                 return error("trust-required");
             }
-            if let Some(connection) = self
-                .companion
-                .connection
-                .as_ref()
-                .filter(|connection| owns(connection))
+            if let Some(connection) = [
+                self.companion.connection.as_ref(),
+                self.companion.saved_connection.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|connection| owns(connection))
             {
                 return json!({"ok": true, "companion": 1, "status": "connected", "ticket": connection.ticket});
             }
@@ -303,6 +323,17 @@ impl Reader {
             if !matches!(mode.as_str(), "audio-only" | "slides-audio" | "slides") {
                 return error("unsupported-mode");
             }
+            if self.recording.active.as_ref().is_some_and(|active| {
+                self.companion
+                    .connection
+                    .as_ref()
+                    .is_some_and(|connection| {
+                        connection.session.as_deref() != Some(active.session_id())
+                    })
+            }) {
+                // A failed save can leave the preceding connection behind.
+                self.companion.connection = None;
+            }
             if self.companion.connection.as_ref().is_some_and(&owns) {
                 return ok("pending");
             }
@@ -348,12 +379,45 @@ impl Reader {
             self.companion.connection = Some(connection);
             return json!({"ok": true, "companion": 1, "status": "starting", "ticket": ticket});
         }
-        if !authorized {
+        if self
+            .companion
+            .saved_connection
+            .as_ref()
+            .is_some_and(&authorized)
+        {
+            match request.command {
+                Command::Detach => {
+                    self.companion.saved_connection = None;
+                    return ok("detached");
+                }
+                Command::OpenNotebook => {
+                    let saved = self
+                        .companion
+                        .saved_connection
+                        .as_ref()
+                        .and_then(|connection| connection.session.as_deref());
+                    let already_open = saved.is_some_and(|id| {
+                        self.notebook
+                            .as_ref()
+                            .is_some_and(|notebook| notebook.id == id)
+                    });
+                    if self.can_open_saved_recording() || already_open {
+                        if !already_open {
+                            self.open_saved_recording(cx);
+                        }
+                        self.show_companion_setup(cx);
+                        return ok("opened");
+                    }
+                    return error("desktop-busy");
+                }
+                Command::Snapshot { .. } | Command::Heartbeat => return ok("saved"),
+                _ => return error("session-needed"),
+            }
+        }
+        if !self.companion.connection.as_ref().is_some_and(authorized) {
             return error("session-needed");
         }
 
-        let can_open_saved = self.can_open_saved_recording();
-        let open_notebook_id = self.notebook.as_ref().map(|notebook| notebook.id.clone());
         let connection = self
             .companion
             .connection
@@ -366,9 +430,14 @@ impl Reader {
                 return ok("detached");
             }
             let cancel_start = connection.created_here && !connection.bound_once;
+            let active = self
+                .recording
+                .active
+                .as_ref()
+                .filter(|active| connection.session.as_deref() == Some(active.session_id()));
             self.companion.connection = None;
             self.companion.selected_prep = None;
-            if let Some(active) = &self.recording.active {
+            if let Some(active) = active {
                 active.revoke_companion_capture();
                 if cancel_start {
                     self.stop_from_companion(cx);
@@ -382,22 +451,8 @@ impl Reader {
             .as_ref()
             .filter(|active| connection.session.as_deref() == Some(active.session_id()))
         else {
-            if matches!(request.command, Command::OpenNotebook)
-                && connection.session == self.companion.saved_session
-                && (can_open_saved || connection.session == open_notebook_id)
-            {
-                if can_open_saved {
-                    self.open_saved_recording(cx);
-                }
-                self.show_companion_setup(cx);
-                return ok("opened");
-            }
             return if self.recording.busy_with_audio() {
                 ok("saving")
-            } else if connection.session.is_some()
-                && connection.session == self.companion.saved_session
-            {
-                ok("saved")
             } else {
                 error("session-needed")
             };
@@ -495,6 +550,7 @@ impl Reader {
             active.revoke_companion_capture();
         }
         self.companion.connection = None;
+        self.companion.saved_connection = None;
         self.companion.trusted.clear();
         self.companion.trust_request = None;
         self.companion.attach_request = None;
@@ -542,7 +598,7 @@ impl Reader {
     }
 
     pub(super) fn mark_companion_saved(&mut self, id: &str) {
-        self.companion.saved_session = Some(id.to_owned());
+        self.companion.remember_saved(id);
         self.companion.selected_prep = None;
         self.companion.desktop_tab = None;
         self.companion.desktop_summary = false;
@@ -553,7 +609,7 @@ impl Reader {
         let Some(active) = self.recording.active.as_ref() else {
             if !self.recording.busy_with_audio() {
                 if self.companion.connection.as_ref().is_some_and(|conn| {
-                    conn.session.is_none() && conn.opened.elapsed() > Duration::from_secs(5)
+                    conn.session.is_some() || conn.opened.elapsed() > Duration::from_secs(5)
                 }) {
                     self.companion.connection = None;
                 }
@@ -770,14 +826,13 @@ impl Reader {
 mod ownership_tests {
     use super::*;
 
-    #[test]
-    fn chrome_owns_only_its_pending_start_or_the_session_it_started_or_bound() {
+    fn connection_fixture() -> Connection {
         let now = Instant::now();
-        let mut connection = Connection {
-            owner: String::new(),
-            url: String::new(),
-            document: String::new(),
-            ticket: String::new(),
+        Connection {
+            owner: "trusted-profile".into(),
+            url: "https://meet.google.com/abc-defg-hij".into(),
+            document: "document".into(),
+            ticket: "ticket".into(),
             mode: "audio-only".into(),
             session: None,
             opened: now,
@@ -786,7 +841,12 @@ mod ownership_tests {
             bound_once: false,
             cancelled: false,
             last_summary_view: None,
-        };
+        }
+    }
+
+    #[test]
+    fn chrome_owns_only_its_pending_start_or_the_session_it_started_or_bound() {
+        let mut connection = connection_fixture();
         assert!(connection.controls_recording(None, true));
         assert!(!connection.controls_recording(Some("desktop"), true));
         connection.session = Some("call".into());
@@ -796,5 +856,40 @@ mod ownership_tests {
         assert!(!connection.controls_recording(Some("call"), true));
         connection.bound_once = true;
         assert!(connection.controls_recording(Some("call"), true));
+    }
+
+    #[test]
+    fn the_saved_notebook_ticket_does_not_reserve_the_next_recording() {
+        let mut connection = connection_fixture();
+        connection.session = Some("old-meeting".into());
+        let mut companion = Companion {
+            connection: Some(connection),
+            ..Companion::default()
+        };
+        companion.remember_saved("old-meeting");
+
+        assert!(companion.connection.is_none());
+        let saved = companion.saved_connection.as_ref().unwrap();
+        assert_eq!(saved.ticket, "ticket");
+        assert!(saved.owns("trusted-profile", "document", &saved.url));
+        assert!(!saved.owns("trusted-profile", "other-tab", &saved.url));
+        assert!(!saved.owns("another-profile", "document", &saved.url));
+        assert!(!saved.controls_recording(Some("new-meeting"), true));
+    }
+
+    #[test]
+    fn a_later_save_clears_the_previous_saved_ticket_and_its_own_stale_approval() {
+        let mut saved = connection_fixture();
+        saved.session = Some("old-meeting".into());
+        let mut pending = connection_fixture();
+        pending.session = Some("new-meeting".into());
+        let mut companion = Companion {
+            saved_connection: Some(saved),
+            attach_request: Some((pending, Instant::now() + Duration::from_secs(90))),
+            ..Companion::default()
+        };
+        companion.remember_saved("new-meeting");
+        assert!(companion.saved_connection.is_none());
+        assert!(companion.attach_request.is_none());
     }
 }
