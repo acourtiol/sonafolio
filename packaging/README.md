@@ -18,7 +18,7 @@ SHA-256 before extraction and places the executable in the directory passed to
 
 On Apple Silicon, Sonafolio downloads the Whisper executables for Metal, CPU,
 and Core ML into the user's runtime directory. Core ML also downloads the
-matching encoder on demand and uses CPU decoding. The Sonafolio app bundle
+matching encoder on demand and enables Metal for decoding. The Sonafolio app bundle
 contains the desktop application and its first-party adapters.
 
 Build the Apple Silicon Metal runtime on an Apple Silicon Mac:
@@ -56,10 +56,13 @@ their existing pins so saved voice profiles keep the same embedding identity.
 On Apple Silicon, installation tests Core ML for each speaker workload. On
 Linux x86-64 with an NVIDIA driver, Sonafolio can fetch the matching CUDA 12
 SDK directly from Sherpa-ONNX. It uses the NVIDIA driver and CUDA libraries
-on the system. A public speech fixture must execute an ONNX node on the
-requested provider before the app selects it. Core ML controls which compute
-units run its operations. Speaker analysis and live voice matching
-can use the CPU baseline when an accelerated route is unavailable.
+on the system. Qualification must observe the requested ONNX provider running
+the required graphs on a public speech fixture. The accelerated route must also
+match CPU output across several speech windows and meet the workload's latency
+budget. The voice probe allows 300 ms for its three embedding windows. The
+diarization probe allows up to twice the CPU runtime on the same short clip.
+Core ML controls which compute units run its operations. The two workloads
+qualify separately and fall back to CPU when no accelerated route passes.
 
 The [macOS runtime workflow](../.github/workflows/macos-runtime-packs.yml)
 builds the missing compatible runtime packages from publisher sources and
@@ -85,7 +88,7 @@ accelerator models retain their qualified pins.
 | Windows 11 x64 with NVIDIA graphics | CUDA transcription on a driver exposing CUDA 12.4+ with 4 GiB available VRAM, CUDA assistant when the model fits, Vulkan and CPU fallback | Both publisher CUDA packages were downloaded and verified. Driver rejection was exercised on Radeon hardware. Physical NVIDIA inference and throughput remain open |
 | Intel Core Ultra 200V | OpenVINO NPU or Intel GPU, Vulkan and CPU fallback | Native Windows adapter and model execution on CPU. Physical Intel NPU and GPU tests remain open |
 | Supported AMD XDNA2 laptops | FastFlowLM Whisper Turbo on the XDNA2 NPU, Radeon GPU and CPU | Pinned runtime and model verified. Positive device attribution requires a physical 400-series laptop |
-| Apple Silicon M2–M5 | Core ML encoder with CPU decoder, Metal GPU, standalone CPU | Runtime packs use the independent macOS channel. Physical Mac transcription, scheduling and thermal qualification remain open |
+| Apple Silicon | Core ML encoder with Metal enabled for decoding, Metal GPU, standalone CPU | Short workloads were measured on Apple M4. Physical Neural Engine residency and sustained capture qualification remain open |
 | Ubuntu 24.04, Fedora 44 and compatible x86-64 Linux | CPU, Vulkan, CUDA and ROCm for transcription and assistant inference. OpenVINO and FastFlowLM for supported devices | CPU packaging and desktop startup qualified. Verified runtime downloads and software probes on WSL. Physical accelerator tests remain open |
 
 On compatible Intel devices, setup downloads a private CPython interpreter and OpenVINO wheels from PyPI. Windows uses Python.org and Linux uses Astral's Python Standalone Builds. Sonafolio checks device support through the installed drivers, verifies the downloaded Whisper graphs and requests the chosen device during recognition. Selecting ROCm downloads Unsloth’s Whisper server and a matched GGML kernel package for the detected GPU. [Intel OpenVINO NPU support](https://docs.openvino.ai/nightly/openvino-workflow-generative/inference-with-genai/inference-with-genai-on-npu.html) · [AMD GPU support](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/reference/system-requirements.html)
@@ -104,10 +107,10 @@ py packaging/build-whisper.py --backend rocm --amdgpu-targets gfx1201 --output t
 
 The Metal build
 embeds its shaders in `whisper-cli`. Core ML diagnostics report `coreml` when
-whisper.cpp confirms that the encoder bundle loaded; this confirms Core ML use
-but does not independently prove Neural Engine residency. Core ML uses the CPU
-decoder; the separate Metal helper retains GPU inference for users who prefer it
-or whose model has no matching Core ML encoder.
+whisper.cpp confirms that the encoder bundle loaded. The normal packaged route
+enables Metal for decoding. Encoder device placement depends on the Core ML
+compute plan and the actual run. The separate Metal helper supports models
+without a matching Core ML encoder.
 
 ## Ryzen AI NPU setup
 
@@ -140,9 +143,9 @@ On a clean install of each supported platform, record a synthetic meeting, revie
 
 ### Qualify local inference backends
 
-Automatic uses a compatible NPU first, then GPU, then CPU for each workload. Engine and model choices can differ across Windows 11, Debian- and Fedora-based Linux, and Apple Silicon macOS. Qualify new candidates on representative hardware with the same recordings. Record the model and provider versions, confirm where inference actually executed, and compare task quality, latency and resource use while recording and transcription run together. Check the fallback on a machine without that accelerator. Keep inference and recording data on the device. CI package checks establish installability, while accelerator evidence comes from native hardware.
+Qualify new candidates on representative hardware with the same recordings. Rank them on workload quality, end-to-end latency and memory use with recording active. Use NPU, GPU and CPU preference for comparable results. Record the model and provider versions, confirm where inference executed, and exercise fallback on a machine without the accelerator. Keep inference and recording data on the device. CI package checks establish installability. Device measurements require the relevant hardware.
 
-Live speaker labels currently use the bundled Sherpa ONNX CPU provider. Nemotron and accelerated Sherpa builds are candidates for the same qualification process.
+Sherpa qualifies live voice matching and diarization independently. Core ML on Apple silicon and CUDA on supported Linux NVIDIA hosts can be selected when the helper establishes output parity and acceptable latency. Nemotron is an experimental candidate.
 
 ### Publish a tagged release
 
