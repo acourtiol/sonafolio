@@ -84,6 +84,26 @@ class StoreReleaseTest(unittest.TestCase):
             store.submit(self.archive, "0.13.1")
         self.assertEqual(store.request.call_count, 2)
 
+    def test_matching_staged_revision_is_not_published_without_package_verification(self):
+        store = self.store({"submittedItemRevisionStatus": {
+            "state": "STAGED", "distributionChannels": [{"crxVersion": "0.13.1"}],
+        }})
+        with self.assertRaisesRegex(RuntimeError, "Verify the draft"):
+            store.submit(self.archive, "0.13.1")
+        store.request.assert_called_once_with("fetchStatus")
+
+    def test_tester_only_or_flagged_items_require_dashboard_attention(self):
+        tester = self.store({"publishedItemRevisionStatus": {
+            "state": "PUBLISHED_TO_TESTERS", "distributionChannels": [{"crxVersion": "0.13.1"}],
+        }})
+        with self.assertRaisesRegex(RuntimeError, "only to testers"):
+            tester.submit(self.archive, "0.13.1")
+        flagged = self.store({"takenDown": True})
+        with self.assertRaisesRegex(RuntimeError, "policy warning or takedown"):
+            flagged.submit(self.archive, "0.13.1")
+        tester.request.assert_called_once_with("fetchStatus")
+        flagged.request.assert_called_once_with("fetchStatus")
+
     def test_native_host_allowlist_is_exact(self):
         origins = [f"chrome-extension://{value}/" for value in (BUNDLED_ID, ITEM_ID)]
 

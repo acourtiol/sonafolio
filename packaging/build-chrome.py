@@ -40,7 +40,7 @@ def package(output, unpacked, store=False):
             with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
                 for name in files:
                     if store and name == "manifest.json":
-                        # The Web Store signs its own item. Keep the unpacked pilot identity separate.
+                        # The Web Store signs its own item and assigns it a separate ID.
                         store_manifest = {key: value for key, value in manifest.items() if key != "key"}
                         bundle.writestr(name, json.dumps(store_manifest, indent=2) + "\n")
                     else:
@@ -53,6 +53,6 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--unpacked", action="store_true", help="Create a new extension directory")
-    mode.add_argument("--store", action="store_true", help="Create an upload ZIP for a new Chrome Web Store item")
+    mode.add_argument("--store", action="store_true", help="Create an upload ZIP for the Chrome Web Store")
     args = parser.parse_args()
     package(args.output, args.unpacked, args.store)
