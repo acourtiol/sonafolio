@@ -26,6 +26,7 @@ function decorateButton(button, icon) {
   if (mark.dataset.icon === icon) return;
   mark.dataset.icon = icon;
   mark.innerHTML = companionUI.icons[icon];
+  mark.firstElementChild?.setAttribute("focusable", "false");
   if (mark.firstElementChild?.getAttribute("stroke") === "black") mark.firstElementChild.setAttribute("stroke", "currentColor");
   mark.querySelectorAll("[stroke='black']").forEach(node => node.setAttribute("stroke", "currentColor"));
 }
@@ -64,6 +65,16 @@ function updateButtonLabel(button, value) {
   } else {
     button.append(value);
   }
+}
+
+function updateMediaControl(button, icon, label) {
+  if (button.getAttribute("aria-label") !== label) {
+    button.setAttribute("aria-label", label);
+    button.title = label;
+    updateText(button.querySelector(".media-label"), label);
+  }
+  button.dataset.icon = icon;
+  decorateButton(button, icon);
 }
 
 function updateRecordingStatus(label, elapsed) {
@@ -275,11 +286,8 @@ function controls() {
   const live = ["recording", "paused"].includes(phase);
   ui.setup.hidden = live;
   ui.controls.hidden = !live;
-  updateButtonLabel(ui.pause, phase === "paused" ? tr("Resume", "Reprendre") : tr("Pause", "Pause"));
-  ui.pause.dataset.icon = phase === "paused" ? "resume" : "pause";
-  decorateButton(ui.pause, ui.pause.dataset.icon);
-  ui.stop.dataset.icon = "stop";
-  decorateButton(ui.stop, "stop");
+  const paused = phase === "paused";
+  updateMediaControl(ui.pause, paused ? "resume" : "pause", paused ? tr("Resume", "Reprendre") : tr("Pause", "Pause"));
   ui.reconnect.hidden = !live || phase === "paused" || mediaActive || starting;
   ui["audio-status"].hidden = !live;
   ui["open-notebook"].hidden = phase !== "saved";
@@ -626,6 +634,7 @@ ui.pause.addEventListener("click", async () => {
   if (!reply.ok) ui["setup-status"].textContent = status(reply.status);
   await poll();
 });
+updateMediaControl(ui.stop, "stop", tr("Stop and save", "Arrêter et enregistrer"));
 ui.stop.addEventListener("click", async () => {
   if (ui.stop.disabled) return;
   ui.stop.disabled = true;

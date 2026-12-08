@@ -5,6 +5,7 @@ use crate::{
     speakers::speaker_label,
     text_entry::TextEntry,
     timestamp,
+    workspace::{MediaIcon, labeled_media_action},
 };
 use chrono::{DateTime, FixedOffset};
 use gpui::{
@@ -74,14 +75,14 @@ impl Reader {
             && !book.audio.is_empty()
         {
             let playing = self.playback.as_ref().is_some_and(|p| p.is_playing());
-            actions = actions.child(button(
+            actions = actions.child(labeled_media_action(
                 "transcript-play",
                 if playing {
                     locale.text("pause-audio")
                 } else {
                     locale.text("play-audio")
-                }
-                .into(),
+                },
+                MediaIcon::playback(playing),
                 Reader::toggle_playback,
                 cx,
             ));

@@ -69,7 +69,8 @@
       "line": "#d5d7d6",
       "action": "#9c432e",
       "onAction": "#ffffff",
-      "selected": "#f4e3d8"
+      "selected": "#f4e3d8",
+      "danger": "#a02634"
     },
     "dark": {
       "canvas": "#171e2b",
@@ -79,7 +80,8 @@
       "line": "#465368",
       "action": "#f5a27f",
       "onAction": "#202d45",
-      "selected": "#343e50"
+      "selected": "#343e50",
+      "danger": "#ff9a9d"
     }
   }
 }

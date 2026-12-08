@@ -28,7 +28,7 @@ You can also choose **Use a calendar link** to subscribe with a private iCalenda
 
 Sonafolio can capture a microphone and system audio. On Linux, system audio uses the default PulseAudio or PipeWire-Pulse monitor. The recording setup lets you choose **Microphone only**, **System audio**, **Chrome meeting tab**, **Teams desktop**, or another app when that source is supported. Check the source before recording because system audio can include notifications and other apps.
 
-Use the notepad while recording. Mark decisions, actions, questions, or bookmarks as they come up. The recording screen shows separate input levels and lets you pause or stop. On Windows and macOS, the notification area or menu bar keeps recording controls available when the main window is closed.
+Use the notepad while recording. Mark decisions, actions, questions, or bookmarks as they come up. The recording screen shows separate input levels. Select the microphone to mute or unmute it. A red microphone with a slash shows that Sonafolio has muted the input. Select the pause bars to pause, the triangle to resume, or the square to stop and save. On Windows and macOS, the notification area or menu bar keeps recording controls available when the main window is closed.
 
 Choose **Collapse console** for floating captions and recording controls. Use **Settings → Audio retention** to keep FLAC or WAV audio, or choose **Transcript only** to keep text. Transcript-only recording needs a local transcription model. Imported source files are always retained.
 

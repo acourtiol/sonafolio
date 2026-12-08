@@ -1,6 +1,11 @@
 //! Retained local and meeting audio playback with independent per-track controls.
 
-use super::{Reader, button, text_entry::TextEntry, timestamp};
+use super::{
+    Reader, button,
+    text_entry::TextEntry,
+    timestamp,
+    workspace::{MediaIcon, media_action},
+};
 use crate::appearance::{colors, language};
 use gpui::{Context, Entity, Role, div, prelude::*, px};
 use rodio::{
@@ -350,10 +355,19 @@ pub(super) fn render_controls(
             TrackKind::Microphone => locale.text("playback-microphone"),
             TrackKind::Meeting => locale.text("meeting-audio"),
         };
-        let mute_label = if state.muted {
-            locale.text("unmute")
-        } else {
-            locale.text("mute")
+        let track = [("track", label.to_owned())];
+        let mute_label = locale.message(
+            if state.muted {
+                "playback-unmute-track"
+            } else {
+                "playback-mute-track"
+            },
+            &track,
+        );
+        let mute_icon = match kind {
+            TrackKind::Microphone => MediaIcon::microphone(state.muted),
+            TrackKind::Meeting if state.muted => MediaIcon::SpeakerOff,
+            TrackKind::Meeting => MediaIcon::Speaker,
         };
         let volume_percent = (state.volume.clamp(0.0, 1.0) * 100.0).round() as u8;
         tracks = tracks.child(
@@ -375,31 +389,34 @@ pub(super) fn render_controls(
                 .items_center()
                 .gap_2()
                 .child(div().text_sm().child(label))
-                .child(button(
+                .child(media_action(
                     match kind {
                         TrackKind::Microphone => "playback-microphone-mute",
                         TrackKind::Meeting => "playback-meeting-mute",
                     },
-                    mute_label.into(),
+                    mute_label,
+                    mute_icon,
                     move |reader, cx| reader.toggle_track_mute(kind, cx),
                     cx,
                 ))
-                .child(button(
+                .child(media_action(
                     match kind {
                         TrackKind::Microphone => "playback-microphone-volume-down",
                         TrackKind::Meeting => "playback-meeting-volume-down",
                     },
-                    locale.text("volume").into(),
+                    locale.message("playback-decrease-volume", &track),
+                    MediaIcon::VolumeDown,
                     move |reader, cx| reader.adjust_track_volume(kind, -0.1, cx),
                     cx,
                 ))
                 .child(div().text_sm().child(format!("{volume_percent}%")))
-                .child(button(
+                .child(media_action(
                     match kind {
                         TrackKind::Microphone => "playback-microphone-volume-up",
                         TrackKind::Meeting => "playback-meeting-volume-up",
                     },
-                    locale.text("playback-volume").into(),
+                    locale.message("playback-increase-volume", &track),
+                    MediaIcon::VolumeUp,
                     move |reader, cx| reader.adjust_track_volume(kind, 0.1, cx),
                     cx,
                 )),
@@ -441,14 +458,14 @@ pub(super) fn render_controls(
                     |reader, cx| reader.step_playback(false, cx),
                     cx,
                 ))
-                .child(button(
+                .child(media_action(
                     "playback-toggle",
                     if playing {
                         locale.text("pause")
                     } else {
                         locale.text("play")
-                    }
-                    .into(),
+                    },
+                    MediaIcon::playback(playing),
                     Reader::toggle_playback,
                     cx,
                 ))

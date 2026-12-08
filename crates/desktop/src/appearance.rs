@@ -168,6 +168,7 @@ pub(super) struct Palette {
     pub on_accent: Rgba,
     pub selected: Rgba,
     pub warning: Rgba,
+    pub danger: Rgba,
 }
 
 impl UiTheme {
@@ -202,6 +203,7 @@ impl UiTheme {
             on_accent: color(&theme.on_action),
             selected: color(&theme.selected),
             warning: rgb(if dark { 0xf5b88d } else { 0x89452e }),
+            danger: color(&theme.danger),
         }
     }
 }

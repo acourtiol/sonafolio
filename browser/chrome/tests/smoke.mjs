@@ -201,6 +201,11 @@ async function exerciseCompanion() {
   assert.equal(await evaluate(panel.sessionId, "document.activeElement.id"), "tab-prep", "arrow keys skip disabled tabs");
   await click(panel.sessionId, "#start");
   await waitFor(panel.sessionId, "document.getElementById('recording-status').dataset.live === 'true' && document.getElementById('reconnect').hidden", "active tab audio capture");
+  assert.deepEqual(await evaluate(panel.sessionId, `['pause', 'stop'].map(id => {
+    const control = document.getElementById(id);
+    return [control.getAttribute('aria-label'), control.querySelector('.action-icon')?.dataset.icon,
+      getComputedStyle(control.querySelector('.media-label')).display];
+  })`), [["Pause", "pause", "none"], ["Stop and save", "stop", "none"]]);
   const delayedDeadline = Date.now() + 5000;
   const passedDelay = async () => (await events()).some(event => event.kind === "audio" && event.fixtureAccepted && event.sequence === 8);
   while (Date.now() < delayedDeadline && !await passedDelay()) await sleep(50);
@@ -234,6 +239,7 @@ async function exerciseCompanion() {
   await waitFor(panel.sessionId, "document.getElementById('note')?.value === 'Fixture private note'", "restored private note");
   await click(panel.sessionId, "#pause");
   await waitFor(panel.sessionId, "document.getElementById('recording-status').dataset.state === 'paused' && document.querySelector('#pause .action-icon')?.dataset.icon === 'resume'", "paused recording with Resume control");
+  assert.equal(await evaluate(panel.sessionId, "document.getElementById('pause').getAttribute('aria-label')"), "Resume");
   await waitFor(workerSession, "(async()=> !(await chrome.tabCapture.getCapturedTabs()).some(tab => ['active', 'pending'].includes(tab.status)) && !(await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT']})).length)()", "capture stopped");
   await click(panel.sessionId, "#pause");
 

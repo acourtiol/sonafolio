@@ -13,6 +13,7 @@ use super::{
     speech_engines::{Engine, SpeechEngines, describe_backend},
     text_entry::{TextEntry, multiline::MultilineTextInput},
     timestamp,
+    workspace::{MediaIcon, media_action},
 };
 use crate::appearance::{Language, colors, language};
 use gpui::{
@@ -1212,11 +1213,7 @@ impl RecordingPanel {
                 );
             let mut buttons = div().flex().flex_wrap().items_center().gap_3();
             if !self.stopping && matches!(progress.phase, Phase::Recording | Phase::Paused) {
-                let toggle = if progress.phase == Phase::Paused {
-                    locale.text("resume")
-                } else {
-                    locale.text("pause")
-                };
+                let paused = progress.phase == Phase::Paused;
                 if progress.microphone_mute_pending {
                     let pending = if progress.microphone_muted {
                         locale.text("opening-microphone")
@@ -1231,23 +1228,26 @@ impl RecordingPanel {
                             .child(pending),
                     );
                 } else {
-                    buttons = buttons.child(button(
+                    buttons = buttons.child(media_action(
                         "capture-mute-mic",
-                        microphone_button(progress.microphone_muted, locale).into(),
+                        microphone_button(progress.microphone_muted, locale),
+                        MediaIcon::microphone(progress.microphone_muted),
                         Reader::toggle_recording_microphone,
                         cx,
                     ));
                 }
                 buttons = buttons
-                    .child(button(
+                    .child(media_action(
                         "capture-pause",
-                        toggle.into(),
+                        locale.text(if paused { "resume" } else { "pause" }),
+                        MediaIcon::playback(!paused),
                         Reader::pause_or_resume,
                         cx,
                     ))
-                    .child(crate::workspace::primary(
+                    .child(media_action(
                         "capture-stop",
-                        locale.text("stop-and-save").into(),
+                        locale.text("stop-and-save"),
+                        MediaIcon::Stop,
                         Reader::stop_recording,
                         cx,
                     ));
@@ -2335,9 +2335,10 @@ impl Reader {
                 .when(!self.chrome_owns_recording(), |bar| {
                     bar.child(self.companion_button(cx))
                 })
-                .child(button(
+                .child(media_action(
                     "live-bar-stop",
-                    locale.text("stop-and-save").into(),
+                    locale.text("stop-and-save"),
+                    MediaIcon::Stop,
                     Reader::stop_recording,
                     cx,
                 ));

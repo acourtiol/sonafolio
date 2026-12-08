@@ -2,7 +2,7 @@ use super::*;
 use crate::{appearance::colors, button, text_entry::TextEntry, timestamp};
 use crate::{
     localization::Language,
-    workspace::{DISPLAY, glyph},
+    workspace::{DISPLAY, MediaIcon, glyph},
 };
 use gpui::{
     AnyElement, App, Bounds, Entity, IntoElement, Render, TitlebarOptions, WeakEntity, Window,
@@ -697,25 +697,20 @@ impl Render for CompanionWindow {
             let pause_label = l.text(if paused { "resume" } else { "pause" });
             let stop_label = l.text("stop-and-save");
             controls = controls
-                .child(
+                .child(MediaIcon::playback(!paused).render(
                     Self::action_button("companion-pause", pause_label, cx, |v, _, c| {
                         let _ = v.reader.update(c, Reader::pause_or_resume);
-                    })
-                    .child(glyph(
-                        ui::icon(if paused { "resume" } else { "pause" }),
-                        16.,
-                        p.text,
-                    ))
-                    .child(pause_label),
-                )
-                .child(
+                    }),
+                    pause_label.into(),
+                    cx,
+                ))
+                .child(MediaIcon::Stop.render(
                     Self::action_button("companion-stop", stop_label, cx, |v, _, c| {
                         let _ = v.reader.update(c, Reader::stop_from_companion);
-                    })
-                    .child(glyph(ui::icon("stop"), 16., p.accent))
-                    .child(stop_label)
-                    .border_color(p.accent),
-                );
+                    }),
+                    stop_label.into(),
+                    cx,
+                ));
         } else if saved {
             controls = controls.child(Self::action(
                 "companion-open-saved",
@@ -812,19 +807,18 @@ impl Render for CompanionWindow {
                     options_row = options_row.child(pin_button(cx));
                 }
                 if let Some(progress) = &progress {
+                    let mute_label =
+                        crate::recording_indicator::microphone_button(progress.microphone_muted, l);
                     options_row = options_row.child(
-                        Self::action(
-                            "companion-mute",
-                            crate::recording_indicator::microphone_button(
-                                progress.microphone_muted,
-                                l,
-                            ),
-                            cx,
-                            |v, _, c| {
-                                let _ = v.reader.update(c, Reader::toggle_recording_microphone);
-                            },
-                        )
-                        .disabled(progress.microphone_mute_pending),
+                        MediaIcon::microphone(progress.microphone_muted)
+                            .render(
+                                Self::action_button("companion-mute", mute_label, cx, |v, _, c| {
+                                    let _ = v.reader.update(c, Reader::toggle_recording_microphone);
+                                }),
+                                mute_label.into(),
+                                cx,
+                            )
+                            .disabled(progress.microphone_mute_pending),
                     );
                 }
                 if !self.hidden {

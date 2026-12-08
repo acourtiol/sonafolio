@@ -40,6 +40,7 @@ pub(crate) struct Theme {
     pub action: String,
     pub on_action: String,
     pub selected: String,
+    pub danger: String,
 }
 
 pub(crate) fn definition() -> &'static Definition {
@@ -54,7 +55,7 @@ pub(crate) fn color(hex: &str) -> gpui::Rgba {
     gpui::rgb(u32::from_str_radix(&hex[1..], 16).expect("bundled RGB color"))
 }
 
-pub(super) fn icon(name: &str) -> &'static [u8] {
+pub(crate) fn icon(name: &str) -> &'static [u8] {
     definition().icons[name].as_bytes()
 }
 
@@ -94,6 +95,7 @@ mod tests {
                 &theme.action,
                 &theme.on_action,
                 &theme.selected,
+                &theme.danger,
             ] {
                 assert!(value.starts_with('#') && value.len() == 7);
                 let _ = color(value);

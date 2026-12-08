@@ -155,6 +155,108 @@ macro_rules! icon {
 }
 pub(super) use icon;
 
+#[derive(Clone, Copy)]
+pub(super) enum MediaIcon {
+    Microphone,
+    MicrophoneOff,
+    Play,
+    Pause,
+    Stop,
+    Speaker,
+    SpeakerOff,
+    VolumeDown,
+    VolumeUp,
+}
+
+impl MediaIcon {
+    pub(super) fn microphone(muted: bool) -> Self {
+        if muted {
+            Self::MicrophoneOff
+        } else {
+            Self::Microphone
+        }
+    }
+
+    pub(super) fn playback(playing: bool) -> Self {
+        if playing { Self::Pause } else { Self::Play }
+    }
+
+    pub(super) fn render(
+        self,
+        button: gpui_base::Button,
+        label: String,
+        cx: &App,
+    ) -> gpui_base::Button {
+        let p = colors(cx);
+        let bytes: &[u8] = match self {
+            Self::Microphone => icon!("mic"),
+            Self::MicrophoneOff => icon!("mic-off"),
+            Self::Play => crate::companion::ui::icon("resume"),
+            Self::Pause => crate::companion::ui::icon("pause"),
+            Self::Stop => crate::companion::ui::icon("stop"),
+            Self::Speaker => icon!("speaker"),
+            Self::SpeakerOff => icon!("speaker-off"),
+            Self::VolumeDown => icon!("minus"),
+            Self::VolumeUp => icon!("plus"),
+        };
+        let color = match self {
+            Self::MicrophoneOff | Self::SpeakerOff | Self::Stop => p.danger,
+            _ => p.text,
+        };
+        button
+            .accessibility_label(label.clone())
+            .tooltip(move |_, cx| cx.new(|_| Tooltip(label.clone())).into())
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(36.))
+            .flex_shrink_0()
+            .cursor_pointer()
+            .rounded_md()
+            .border_1()
+            .border_color(p.border)
+            .bg(p.surface)
+            .hover(|style| style.bg(p.selected))
+            .focus_visible(|style| style.border_2().border_color(p.text))
+            .styles(|styles| {
+                styles.disabled(|style| style.opacity(0.55).cursor_default().bg(p.surface))
+            })
+            .child(glyph(bytes, 19., color))
+    }
+}
+
+pub(super) fn media_action<F>(
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    icon: MediaIcon,
+    activate: F,
+    cx: &mut Context<Reader>,
+) -> gpui_base::Button
+where
+    F: Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
+{
+    let label = label.into();
+    icon.render(action(id, label.clone(), activate, cx), label, cx)
+}
+
+pub(super) fn labeled_media_action<F>(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    icon: MediaIcon,
+    activate: F,
+    cx: &mut Context<Reader>,
+) -> gpui_base::Button
+where
+    F: Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
+{
+    media_action(id, label, icon, activate, cx)
+        .w_auto()
+        .gap_2()
+        .px_3()
+        .text_sm()
+        .child(label)
+}
+
 pub(super) fn heading(id: &'static str, text: impl Into<String>) -> Stateful<Div> {
     let text = text.into();
     div()
@@ -992,18 +1094,19 @@ impl Reader {
             );
         }
         if !book.audio.is_empty() {
-            let audio = if self
+            let playing = self
                 .playback
                 .as_ref()
-                .is_some_and(|audio| audio.is_playing())
-            {
+                .is_some_and(|audio| audio.is_playing());
+            let audio = if playing {
                 l.text("pause-audio")
             } else {
                 l.text("listen-to-the-recording")
             };
-            overview = overview.child(super::button(
+            overview = overview.child(labeled_media_action(
                 "overview-listen",
-                audio.into(),
+                audio,
+                MediaIcon::playback(playing),
                 Self::toggle_playback,
                 cx,
             ));
