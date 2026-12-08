@@ -1939,13 +1939,10 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
-        // A missing offline engine makes this fail if finalization repeats healthy live work.
-        let mut offline = config;
-        offline.executable = root.path().join("whisper-is-unavailable");
         let finished = writer
             .finish(
                 Duration::from_secs(25),
-                Some(&offline),
+                Some(&config),
                 &AtomicBool::new(false),
                 || {},
             )

@@ -5,7 +5,7 @@ const SILENCE_GRACE_MS: u64 = 15_000;
 const START_LEVEL_WINDOW_MS: u64 = 1_000;
 const START_SIGNAL_FLOOR: f32 = 0.0001;
 const MAX_RESTARTS_PER_LEG: u8 = 3;
-const SIGNAL_FLOOR: f32 = 0.001;
+pub(crate) const SIGNAL_FLOOR: f32 = 0.001;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CaptureLeg {

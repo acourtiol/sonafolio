@@ -159,12 +159,20 @@ fn automatic_refinement_safe(
     let chosen_model = config.model.file_name().map(|name| name.to_string_lossy());
     let already_used = match config.runtime {
         Runtime::MlxWhisper => {
-            current_backend == "mlx" && chosen_model.as_deref() == Some(current_model)
+            (current_backend.is_empty() || current_backend == "mlx")
+                && if current_model.is_empty() {
+                    matches!(
+                        current_weights,
+                        "model.safetensors" | "weights.safetensors" | "weights.npz"
+                    )
+                } else {
+                    chosen_model.as_deref() == Some(current_model)
+                }
         }
         // The managed FastFlowLM route currently has one pinned model.
         Runtime::FastFlowLmWhisper { .. } => {
-            current_backend == "npu"
-                && current_model == "whisper-v3:turbo"
+            (current_backend.is_empty() || current_backend == "npu")
+                && (current_model.is_empty() || current_model == "whisper-v3:turbo")
                 && current_weights == "model.q4nx"
         }
         _ => chosen_model.as_deref() == Some(current_weights),

@@ -384,7 +384,7 @@ impl LiveCaptions {
             state.status = CaptionStatus::Stopped;
         }
         for (track, builder) in state.tracks.iter_mut().zip(&self.builders) {
-            track.checked_audio_coverage = !builder.omitted_signal;
+            track.checked_audio_coverage = track.complete && !builder.omitted_signal;
         }
         std::mem::take(&mut state.tracks)
     }
@@ -636,22 +636,35 @@ impl WindowBuilder {
             .decoded_through
             .saturating_sub(start)
             .min(samples.len() as u64) as usize;
-        self.omitted_signal |= samples[covered..].iter().any(|sample| *sample != 0);
+        let signal_floor = f64::from(crate::capture_health::SIGNAL_FLOOR) * 32768.0;
+        self.omitted_signal |= samples[covered..]
+            .chunks(FRAME_SAMPLES)
+            .any(|frame| rms(frame) >= signal_floor);
     }
 
     fn close_active(&mut self, keep_tail: bool) -> Option<Window> {
         let mut active = self.active.take()?;
+        let still_buffered_from =
+            self.pre_roll
+                .front()
+                .map_or(active.samples.len(), |(start, _)| {
+                    start
+                        .saturating_sub(active.start_sample)
+                        .min(active.samples.len() as u64) as usize
+                });
         if active.voiced_samples < MIN_VOICED_SAMPLES {
-            self.check_omitted(active.start_sample, &active.samples);
+            self.check_omitted(active.start_sample, &active.samples[..still_buffered_from]);
             return None;
         }
         if keep_tail && active.silence_samples > TAIL_SAMPLES {
             let trim = active.silence_samples - TAIL_SAMPLES;
             let kept = active.samples.len().saturating_sub(trim);
-            self.check_omitted(
-                active.start_sample.saturating_add(kept as u64),
-                &active.samples[kept..],
-            );
+            if kept < still_buffered_from {
+                self.check_omitted(
+                    active.start_sample.saturating_add(kept as u64),
+                    &active.samples[kept..still_buffered_from],
+                );
+            }
             active.samples.truncate(kept);
         }
         self.decoded_through = self.decoded_through.max(
@@ -953,7 +966,7 @@ mod tests {
     #[test]
     fn short_signal_discard_is_distinguished_from_silence() {
         let mut builder = WindowBuilder::new(CaptionSource::Microphone);
-        builder.push(0, &[0; FRAME_SAMPLES]);
+        builder.push(0, &[1; FRAME_SAMPLES]);
         assert!(builder.flush().is_empty());
         assert!(!builder.omitted_signal);
         builder.push(FRAME_SAMPLES as u64, &[2000; FRAME_SAMPLES]);
