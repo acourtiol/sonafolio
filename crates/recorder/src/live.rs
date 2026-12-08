@@ -964,6 +964,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn voiced_windows_do_not_mask_quiet_signal_outside_them() {
+        for source in [CaptionSource::Microphone, CaptionSource::Meeting] {
+            let mut builder = WindowBuilder::new(source);
+            let mut signal = vec![100; 4 * FRAME_SAMPLES];
+            signal.extend([0; 8 * FRAME_SAMPLES]);
+            signal.extend([2400; 5 * FRAME_SAMPLES]);
+            signal.extend([0; 7 * FRAME_SAMPLES]);
+            let (mut windows, _) = builder.push(0, &signal);
+            windows.extend(builder.flush());
+            assert!(windows.iter().any(|window| window.source == source));
+            assert!(builder.omitted_signal);
+        }
+    }
+
+    #[test]
     fn short_signal_discard_is_distinguished_from_silence() {
         let mut builder = WindowBuilder::new(CaptionSource::Microphone);
         builder.push(0, &[1; FRAME_SAMPLES]);
