@@ -4,7 +4,7 @@ mod backend;
 mod live_voice;
 pub mod profiles;
 pub mod qualification;
-pub use backend::{Backend, Workload, qualify_backend};
+pub use backend::{Backend, ProbeComparison, Workload, qualify_backend};
 pub use live_voice::{LiveVoiceStream, OnlineSpeakers};
 
 use serde::{Deserialize, Serialize};
@@ -448,6 +448,12 @@ impl LocalSpeakers {
             .map_err(io::Error::other)?;
         let diagnostics_path = directory.path().join("diagnostics.txt");
         let mut command = Command::new(&self.helper);
+        // Batch CPU inference should yield to the call and other foreground work.
+        #[cfg(unix)]
+        if backend == Backend::Cpu && Path::new("/usr/bin/nice").is_file() {
+            command = Command::new("/usr/bin/nice");
+            command.args(["-n", "10", "--"]).arg(&self.helper);
+        }
         backend.apply(&mut command);
         command
             .arg("--job")
@@ -458,7 +464,13 @@ impl LocalSpeakers {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+            let mut flags = CREATE_NO_WINDOW;
+            if backend == Backend::Cpu {
+                flags |= BELOW_NORMAL_PRIORITY_CLASS;
+            }
+            command.creation_flags(flags);
         }
         let started = Instant::now();
         let mut helper = command.spawn()?;

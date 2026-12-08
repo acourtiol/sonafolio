@@ -5,7 +5,8 @@ mod parakeet;
 
 use native::SpeakerEngine;
 use sonafolio_speakers::{
-    Analysis, Backend, Job, Request, Response, Runtime, SpeakerSpan, TimeRange, overlapping_speech,
+    Analysis, Backend, Job, ProbeComparison, Request, Response, Runtime, SpeakerSpan, TimeRange,
+    overlapping_speech,
 };
 use std::{
     env,
@@ -14,6 +15,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Instant,
 };
 
 struct Progress {
@@ -56,11 +58,7 @@ fn command() -> io::Result<()> {
         }
         [operation, directory, fixture, workload] if operation == "--probe-provider" => {
             let backend = configured_backend();
-            let diarization = match workload.to_str() {
-                Some("voice") => false,
-                Some("diarization") => true,
-                _ => return Err(io::Error::other("Unknown speaker workload.")),
-            };
+            let diarization = probe_diarization(workload)?;
             let profiles = tempfile::tempdir()?;
             // ORT traces describe only the bundled public fixture. Close the Sherpa sessions
             // before reading their profiles and discard the traces with this private directory.
@@ -78,6 +76,12 @@ fn command() -> io::Result<()> {
                 }
             }
             Ok(())
+        }
+        [operation, directory, fixture, workload] if operation == "--probe-comparison" => {
+            let engine = open_engine(Path::new(directory), configured_backend(), None)?;
+            let result =
+                compare_fixture(&engine, Path::new(fixture), probe_diarization(workload)?)?;
+            serde_json::to_writer(io::stdout().lock(), &result).map_err(io::Error::other)
         }
         [operation, directory] if operation == "--job" => run_job(&PathBuf::from(directory)),
         [operation, runtime, model, fixture] if operation == "--probe-parakeet" => {
@@ -164,6 +168,64 @@ fn probe_fixture(engine: &SpeakerEngine, fixture: &Path, diarization: bool) -> i
         ));
     }
     Ok(())
+}
+
+fn probe_diarization(workload: &std::ffi::OsStr) -> io::Result<bool> {
+    match workload.to_str() {
+        Some("voice") => Ok(false),
+        Some("diarization") => Ok(true),
+        _ => Err(io::Error::other("Unknown speaker workload.")),
+    }
+}
+
+fn compare_fixture(
+    engine: &SpeakerEngine,
+    fixture: &Path,
+    diarization: bool,
+) -> io::Result<ProbeComparison> {
+    let pcm = audio::read(fixture)?;
+    let windows: Vec<_> = pcm
+        .chunks(48_000)
+        .take(3)
+        .filter(|window| window.len() >= 16_000)
+        .collect();
+    let Some(first) = windows.first() else {
+        return Err(io::Error::other(
+            "The speaker comparison fixture is too short.",
+        ));
+    };
+    let extractor = engine.extractor()?;
+    extractor.embed(first)?;
+    let mut spans = Vec::new();
+    let mut embeddings = Vec::new();
+    let mut durations = [0; 3];
+    let embed = || {
+        windows
+            .iter()
+            .map(|window| extractor.embed(window))
+            .collect::<io::Result<Vec<_>>>()
+    };
+    if diarization {
+        engine.harvest(&pcm, &mut |_| {})?;
+    }
+    for duration in &mut durations {
+        let started = Instant::now();
+        if diarization {
+            spans = engine.harvest(&pcm, &mut |_| {})?;
+        } else {
+            embeddings = embed()?;
+        }
+        *duration = started.elapsed().as_micros() as u64;
+    }
+    if diarization {
+        embeddings = embed()?;
+    }
+    durations.sort_unstable();
+    Ok(ProbeComparison {
+        elapsed_micros: durations[1],
+        embeddings,
+        spans,
+    })
 }
 
 fn profile_executed(dir: &Path, model: &str, provider: &str) -> io::Result<bool> {
