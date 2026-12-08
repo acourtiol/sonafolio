@@ -78,7 +78,7 @@ impl AppUpdates {
 impl Reader {
     pub(super) fn check_for_updates_at_startup(&mut self, cx: &mut Context<Self>) {
         self.start_runtime_updates(cx);
-        if sonafolio_app_updates::platform_supported()
+        if sonafolio_app_updates::official_release_supported()
             && cadence_due(
                 self.app_updates.settings.cadence,
                 self.app_updates.settings.last_official_check,
@@ -90,7 +90,7 @@ impl Reader {
     }
 
     pub(super) fn render_app_updates(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !sonafolio_app_updates::platform_supported() {
+        if !sonafolio_app_updates::official_release_supported() {
             return None;
         }
         let updates = &self.app_updates;

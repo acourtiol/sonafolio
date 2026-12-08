@@ -2,10 +2,10 @@ name: Public site
 
 on:
   pull_request:
-    paths: ['website/**', 'docs/**', 'zensical.toml', 'requirements-docs.txt', '.github/workflows/site.yml']
+    paths: ['website/**', 'docs/**', 'zensical.toml', 'requirements-docs.txt', 'packaging/release/desktop-release-fixtures.json', '.github/workflows/site.yml']
   push:
     branches: [main]
-    paths: ['website/**', 'docs/**', 'zensical.toml', 'requirements-docs.txt', '.github/workflows/site.yml']
+    paths: ['website/**', 'docs/**', 'zensical.toml', 'requirements-docs.txt', 'packaging/release/desktop-release-fixtures.json', '.github/workflows/site.yml']
   workflow_dispatch:
 
 permissions: {}

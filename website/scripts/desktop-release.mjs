@@ -5,11 +5,12 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const output = resolve(root, ".generated/desktop-release.json");
-const tagPattern = /^v(\d+\.\d+\.\d+)$/;
+const tagPattern = /^v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/;
 
 export function qualifyRelease(release) {
   if (!release || release.draft || release.prerelease || !tagPattern.test(release.tag_name ?? "")) return null;
 
+  if (release.html_url !== `https://github.com/acourtiol/sonafolio/releases/tag/${release.tag_name}`) return null;
   const version = release.tag_name.slice(1);
   const required = [
     `Sonafolio-${version}-windows-x64.exe`,
@@ -19,11 +20,11 @@ export function qualifyRelease(release) {
     "SHA256SUMS",
     "SHA256SUMS.sigstore.json",
   ];
-  if (!Array.isArray(release.assets)) return null;
+  if (!Array.isArray(release.assets) || new Set(release.assets.map(asset => asset?.name)).size !== release.assets.length) return null;
   const assets = new Map(release.assets.filter((asset) => asset?.state === "uploaded").map((asset) => [asset.name, asset]));
   if (required.some((name) => {
     const asset = assets.get(name);
-    return !asset || !Number.isSafeInteger(asset.size) || asset.size <= 0;
+    return !asset || !Number.isSafeInteger(asset.size) || asset.size <= 0 || !/^sha256:[0-9a-f]{64}$/i.test(asset.digest ?? "");
   })) return null;
 
   const links = Object.fromEntries(required.map((name) => {
@@ -40,8 +41,8 @@ export function qualifyRelease(release) {
     installers: [
       { platform: "Windows 11 · x64", name: required[0], url: links[required[0]] },
       { platform: "macOS · Apple silicon", name: required[1], url: links[required[1]] },
-      { platform: "Ubuntu · Debian", name: required[2], url: links[required[2]] },
-      { platform: "Fedora · RPM", name: required[3], url: links[required[3]] },
+      { platform: "Ubuntu 24.04 · x64", name: required[2], url: links[required[2]] },
+      { platform: "Fedora 44 · x64", name: required[3], url: links[required[3]] },
     ],
     checksums: links.SHA256SUMS,
     signature: links["SHA256SUMS.sigstore.json"],
@@ -74,7 +75,7 @@ export async function findDesktopRelease(repository, fetchPage = fetch) {
     "user-agent": "sonafolio-pages-release-discovery",
     ...(process.env.GH_TOKEN ? { authorization: `Bearer ${process.env.GH_TOKEN}` } : {}),
   };
-  for (let page = 1; ; page++) {
+  for (let page = 1; page <= 10; page++) {
     const url = new URL(`https://api.github.com/repos/${repository}/releases`);
     url.search = new URLSearchParams({ per_page: "100", page: String(page) });
     const response = await fetchReleasePage(url, headers, fetchPage);
@@ -88,6 +89,8 @@ export async function findDesktopRelease(repository, fetchPage = fetch) {
     }
     if (!response.headers.get("link")?.includes('rel="next"')) return latest;
   }
+  if (latest) return latest;
+  throw new Error("The official release feed exceeds its page limit");
 }
 
 async function main() {

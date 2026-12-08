@@ -46,44 +46,78 @@ struct GithubRelease {
 #[derive(Deserialize)]
 struct GithubAsset {
     name: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    digest: Option<String>,
+    #[serde(default)]
+    browser_download_url: String,
 }
 
-fn newest_compatible_release(
-    body: &str,
-    installer_suffix: &str,
-) -> io::Result<Option<OfficialRelease>> {
-    let releases: Vec<GithubRelease> =
-        serde_json::from_str(body).map_err(|e| io::Error::other(e.to_string()))?;
-    let mut candidates = releases
+const OFFICIAL_RELEASE_ROOT: &str = "https://github.com/acourtiol/sonafolio/releases";
+const MAX_RELEASE_PAGES: u8 = 10;
+
+fn newest_compatible_release(body: &str) -> io::Result<Option<OfficialRelease>> {
+    let releases: Vec<GithubRelease> = serde_json::from_str(body).map_err(io::Error::other)?;
+    Ok(releases
         .into_iter()
         .filter_map(|release| {
             if release.draft
                 || release.prerelease
-                || !release.tag_name.starts_with('v')
-                || release
-                    .html_url
-                    .strip_prefix("https://github.com/acourtiol/sonafolio/releases/tag/")
-                    .is_none_or(|tag| tag != release.tag_name)
+                || release.html_url != format!("{OFFICIAL_RELEASE_ROOT}/tag/{}", release.tag_name)
             {
                 return None;
             }
             let version = Version::parse(release.tag_name.strip_prefix('v')?).ok()?;
-            let installer = format!("Sonafolio-{version}-{installer_suffix}");
-            if version.pre.is_empty()
-                && version.build.is_empty()
-                && release.assets.iter().any(|asset| asset.name == installer)
+            if !version.pre.is_empty() || !version.build.is_empty() {
+                return None;
+            }
+            let names = [
+                format!("Sonafolio-{version}-windows-x64.exe"),
+                format!("Sonafolio-{version}-macos-arm64.dmg"),
+                format!("sonafolio_{version}_amd64.deb"),
+                format!("sonafolio-{version}-1.x86_64.rpm"),
+                "SHA256SUMS".to_owned(),
+                "SHA256SUMS.sigstore.json".to_owned(),
+            ];
+            let mut seen = std::collections::BTreeSet::new();
+            if release
+                .assets
+                .iter()
+                .any(|asset| !seen.insert(asset.name.as_str()))
             {
-                Some(OfficialRelease {
+                return None;
+            }
+            names
+                .iter()
+                .all(|name| {
+                    release.assets.iter().any(|asset| {
+                        &asset.name == name
+                            && asset.state == "uploaded"
+                            && asset.size > 0
+                            && asset.browser_download_url
+                                == format!(
+                                    "{OFFICIAL_RELEASE_ROOT}/download/{}/{name}",
+                                    release.tag_name
+                                )
+                            && asset
+                                .digest
+                                .as_deref()
+                                .and_then(|digest| digest.strip_prefix("sha256:"))
+                                .is_some_and(|digest| {
+                                    digest.len() == 64
+                                        && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+                                })
+                    })
+                })
+                .then_some(OfficialRelease {
                     version,
                     url: release.html_url,
                 })
-            } else {
-                None
-            }
         })
-        .collect::<Vec<_>>();
-    candidates.sort_by(|a, b| b.version.cmp(&a.version));
-    Ok(candidates.into_iter().next())
+        .max_by(|a, b| a.version.cmp(&b.version)))
 }
 
 #[cfg(test)]
@@ -91,28 +125,20 @@ mod official_release_tests {
     use super::*;
 
     #[test]
-    fn official_release_must_be_stable_and_have_the_exact_platform_installer() {
-        let body = r#"[
-            {"tag_name":"v3.0.0-rc.1","html_url":"https://github.com/acourtiol/sonafolio/releases/tag/v3.0.0-rc.1","draft":false,"prerelease":true,"assets":[{"name":"Sonafolio-3.0.0-rc.1-windows-x64.exe"}]},
-            {"tag_name":"v2.0.0","html_url":"https://github.com/acourtiol/sonafolio/releases/tag/v2.0.0","draft":false,"prerelease":false,"assets":[{"name":"Sonafolio-2.0.0-macos-arm64.dmg"}]},
-            {"tag_name":"v1.9.0","html_url":"https://github.com/acourtiol/sonafolio/releases/tag/v1.9.0","draft":false,"prerelease":false,"assets":[{"name":"Sonafolio-1.9.0-windows-x64.exe"}]},
-            {"tag_name":"release-9.0.0","html_url":"https://github.com/acourtiol/sonafolio/releases/tag/release-9.0.0","draft":false,"prerelease":false,"assets":[{"name":"Sonafolio-9.0.0-windows-x64.exe"}]}
-        ]"#;
-        let release = newest_compatible_release(body, "windows-x64.exe")
-            .unwrap()
-            .unwrap();
+    fn selects_only_the_newest_complete_release() {
+        let fixtures = include_str!("../../../packaging/release/desktop-release-fixtures.json");
+        let release = newest_compatible_release(fixtures).unwrap().unwrap();
         assert_eq!(release.version, Version::new(1, 9, 0));
         assert!(is_official_release_newer(&release, "1.8.9"));
         assert!(!is_official_release_newer(&release, "1.9.0"));
-        assert!(
-            newest_compatible_release(body, "macos-arm64.dmg")
+        let mut fixtures: Vec<Value> = serde_json::from_str(fixtures).unwrap();
+        fixtures[1]["assets"][0]["digest"] = serde_json::json!("unverified");
+        assert_eq!(
+            newest_compatible_release(&serde_json::to_string(&fixtures).unwrap())
                 .unwrap()
-                .is_some()
-        );
-        assert!(
-            newest_compatible_release(body, "wrong-installer.exe")
                 .unwrap()
-                .is_none()
+                .version,
+            Version::new(1, 8, 9)
         );
     }
 }
@@ -128,35 +154,62 @@ pub fn is_official_release_newer(release: &OfficialRelease, installed: &str) -> 
 /// This deliberately returns a release page URL: installing remains an explicit action through
 /// the signed platform installer, while Velopack remains available to managed deployments.
 pub fn latest_official_release() -> io::Result<Option<OfficialRelease>> {
-    let response = reqwest::blocking::Client::builder()
+    let client = reqwest::blocking::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("Sonafolio/", env!("CARGO_PKG_VERSION")))
         .timeout(FEED_TIMEOUT)
         .build()
-        .map_err(|e| io::Error::other(e.to_string()))?
-        .get("https://api.github.com/repos/acourtiol/sonafolio/releases?per_page=100")
-        .send()
-        .map_err(|e| io::Error::other(e.to_string()))?;
-    if response.status() == StatusCode::NOT_FOUND {
-        return Ok(None);
+        .map_err(io::Error::other)?;
+    let deadline = Instant::now() + FEED_TIMEOUT;
+    let mut latest: Option<OfficialRelease> = None;
+    for page in 1..=MAX_RELEASE_PAGES {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::from(io::ErrorKind::TimedOut));
+        }
+        let response = client
+            .get(format!(
+                "https://api.github.com/repos/acourtiol/sonafolio/releases?per_page=100&page={page}"
+            ))
+            .timeout(remaining)
+            .send()
+            .map_err(io::Error::other)?;
+        if page == 1 && response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let response = response.error_for_status().map_err(io::Error::other)?;
+        let more = response
+            .headers()
+            .get_all(reqwest::header::LINK)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .any(|value| value.contains("rel=\"next\""));
+        let mut body = String::new();
+        response
+            .take(MAX_FEED_BYTES as u64 + 1)
+            .read_to_string(&mut body)?;
+        if body.len() > MAX_FEED_BYTES {
+            return Err(invalid("The official release response is too large."));
+        }
+        if let Some(candidate) = newest_compatible_release(&body)?
+            && latest
+                .as_ref()
+                .is_none_or(|current| candidate.version > current.version)
+        {
+            latest = Some(candidate);
+        }
+        if !more {
+            return Ok(latest);
+        }
     }
-    let response = response
-        .error_for_status()
-        .map_err(|e| io::Error::other(e.to_string()))?;
-    let mut body = String::new();
-    response
-        .take(MAX_FEED_BYTES as u64 + 1)
-        .read_to_string(&mut body)?;
-    if body.len() > MAX_FEED_BYTES {
-        return Err(invalid("The official release response is too large."));
-    }
-    let installer_suffix = if cfg!(target_os = "windows") {
-        "windows-x64.exe"
-    } else {
-        "macos-arm64.dmg"
-    };
-    newest_compatible_release(&body, installer_suffix)
+    latest
+        .map(Some)
+        .ok_or_else(|| invalid("The official release feed exceeds its page limit."))
+}
+
+pub fn official_release_supported() -> bool {
+    platform_supported() || cfg!(all(target_os = "linux", target_arch = "x86_64"))
 }
 
 const PACKAGE_ID: &str = "SonafolioDesktop";

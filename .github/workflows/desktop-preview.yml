@@ -299,3 +299,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 packaging/release/publish.py dist
+
+  refresh-public-site:
+    name: Refresh the public download page
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the Pages build on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run site.yml --repo "$GITHUB_REPOSITORY" --ref main

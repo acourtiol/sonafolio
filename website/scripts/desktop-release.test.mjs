@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { findDesktopRelease, qualifyRelease } from "./desktop-release.mjs";
 
@@ -16,8 +17,9 @@ function release(version) {
   ];
   return {
     tag_name: tag,
+    html_url: `https://github.com/${repo}/releases/tag/${tag}`,
     assets: names.map((name) => ({
-      name, size: 12, state: "uploaded",
+      name, size: 12, state: "uploaded", digest: `sha256:${"1".repeat(64)}`,
       browser_download_url: `https://github.com/${repo}/releases/download/${tag}/${name}`,
     })),
   };
@@ -67,4 +69,10 @@ test("distinguishes no qualified release from a failed lookup", async () => {
     return new Response(null, { status: 429 });
   }), /GitHub returned 429/);
   assert.equal(requests, 3);
+});
+
+test("matches the desktop release qualification fixture", async () => {
+  const fixtures = JSON.parse(await readFile(new URL("../../packaging/release/desktop-release-fixtures.json", import.meta.url)));
+  const result = await findDesktopRelease(repo, async () => Response.json(fixtures));
+  assert.equal(result.version, "1.9.0");
 });

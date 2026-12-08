@@ -11,6 +11,10 @@ on:
     tags: ['chrome-v*']
   workflow_dispatch:
     inputs:
+      qualify_browser:
+        description: Run the silent real Chrome capture fixture
+        type: boolean
+        default: false
       check_store_access:
         description: Check Store credentials and item access without uploading
         type: boolean
@@ -43,6 +47,24 @@ jobs:
           path: target/Sonafolio-Chrome-Web-Store.zip
           if-no-files-found: error
           retention-days: 14
+
+  companion-smoke:
+    if: github.event_name == 'workflow_dispatch' && inputs.qualify_browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth
+          npm install --global agent-browser@0.45.0
+          agent-browser install
+      - run: xvfb-run -a node browser/chrome/tests/smoke.mjs --companion-silent
 
   submit:
     name: Verify Store access or submit release
