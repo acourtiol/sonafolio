@@ -35,8 +35,8 @@ export const nativeStatus = {
     "Sonafolio n’a pas répondu à temps. Reconnectez cet onglet.",
   ],
   "bridge-connect-failed": [
-    "Chrome could not reach the recorder. Check the recording in Sonafolio, then reconnect this tab.",
-    "Chrome n’a pas pu joindre l’enregistreur. Vérifiez l’enregistrement dans Sonafolio, puis reconnectez cet onglet.",
+    "Chrome could not reach the recorder. After updating Sonafolio, restart Chrome or use Repair Chrome connection, then reconnect this tab.",
+    "Chrome n’a pas pu joindre l’enregistreur. Après la mise à jour, redémarrez Chrome ou utilisez Réparer la connexion Chrome, puis reconnectez cet onglet.",
   ],
   "bridge-send-failed": [
     "The recorder stopped receiving tab audio. Check the recording in Sonafolio, then reconnect this tab.",

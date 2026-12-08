@@ -165,11 +165,15 @@ port.onMessage.addListener(message => {
         && c.x + c.width <= 1.00001 && c.y + c.height <= 1.00001) {
         state.crop = c;
         state.candidate = state.lastSaved = undefined;
+        send(state, "slide-settings", { cropConfirmed: true, autoSlides: !!state.automatic });
       }
       break;
     }
     case "pin": if (state.crop) sendSlide(state, "pinned", frame(state, state.crop)); break;
-    case "auto-slides": state.automatic = !!message.enabled; break;
+    case "auto-slides":
+      state.automatic = !!message.enabled && !!state.crop;
+      send(state, "slide-settings", { cropConfirmed: !!state.crop, autoSlides: state.automatic });
+      break;
   }
 });
 port.onDisconnect.addListener(() => { if (active) stop(active); });

@@ -1,5 +1,5 @@
 import { nativeConnectionError } from "./native-channel.js";
-import { providerFor, meetingCue, normalizedCrop, difference, jpegPayload, captureOptions, audioPacketSamples, AudioInputActivity } from "./capture-utils.js";
+import { providerFor, meetingCue, normalizedCrop, difference, jpegPayload, captureOptions, audioPacketSamples, pendingAudioPacketLimit, AudioInputActivity } from "./capture-utils.js";
 
 const targetId = Number(new URL(location.href).searchParams.get("tab"));
 const ui = Object.fromEntries([...document.querySelectorAll("[id]")].map(element => [element.id, element]));
@@ -136,7 +136,7 @@ function startTabAudio() {
   source.connect(audioNode).connect(silent).connect(audioContext.destination);
   audioNode.port.onmessage = async event => {
     if (phase !== "active") return;
-    if (pendingAudio >= 2) return void stop("Tab audio transport is too slow. Re-pair to continue. / Transport audio saturé, reconnectez l’onglet.");
+    if (pendingAudio >= pendingAudioPacketLimit(packetSamples)) return void stop("Tab audio transport is too slow. Re-pair to continue. / Transport audio saturé, reconnectez l’onglet.");
     pendingAudio++;
     const packet = event.data;
     audioActivity.observe(packet.pcm, performance.now());

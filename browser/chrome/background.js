@@ -80,9 +80,9 @@ function captureCommand(session, kind, payload = {}, deadline) {
   }, deadline);
 }
 
-async function selectedTab(session) {
+async function selectedTab(session, requireActive = true) {
   const tab = await chrome.tabs.get(session.id);
-  if (!tab.active || tab.url !== session.url || sessions.get(session.id) !== session) {
+  if ((requireActive && !tab.active) || tab.url !== session.url || sessions.get(session.id) !== session) {
     throw new Error("tab-changed");
   }
 }
@@ -115,7 +115,8 @@ chrome.runtime.onConnect.addListener(port => {
   port.onMessage.addListener(async message => {
     try {
       if (session.view !== port) return;
-      await selectedTab(session);
+      await selectedTab(session, message.kind !== "draft");
+      if (session.view !== port) return;
       const reply = await panelCommand(session, message);
       port.postMessage({ request: message.request, ...reply });
     } catch (error) {
@@ -131,27 +132,36 @@ async function panelCommand(session, message) {
   switch (message.kind) {
     case "hello":
     case "trust":
-      return { ...(await command(session, message.kind)), view: session.lastView };
+      return { ...(await command(session, message.kind)), view: session.lastView, draft: session.draft };
     case "snapshot": {
       if (["notes", "prep", "transcript", "summary", "ask"].includes(message.view)) session.lastView = message.view;
       const reply = await command(session, "snapshot", {
         cursor: message.cursor,
         summary: !!message.summary
       });
-      return { ...reply, media: session.media, capturing: capturing === session && !!session.binding, mode: session.mode, draft: session.draft };
+      const receipt = session.noteReceipt;
+      if (receipt && reply.noteSession === receipt.noteSession && reply.persistedRevision === receipt.revision) {
+        if (session.draft?.after === receipt.after && session.draft.revision === receipt.revision) session.draft = undefined;
+        session.noteReceipt = undefined;
+      }
+      return { ...reply, media: session.media, capturing: capturing === session && !!session.binding,
+        mode: session.mode, draft: session.draft, hints: !!session.hints, speakers: !!session.speakers,
+        cropConfirmed: !!session.cropConfirmed, autoSlides: !!session.autoSlides };
     }
     case "draft":
       session.draft = { before: message.before, after: message.after, revision: message.revision };
       return { ok: true };
     case "drop-draft":
       session.draft = undefined;
+      session.noteReceipt = undefined;
       return { ok: true };
     case "notes": {
       const draft = { before: message.before, after: message.after, revision: message.revision };
       session.draft ??= draft;
       const reply = await command(session, "notes", draft);
       if (reply.ok && session.draft?.before === draft.before && session.draft.revision === draft.revision) {
-        if (session.draft.after === draft.after) session.draft = undefined;
+        if (reply.noteSession) session.noteReceipt = { after: draft.after, revision: reply.revision, noteSession: reply.noteSession };
+        if (session.draft.after === draft.after && !reply.noteSession) session.draft = undefined;
         else {
           session.draft.before = draft.after;
           session.draft.revision = reply.revision;
@@ -164,6 +174,7 @@ async function panelCommand(session, message) {
     case "open-notebook":
       return command(session, message.kind);
     case "new-meeting": {
+      if (session.draft) return { ok: false, status: "notes-conflict" };
       const reply = await command(session, "detach");
       if (reply.ok) {
         session.ticket = undefined;
@@ -176,7 +187,7 @@ async function panelCommand(session, message) {
       return command(session, message.kind, { destination: message.destination });
     case "pause":
     case "stop":
-      if (capturing === session) await release(session);
+      if (capturing === session) await release(session, "capture-ended", false);
       return command(session, message.kind);
     case "resume": {
       const resumed = await command(session, "resume");
@@ -187,6 +198,9 @@ async function panelCommand(session, message) {
     }
     case "start":
     case "reconnect":
+      if (message.kind === "start" && !session.ticket && session.draft) {
+        return { ok: false, status: "notes-conflict" };
+      }
       if (capturing || releasing) return { ok: false, status: "another-meeting" };
       return start(session, message);
     case "legacy":
@@ -196,7 +210,8 @@ async function panelCommand(session, message) {
     case "crop":
     case "pin":
     case "auto-slides":
-      if (capturing === session && session.binding) offscreen?.postMessage(message);
+      if (capturing !== session || !session.binding || !offscreen) return { ok: false, status: "capture-unavailable" };
+      offscreen.postMessage({ ...message, generation: session.capture });
       return { ok: true };
     case "hints":
       session.hints = !!message.hints;
@@ -235,6 +250,9 @@ async function start(session, message) {
   const options = captureOptions(mode);
   const generation = crypto.randomUUID();
   session.capture = generation;
+  session.cropConfirmed = session.autoSlides = false;
+  session.startedMedia = false;
+  session.startingFresh = false;
   session.mode = mode;
   session.output = message.output || session.output || "default";
   if (!reconnect) session.allowDefault = !!message.allowDefault;
@@ -266,6 +284,7 @@ async function start(session, message) {
     });
     if (!current()) throw new Error("tab-changed");
     if (!session.ticket) {
+      session.startingFresh = !reconnect && !info.active;
       const requested = await command(session, "start", { mode });
       if (!requested.ok) throw new Error(requested.status);
       if (!current() && session.ticket) await command(session, "detach");
@@ -347,6 +366,11 @@ function offscreenMessage(port, message) {
     session.mediaReady?.(message.error);
     return;
   }
+  if (message.kind === "slide-settings") {
+    session.cropConfirmed = message.cropConfirmed;
+    session.autoSlides = message.autoSlides;
+    return;
+  }
   if (message.kind === "ended") {
     void release(session, message.status);
     return;
@@ -363,7 +387,10 @@ function offscreenMessage(port, message) {
   void captureCommand(session, message.kind, payload).then(reply => {
     if (capturing !== session || session.capture !== message.generation) return;
     if (!reply.ok && reply.status !== "rate-limited") void release(session, mediaReplyStatus(reply));
-    else port.postMessage({ kind: "ack", generation: message.generation, mediaKind: message.kind });
+    else {
+      if (reply.ok && message.kind === "audio") session.startedMedia = true;
+      port.postMessage({ kind: "ack", generation: message.generation, mediaKind: message.kind });
+    }
   }).catch(error => {
     if (capturing === session && session.capture === message.generation) {
       void release(session, transportFailure(error.message));
@@ -371,14 +398,14 @@ function offscreenMessage(port, message) {
   });
 }
 
-async function release(session, reason = "capture-ended") {
+async function release(session, reason = "capture-ended", abortUnconfirmed = true) {
   if (capturing !== session) return releasing;
-  releasing = stopCapture(session, reason);
+  releasing = stopCapture(session, reason, abortUnconfirmed);
   try { await releasing; }
   finally { releasing = undefined; }
 }
 
-async function stopCapture(session, reason) {
+async function stopCapture(session, reason, abortUnconfirmed) {
   if (capturing !== session) return;
   const generation = session.capture;
   capturing = undefined;
@@ -387,7 +414,10 @@ async function stopCapture(session, reason) {
   session.media = reason;
   session.mediaReady?.(reason);
   session.speakerLive = false;
-  offscreen?.postMessage({ kind: "stop", generation });
+  session.cropConfirmed = session.autoSlides = false;
+  const abortStartup = abortUnconfirmed && session.startingFresh && !session.startedMedia && session.ticket;
+  session.startingFresh = false;
+  try { offscreen?.postMessage({ kind: "stop", generation }); } catch {}
   try { session.view?.postMessage({ kind: "media-ended", status: reason }); } catch {}
   void chrome.action.setBadgeText({ tabId: session.id, text: "" }).catch(() => {});
   void cue(session, false).catch(() => {});
@@ -398,6 +428,12 @@ async function stopCapture(session, reason) {
     await stopped.catch(() => {});
   }
   media.close();
+  if (abortStartup) {
+    await command(session, "detach").catch(() => {});
+    session.ticket = undefined;
+    clearInterval(session.controlTimer);
+    session.controlTimer = undefined;
+  }
   await creating?.catch(() => {});
   if (offscreen) await chrome.offscreen.closeDocument().catch(() => {});
 }

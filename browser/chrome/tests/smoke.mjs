@@ -199,6 +199,12 @@ async function exerciseCompanion() {
     type: "rawKeyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39,
   }, panel.sessionId);
   assert.equal(await evaluate(panel.sessionId, "document.activeElement.id"), "tab-prep", "arrow keys skip disabled tabs");
+  await control("companion-silent", false, false, { rejectBind: true });
+  await click(panel.sessionId, "#start");
+  await waitFor(panel.sessionId, "!document.getElementById('start-form').hidden && document.getElementById('setup-status').textContent.length > 0", "failed binding returns to the Start form");
+  const afterFailure = JSON.parse(await readFile(join(profile, "companion.json"), "utf8"));
+  assert.equal(afterFailure.phase, "ready", "binding rejection detached the newly started recorder");
+  await control("companion-silent", false, false, { fault: { delayMs: 160, sequence: 4 } });
   await click(panel.sessionId, "#start");
   await waitFor(panel.sessionId, "document.getElementById('recording-status').dataset.live === 'true' && document.getElementById('reconnect').hidden", "active tab audio capture");
   assert.deepEqual(await evaluate(panel.sessionId, `['pause', 'stop'].map(id => {
@@ -220,8 +226,11 @@ async function exerciseCompanion() {
   }, panel.sessionId);
   await waitFor(panel.sessionId, "document.getElementById('tab-prep').getAttribute('aria-selected') === 'true'", "keyboard navigation to Prep");
   await click(panel.sessionId, "#tab-notes");
+  await control("companion-silent", false, false, { durableNotes: true });
   await evaluate(panel.sessionId, `(()=>{const note=document.getElementById('note');note.value='Fixture private note';note.dispatchEvent(new Event('input'));})()`);
   await waitFor(panel.sessionId, "!document.getElementById('capture-input-status').hidden && document.getElementById('capture-input-status').textContent.includes('Meeting audio · Quiet')", "separate microphone and meeting audio status");
+  await waitFor(panel.sessionId, "document.getElementById('note-status').textContent.includes('Saving')", "accepted notes await their durable receipt");
+  await control("companion-silent", false, false, { durableNotes: true, persistNotes: true });
   await waitFor(panel.sessionId, "document.getElementById('note-status').textContent.includes('Saved')", "private note acknowledgement");
   await click(panel.sessionId, "#tab-summary");
   await waitFor(panel.sessionId, "document.getElementById('recap').textContent.includes('Synthetic recap')", "local recap");

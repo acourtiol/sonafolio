@@ -116,6 +116,7 @@ const statuses = {
   "captions-live": ["Live transcript", "Transcription en direct"],
   "captions-paused": ["Transcription paused", "Transcription en pause"],
   "caption-gaps": ["Some speech may be missing from the live transcript.", "Il peut manquer des passages dans la transcription en direct."],
+  "live-captions-fell-behind": ["Live captions fell behind and may have missed speech. Try a smaller model or record audio and transcribe it later.", "Le sous-titrage en direct a pris du retard et certains passages peuvent manquer. Essayez un modèle plus léger ou enregistrez l’audio pour le transcrire plus tard."],
   "captions-unavailable": ["Live transcription is unavailable.", "La transcription en direct est indisponible."],
   "companion-thinking": ["Working on this device…", "Traitement sur cet appareil…"],
   "companion-model-unavailable": ["Local assistant setup is needed.", "Configurez l’assistant local."],
@@ -161,6 +162,8 @@ let noteBase = "";
 let noteRevision = 0;
 let noteReady = false;
 let notesSaving = false;
+let awaitingNoteReceipt = false;
+let detachedDraft = false;
 let conflict = false;
 let questionPending = false;
 let answerStatus;
@@ -308,6 +311,21 @@ function clearRecordingStatus() {
   ui["capture-input-status"].hidden = true;
 }
 
+function showDetachedDraft(draft, canDiscard) {
+  if (draft?.after === undefined) return;
+  detachedDraft = canDiscard;
+  ui.workspace.hidden = hidden;
+  ui.privacy.hidden = false;
+  ui.note.value = draft.after;
+  ui.note.readOnly = true;
+  ui["tab-notes"].disabled = false;
+  ui["use-saved"].hidden = !canDiscard;
+  ui["retry-note"].hidden = true;
+  ui["note-status"].textContent = tr("Unsaved draft. Copy it before opening a new meeting.", "Brouillon non enregistré. Copiez-le avant de démarrer une nouvelle réunion.");
+  if (hidden) updateText(ui["setup-status"], revealUnsavedNotes);
+  else select("notes");
+}
+
 async function hello() {
   const reply = await call("hello");
   if (disconnected) return;
@@ -327,6 +345,7 @@ async function hello() {
         : status(reply.status);
     updateText(ui["setup-status"], message);
     ui["start-form"].hidden = true;
+    showDetachedDraft(reply.draft, true);
     return;
   }
   ui["setup-status"].textContent = "";
@@ -354,6 +373,7 @@ async function hello() {
     if (!linked) select("prep");
   }
   if (linked && !noteReady) select(reply.view || "notes");
+  if (!linked) showDetachedDraft(reply.draft, true);
 }
 
 function disableUnavailableTabs(idle) {
@@ -380,6 +400,14 @@ async function poll() {
       }
       return;
     }
+    if (awaitingNoteReceipt && !reply.draft) {
+      awaitingNoteReceipt = false;
+      ui["note-status"].textContent = tr("Saved on this device", "Enregistré sur cet appareil");
+    }
+    ui.hints.checked = !!reply.hints;
+    ui.speakers.checked = !!reply.speakers;
+    ui.auto.checked = !!reply.autoSlides;
+    ui.pin.disabled = ui.auto.disabled = !reply.cropConfirmed;
     phase = reply.status;
     mediaActive = !!reply.capturing;
     captureMode = reply.mode || captureMode;
@@ -405,16 +433,20 @@ async function poll() {
       updateRecordingStatus(phase === "saved" ? tr("Recording saved", "Enregistrement sauvegardé") : tr("Saving…", "Enregistrement…"));
       ui["start-form"].hidden = true;
       disableUnavailableTabs(true);
-      ui.workspace.hidden = true;
-      ui.privacy.hidden = true;
+      const hasDraft = reply.draft?.after !== undefined;
+      ui.workspace.hidden = hidden || !hasDraft;
+      ui.privacy.hidden = !hasDraft;
+      if (hasDraft) showDetachedDraft(reply.draft, phase === "saved");
       return;
     }
     if (!Array.isArray(reply.rows)) return;
+    detachedDraft = false;
     ui.workspace.hidden = hidden;
     ui.privacy.hidden = false;
     disableUnavailableTabs(false);
     updateRecordingStatus(phase === "paused" ? tr("Paused", "En pause") : tr("Recording", "Enregistrement"), reply.elapsed);
-    ui["caption-status"].textContent = [status(reply.captionStatus), status(reply.speakerStatus)].filter(Boolean).join(" · ");
+    const captionStatus = reply.captionsFellBehind ? "live-captions-fell-behind" : reply.captionStatus;
+    ui["caption-status"].textContent = [status(captionStatus), status(reply.speakerStatus)].filter(Boolean).join(" · ");
     ui.prep.textContent = reply.prep || tr("Choose a meeting in Agenda to see its preparation.", "Choisissez une réunion dans l’ordre du jour.");
     cursor = reply.cursor;
     appendTranscript(reply.rows, reply.speakerSpans, reply.micName);
@@ -431,7 +463,7 @@ async function poll() {
     }
     noteReady = true;
     ui.note.readOnly = false;
-    renderAssistant(reply);
+    renderAssistant(reply, captionStatus);
   } finally { polling = false; }
 }
 
@@ -534,14 +566,16 @@ function items(list, rows) {
   list.replaceChildren(...nodes);
 }
 
-function renderAssistant(reply) {
+function renderAssistant(reply, captionStatus) {
   const recap = JSON.stringify(reply.recap);
   const answer = JSON.stringify(reply.answer);
   if (recap !== lastRecap) { lastRecap = recap; items(ui.recap, reply.recap); }
   if (answer !== lastAnswer) { lastAnswer = answer; items(ui.answer, reply.answer); }
   const time = reply.recap.length ? tr("Captured through ", "Transcrit jusqu’à ") + clock(reply.through) : "";
+  const captionWarning = ["caption-gaps", "live-captions-fell-behind"].includes(captionStatus)
+    ? status(captionStatus) : "";
   ui["summary-status"].textContent = [time, status(reply.ai || (!time ? "waiting" : "")),
-    reply.captionStatus === "caption-gaps" ? status("caption-gaps") : ""].filter(Boolean).join(" · ");
+    captionWarning].filter(Boolean).join(" · ");
   if (reply.ai || reply.answered || reply.question) questionPending = !!reply.question || reply.ai === "companion-thinking";
   ui["answer-status"].textContent = status(reply.ai || answerStatus)
     || (reply.answered && !reply.answer.length ? tr("The captured speech does not answer this question.", "La transcription disponible ne permet pas de répondre.") : "");
@@ -568,7 +602,10 @@ async function saveNote() {
   if (reply.ok) {
     noteBase = after;
     noteRevision = reply.revision;
-    ui["note-status"].textContent = tr("Saved on this device", "Enregistré sur cet appareil");
+    awaitingNoteReceipt = !!reply.noteSession && reply.persistedRevision !== reply.revision;
+    ui["note-status"].textContent = awaitingNoteReceipt
+      ? tr("Saving…", "Enregistrement…")
+      : tr("Saved on this device", "Enregistré sur cet appareil");
     if (ui.note.value !== noteBase) void saveNote();
     else if (ui["setup-status"].textContent === revealUnsavedNotes) updateText(ui["setup-status"], "");
   } else if (reply.status === "notes-conflict") {
@@ -593,6 +630,13 @@ ui["retry-note"].addEventListener("click", async () => {
   await saveNote();
 });
 ui["use-saved"].addEventListener("click", async () => {
+  if (detachedDraft && (await call("drop-draft")).ok) {
+    detachedDraft = false;
+    ui.note.value = noteBase = "";
+    awaitingNoteReceipt = false;
+    await poll();
+    return;
+  }
   const reply = await call("snapshot", { cursor, summary: false });
   if (!reply.ok || reply.notes === undefined) return;
   noteBase = ui.note.value = reply.notes;
@@ -664,8 +708,11 @@ ui.stop.addEventListener("click", async () => {
 ui["open-notebook"].addEventListener("click", () => void call("open-notebook"));
 ui["new-meeting"].addEventListener("click", async () => {
   const reply = await call("new-meeting");
-  if (!reply.ok) return;
-  linked = noteReady = false;
+  if (!reply.ok) {
+    if (reply.status === "notes-conflict") updateText(ui["setup-status"], revealUnsavedNotes);
+    return;
+  }
+  linked = noteReady = awaitingNoteReceipt = false;
   phase = undefined;
   cursor = [0, 0];
   displayedParagraphs = [];
