@@ -227,20 +227,16 @@ impl SpeechEngines {
                 let result = cx
                     .background_spawn(async move {
                         let probe = sonafolio_speech::openvino::probe(&probe_python)?;
-                        let qualified =
+                        let receipt: Option<sonafolio_speech::openvino::QualifiedDevices> =
                             probe_python
                                 .parent()
                                 .and_then(|folder| {
                                     std::fs::read(folder.join("sonafolio-qualified-devices.json"))
                                         .ok()
                                 })
-                                .and_then(|bytes| {
-                                    serde_json::from_slice::<
-                                        sonafolio_speech::openvino::QualifiedDevices,
-                                    >(&bytes)
-                                    .ok()
-                                })
-                                .and_then(|qualification| qualification.matching(&probe));
+                                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                        let qualified =
+                            receipt.and_then(|qualification| qualification.matching(&probe));
                         Ok::<_, io::Error>((probe, qualified))
                     })
                     .await;
