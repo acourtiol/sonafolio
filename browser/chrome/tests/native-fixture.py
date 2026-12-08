@@ -50,7 +50,13 @@ while True:
         elif request.get('ticket') != 'fixture-control-ticket' or state.get('document') != request['document']:
             reply.update(ok=False, status='session-needed')
         elif kind == 'bind':
-            reply.update(status='bind', approval='fixture-approval')
+            if control.get('rejectBind'):
+                reply.update(ok=False, status='session-needed')
+            else:
+                reply.update(status='bind', approval='fixture-approval')
+        elif kind == 'detach':
+            state['phase'] = 'ready'
+            reply['status'] = 'detached'
         elif kind == 'snapshot' and phase != 'saved':
             reply.update(notes=state['notes'], elapsed=12_000, revision=state['revision'],
                          rows=([{'atMs': 1000, 'endMs': 1500, 'mic': False, 'text': 'Synthetic speech'}]
@@ -74,6 +80,11 @@ while True:
             state['phase'] = 'paused'
         elif kind == 'resume':
             state['phase'] = 'recording'
+        if reply['ok'] and control.get('durableNotes') and kind in {'notes', 'snapshot'}:
+            reply.update(
+                noteSession=state['document'],
+                persistedRevision=state['revision'] if control.get('persistNotes') else 0,
+            )
         file.write_text(json.dumps(state))
     elif kind == 'pair-approved' and request.get('bindingToken') == 'fixture-approval':
         token = 'fixture-token-' + str(time.monotonic_ns())

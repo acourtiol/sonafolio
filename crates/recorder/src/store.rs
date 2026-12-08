@@ -597,6 +597,10 @@ impl SessionWriter {
         self.microphone_muted
     }
 
+    pub(crate) fn has_capture_annotations(&self) -> bool {
+        !self.moments.is_empty() || !self.slides.is_empty()
+    }
+
     pub(crate) fn discard(self) {
         let Self {
             stage,

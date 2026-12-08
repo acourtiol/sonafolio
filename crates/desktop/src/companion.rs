@@ -72,12 +72,25 @@ struct Connection {
     created_here: bool,
     bound_once: bool,
     cancelled: bool,
+    startup_deadline: Option<Instant>,
+    persisted_note_revision: Option<u64>,
+    last_submitted_note: Option<(u64, String)>,
     last_summary_view: Option<Instant>,
 }
 
 impl Connection {
     fn owns(&self, owner: &str, document: &str, url: &str) -> bool {
         self.owner == owner && self.document == document && self.url == url
+    }
+
+    fn provisional(&self, received_audio: bool) -> bool {
+        self.created_here && self.startup_deadline.is_some() && !received_audio
+    }
+
+    fn note_receipt(&self, mut response: Value) -> Value {
+        response["noteSession"] = json!(self.session);
+        response["persistedRevision"] = json!(self.persisted_note_revision);
+        response
     }
 
     fn controls_recording(&self, active_session: Option<&str>, busy: bool) -> bool {
@@ -244,10 +257,11 @@ impl Reader {
         if session.is_none() || connection.cancelled {
             self.companion.connection = None;
             if session.is_some() {
-                self.stop_from_companion(cx);
+                self.abort_chrome_start(cx);
             }
         } else {
             connection.session = session;
+            connection.startup_deadline = Some(Instant::now() + Duration::from_secs(15));
         }
     }
 
@@ -351,6 +365,9 @@ impl Reader {
                 created_here: self.recording.active.is_none(),
                 bound_once: false,
                 cancelled: false,
+                startup_deadline: None,
+                persisted_note_revision: None,
+                last_submitted_note: None,
                 session: self
                     .recording
                     .active
@@ -410,7 +427,14 @@ impl Reader {
                     }
                     return error("desktop-busy");
                 }
-                Command::Snapshot { .. } | Command::Heartbeat => return ok("saved"),
+                Command::Snapshot { .. } | Command::Heartbeat => {
+                    return self
+                        .companion
+                        .saved_connection
+                        .as_ref()
+                        .unwrap()
+                        .note_receipt(ok("saved"));
+                }
                 _ => return error("session-needed"),
             }
         }
@@ -429,18 +453,20 @@ impl Reader {
                 connection.cancelled = true;
                 return ok("detached");
             }
-            let cancel_start = connection.created_here && !connection.bound_once;
             let active = self
                 .recording
                 .active
                 .as_ref()
                 .filter(|active| connection.session.as_deref() == Some(active.session_id()));
+            let cancel_start = active.is_some_and(|active| {
+                connection.provisional(active.progress().browser_received_audio)
+            });
             self.companion.connection = None;
             self.companion.selected_prep = None;
             if let Some(active) = active {
                 active.revoke_companion_capture();
                 if cancel_start {
-                    self.stop_from_companion(cx);
+                    self.abort_chrome_start(cx);
                 }
             }
             return ok("detached");
@@ -452,15 +478,18 @@ impl Reader {
             .filter(|active| connection.session.as_deref() == Some(active.session_id()))
         else {
             return if self.recording.busy_with_audio() {
-                ok("saving")
+                connection.note_receipt(ok("saving"))
             } else {
                 error("session-needed")
             };
         };
 
         let progress = recording.progress();
+        if let Some(revision) = progress.persisted_note_revision {
+            connection.persisted_note_revision = Some(revision);
+        }
         if matches!(progress.phase, Phase::Finalizing | Phase::Transcribing) {
-            return ok("saving");
+            return connection.note_receipt(ok("saving"));
         }
         match request.command {
             Command::Heartbeat => ok("connected"),
@@ -484,7 +513,7 @@ impl Reader {
                 }).collect();
                 let (notes, revision) = self.companion_notes(cx);
                 let live = &self.companion.live;
-                json!({
+                let mut reply = json!({
                     "ok": true, "companion": 1, "status": if progress.phase == Phase::Paused { "paused" } else { "recording" },
                     "elapsed": progress.elapsed.as_millis() as u64,
                     "notes": notes, "revision": revision, "rows": rows, "cursor": next,
@@ -499,7 +528,11 @@ impl Reader {
                         && progress.remembered_voices == Some(sonafolio_recorder::RememberedVoiceStatus::Unavailable))
                         .then_some("live-speakers-unavailable"),
                     "audioState": companion_audio_state(&progress),
-                })
+                });
+                if let Some(connection) = &self.companion.connection {
+                    reply = connection.note_receipt(reply);
+                }
+                reply
             }
             Command::Notes {
                 before,
@@ -514,7 +547,27 @@ impl Reader {
                     return error("notes-conflict");
                 }
                 let (_, revision) = self.companion_notes(cx);
-                json!({"ok": true, "companion": 1, "status": "saved", "revision": revision})
+                let (Some(active), Some(input)) =
+                    (&self.recording.active, self.companion_note_input())
+                else {
+                    return error("session-needed");
+                };
+                let input = input.read(cx);
+                if let Err(error) = active.set_private_rich_notes_with_receipt(
+                    input.value(),
+                    input.formatting(),
+                    Some(revision),
+                ) {
+                    self.status = error.to_string();
+                    return crate::companion::error("notes-unavailable");
+                }
+                let response =
+                    json!({"ok": true, "companion": 1, "status": "saved", "revision": revision});
+                if let Some(connection) = &mut self.companion.connection {
+                    connection.last_submitted_note = Some((revision, after));
+                    return connection.note_receipt(response);
+                }
+                response
             }
             Command::Ask { question } => {
                 if self.ask_live(question, cx) {
@@ -524,6 +577,7 @@ impl Reader {
                 }
             }
             Command::Pause if progress.phase == Phase::Recording => {
+                connection.startup_deadline = None;
                 self.pause_or_resume(cx);
                 ok("paused")
             }
@@ -532,6 +586,7 @@ impl Reader {
                 ok("resuming")
             }
             Command::Stop => {
+                connection.startup_deadline = None;
                 self.stop_from_companion(cx);
                 ok("saving")
             }
@@ -548,8 +603,32 @@ impl Reader {
     pub(super) fn revoke_companion(&mut self, cx: &mut Context<Self>) {
         if let Some(active) = &self.recording.active {
             active.revoke_companion_capture();
+            if self
+                .companion
+                .connection
+                .as_ref()
+                .is_some_and(|connection| {
+                    connection.session.as_deref() == Some(active.session_id())
+                        && connection.provisional(active.progress().browser_received_audio)
+                })
+            {
+                self.abort_chrome_start(cx);
+            }
         }
-        self.companion.connection = None;
+        let pending_start = self.recording.active.is_none()
+            && self.recording.busy_with_audio()
+            && self
+                .companion
+                .connection
+                .as_ref()
+                .is_some_and(|connection| connection.created_here && connection.session.is_none());
+        if pending_start {
+            if let Some(connection) = &mut self.companion.connection {
+                connection.cancelled = true;
+            }
+        } else {
+            self.companion.connection = None;
+        }
         self.companion.saved_connection = None;
         self.companion.trusted.clear();
         self.companion.trust_request = None;
@@ -597,7 +676,24 @@ impl Reader {
         }
     }
 
-    pub(super) fn mark_companion_saved(&mut self, id: &str) {
+    pub(super) fn remember_companion_note_receipt(&mut self) {
+        if let (Some(active), Some(connection)) =
+            (&self.recording.active, &mut self.companion.connection)
+            && connection.session.as_deref() == Some(active.session_id())
+            && let Some(revision) = active.progress().persisted_note_revision
+        {
+            connection.persisted_note_revision = Some(revision);
+        }
+    }
+
+    pub(super) fn mark_companion_saved(&mut self, id: &str, notes: &str) {
+        if let Some(connection) = &mut self.companion.connection
+            && connection.session.as_deref() == Some(id)
+            && let Some((revision, submitted)) = &connection.last_submitted_note
+            && submitted == notes
+        {
+            connection.persisted_note_revision = Some(*revision);
+        }
         self.companion.remember_saved(id);
         self.companion.selected_prep = None;
         self.companion.desktop_tab = None;
@@ -620,17 +716,28 @@ impl Reader {
             }
             return;
         };
-        if self
-            .companion
-            .connection
-            .as_ref()
-            .is_some_and(|connection| {
-                connection.session.as_deref() == Some(active.session_id())
-                    && connection.last_contact.elapsed() > Duration::from_secs(18)
-            })
+        let progress = active.progress();
+        if let Some(connection) = &mut self.companion.connection
+            && connection.session.as_deref() == Some(active.session_id())
         {
-            active.revoke_companion_capture();
-            self.companion.connection = None;
+            if progress.browser_received_audio {
+                connection.startup_deadline = None;
+            }
+            if let Some(revision) = progress.persisted_note_revision {
+                connection.persisted_note_revision = Some(revision);
+            }
+            let startup_expired = connection.provisional(progress.browser_received_audio)
+                && connection
+                    .startup_deadline
+                    .is_some_and(|deadline| deadline <= Instant::now());
+            if startup_expired || connection.last_contact.elapsed() > Duration::from_secs(18) {
+                active.revoke_companion_capture();
+                self.companion.connection = None;
+                if startup_expired {
+                    self.abort_chrome_start(cx);
+                }
+                return;
+            }
         }
         let id = active.session_id();
         if self.companion.live.session != id {
@@ -840,6 +947,9 @@ mod ownership_tests {
             created_here: true,
             bound_once: false,
             cancelled: false,
+            startup_deadline: None,
+            persisted_note_revision: None,
+            last_submitted_note: None,
             last_summary_view: None,
         }
     }

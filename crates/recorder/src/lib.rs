@@ -88,6 +88,7 @@ pub struct RecordingOptions {
     pub calendar_series_id: Option<String>,
     pub remote: RemoteAudio,
     pub browser_companion: bool,
+    pub provisional_chrome_start: bool,
     pub microphone: Option<String>,
     pub live_captions: bool,
     pub matter_ids: Vec<String>,
@@ -130,6 +131,8 @@ pub struct Progress {
     pub remote: RemoteAudio,
     pub remote_on_resume: Option<RemoteAudio>,
     pub browser_companion: bool,
+    pub browser_received_audio: bool,
+    pub persisted_note_revision: Option<u64>,
 }
 
 impl Progress {
@@ -154,6 +157,8 @@ impl Progress {
             remote,
             remote_on_resume: None,
             browser_companion,
+            browser_received_audio: false,
+            persisted_note_revision: None,
         }
     }
 }
@@ -169,6 +174,18 @@ pub struct FinishedRecording {
     pub path: PathBuf,
     pub speech_failure: Option<String>,
 }
+
+/// A Chrome startup ended before the selected tab delivered audio.
+#[derive(Debug)]
+pub struct ProvisionalCaptureDiscarded;
+
+impl std::fmt::Display for ProvisionalCaptureDiscarded {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Chrome capture could not start.")
+    }
+}
+
+impl std::error::Error for ProvisionalCaptureDiscarded {}
 
 enum Control {
     Pause(Option<power::SleepRequest>),
@@ -193,12 +210,14 @@ enum Control {
     Notes {
         text: String,
         formatting: Option<sonafolio_notebook::RichNotes>,
+        revision: Option<u64>,
     },
     BeginTeamsSlides(StartSlides),
     SaveTeamsSlide(SaveSlide),
     TeamsSpeakerWindow(Option<TeamsWindow>),
     RememberedVoices(Option<VoiceConfig>),
     Stop,
+    DiscardProvisional,
     StopForShutdown(mpsc::SyncSender<()>),
 }
 
@@ -435,6 +454,10 @@ impl Recording {
         self.send(Control::Stop)
     }
 
+    pub fn discard_provisional_capture(&self) -> io::Result<()> {
+        self.send(Control::DiscardProvisional)
+    }
+
     /// Open a new meeting source, or schedule it for Resume while recording is paused.
     pub fn request_meeting_audio(
         &self,
@@ -579,6 +602,7 @@ impl Recording {
         self.send(Control::Notes {
             text: notes.to_owned(),
             formatting: None,
+            revision: None,
         })
     }
 
@@ -586,6 +610,15 @@ impl Recording {
         &self,
         notes: &str,
         formatting: &sonafolio_notebook::RichNotes,
+    ) -> io::Result<()> {
+        self.set_private_rich_notes_with_receipt(notes, formatting, None)
+    }
+
+    pub fn set_private_rich_notes_with_receipt(
+        &self,
+        notes: &str,
+        formatting: &sonafolio_notebook::RichNotes,
+        revision: Option<u64>,
     ) -> io::Result<()> {
         if notes.encode_utf16().count() > 100_000 {
             return Err(io::Error::new(
@@ -597,6 +630,7 @@ impl Recording {
         self.send(Control::Notes {
             text: notes.to_owned(),
             formatting: Some(formatting.clone()),
+            revision,
         })
     }
 
@@ -819,7 +853,11 @@ fn run(
             worker.commands,
             worker.pairing_approval,
         )?;
-        let inputs = Inputs::start(options.microphone.as_deref(), &clock, false)?;
+        let inputs = Inputs::start(
+            options.microphone.as_deref(),
+            &clock,
+            options.provisional_chrome_start,
+        )?;
         Ok::<_, io::Error>((Some(inputs), meeting))
     })();
     let (mut capture, mut meeting) = match setup {
@@ -865,11 +903,14 @@ fn run(
     let remote_is_native = meeting.current.is_native();
     let mut health = CaptureHealth::new(
         clock.elapsed().as_millis() as u64,
-        !writer.is_microphone_muted(),
+        !options.provisional_chrome_start && !writer.is_microphone_muted(),
         remote_is_native,
         remote_is_native,
     );
     let mut browser_audio_started = false;
+    let mut browser_received_audio = false;
+    let mut discard_provisional = false;
+    let mut waiting_to_start_microphone = options.provisional_chrome_start;
     let mut teams: Option<Arc<SlideSession>> = None;
     let mut speaker_hints = speaker_hints::Timeline::default();
     let mut native_speaker = speaker_hints::NativeSampler::default();
@@ -902,10 +943,27 @@ fn run(
                     saved_for_shutdown = Some(saved);
                     break;
                 }
-                Ok(Control::Notes { text, formatting }) => {
+                Ok(Control::DiscardProvisional) => {
+                    if meeting.current.target == RemoteTarget::Browser {
+                        discard_provisional =
+                            !browser_received_audio && !writer.has_capture_annotations();
+                        break;
+                    }
+                }
+                Ok(Control::Notes {
+                    text,
+                    formatting,
+                    revision,
+                }) => {
                     writer.notes = text;
                     writer.notes_rich = formatting;
-                    checkpoint(&mut writer, clock.elapsed(), state)?;
+                    if checkpoint(&mut writer, clock.elapsed(), state)?
+                        && let Some(revision) = revision
+                    {
+                        update(state, |progress| {
+                            progress.persisted_note_revision = Some(revision)
+                        });
+                    }
                 }
                 Ok(Control::Moment(moment)) => {
                     writer.mark_moment(moment);
@@ -1133,6 +1191,10 @@ fn run(
                             health.disable(CaptureLeg::Meeting, at_ms);
                         }
                         browser::BrowserAudioHealthEvent::Frame { at_ms, peak } => {
+                            if !browser_received_audio {
+                                browser_received_audio = true;
+                                update(state, |progress| progress.browser_received_audio = true);
+                            }
                             if !browser_audio_started {
                                 browser_audio_started = true;
                                 health.enable(CaptureLeg::Meeting, at_ms);
@@ -1146,6 +1208,30 @@ fn run(
                                 state,
                                 meeting.native.as_ref(),
                             )?;
+                        }
+                    }
+                }
+            }
+            if waiting_to_start_microphone
+                && (browser_received_audio || meeting.current.target != RemoteTarget::Browser)
+                && let Some(inputs) = &mut capture
+            {
+                waiting_to_start_microphone = false;
+                if !writer.is_microphone_muted() && !inputs.capture.microphone_is_running() {
+                    let at = clock.elapsed();
+                    match inputs.start_microphone() {
+                        Ok(selection) => {
+                            health.enable(CaptureLeg::Microphone, at.as_millis() as u64);
+                            writer.set_microphone(&selection);
+                            note_microphone(state, &mut writer, &selection, at);
+                        }
+                        Err(error) => {
+                            writer.mute_microphone(at)?;
+                            update(state, |progress| {
+                                progress.microphone_muted = true;
+                                progress.notice =
+                                    Some(format!("Could not open the microphone. {error}"));
+                            });
                         }
                     }
                 }
@@ -1296,6 +1382,11 @@ fn run(
     if let Some(window) = teams.take() {
         window.close();
     }
+    if discard_provisional {
+        fail_pending_requests(&controls, state, pending_mutes);
+        writer.discard();
+        return Err(io::Error::other(ProvisionalCaptureDiscarded));
+    }
     let elapsed = clock.elapsed();
     finish_live_voices(&mut writer, &mut speaker_hints, elapsed);
     speaker_hints.clear(elapsed.as_millis() as u64);
@@ -1367,15 +1458,16 @@ fn checkpoint(
     writer: &mut SessionWriter,
     elapsed: Duration,
     state: &Mutex<Progress>,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     if let Some(error) = writer.checkpoint(elapsed)? {
         update(state, |progress| {
             progress.notice = Some(format!(
                 "Could not save the recording recovery information. {error}"
             ))
         });
+        return Ok(false);
     }
-    Ok(())
+    Ok(true)
 }
 
 fn set_local_mute(
@@ -1777,6 +1869,8 @@ mod mute_boundary_tests {
                 remote: RemoteAudio::default(),
                 remote_on_resume: None,
                 browser_companion: false,
+                browser_received_audio: false,
+                persisted_note_revision: None,
             })),
             cancelled: Arc::new(AtomicBool::new(false)),
             pairing_code: String::new(),
@@ -1831,6 +1925,8 @@ mod mute_boundary_tests {
             remote: RemoteAudio::default(),
             remote_on_resume: None,
             browser_companion: false,
+            browser_received_audio: false,
+            persisted_note_revision: None,
         });
         let packet = |source| {
             CaptureEvent::Packet(sonafolio_capture::CapturePacket {

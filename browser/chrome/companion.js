@@ -161,6 +161,7 @@ let noteBase = "";
 let noteRevision = 0;
 let noteReady = false;
 let notesSaving = false;
+let awaitingNoteReceipt = false;
 let conflict = false;
 let questionPending = false;
 let answerStatus;
@@ -380,6 +381,14 @@ async function poll() {
       }
       return;
     }
+    if (awaitingNoteReceipt && !reply.draft) {
+      awaitingNoteReceipt = false;
+      ui["note-status"].textContent = tr("Saved on this device", "Enregistré sur cet appareil");
+    }
+    ui.hints.checked = !!reply.hints;
+    ui.speakers.checked = !!reply.speakers;
+    ui.auto.checked = !!reply.autoSlides;
+    ui.pin.disabled = ui.auto.disabled = !reply.cropConfirmed;
     phase = reply.status;
     mediaActive = !!reply.capturing;
     captureMode = reply.mode || captureMode;
@@ -405,8 +414,19 @@ async function poll() {
       updateRecordingStatus(phase === "saved" ? tr("Recording saved", "Enregistrement sauvegardé") : tr("Saving…", "Enregistrement…"));
       ui["start-form"].hidden = true;
       disableUnavailableTabs(true);
-      ui.workspace.hidden = true;
-      ui.privacy.hidden = true;
+      const hasDraft = reply.draft?.after !== undefined;
+      ui.workspace.hidden = hidden || !hasDraft;
+      ui.privacy.hidden = !hasDraft;
+      if (hasDraft) {
+        if (phase === "saved") ui["note-status"].textContent = tr("Unsaved draft. Copy it before opening a new meeting.", "Brouillon non enregistré. Copiez-le avant de démarrer une nouvelle réunion.");
+        ui.note.value = reply.draft.after;
+        ui.note.readOnly = true;
+        ui["tab-notes"].disabled = false;
+        ui["use-saved"].hidden = phase !== "saved";
+        ui["retry-note"].hidden = true;
+        if (hidden) updateText(ui["setup-status"], revealUnsavedNotes);
+        else select("notes");
+      }
       return;
     }
     if (!Array.isArray(reply.rows)) return;
@@ -568,7 +588,10 @@ async function saveNote() {
   if (reply.ok) {
     noteBase = after;
     noteRevision = reply.revision;
-    ui["note-status"].textContent = tr("Saved on this device", "Enregistré sur cet appareil");
+    awaitingNoteReceipt = !!reply.noteSession && reply.persistedRevision !== reply.revision;
+    ui["note-status"].textContent = awaitingNoteReceipt
+      ? tr("Saving…", "Enregistrement…")
+      : tr("Saved on this device", "Enregistré sur cet appareil");
     if (ui.note.value !== noteBase) void saveNote();
     else if (ui["setup-status"].textContent === revealUnsavedNotes) updateText(ui["setup-status"], "");
   } else if (reply.status === "notes-conflict") {
@@ -593,6 +616,12 @@ ui["retry-note"].addEventListener("click", async () => {
   await saveNote();
 });
 ui["use-saved"].addEventListener("click", async () => {
+  if (phase === "saved" && (await call("drop-draft")).ok) {
+    ui.note.value = noteBase = "";
+    awaitingNoteReceipt = false;
+    await poll();
+    return;
+  }
   const reply = await call("snapshot", { cursor, summary: false });
   if (!reply.ok || reply.notes === undefined) return;
   noteBase = ui.note.value = reply.notes;
@@ -664,8 +693,11 @@ ui.stop.addEventListener("click", async () => {
 ui["open-notebook"].addEventListener("click", () => void call("open-notebook"));
 ui["new-meeting"].addEventListener("click", async () => {
   const reply = await call("new-meeting");
-  if (!reply.ok) return;
-  linked = noteReady = false;
+  if (!reply.ok) {
+    if (reply.status === "notes-conflict") updateText(ui["setup-status"], revealUnsavedNotes);
+    return;
+  }
+  linked = noteReady = awaitingNoteReceipt = false;
   phase = undefined;
   cursor = [0, 0];
   displayedParagraphs = [];

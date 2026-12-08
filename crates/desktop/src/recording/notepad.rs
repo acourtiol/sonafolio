@@ -556,6 +556,19 @@ impl Reader {
         }
     }
 
+    pub(super) fn preserve_capture_draft(&mut self, cx: &mut Context<Self>) {
+        if let Some(pad) = &mut self.recording.notepad {
+            pad.generation.fetch_add(1, Ordering::SeqCst);
+            pad.pending.take();
+            if let Err(error) = pad.persist() {
+                pad.status = error.to_string();
+                self.status.clone_from(&pad.status);
+                self.recording.visible = true;
+            }
+            cx.notify();
+        }
+    }
+
     pub(super) fn finish_capture_notes(
         &mut self,
         stored: &str,

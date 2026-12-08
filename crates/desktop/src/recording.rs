@@ -2551,6 +2551,15 @@ impl Reader {
         self.stop_recording(cx);
     }
 
+    pub(super) fn abort_chrome_start(&mut self, cx: &mut Context<Self>) {
+        if let Some(active) = &self.recording.active {
+            if let Err(error) = active.discard_provisional_capture() {
+                self.status = error.to_string();
+            }
+            cx.notify();
+        }
+    }
+
     pub(super) fn start_chrome_companion(&mut self, cx: &mut Context<Self>) -> bool {
         if self.loading
             || self.recording.busy_with_audio()
@@ -3315,6 +3324,7 @@ impl Reader {
             calendar_series_id: calendar_series_id.clone(),
             remote: RemoteAudio::default(),
             browser_companion: self.recording.browser_companion,
+            provisional_chrome_start: origin == RecordingOrigin::Chrome,
             microphone: self.recording.microphone.clone(),
             live_captions: self.recording.live_captions,
             matter_ids: self.recording.matter_ids.clone(),
@@ -3490,6 +3500,7 @@ impl Reader {
                     power.track(None);
                 }
                 cx.notify();
+                reader.remember_companion_note_receipt();
                 reader.recording.active.take()
             }) else {
                 return;
@@ -3507,7 +3518,7 @@ impl Reader {
                 let keep_workspace = std::mem::take(&mut reader.recording.keep_workspace);
                 match result {
                     Ok((path, notebook, notice)) => {
-                        reader.mark_companion_saved(&notebook.id);
+                        reader.mark_companion_saved(&notebook.id, &notebook.notes);
                         reader.refresh_drive_backup_jobs(cx);
                         reader.finish_capture_notes(
                             &notebook.notes,
@@ -3535,6 +3546,17 @@ impl Reader {
                         }
                         reader.status =
                             notice.unwrap_or_else(|| language(cx).text("recording-saved").into());
+                    }
+                    Err(error)
+                        if error.get_ref().is_some_and(|cause| {
+                            cause.is::<sonafolio_recorder::ProvisionalCaptureDiscarded>()
+                        }) =>
+                    {
+                        reader.recording.visible = false;
+                        reader.status = language(cx).text("could-not-start-recording").into();
+                        reader.preserve_capture_draft(cx);
+                        reader.diagnostics.recording_ended(None);
+                        reader.continue_speaker_detection(cx);
                     }
                     Err(error) => {
                         reader.diagnostics.recording_ended(None);
@@ -3745,6 +3767,13 @@ impl Reader {
                 reader.queue_automatic_recap(&path, selected, cx);
                 if let Some(notebook) = notebook
                     && reader.local_path.as_deref() == Some(path.as_path())
+                    && !reader.editing_notebook()
+                    && !reader.loading
+                    && reader.playback.is_none()
+                    && reader
+                        .notebook
+                        .as_ref()
+                        .is_some_and(|current| current.active_version == "v1")
                 {
                     reader.show_notebook(notebook);
                 }
@@ -4046,7 +4075,6 @@ impl Reader {
             && !self.loading
             && !self.recording.visible
             && !self.recording.busy_with_audio()
-            && !self.assistant_queue.has_work()
             && !self.editing_notebook()
             && !self.editing_collection()
             && !self.settings_open
