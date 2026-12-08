@@ -1,4 +1,5 @@
 const HOST = "ai.sonafolio.meeting";
+const MAX_PCM_AGE_MS = 1000;
 
 const nativeErrors = {
   "access to the specified native messaging host is forbidden": "host-forbidden",
@@ -29,7 +30,33 @@ export const nativeStatus = {
     "The connection to Sonafolio was interrupted. Try again.",
     "La connexion à Sonafolio a été interrompue. Réessayez.",
   ],
+  "bridge-timeout": [
+    "Sonafolio did not respond in time. Reconnect this tab.",
+    "Sonafolio n’a pas répondu à temps. Reconnectez cet onglet.",
+  ],
+  "bridge-connect-failed": [
+    "Chrome could not reach the recorder. Check the recording in Sonafolio, then reconnect this tab.",
+    "Chrome n’a pas pu joindre l’enregistreur. Vérifiez l’enregistrement dans Sonafolio, puis reconnectez cet onglet.",
+  ],
+  "bridge-send-failed": [
+    "The recorder stopped receiving tab audio. Check the recording in Sonafolio, then reconnect this tab.",
+    "L’enregistreur ne reçoit plus le son de l’onglet. Vérifiez l’enregistrement dans Sonafolio, puis reconnectez cet onglet.",
+  ],
+  "bridge-reply-failed": [
+    "The recorder’s response was interrupted. Check the recording in Sonafolio, then reconnect this tab.",
+    "La réponse de l’enregistreur a été interrompue. Vérifiez l’enregistrement dans Sonafolio, puis reconnectez cet onglet.",
+  ],
 };
+
+export function mediaReplyStatus(reply) {
+  if (reply.status !== "app-unavailable") return reply.status;
+  switch (reply.bridgeFailure) {
+    case "connect": return "bridge-connect-failed";
+    case "send": return "bridge-send-failed";
+    case "reply": return "bridge-reply-failed";
+    default: return "capture-disconnected";
+  }
+}
 
 export function nativeConnectionError(message, french) {
   const code = nativeErrorCode(message);
@@ -51,7 +78,7 @@ export class NativeChannel {
   send(message, deadline = 3500) {
     if (this.#waiting.length >= 8) return Promise.reject(new Error("bridge-busy"));
     return new Promise((resolve, reject) => {
-      this.#waiting.push({ message, deadline, resolve, reject });
+      this.#waiting.push({ message, deadline, resolve, reject, queuedAt: performance.now() });
       this.#pump();
     });
   }
@@ -80,8 +107,19 @@ export class NativeChannel {
       }
     }
     const item = this.#current = this.#waiting.shift();
+    let message = item.message;
+    if (message.kind === "audio" && Number.isInteger(message.captureAgeMs)) {
+      // Include time queued behind an earlier audio packet or an image. An
+      // expired packet ends this binding rather than creating a sequence gap.
+      const captureAgeMs = message.captureAgeMs + Math.ceil(performance.now() - item.queuedAt);
+      if (captureAgeMs > MAX_PCM_AGE_MS) {
+        this.close("stale-capture");
+        return;
+      }
+      message = { ...message, captureAgeMs };
+    }
     item.timer = setTimeout(() => this.close("bridge-timeout"), item.deadline);
-    try { this.#port.postMessage(item.message); }
+    try { this.#port.postMessage(message); }
     catch (error) { this.#fail(error.message); }
   }
 

@@ -41,25 +41,39 @@ fn run(origin: Option<&str>) -> io::Result<()> {
         {
             companion(origin.unwrap_or_default(), request, &mut launched)?
         } else {
-            match transport_connect().and_then(|mut stream| {
-                stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
-                stream.write_all(&bytes)?;
-                stream.flush()?;
-                read_frame(&mut stream)?.ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "Bridge closed without a response",
-                    )
-                })
-            }) {
-                Ok(reply) => reply,
-                Err(_) => serde_json::to_vec(&Response::new_for_host(false, "app-unavailable"))
-                    .map_err(io::Error::other)?,
-            }
+            capture(&bytes)?
         };
         write_frame_bytes(&mut output, &reply)?;
     }
     Ok(())
+}
+
+fn capture(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    let unavailable = |stage: &'static str| {
+        // Keep the existing status for older extensions. Expose the stage
+        // without including private packet contents, socket paths or OS errors.
+        serde_json::to_vec(&serde_json::json!({
+            "ok": false,
+            "status": "app-unavailable",
+            "bridgeFailure": stage,
+        }))
+        .map_err(io::Error::other)
+    };
+    let Ok(mut stream) = transport_connect() else {
+        return unavailable("connect");
+    };
+    if stream
+        .write_all(&(bytes.len() as u32).to_le_bytes())
+        .and_then(|()| stream.write_all(bytes))
+        .and_then(|()| stream.flush())
+        .is_err()
+    {
+        return unavailable("send");
+    }
+    match read_frame(&mut stream) {
+        Ok(Some(reply)) => Ok(reply),
+        Ok(None) | Err(_) => unavailable("reply"),
+    }
 }
 
 fn write_frame_bytes(output: &mut impl Write, bytes: &[u8]) -> io::Result<()> {

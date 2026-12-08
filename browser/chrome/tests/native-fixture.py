@@ -96,6 +96,9 @@ while True:
             if not control.get('legacyPackets'):
                 reply['audioPacketSamples'] = 800
         elif kind == 'audio':
+            fault = control.get('fault') or {}
+            if request['sequence'] == fault.get('sequence') and fault.get('delayMs'):
+                time.sleep(fault['delayMs'] / 1000)
             pcm = base64.b64decode(request['pcmBase64'], validate=True)
             if len(pcm) not in (1600, 6400) or request['sequence'] != sequence or request['sampleOffset'] != sample_offset:
                 reply = {'ok': False, 'status': 'invalid-pcm'}

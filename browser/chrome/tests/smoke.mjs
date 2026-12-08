@@ -28,6 +28,7 @@ const id = "dpcehelioamjefefinbbbmmglebpobae";
 const root = await mkdtemp(join(tmpdir(), "sonafolio-browser-smoke-"));
 const profile = join(root, "profile");
 const hostManifest = join(profile, "NativeMessagingHosts", "ai.sonafolio.meeting.json");
+const controlFile = join(profile, "control.json");
 const session = "sonafolio-smoke-" + process.pid;
 const measurements = [];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -97,9 +98,12 @@ async function click(sessionId, selector) {
 async function targets() { return (await cdp.call("Target.getTargets")).targetInfos; }
 async function attach(targetId) { return (await cdp.call("Target.attachToTarget", { targetId, flatten: true })).sessionId; }
 async function control(sessionId, paused = false, legacyPackets = false, companion = {}) {
+  await writeControl({ sessionId, paused, legacyPackets, ...companion });
+}
+async function writeControl(settings) {
   const next = join(profile, "control.next.json");
-  await writeFile(next, JSON.stringify({ sessionId, paused, legacyPackets, ...companion }));
-  await rename(next, join(profile, "control.json"));
+  await writeFile(next, JSON.stringify(settings));
+  await rename(next, controlFile);
 }
 async function events() {
   try { return (await readFile(join(profile, "events.jsonl"), "utf8")).trim().split("\n").filter(Boolean).map(JSON.parse); }
@@ -174,7 +178,7 @@ async function openMeetingPanel(targetId) {
 }
 
 async function exerciseCompanion() {
-  await control("companion-silent");
+  await control("companion-silent", false, false, { fault: { delayMs: 160, sequence: 4 } });
   const manifest = JSON.parse(await readFile(hostManifest, "utf8"));
   await rm(hostManifest);
   const source = await callPage("https://meet.google.com/abc-defg-hij");
@@ -197,6 +201,13 @@ async function exerciseCompanion() {
   assert.equal(await evaluate(panel.sessionId, "document.activeElement.id"), "tab-prep", "arrow keys skip disabled tabs");
   await click(panel.sessionId, "#start");
   await waitFor(panel.sessionId, "document.getElementById('recording-status').dataset.live === 'true' && document.getElementById('reconnect').hidden", "active tab audio capture");
+  const delayedDeadline = Date.now() + 5000;
+  const passedDelay = async () => (await events()).some(event => event.kind === "audio" && event.fixtureAccepted && event.sequence === 8);
+  while (Date.now() < delayedDeadline && !await passedDelay()) await sleep(50);
+  assert.ok(await passedDelay(), "Audio remains ordered after a 160 ms native delay");
+  const settings = JSON.parse(await readFile(controlFile, "utf8"));
+  delete settings.fault;
+  await writeControl(settings);
   assert.ok(await evaluate(panel.sessionId, "document.documentElement.scrollWidth <= innerWidth"), "live companion fits the side panel");
   await evaluate(panel.sessionId, "document.getElementById('tab-notes').focus()");
   await cdp.call("Input.dispatchKeyEvent", {

@@ -48,6 +48,12 @@ export function captureOptions(mode = "slides") {
 }
 export function audioPacketSamples(reply) { return reply?.audioPacketSamples === 800 ? 800 : 3200; }
 
+export function pendingAudioPacketLimit(samples) {
+  // Absorb brief native delays while leaving room for control traffic in the
+  // native queue and keeping less than a second of audio in flight.
+  return samples === 800 ? 6 : 2;
+}
+
 // Keeps timestamps/levels only; never retains or logs PCM or changes the audio source.
 export class AudioInputActivity {
   constructor(now = 0) { this.startedAt = now; this.lastPacketAt = null; this.lastSoundAt = null; }

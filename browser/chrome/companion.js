@@ -80,7 +80,6 @@ if (fr) {
 }
 const statuses = {
   ...nativeStatus,
-  "bridge-timeout": nativeStatus["bridge-disconnected"],
   "bridge-busy": ["Sonafolio is busy. Try again.", "Sonafolio est occupé. Réessayez."],
   "invalid-message": ["This version uses classic capture.", "Cette version utilise la capture classique."],
   "initializing": ["Sonafolio is opening…", "Sonafolio s’ouvre…"],
@@ -93,6 +92,10 @@ const statuses = {
   "tab-changed": ["Open Sonafolio again from the meeting tab.", "Rouvrez Sonafolio depuis l’onglet de réunion."],
   "capture-unavailable": ["Tab capture is unavailable. Reconnect from this tab.", "La capture est indisponible. Reconnectez cet onglet."],
   "capture-disconnected": ["Tab disconnected. Check the microphone recording in Sonafolio.", "Onglet déconnecté. Vérifiez le micro dans Sonafolio."],
+  "audio-backpressure": ["The recorder could not keep up with tab audio. Reconnect this tab.", "L’enregistreur n’a pas pu suivre le son de l’onglet. Reconnectez cet onglet."],
+  "stale-capture": ["Tab audio arrived too late. Reconnect this tab.", "Le son de l’onglet est arrivé trop tard. Reconnectez cet onglet."],
+  "audio-binding-expired": ["The tab audio connection expired. Reconnect this tab.", "La connexion audio de l’onglet a expiré. Reconnectez cet onglet."],
+  "invalid-pcm": ["The tab sent invalid or out-of-order audio. Reconnect this tab.", "L’onglet a envoyé du son invalide ou dans le désordre. Reconnectez cet onglet."],
   "capture-ended": ["Tab capture stopped.", "Capture de l’onglet arrêtée."],
   "headset-disconnected": ["Headset disconnected. Tab capture stopped.", "Casque déconnecté. Capture arrêtée."],
   "tab-audio-active": ["Tab audio connected", "Audio de l’onglet connecté"],

@@ -14,6 +14,8 @@ mod platform {
         time::Duration,
     };
 
+    const FRAME_IO_TIMEOUT: Duration = Duration::from_secs(1);
+
     fn directory() -> PathBuf {
         std::env::temp_dir().join(format!("sonafolio-browser-{}", unsafe { libc::geteuid() }))
     }
@@ -24,7 +26,13 @@ mod platform {
     pub struct Listener(UnixListener);
     impl Listener {
         pub fn accept(&self) -> io::Result<UnixStream> {
-            self.0.accept().map(|(stream, _)| stream)
+            let (stream, _) = self.0.accept()?;
+            // macOS inherits the listener's nonblocking mode. The client can
+            // connect before its frame arrives, so wait for it with a timeout.
+            stream.set_nonblocking(false)?;
+            stream.set_read_timeout(Some(FRAME_IO_TIMEOUT))?;
+            stream.set_write_timeout(Some(FRAME_IO_TIMEOUT))?;
+            Ok(stream)
         }
     }
 
@@ -57,6 +65,37 @@ mod platform {
             let _ = stream.write_all(&[0, 0, 0, 0]);
         }
         thread::sleep(Duration::from_millis(5));
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::{io::Write, sync::mpsc};
+
+        #[test]
+        fn accepted_stream_waits_for_a_split_frame_on_a_nonblocking_listener() {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("bridge.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let mut client = UnixStream::connect(&path).unwrap();
+            let (accepted, ready) = mpsc::channel();
+            let reader = thread::spawn(move || {
+                let mut stream = Listener(listener).accept().unwrap();
+                assert_eq!(stream.read_timeout().unwrap(), Some(FRAME_IO_TIMEOUT));
+                accepted.send(()).unwrap();
+                assert_eq!(
+                    crate::read_frame(&mut stream).unwrap(),
+                    Some(b"audio".to_vec())
+                );
+            });
+            ready.recv().unwrap();
+            thread::sleep(Duration::from_millis(40));
+            client.write_all(&5_u32.to_le_bytes()).unwrap();
+            thread::sleep(Duration::from_millis(40));
+            client.write_all(b"audio").unwrap();
+            reader.join().unwrap();
+        }
     }
 }
 

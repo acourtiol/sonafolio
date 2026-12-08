@@ -1,4 +1,4 @@
-import { AudioInputActivity, difference, jpegPayload } from "./capture-utils.js";
+import { audioPacketSamples, AudioInputActivity, difference, jpegPayload, pendingAudioPacketLimit } from "./capture-utils.js";
 
 const port = chrome.runtime.connect({ name: "capture-media" });
 let active;
@@ -70,8 +70,10 @@ async function acquire(message) {
 function produce(state, samples) {
   if (state.context && !state.worklet) {
     const context = state.context;
+    const packetSamples = audioPacketSamples({ audioPacketSamples: samples });
+    const pendingLimit = pendingAudioPacketLimit(packetSamples);
     const node = state.worklet = new AudioWorkletNode(context, "sonafolio-pcm", {
-      processorOptions: { packetSamples: samples === 800 ? 800 : 3200 }
+      processorOptions: { packetSamples }
     });
     const mute = context.createGain();
     mute.gain.value = 0;
@@ -79,7 +81,7 @@ function produce(state, samples) {
     state.activity = new AudioInputActivity(performance.now());
     node.port.onmessage = ({ data }) => {
       if (active !== state) return;
-      if (state.pending >= 2) return end(state, "audio-backpressure");
+      if (state.pending >= pendingLimit) return end(state, "audio-backpressure");
       state.pending++;
       state.activity.observe(data.pcm, performance.now());
       send(state, "audio", {

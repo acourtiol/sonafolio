@@ -1,11 +1,12 @@
 import { captionSpeaker, transcriptParagraphs } from "./live-transcript.js";
-import { nativeErrorCode, nativeStatus } from "./native-channel.js";
+import { mediaReplyStatus, NativeChannel, nativeErrorCode, nativeStatus } from "./native-channel.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { providerFor, normalizedCrop, difference, jpegPayload, MAX_IMAGE_BYTES, captureOptions, audioPacketSamples, AudioInputActivity } from "./capture-utils.js";
+import { providerFor, normalizedCrop, difference, jpegPayload, MAX_IMAGE_BYTES, captureOptions, audioPacketSamples, AudioInputActivity, pendingAudioPacketLimit } from "./capture-utils.js";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import { Pcm16Chunker } from "./pcm-encoder.js";
+import { setTimeout as delay } from "node:timers/promises";
 
 test("only HTTPS Meet meeting codes and exact Teams origins are accepted", () => {
   assert.equal(providerFor("https://meet.google.com/A-bC-def/"), "Google Meet");
@@ -117,6 +118,67 @@ test("native host authorization failures have actionable English and French copy
   assert.match(nativeStatus[nativeErrorCode(forbidden)][1], /Mettez à jour.*Réparer la connexion Chrome/);
   assert.equal(nativeErrorCode("Specified native messaging host not found."), "host-missing");
   assert.equal(nativeErrorCode("unknown runtime failure"), "bridge-disconnected");
+});
+
+function fakeNativeChannel(t, disconnected) {
+  const chrome = globalThis.chrome;
+  const sent = [];
+  let reply;
+  globalThis.chrome = {
+    runtime: {
+      connectNative: () => ({
+        onMessage: { addListener: listener => { reply = listener; } },
+        onDisconnect: { addListener() {} },
+        postMessage: message => sent.push(message),
+        disconnect() {},
+      }),
+    },
+  };
+  const channel = new NativeChannel(disconnected);
+  t.after(() => {
+    channel.close();
+    globalThis.chrome = chrome;
+  });
+  return { channel, sent, acknowledge: () => reply({ ok: true }) };
+}
+
+test("short PCM packets can absorb brief native delays without reordering", async t => {
+  assert.equal(pendingAudioPacketLimit(800), 6);
+  assert.equal(pendingAudioPacketLimit(3200), 2);
+  const { channel, sent, acknowledge } = fakeNativeChannel(t);
+  const first = channel.send({ kind: "audio", sequence: 0, sampleOffset: 0, captureAgeMs: 5 });
+  const second = channel.send({ kind: "audio", sequence: 1, sampleOffset: 800, captureAgeMs: 5 });
+  await delay(120);
+  assert.equal(sent.length, 1);
+  acknowledge();
+  assert.deepEqual(sent.map(message => [message.sequence, message.sampleOffset]), [[0, 0], [1, 800]]);
+  assert.ok(sent[1].captureAgeMs >= 115, JSON.stringify(sent[1]));
+  acknowledge();
+  await Promise.all([first, second]);
+});
+
+test("an expired queued PCM packet ends the binding without skipping its sequence", async t => {
+  const reasons = [];
+  const { channel, sent, acknowledge } = fakeNativeChannel(t, reason => reasons.push(reason));
+  const first = channel.send({ kind: "audio", sequence: 0, sampleOffset: 0, captureAgeMs: 5 });
+  const stale = assert.rejects(channel.send({ kind: "audio", sequence: 1, sampleOffset: 800, captureAgeMs: 990 }), /stale-capture/);
+  const next = assert.rejects(channel.send({ kind: "audio", sequence: 2, sampleOffset: 1600, captureAgeMs: 5 }), /stale-capture/);
+  await delay(30);
+  acknowledge();
+  await Promise.all([first, stale, next]);
+  assert.deepEqual(sent.map(message => message.sequence), [0]);
+  assert.deepEqual(reasons, ["stale-capture"]);
+});
+
+test("native media diagnostics describe the IPC stage and handle older hosts", () => {
+  assert.equal(mediaReplyStatus({ status: "app-unavailable" }), "capture-disconnected");
+  assert.equal(mediaReplyStatus({ status: "no-recording" }), "no-recording");
+  for (const stage of ["connect", "send", "reply"]) {
+    const status = mediaReplyStatus({ status: "app-unavailable", bridgeFailure: stage });
+    assert.equal(status, "bridge-" + stage + "-failed");
+    assert.match(nativeStatus[status][0], /reconnect this tab/);
+    assert.match(nativeStatus[status][1], /reconnectez cet onglet/);
+  }
 });
 
 test("live transcript joins short pauses and keeps timestamps for late captions", () => {

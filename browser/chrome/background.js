@@ -1,5 +1,5 @@
 import { captureOptions, meetingCue, providerFor } from "./capture-utils.js";
-import { NativeChannel } from "./native-channel.js";
+import { mediaReplyStatus, NativeChannel, nativeStatus } from "./native-channel.js";
 
 const sessions = new Map();
 let capturing;
@@ -9,9 +9,14 @@ let releasing;
 let profile;
 const base = chrome.runtime.getURL("");
 const control = new NativeChannel();
-const media = new NativeChannel(() => {
-  if (capturing) void release(capturing, "capture-disconnected");
+const media = new NativeChannel(reason => {
+  if (capturing) void release(capturing, transportFailure(reason));
 });
+
+function transportFailure(reason) {
+  return Object.hasOwn(nativeStatus, reason) || reason === "bridge-busy" || reason === "stale-capture"
+    ? reason : "capture-disconnected";
+}
 
 chrome.action.onClicked.addListener(tab => {
   if (tab.id === undefined || !providerFor(tab.url)) {
@@ -68,11 +73,11 @@ async function command(session, kind, payload = {}) {
   return { ...reply, provider: providerFor(session.url) };
 }
 
-function captureCommand(session, kind, payload = {}) {
+function captureCommand(session, kind, payload = {}, deadline) {
   return media.send({
     version: 1, url: session.url, bindingToken: session.binding?.bindingToken,
     sessionId: session.binding?.sessionId, kind, ...payload
-  });
+  }, deadline);
 }
 
 async function selectedTab(session) {
@@ -276,14 +281,14 @@ async function start(session, message) {
     }
     if (!current() || !approval?.approval) throw new Error("capture-unavailable");
     const bound = await captureCommand(session, "pair-approved", { bindingToken: approval.approval });
-    if (!bound.ok) throw new Error(bound.status);
+    if (!bound.ok) throw new Error(mediaReplyStatus(bound));
     if (!current()) {
       await media.send({ version: 1, kind: "stop", url: session.url, bindingToken: bound.bindingToken, sessionId: bound.sessionId });
       throw new Error("tab-changed");
     }
     session.binding = bound;
     const audio = options.audio ? await captureCommand(session, "audio-start", {}, 5000) : {};
-    if (options.audio && !audio.ok) throw new Error(audio.status);
+    if (options.audio && !audio.ok) throw new Error(mediaReplyStatus(audio));
     if (!current()) throw new Error("tab-changed");
     offscreen.postMessage({ kind: "produce", generation, samples: audio.audioPacketSamples });
     session.media = options.audio ? "tab-audio-active" : "slides-active";
@@ -307,26 +312,31 @@ async function waitForSession(session, current) {
 
 async function heartbeat(session) {
   if (session.checking || capturing !== session || !session.binding) return;
+  const generation = session.capture;
+  const current = () => capturing === session && session.capture === generation && session.binding;
   session.checking = true;
   try {
     const reply = await captureCommand(session, "status");
-    if (!reply.ok) return await release(session, reply.status);
+    if (!current()) return;
+    if (!reply.ok) return await release(session, mediaReplyStatus(reply));
     const meeting = await cue(session, true);
-    if (capturing !== session || !session.binding) return;
+    if (!current()) return;
     session.missingControls = meeting?.inCall ? 0 : (session.missingControls || 0) + 1;
     if (session.missingControls >= 3) return await retire(session, "call-ended");
-    if (meeting.hint && meeting.hint !== session.lastHint) {
+    if (meeting?.hint && meeting.hint !== session.lastHint) {
       session.lastHint = meeting.hint;
       await captureCommand(session, "hint", { hint: meeting.hint });
+      if (!current()) return;
     }
-    if (session.speakers && meeting.speaker) {
-      session.speakerLive = (await captureCommand(session, "speaker", { name: meeting.speaker, captureAgeMs: 0 })).ok;
+    if (session.speakers && meeting?.speaker) {
+      const speaker = await captureCommand(session, "speaker", { name: meeting.speaker, captureAgeMs: 0 });
+      if (current()) session.speakerLive = speaker.ok;
     } else if (session.speakerLive) {
       session.speakerLive = false;
       await captureCommand(session, "speaker-clear", { captureAgeMs: 0 });
     }
-  } catch {
-    if (capturing === session) await release(session, "capture-disconnected");
+  } catch (error) {
+    if (current()) await release(session, transportFailure(error.message));
   } finally { session.checking = false; }
 }
 
@@ -352,10 +362,12 @@ function offscreenMessage(port, message) {
     : { imageBase64: message.imageBase64, width: message.width, height: message.height, captureAgeMs: message.captureAgeMs };
   void captureCommand(session, message.kind, payload).then(reply => {
     if (capturing !== session || session.capture !== message.generation) return;
-    if (!reply.ok && reply.status !== "rate-limited") void release(session, reply.status);
+    if (!reply.ok && reply.status !== "rate-limited") void release(session, mediaReplyStatus(reply));
     else port.postMessage({ kind: "ack", generation: message.generation, mediaKind: message.kind });
-  }).catch(() => {
-    if (capturing === session) void release(session, "capture-disconnected");
+  }).catch(error => {
+    if (capturing === session && session.capture === message.generation) {
+      void release(session, transportFailure(error.message));
+    }
   });
 }
 
