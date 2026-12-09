@@ -22,6 +22,7 @@ pub(crate) fn read_if_present(path: &Path) -> io::Result<Option<Vec<u8>>> {
 }
 
 pub(crate) struct StagedProjection {
+    version: String,
     relative_path: PathBuf,
     previous: Option<Vec<u8>>,
     temporary: tempfile::NamedTempFile,
@@ -129,14 +130,14 @@ fn refresh_session_projections(session: &Path) -> io::Result<bool> {
         let projected = Notebook::open_version(session, version)?;
         let staged = stage_transcript_projections(session, version, &projected)?;
         for projection in staged {
-            projection.publish(session, &versions)?;
+            projection.publish(session)?;
         }
     }
     Ok(true)
 }
 
 impl StagedProjection {
-    pub fn publish(self, session: &Path, versions: &[String]) -> io::Result<()> {
+    pub fn publish(self, session: &Path) -> io::Result<()> {
         let path = session.join(&self.relative_path);
         if read_if_present(&path)? != self.previous {
             return Err(io::Error::new(
@@ -147,7 +148,7 @@ impl StagedProjection {
         self.temporary.persist(path).map_err(|error| error.error)?;
         refresh_seals(
             session,
-            versions,
+            std::slice::from_ref(&self.version),
             &self.relative_path,
             self.previous.as_deref(),
         )
@@ -179,6 +180,7 @@ pub(crate) fn stage_transcript_projections(
         book.write_transcript(&mut temporary, format)?;
         temporary.as_file().sync_all()?;
         Ok(StagedProjection {
+            version: version.to_owned(),
             relative_path,
             previous,
             temporary,
@@ -245,6 +247,8 @@ mod tests {
             .into_iter()
             .map(|name| {
                 let bytes = fs::read(directory.join(name)).unwrap();
+                let relative = version_content_dir(version).join(name);
+                let name = relative.to_str().unwrap().replace('\\', "/");
                 serde_json::json!({
                     "name": name,
                     "sha256": hex::encode(Sha256::digest(&bytes)),
@@ -333,6 +337,31 @@ mod tests {
                 .unwrap()
                 .changed
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn legacy_projection_entries_do_not_invalidate_another_version() {
+        let directory = tempfile::tempdir().unwrap();
+        let session = finished_session(directory.path(), "meeting", true);
+        let manifest_path = session.join("versions/v2-review/manifest.json");
+        let primary: serde_json::Value = crate::read_json(&session.join("manifest.json")).unwrap();
+        let mut reviewed: serde_json::Value = crate::read_json(&manifest_path).unwrap();
+        reviewed["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(primary["files"][0].clone());
+        fs::write(&manifest_path, serde_json::to_vec(&reviewed).unwrap()).unwrap();
+        assert!(refresh_session_projections(&session).unwrap());
+        let reviewed = crate::verify_integrity(&session, "meeting", "v2-review")
+            .unwrap()
+            .unwrap();
+        assert!(reviewed.changed.is_empty());
+        let backup = directory.path().join("backup.zip");
+        crate::backup::export_backup(&session, &backup).unwrap();
+        fs::write(session.join("transcript.txt"), "altered").unwrap();
+        assert!(
+            crate::backup::export_backup(&session, &directory.path().join("altered.zip")).is_err()
         );
     }
 

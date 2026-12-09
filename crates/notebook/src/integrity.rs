@@ -77,6 +77,67 @@ pub(crate) fn sealed_files(
     session_id: &str,
     version: &str,
 ) -> io::Result<Option<Vec<SealedFile>>> {
+    let Some(mut manifest) = read_manifest(session, session_id, version)? else {
+        return Ok(None);
+    };
+    // Older imports sealed the editable notebook document alongside provenance.
+    // The backup still checks the document against its archive checksum.
+    if version == "v1"
+        && manifest
+            .files
+            .iter()
+            .any(|entry| entry.name == "notebook/import-provenance.json")
+        && manifest
+            .files
+            .iter()
+            .any(|entry| entry.name == "notebook/notebook.json")
+        && read_json::<Value>(&session.join("session.json"))?["origin"] == "transcript-import"
+        && session
+            .join("notebook/notebook.json")
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+    {
+        manifest
+            .files
+            .retain(|entry| entry.name != "notebook/notebook.json");
+    }
+
+    // The old projection refresh could add a clone of another version's entry.
+    // Accept that layout only if the projection is sealed by its declared owner.
+    let mut files = Vec::with_capacity(manifest.files.len());
+    for entry in manifest.files {
+        if let Some(owner) = projection_owner(&entry.name)
+            && owner != version
+            && (owner == "v1"
+                || read_json::<crate::Session>(&session.join("session.json"))?
+                    .versions
+                    .iter()
+                    .any(|version| version.id == owner))
+            && read_manifest(session, session_id, owner)?
+                .is_some_and(|other| other.files.iter().any(|file| file.name == entry.name))
+        {
+            continue;
+        }
+        files.push(entry);
+    }
+    if files.is_empty() {
+        return Err(invalid("Invalid session integrity seal"));
+    }
+    Ok(Some(files))
+}
+
+fn projection_owner(name: &str) -> Option<&str> {
+    if matches!(name, "transcript.md" | "transcript.txt") {
+        return Some("v1");
+    }
+    let (version, file) = name.strip_prefix("versions/")?.split_once('/')?;
+    (version != "v1"
+        && portable_component(version)
+        && matches!(file, "transcript.md" | "transcript.txt"))
+    .then_some(version)
+}
+
+fn read_manifest(session: &Path, session_id: &str, version: &str) -> io::Result<Option<Manifest>> {
     if !portable_component(version) {
         return Err(invalid("Invalid transcript version"));
     }
@@ -92,7 +153,7 @@ pub(crate) fn sealed_files(
     {
         return Err(invalid("Invalid session integrity seal"));
     }
-    Ok(Some(manifest.files))
+    Ok(Some(manifest))
 }
 
 fn manifest_path(session: &Path, version: &str) -> PathBuf {

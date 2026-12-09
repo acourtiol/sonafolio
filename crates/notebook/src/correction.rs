@@ -531,7 +531,7 @@ pub fn apply_transcript_edits<'a>(
         record(refresh_seals(session, versions, &file.name, file.original));
     }
     for projection in projections {
-        record(projection.publish(session, &edited_version));
+        record(projection.publish(session));
     }
     Ok(TextChange {
         notebook,

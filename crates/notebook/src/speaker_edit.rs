@@ -380,7 +380,7 @@ impl<'a> SpeakerDocuments<'a> {
             )
         })());
         for projection in projections {
-            record(projection.publish(self.session, &versions));
+            record(projection.publish(self.session));
         }
         Ok(TextChange {
             notebook: projected,
