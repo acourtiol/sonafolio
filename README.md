@@ -20,7 +20,7 @@ Recordings, transcripts, notes, and remembered voices stay on your computer by d
 
 ## Google Calendar and Drive
 
-Calendar linking uses Google’s read-only access to events on calendars you own. Google has verified Sonafolio’s branding. Public linking still needs Google’s approval for Calendar access. [Calendar connection guide](https://sonafolio.acourtiol.com/#calendar) · [Privacy policy](https://sonafolio.acourtiol.com/privacy/)
+Calendar linking uses Google’s read-only access to events on calendars you own. Use an official Sonafolio desktop release to connect Google Calendar from Settings → Connections. [Calendar connection guide](https://sonafolio.acourtiol.com/#calendar) · [Privacy policy](https://sonafolio.acourtiol.com/privacy/)
 
 On Windows and macOS, you can copy completed notebooks through a folder synced by Google Drive for desktop. On Linux, back up a notebook as a ZIP and move it through Drive in a browser. Sonafolio does not directly link a Google Drive account. [Drive instructions](https://sonafolio.acourtiol.com/#drive)
 

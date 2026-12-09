@@ -54,7 +54,7 @@ When the sample opens, review the recording source before recording a real meeti
 
 Open **Today** for recent meetings and your next recording. During a recording, use the private notepad and mark actions, decisions, questions, or bookmarks. Afterward, review the transcript and use **Share minutes** to choose what to export.
 
-Google has verified Sonafolio's branding. Its review of Calendar access is still pending, so Google Calendar linking is not available yet. To use Google Drive, choose a dedicated synced folder in **Settings → Shared notebooks** on Windows or macOS. On Linux, save a full backup ZIP and transfer it through the Drive website. See [Drive setup](https://sonafolio.acourtiol.com/#drive).
+In an official desktop release, open **Settings → Connections** and choose **Connect Google Calendar** to link your calendar. Sonafolio requests read-only access to events on calendars you own. To use Google Drive, choose a dedicated synced folder in **Settings → Shared notebooks** on Windows or macOS. On Linux, save a full backup ZIP and transfer it through the Drive website. See [Drive setup](https://sonafolio.acourtiol.com/#drive).
 
 ## Verify a download
 

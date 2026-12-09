@@ -18,8 +18,6 @@ Recordings and transcripts are saved in your local library. A new library starts
 
 Open **Settings → Connections** and choose **Connect Google Calendar**. Google sign-in opens in your browser. Agenda reads the next 14 days of events on calendars you own. It can use event titles and details to show upcoming meetings and prepare a brief on this computer.
 
-Google has verified Sonafolio’s branding. Public Calendar linking still needs Google’s approval for Calendar access.
-
 Select an event and choose **Prepare** to open its details. Choose **Prepare on this device** to create a brief with your local assistant. **Use in new recording** adds the event and brief to a new notebook. Disconnect Calendar from **Settings → Connections**. This clears the saved credential and unsaved Agenda data. [Calendar privacy details](https://sonafolio.acourtiol.com/privacy/#google-data)
 
 You can also choose **Use a calendar link** to subscribe with a private iCalendar address. Treat that link like a password. On **Today**, turn on **Remind me before meetings** to see a reminder in the ten minutes before a timed event while Sonafolio is open.

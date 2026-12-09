@@ -312,6 +312,11 @@ impl GoogleClient {
         Self::packaged_credentials().is_ok()
     }
 
+    /// Validates the compiled credentials against the expected release client.
+    pub fn has_packaged_client(expected_id: &str) -> bool {
+        Self::packaged_credentials().is_ok_and(|credentials| credentials.client_id == expected_id)
+    }
+
     fn packaged_credentials() -> Result<ClientCredentials> {
         let (Some(id), Some(secret)) = (
             option_env!("SONAFOLIO_GOOGLE_CLIENT_ID"),

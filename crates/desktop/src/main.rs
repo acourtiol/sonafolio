@@ -1623,9 +1623,19 @@ fn transcript_timestamp(book: &Notebook, elapsed: u64, style: TimestampStyle) ->
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-google-oauth"))
     {
-        let configured = sonafolio_google::GoogleClient::has_packaged_credentials();
+        use sonafolio_google::GoogleClient;
+
+        let configured = match std::env::var("SONAFOLIO_GOOGLE_EXPECTED_CLIENT_ID") {
+            Ok(id) => GoogleClient::has_packaged_client(&id),
+            Err(std::env::VarError::NotPresent)
+                if std::env::var("SONAFOLIO_VERIFY_GOOGLE_OAUTH").as_deref() != Ok("true") =>
+            {
+                GoogleClient::has_packaged_credentials()
+            }
+            Err(_) => false,
+        };
         if !configured {
-            eprintln!("This binary lacks a valid packaged Google Desktop OAuth client.");
+            eprintln!("The packaged Google Desktop OAuth credentials failed verification.");
         }
         std::process::exit(i32::from(!configured));
     }
