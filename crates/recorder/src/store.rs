@@ -597,6 +597,14 @@ impl SessionWriter {
         self.microphone_muted
     }
 
+    pub(crate) fn has_meeting_content(&self) -> bool {
+        self.has_meeting_media() || !self.notes.is_empty() || !self.moments.is_empty()
+    }
+
+    pub(crate) fn has_meeting_media(&self) -> bool {
+        self.remote.as_ref().is_some_and(|track| track.captured) || !self.slides.is_empty()
+    }
+
     pub(crate) fn discard(self) {
         let Self {
             stage,
@@ -1550,6 +1558,26 @@ mod tests {
             sample_rate,
             samples: vec![0.4; length],
         }
+    }
+
+    #[test]
+    fn browser_startup_only_discards_a_recording_without_meeting_content() {
+        let root = tempfile::tempdir().unwrap();
+        let mut writer = SessionWriter::new(root.path(), true, Vec::new()).unwrap();
+        writer
+            .append(
+                packet(AudioSource::Microphone, 0, 16_000, 160),
+                Duration::ZERO,
+            )
+            .unwrap();
+        assert!(!writer.has_meeting_content());
+        writer.notes = "Keep my meeting notes.".into();
+        assert!(writer.has_meeting_content());
+        writer.notes.clear();
+        writer
+            .append(packet(AudioSource::System, 40, 16_000, 160), Duration::ZERO)
+            .unwrap();
+        assert!(writer.has_meeting_content());
     }
 
     #[test]

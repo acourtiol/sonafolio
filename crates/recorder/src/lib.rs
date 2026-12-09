@@ -170,6 +170,17 @@ pub struct FinishedRecording {
     pub speech_failure: Option<String>,
 }
 
+#[derive(Debug)]
+pub struct BrowserStartupCancelled;
+
+impl std::fmt::Display for BrowserStartupCancelled {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Chrome capture ended before meeting media arrived.")
+    }
+}
+
+impl std::error::Error for BrowserStartupCancelled {}
+
 enum Control {
     Pause(Option<power::SleepRequest>),
     Resume {
@@ -184,6 +195,7 @@ enum Control {
         ack: remote::Reply,
     },
     BrowserRevoke,
+    AbortBrowserStartup,
     BrowserTabAudio {
         session_id: String,
         expires_at: Instant,
@@ -374,6 +386,10 @@ impl Recording {
 
     pub fn revoke_companion_capture(&self) {
         let _ = self.send(Control::BrowserRevoke);
+    }
+
+    pub fn abort_browser_startup(&self) -> io::Result<()> {
+        self.send(Control::AbortBrowserStartup)
     }
 
     pub fn approve_companion_capture(&self, url: &str, mode: &str) -> Option<String> {
@@ -862,6 +878,7 @@ fn run(
     let mut paused = false;
     let mut sleep_started_at = None;
     let mut saved_for_shutdown = None;
+    let mut abort_browser_startup = false;
     let remote_is_native = meeting.current.is_native();
     let mut health = CaptureHealth::new(
         clock.elapsed().as_millis() as u64,
@@ -894,6 +911,16 @@ fn run(
             }
             match command {
                 Ok(Control::Stop) | Err(TryRecvError::Disconnected) => break,
+                Ok(Control::AbortBrowserStartup) => {
+                    if let Some(browser) = &mut meeting.browser {
+                        browser.revoke();
+                        browser.drain(&mut writer, &mut speaker_hints)?;
+                    }
+                    if !writer.has_meeting_media() {
+                        abort_browser_startup = true;
+                        break;
+                    }
+                }
                 Ok(Control::StopForShutdown(saved)) => {
                     writer.marker(
                         clock.elapsed(),
@@ -1295,6 +1322,11 @@ fn run(
     })();
     if let Some(window) = teams.take() {
         window.close();
+    }
+    if outcome.is_ok() && abort_browser_startup && !writer.has_meeting_content() {
+        fail_pending_requests(&controls, state, pending_mutes);
+        writer.discard();
+        return Err(io::Error::other(BrowserStartupCancelled));
     }
     let elapsed = clock.elapsed();
     finish_live_voices(&mut writer, &mut speaker_hints, elapsed);

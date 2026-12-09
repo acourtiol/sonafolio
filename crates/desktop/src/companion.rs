@@ -244,7 +244,7 @@ impl Reader {
         if session.is_none() || connection.cancelled {
             self.companion.connection = None;
             if session.is_some() {
-                self.stop_from_companion(cx);
+                self.abort_chrome_start(cx);
             }
         } else {
             connection.session = session;
@@ -429,7 +429,7 @@ impl Reader {
                 connection.cancelled = true;
                 return ok("detached");
             }
-            let cancel_start = connection.created_here && !connection.bound_once;
+            let cancel_start = connection.created_here;
             let active = self
                 .recording
                 .active
@@ -438,9 +438,10 @@ impl Reader {
             self.companion.connection = None;
             self.companion.selected_prep = None;
             if let Some(active) = active {
-                active.revoke_companion_capture();
                 if cancel_start {
-                    self.stop_from_companion(cx);
+                    self.abort_chrome_start(cx);
+                } else {
+                    active.revoke_companion_capture();
                 }
             }
             return ok("detached");

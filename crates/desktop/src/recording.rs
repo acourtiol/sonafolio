@@ -2551,6 +2551,17 @@ impl Reader {
         self.stop_recording(cx);
     }
 
+    pub(super) fn abort_chrome_start(&mut self, cx: &mut Context<Self>) {
+        self.sync_capture_notes(cx);
+        if let Some(recording) = &self.recording.active {
+            if let Err(error) = recording.abort_browser_startup() {
+                self.status = error.to_string();
+            }
+            self.recording.keep_workspace = true;
+            cx.notify();
+        }
+    }
+
     pub(super) fn start_chrome_companion(&mut self, cx: &mut Context<Self>) -> bool {
         if self.loading
             || self.recording.busy_with_audio()
@@ -3537,6 +3548,16 @@ impl Reader {
                             notice.unwrap_or_else(|| language(cx).text("recording-saved").into());
                     }
                     Err(error) => {
+                        if error.get_ref().is_some_and(|cause| {
+                            cause.is::<sonafolio_recorder::BrowserStartupCancelled>()
+                        }) {
+                            reader.recording.visible = false;
+                            reader.finish_capture_notes("", None, cx);
+                            reader.diagnostics.recording_ended(None);
+                            reader.continue_speaker_detection(cx);
+                            cx.notify();
+                            return;
+                        }
                         reader.diagnostics.recording_ended(None);
                         reader.note_io_error(crate::diagnostics::Operation::SaveRecording, &error);
                         reader.status = error.to_string();
