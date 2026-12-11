@@ -118,6 +118,16 @@ pub(super) fn run(
         std::thread::sleep(POLL);
     }
 
+    if let Some(expected) = runtime.expected_backend {
+        let diagnostic = read_tail(&stderr_path, 64 * 1024).unwrap_or_default();
+        let observed = observed_backend(runtime, &diagnostic);
+        if observed != expected {
+            return Err(SummaryError::Startup(format!(
+                "The local model server reported {observed} instead of the selected {expected} backend."
+            )));
+        }
+    }
+
     let mut curl_command = Command::new(curl_path()?);
     curl_command
         .args([

@@ -1108,11 +1108,14 @@ mod tests {
             let route = setup
                 .assistant_route(default, setup.model().unwrap(), task, false)
                 .unwrap();
-            (route.primary.0, route.fallback.map(|(engine, _)| engine))
+            (
+                route.primary.0,
+                route.fallbacks.first().map(|(engine, _)| *engine),
+            )
         };
         assert_eq!(
             route(&setup, AssistantTask::Question),
-            (Compute::Vulkan, Some(Compute::Cpu))
+            (Compute::Vulkan, Some(Compute::Cuda))
         );
         assert_eq!(
             route(&setup, AssistantTask::Summary),

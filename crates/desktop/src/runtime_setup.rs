@@ -77,7 +77,7 @@ type InstalledEngine<'a> = (Compute, &'a Path);
 
 struct AssistantRoute<'a> {
     primary: InstalledEngine<'a>,
-    fallback: Option<InstalledEngine<'a>>,
+    fallbacks: Vec<InstalledEngine<'a>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -411,9 +411,10 @@ impl LocalSetup {
         }
         if self.semantic.enabled
             && self.embedding_model().is_none()
-            && let Some(model) = EmbeddingModel::ALL
-                .into_iter()
-                .find(|model| self.inventory.available_ram >= model.bytes() * 2 + GIB)
+            && let Some(model) = self
+                .semantic
+                .model
+                .or_else(|| self.automatic_embedding_models().into_iter().next())
         {
             resources.push(Resource::EmbeddingModel(model));
         }
@@ -433,14 +434,29 @@ impl LocalSetup {
             return None;
         }
         let (model, weights) = self.embedding_model()?;
-        let (executable, gpu_backend) = self.embedding_engine_for(model)?;
+        self.embedding_engine_for(model)?;
         let cpu_executable = self.embedding_engine()?.to_owned();
+        let accelerators = if self
+            .custom
+            .executable
+            .as_deref()
+            .is_some_and(embedding_engine)
+        {
+            Vec::new()
+        } else {
+            ordered_engines(self.embedding_candidates(model), |backend| {
+                self.inventory.benchmarks.search_ms(backend, model)
+            })
+            .into_iter()
+            .filter(|(backend, _)| *backend != Compute::Cpu)
+            .map(|(backend, path)| (backend, path.to_owned()))
+            .collect()
+        };
         Some(semantic_search::Configuration {
-            executable,
+            accelerators,
             cpu_executable,
             weights: weights.to_owned(),
             model,
-            gpu_backend,
             device: self.inventory.device.clone(),
         })
     }
@@ -454,27 +470,22 @@ impl LocalSetup {
         {
             return Some((path.to_owned(), None));
         }
-        let engines: Vec<_> = self.embedding_candidates(model).collect();
-        let measured = self
-            .inventory
-            .benchmarks
-            .preferred_engine(engines.iter().copied(), |backend| {
-                self.inventory.benchmarks.search_ms(backend, model)
-            });
-        measured
-            .map(|(engine, _)| engine)
-            .or_else(|| engines.first().copied())
-            .or_else(|| {
-                (self.semantic.model == Some(model))
-                    .then(|| self.embedding_engine().map(|path| (Compute::Cpu, path)))
-                    .flatten()
-            })
-            .map(|(backend, path)| {
-                (
-                    path.to_owned(),
-                    (backend != Compute::Cpu).then_some(backend),
-                )
-            })
+        ordered_engines(self.embedding_candidates(model), |backend| {
+            self.inventory.benchmarks.search_ms(backend, model)
+        })
+        .into_iter()
+        .next()
+        .or_else(|| {
+            (self.semantic.model == Some(model))
+                .then(|| self.embedding_engine().map(|path| (Compute::Cpu, path)))
+                .flatten()
+        })
+        .map(|(backend, path)| {
+            (
+                path.to_owned(),
+                (backend != Compute::Cpu).then_some(backend),
+            )
+        })
     }
 
     fn embedding_candidates(
@@ -527,6 +538,18 @@ impl LocalSetup {
         if let Some(model) = self.semantic.model {
             return installed(model);
         }
+        self.automatic_embedding_models()
+            .into_iter()
+            .filter_map(installed)
+            .min_by_key(|(model, _)| {
+                self.embedding_engine_for(*model)
+                    .map_or((true, Device::Cpu), |(_, backend)| {
+                        (false, device_priority(backend.unwrap_or(Compute::Cpu)))
+                    })
+            })
+    }
+
+    fn automatic_embedding_models(&self) -> Vec<EmbeddingModel> {
         let order = if self.inventory.available_ram >= 8 * GIB {
             [
                 EmbeddingModel::Qwen3,
@@ -547,14 +570,6 @@ impl LocalSetup {
             }
         }
         eligible
-            .into_iter()
-            .filter_map(installed)
-            .min_by_key(|(model, _)| {
-                self.embedding_engine_for(*model)
-                    .map_or((true, Device::Cpu), |(_, backend)| {
-                        (false, device_priority(backend.unwrap_or(Compute::Cpu)))
-                    })
-            })
     }
 
     pub fn render_semantic_search(&self, cx: &mut Context<Reader>) -> impl IntoElement {
@@ -817,7 +832,7 @@ impl LocalSetup {
         if self.compute == default.0 || default.0 == Compute::Automatic {
             return Some(AssistantRoute {
                 primary: default,
-                fallback: None,
+                fallbacks: Vec::new(),
             });
         }
 
@@ -836,38 +851,27 @@ impl LocalSetup {
                 )
             })
         };
-        let eligible = || {
-            self.automatic_engines()
-                .filter(move |(backend, _)| needed <= self.engine_budget(*backend))
-                .filter(|(backend, _)| {
-                    !model.0.is_some_and(|model| {
-                        self.inventory
-                            .benchmarks
-                            .has_generation(*backend, model, task)
-                            && measured(*backend).is_none()
-                    })
+        let eligible = self
+            .automatic_engines()
+            .filter(move |(backend, _)| needed <= self.engine_budget(*backend))
+            .filter(|(backend, _)| {
+                !model.0.is_some_and(|model| {
+                    self.inventory
+                        .benchmarks
+                        .has_generation(*backend, model, task)
+                        && measured(*backend).is_none()
                 })
-                .filter(|(backend, _)| {
-                    !live
-                        || measured(*backend)
-                            .is_none_or(|ms| u128::from(ms) <= LIVE_ASSISTANT_ATTEMPT.as_millis())
-                })
-        };
-        let pick = |exclude| {
-            let candidates = || eligible().filter(|engine| Some(*engine) != exclude);
-            self.inventory
-                .benchmarks
-                .preferred_engine(candidates(), measured)
-                .map(|(engine, _)| engine)
-                .or_else(|| candidates().next())
-        };
-        let primary = pick(None)?;
-        // The inference job has one startup retry. Keep an independent CPU
-        // route available when offload fails because of the driver or device.
-        let fallback = eligible()
-            .find(|engine| engine.0 == Compute::Cpu && *engine != primary)
-            .or_else(|| pick(Some(primary)));
-        Some(AssistantRoute { primary, fallback })
+            })
+            .filter(|(backend, _)| {
+                !live
+                    || measured(*backend)
+                        .is_none_or(|ms| u128::from(ms) <= LIVE_ASSISTANT_ATTEMPT.as_millis())
+            });
+        let mut ordered = ordered_engines(eligible, measured).into_iter();
+        Some(AssistantRoute {
+            primary: ordered.next()?,
+            fallbacks: ordered.collect(),
+        })
     }
 
     fn recommended_engine(&self) -> Option<&'static Package> {
@@ -878,9 +882,10 @@ impl LocalSetup {
                 .inventory
                 .acceleration
                 .iter()
-                .map(|&(backend, _)| backend)
-                .chain([Compute::Cpu, Compute::Metal])
-                .find_map(package_for);
+                .filter_map(|&(backend, _)| package_for(backend))
+                .min_by_key(|package| device_priority(package.backend))
+                .or_else(|| package_for(Compute::Metal))
+                .or_else(|| package_for(Compute::Cpu));
         }
         package_for(self.compute).or_else(|| {
             // Apple ships a single assistant executable for GPU offload and CPU-only use.
@@ -989,8 +994,8 @@ impl LocalSetup {
     fn assistant_for_task(&self, task: AssistantTask, live: bool) -> Option<AssistantEngine> {
         let (route, choice, model) = self.routed_assistant(task, live)?;
         let mut runtime = assistant_runtime(route.primary.0, route.primary.1);
-        if let Some((backend, executable)) = route.fallback {
-            runtime = runtime.with_local_startup_fallback(executable, cpu_layers(backend));
+        for (backend, executable) in route.fallbacks {
+            runtime = runtime.with_startup_fallback(assistant_runtime(backend, executable));
         }
         Some(AssistantEngine {
             runtime,
@@ -1459,6 +1464,20 @@ fn device_priority(backend: Compute) -> Device {
     reported_device(backend.as_str()).unwrap_or(Device::Cpu)
 }
 
+fn ordered_engines<'a>(
+    engines: impl Iterator<Item = InstalledEngine<'a>>,
+    measured: impl Fn(Compute) -> Option<u64>,
+) -> Vec<InstalledEngine<'a>> {
+    let mut engines: Vec<_> = engines.collect();
+    engines.sort_by_cached_key(|(backend, _)| {
+        (
+            device_priority(*backend),
+            measured(*backend).unwrap_or(u64::MAX),
+        )
+    });
+    engines
+}
+
 fn cpu_layers(backend: Compute) -> Option<u32> {
     (backend == Compute::Cpu).then_some(0)
 }
@@ -1466,6 +1485,12 @@ fn cpu_layers(backend: Compute) -> Option<u32> {
 fn assistant_runtime(backend: Compute, executable: &Path) -> SummaryRuntime {
     let mut runtime = SummaryRuntime::new(executable);
     runtime.gpu_layers = cpu_layers(backend);
+    if matches!(
+        reported_device(backend.as_str()),
+        Some(Device::Npu | Device::Gpu)
+    ) {
+        runtime = runtime.expecting_backend(backend.as_str());
+    }
     if backend == Compute::Cuda {
         runtime.with_cuda_preference()
     } else {
@@ -2018,6 +2043,28 @@ mod tests {
     }
 
     #[test]
+    fn recommended_embeddings_follow_memory_priority_and_explicit_selection() {
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        let recommendation = |setup: &LocalSetup| {
+            setup
+                .onboarding_download_resources([])
+                .into_iter()
+                .find_map(|resource| match resource {
+                    Resource::EmbeddingModel(model) => Some(model),
+                    _ => None,
+                })
+        };
+        setup.inventory.available_ram = 4 * GIB;
+        assert_eq!(recommendation(&setup), Some(EmbeddingModel::Gemma));
+        setup.inventory.available_ram = 16 * GIB;
+        assert_eq!(recommendation(&setup), Some(EmbeddingModel::Qwen3));
+        setup.priority = Priority::Speed;
+        assert_eq!(recommendation(&setup), Some(EmbeddingModel::Gemma));
+        setup.semantic.model = Some(EmbeddingModel::BgeM3);
+        assert_eq!(recommendation(&setup), Some(EmbeddingModel::BgeM3));
+    }
+
+    #[test]
     fn automatic_skips_accelerators_without_a_host_assistant_package() {
         let mut setup = LocalSetup::from_preferences(&Preferences::default());
         setup.inventory.acceleration = vec![(Compute::FastFlowLmNpu, 8 * GIB)];
@@ -2072,6 +2119,23 @@ mod tests {
     }
 
     #[test]
+    fn trial_order_keeps_unmeasured_accelerators_ahead_of_cpu() {
+        let cpu = (Compute::Cpu, Path::new("cpu"));
+        let measured_gpu = (Compute::Vulkan, Path::new("vulkan"));
+        let unmeasured_gpu = (Compute::Cuda, Path::new("cuda"));
+        let npu = (Compute::OpenVinoNpu, Path::new("openvino"));
+        let routes = ordered_engines(
+            [cpu, unmeasured_gpu, measured_gpu, npu].into_iter(),
+            |backend| match backend {
+                Compute::Cpu => Some(10),
+                Compute::Vulkan => Some(100),
+                _ => None,
+            },
+        );
+        assert_eq!(routes, [npu, measured_gpu, unmeasured_gpu, cpu]);
+    }
+
+    #[test]
     fn automatic_gpu_only_install_fits_models_and_retains_a_cpu_fallback() {
         let directory = tempfile::tempdir().unwrap();
         let executable = directory.path().join("llama-server.exe");
@@ -2110,7 +2174,7 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(route.primary, primary);
-            assert_eq!(route.fallback, Some(cpu));
+            assert_eq!(route.fallbacks, [cpu]);
         }
     }
 
@@ -2171,7 +2235,7 @@ mod tests {
         setup.inventory.embedding_models = vec![(large, large_weights), (model, weights)];
         setup.inventory.assistant_engines = vec![
             (Compute::Cpu, cpu),
-            (Compute::Rocm, rocm),
+            (Compute::Rocm, rocm.clone()),
             (Compute::Vulkan, vulkan.clone()),
         ];
         let budget = model.bytes() + GIB;
@@ -2179,12 +2243,14 @@ mod tests {
         setup.inventory.acceleration = vec![(Compute::Vulkan, budget), (Compute::Rocm, budget)];
         let config = setup.semantic_configuration().unwrap();
         assert_eq!(config.model, model);
-        assert_eq!(config.executable, vulkan);
-        assert_eq!(config.gpu_backend, Some(Compute::Vulkan));
+        assert_eq!(
+            config.accelerators,
+            [(Compute::Vulkan, vulkan), (Compute::Rocm, rocm)]
+        );
         setup.semantic.model = Some(large);
         let pinned = setup.semantic_configuration().unwrap();
         assert_eq!(pinned.model, large);
-        assert_eq!(pinned.gpu_backend, None);
+        assert!(pinned.accelerators.is_empty());
     }
 
     #[test]

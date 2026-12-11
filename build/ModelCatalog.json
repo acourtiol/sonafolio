@@ -270,7 +270,7 @@
       "nativeCtx": 2048,
       "dimensions": 256,
       "qualityTier": 1,
-      "description": "Q8_0. CPU text retrieval with a compact 256-dimensional search index.",
+      "description": "Q8_0. Multilingual text retrieval with a compact 256-dimensional search index.",
       "speedTier": 4
     },
     {
@@ -286,7 +286,7 @@
       "nativeCtx": 32768,
       "dimensions": 512,
       "qualityTier": 2,
-      "description": "Q8_0. CPU text retrieval with a 512-dimensional index and higher memory use.",
+      "description": "Q8_0. Multilingual text retrieval with a 512-dimensional search index.",
       "speedTier": 3
     },
     {
@@ -302,7 +302,7 @@
       "nativeCtx": 8192,
       "dimensions": 1024,
       "qualityTier": 2,
-      "description": "Q8_0. Multilingual CPU retrieval, full 1024-dimensional dense index. Higher RAM and index size than compact search; this helper caps inputs at 2048 tokens. Dense retrieval only; no sparse or ColBERT heads.",
+      "description": "Q8_0. Multilingual retrieval with a 1024-dimensional dense index. The app caps inputs at 2048 tokens.",
       "speedTier": 3
     },
     {

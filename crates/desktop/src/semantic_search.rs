@@ -33,11 +33,10 @@ const MAX_QUERY_BYTES: usize = 1800;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Configuration {
-    pub executable: PathBuf,
+    pub accelerators: Vec<(Compute, PathBuf)>,
     pub cpu_executable: PathBuf,
     pub weights: PathBuf,
     pub model: EmbeddingModel,
-    pub gpu_backend: Option<Compute>,
     pub device: String,
 }
 
@@ -166,9 +165,9 @@ impl Drop for Worker {
 
 struct Loaded {
     configuration: Configuration,
-    stamp: [Option<SystemTime>; 3],
+    stamp: Vec<Option<SystemTime>>,
     session: Session,
-    using_gpu: bool,
+    accelerator: Option<usize>,
 }
 
 fn run_worker(mailbox: &Mailbox) {
@@ -363,11 +362,12 @@ fn connection<'a>(
     config: &Configuration,
     cancel: &AtomicBool,
 ) -> Result<&'a mut Session, SummaryError> {
-    let stamp = [
-        modified(&config.executable),
-        modified(&config.cpu_executable),
-        modified(&config.weights),
-    ];
+    let stamp: Vec<_> = config
+        .accelerators
+        .iter()
+        .map(|(_, path)| modified(path))
+        .chain([modified(&config.cpu_executable), modified(&config.weights)])
+        .collect();
     if !loaded.as_ref().is_some_and(|loaded| {
         loaded.configuration == *config
             && loaded.stamp == stamp
@@ -381,55 +381,12 @@ fn connection<'a>(
                 SummaryError::Generation("The local search model could not be verified.".into())
             }
         })?;
-        let gpu = if let Some(backend) = config.gpu_backend {
-            let signature = parity_signature(config, backend);
-            Session::start_with_gpu_offload(
-                &config.executable,
-                &config.weights,
-                config.model.into(),
-                config.model.dimensions(),
-                backend,
-                cancel,
-            )
-            .and_then(|mut session| {
-                if !session.reports_gpu_backend(backend) {
-                    return Err(SummaryError::Generation(
-                        "The local embedding server did not confirm the requested graphics backend.".into(),
-                    ));
-                }
-                let attestation = signature.map(|signature| ParityAttestation {
-                    configuration: config.clone(),
-                    signature,
-                    devices: session.gpu_devices().to_vec(),
-                });
-                if !attestation.as_ref().is_some_and(parity_cached) {
-                    // Release the cache lock while the two servers compare fixture vectors.
-                    session.verify_gpu_parity(&config.cpu_executable, &config.weights, cancel)?;
-                    if let Some(attestation) = attestation
-                        && parity_signature(config, backend).as_ref()
-                            == Some(&attestation.signature)
-                    {
-                        *PARITY_ATTESTATION
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner()) = Some(attestation);
-                    }
-                }
-                Ok(session)
-            })
-            .ok()
-        } else {
-            None
-        };
-        let using_gpu = gpu.is_some();
-        let session = match gpu {
-            Some(session) => session,
-            None => cpu_session(config, cancel)?,
-        };
+        let (session, accelerator) = next_session(config, 0, cancel)?;
         *loaded = Some(Loaded {
             configuration: config.clone(),
             stamp,
             session,
-            using_gpu,
+            accelerator,
         });
     }
     Ok(&mut loaded.as_mut().expect("the local model is ready").session)
@@ -445,6 +402,62 @@ fn cpu_session(config: &Configuration, cancel: &AtomicBool) -> Result<Session, S
     )
 }
 
+fn next_session(
+    config: &Configuration,
+    start: usize,
+    cancel: &AtomicBool,
+) -> Result<(Session, Option<usize>), SummaryError> {
+    for (index, (backend, executable)) in config.accelerators.iter().enumerate().skip(start) {
+        check(cancel)?;
+        match accelerated_session(config, *backend, executable, cancel) {
+            Ok(session) => return Ok((session, Some(index))),
+            Err(SummaryError::Cancelled) => return Err(SummaryError::Cancelled),
+            Err(_) => {}
+        }
+    }
+    check(cancel)?;
+    cpu_session(config, cancel).map(|session| (session, None))
+}
+
+fn accelerated_session(
+    config: &Configuration,
+    backend: Compute,
+    executable: &Path,
+    cancel: &AtomicBool,
+) -> Result<Session, SummaryError> {
+    let signature = parity_signature(config, backend, executable);
+    let mut session = Session::start_with_gpu_offload(
+        executable,
+        &config.weights,
+        config.model.into(),
+        config.model.dimensions(),
+        backend,
+        cancel,
+    )?;
+    if !session.reports_gpu_backend(backend) {
+        return Err(SummaryError::Generation(
+            "The local embedding server did not confirm the requested graphics backend.".into(),
+        ));
+    }
+    let attestation = signature.map(|signature| ParityAttestation {
+        configuration: config.clone(),
+        signature,
+        devices: session.gpu_devices().to_vec(),
+    });
+    if !attestation.as_ref().is_some_and(parity_cached) {
+        session.verify_gpu_parity(&config.cpu_executable, &config.weights, cancel)?;
+        if let Some(attestation) = attestation
+            && parity_signature(config, backend, executable).as_ref()
+                == Some(&attestation.signature)
+        {
+            *PARITY_ATTESTATION
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = Some(attestation);
+        }
+    }
+    Ok(session)
+}
+
 fn embed(
     loaded: &mut Option<Loaded>,
     config: &Configuration,
@@ -452,12 +465,19 @@ fn embed(
     texts: &[&str],
     cancel: &AtomicBool,
 ) -> Result<Vec<Vec<f32>>, SummaryError> {
-    let result = connection(loaded, config, cancel)?.embed(kind, texts, cancel);
-    if result
-        .as_ref()
-        .is_err_and(|e| !matches!(e, SummaryError::Cancelled))
-        && let Some(loaded) = loaded.as_mut().filter(|loaded| loaded.using_gpu)
-    {
+    connection(loaded, config, cancel)?;
+    loop {
+        let active = loaded.as_mut().expect("the local model is ready");
+        let result = active.session.embed(kind, texts, cancel);
+        let Some(index) = active.accelerator.filter(|_| {
+            result
+                .as_ref()
+                .is_err_and(|error| !matches!(error, SummaryError::Cancelled))
+        }) else {
+            return result;
+        };
+        let stamp = std::mem::take(&mut active.stamp);
+        *loaded = None;
         let mut attestation = PARITY_ATTESTATION
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -468,11 +488,14 @@ fn embed(
             *attestation = None;
         }
         drop(attestation);
-        loaded.session = cpu_session(config, cancel)?;
-        loaded.using_gpu = false;
-        return loaded.session.embed(kind, texts, cancel);
+        let (session, accelerator) = next_session(config, index + 1, cancel)?;
+        *loaded = Some(Loaded {
+            configuration: config.clone(),
+            stamp,
+            session,
+            accelerator,
+        });
     }
-    result
 }
 
 fn parity_cached(attestation: &ParityAttestation) -> bool {
@@ -483,7 +506,7 @@ fn parity_cached(attestation: &ParityAttestation) -> bool {
         == Some(attestation)
 }
 
-fn parity_signature(config: &Configuration, backend: Compute) -> Option<String> {
+fn parity_signature(config: &Configuration, backend: Compute, executable: &Path) -> Option<String> {
     let identity = format!(
         "embedding-parity-v1|{}|{}|{}|{}",
         backend.as_str(),
@@ -492,7 +515,7 @@ fn parity_signature(config: &Configuration, backend: Compute) -> Option<String> 
         config.device,
     );
     let cpu = local_engine_signature(&config.cpu_executable, &config.weights, &identity).ok()?;
-    local_engine_signature(&config.executable, &config.weights, &cpu).ok()
+    local_engine_signature(executable, &config.weights, &cpu).ok()
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
@@ -577,32 +600,38 @@ mod tests {
     #[test]
     fn embedding_attestation_changes_with_driver_backend_or_model_file() {
         let temporary = tempfile::tempdir().unwrap();
+        let accelerator = temporary.path().join("llama-server");
         let config = Configuration {
-            executable: temporary.path().join("llama-server"),
+            accelerators: vec![(Compute::Cuda, accelerator.clone())],
             cpu_executable: temporary.path().join("cpu/llama-server"),
             weights: temporary.path().join("weights.gguf"),
             model: EmbeddingModel::Qwen3,
-            gpu_backend: Some(Compute::Cuda),
             device: "GPU A, driver 1".into(),
         };
-        fs::write(&config.executable, b"runtime").unwrap();
+        fs::write(&accelerator, b"runtime").unwrap();
         fs::create_dir(config.cpu_executable.parent().unwrap()).unwrap();
         fs::write(&config.cpu_executable, b"CPU runtime").unwrap();
         fs::write(&config.weights, b"model").unwrap();
-        let original = parity_signature(&config, Compute::Cuda).unwrap();
+        let original = parity_signature(&config, Compute::Cuda, &accelerator).unwrap();
         assert_ne!(
-            parity_signature(&config, Compute::Vulkan).unwrap(),
+            parity_signature(&config, Compute::Vulkan, &accelerator).unwrap(),
             original
         );
 
         let mut changed = config.clone();
         changed.device = "GPU A, driver 2".into();
-        assert_ne!(parity_signature(&changed, Compute::Cuda).unwrap(), original);
+        assert_ne!(
+            parity_signature(&changed, Compute::Cuda, &accelerator).unwrap(),
+            original
+        );
 
         fs::write(&config.weights, b"new model").unwrap();
-        let new_model = parity_signature(&config, Compute::Cuda).unwrap();
+        let new_model = parity_signature(&config, Compute::Cuda, &accelerator).unwrap();
         assert_ne!(new_model, original);
         fs::write(&config.cpu_executable, b"new CPU runtime").unwrap();
-        assert_ne!(parity_signature(&config, Compute::Cuda).unwrap(), new_model);
+        assert_ne!(
+            parity_signature(&config, Compute::Cuda, &accelerator).unwrap(),
+            new_model
+        );
     }
 }

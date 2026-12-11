@@ -66,7 +66,8 @@ pub struct SummaryRuntime {
     pub attempt_timeout: Duration,
     pub job_timeout: Duration,
     remote: Option<RemoteRuntime>,
-    startup_fallback: Option<LocalFallback>,
+    startup_fallbacks: std::collections::VecDeque<LocalFallback>,
+    expected_backend: Option<&'static str>,
     preferred_cuda: bool,
 }
 
@@ -74,6 +75,7 @@ pub struct SummaryRuntime {
 struct LocalFallback {
     executable: PathBuf,
     gpu_layers: Option<u32>,
+    expected_backend: Option<&'static str>,
 }
 
 #[derive(Clone)]
@@ -90,7 +92,8 @@ impl SummaryRuntime {
             attempt_timeout: Duration::from_secs(600),
             job_timeout: Duration::from_secs(1800),
             remote: None,
-            startup_fallback: None,
+            startup_fallbacks: Default::default(),
+            expected_backend: None,
             preferred_cuda: false,
         }
     }
@@ -101,18 +104,25 @@ impl SummaryRuntime {
         self
     }
 
-    /// Allows a local job to try one alternate engine if its primary engine cannot
-    /// start. Both engines use the same verified model and share the job deadline.
-    pub fn with_local_startup_fallback(
-        mut self,
-        executable: impl Into<PathBuf>,
-        gpu_layers: Option<u32>,
-    ) -> Self {
-        let executable = executable.into();
-        if !self.is_remote() && (self.executable != executable || self.gpu_layers != gpu_layers) {
-            self.startup_fallback = Some(LocalFallback {
-                executable,
-                gpu_layers,
+    /// Require a managed accelerator to report the selected backend before generation.
+    pub fn expecting_backend(mut self, backend: &'static str) -> Self {
+        self.expected_backend = Some(backend);
+        self
+    }
+
+    /// Append an alternate engine using the same model and job deadline.
+    pub fn with_startup_fallback(mut self, alternate: Self) -> Self {
+        if !self.is_remote()
+            && !alternate.is_remote()
+            && (self.executable != alternate.executable || self.gpu_layers != alternate.gpu_layers)
+            && !self.startup_fallbacks.iter().any(|entry| {
+                entry.executable == alternate.executable && entry.gpu_layers == alternate.gpu_layers
+            })
+        {
+            self.startup_fallbacks.push_back(LocalFallback {
+                executable: alternate.executable,
+                gpu_layers: alternate.gpu_layers,
+                expected_backend: alternate.expected_backend,
             });
         }
         self
@@ -137,9 +147,9 @@ impl SummaryRuntime {
     fn has_local_executable(&self) -> bool {
         self.executable.is_file()
             || self
-                .startup_fallback
-                .as_ref()
-                .is_some_and(|fallback| fallback.executable.is_file())
+                .startup_fallbacks
+                .iter()
+                .any(|fallback| fallback.executable.is_file())
     }
 }
 

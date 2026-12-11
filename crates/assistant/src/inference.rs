@@ -81,25 +81,8 @@ impl Job {
         started: Instant,
         mut progress: impl FnMut(Progress<'_>),
     ) -> Result<InferenceOutput, SummaryError> {
-        let result = run_observed(
-            &self.runtime,
-            prompt,
-            cancelled,
-            started,
-            |text| progress(Progress::Preview(text)),
-            None,
-        );
-        // A later prompt in the same job must keep the engine even if that
-        // process exits at startup. Earlier prompts have already produced output.
-        let fallback = self.runtime.startup_fallback.take();
-        if matches!(result, Err(SummaryError::Startup(_)))
-            && let Some(fallback) = fallback
-        {
-            crate::check(cancelled, started, self.runtime.job_timeout)?;
-            self.runtime.executable = fallback.executable;
-            self.runtime.gpu_layers = fallback.gpu_layers;
-            progress(Progress::SwitchingEngine);
-            return run_observed(
+        loop {
+            let result = run_observed(
                 &self.runtime,
                 prompt,
                 cancelled,
@@ -107,8 +90,20 @@ impl Job {
                 |text| progress(Progress::Preview(text)),
                 None,
             );
+            // Once a request has run, subsequent prompts in the job keep its engine.
+            if !matches!(result, Err(SummaryError::Startup(_))) {
+                self.runtime.startup_fallbacks.clear();
+                return result;
+            }
+            let Some(fallback) = self.runtime.startup_fallbacks.pop_front() else {
+                return result;
+            };
+            crate::check(cancelled, started, self.runtime.job_timeout)?;
+            self.runtime.executable = fallback.executable;
+            self.runtime.gpu_layers = fallback.gpu_layers;
+            self.runtime.expected_backend = fallback.expected_backend;
+            progress(Progress::SwitchingEngine);
         }
-        result
     }
 }
 
@@ -451,11 +446,14 @@ mod tests {
     }
 
     #[test]
-    fn tries_at_most_one_startup_fallback_and_keeps_cancellation_terminal() {
+    fn tries_registered_startup_fallbacks_in_order_and_keeps_cancellation_terminal() {
         let fixture = tempfile::tempdir().unwrap();
         let primary = fixture.path().join("llama-server");
         let fallback = fixture.path().join("other-llama");
-        let runtime = SummaryRuntime::new(&primary).with_local_startup_fallback(&fallback, Some(0));
+        let cpu = fixture.path().join("cpu-llama");
+        let runtime = SummaryRuntime::new(&primary)
+            .with_startup_fallback(SummaryRuntime::new(&fallback))
+            .with_startup_fallback(SummaryRuntime::new(&cpu));
         let mut job = Job::new(&runtime);
         let prompt = synthetic_prompt(fixture.path());
         let cancelled = AtomicBool::new(true);
@@ -474,9 +472,9 @@ mod tests {
             }
         });
         assert!(matches!(result, Err(SummaryError::Startup(_))));
-        assert_eq!(job.runtime.executable, fallback);
-        assert_eq!(switches, 1);
-        assert!(job.runtime.startup_fallback.is_none());
+        assert_eq!(job.runtime.executable, cpu);
+        assert_eq!(switches, 2);
+        assert!(job.runtime.startup_fallbacks.is_empty());
     }
 
     #[cfg(unix)]
@@ -511,7 +509,9 @@ done
 exit 1
 "#,
         );
-        let runtime = SummaryRuntime::new(primary).with_local_startup_fallback(fallback, Some(0));
+        let mut alternate = SummaryRuntime::new(fallback);
+        alternate.gpu_layers = Some(0);
+        let runtime = SummaryRuntime::new(primary).with_startup_fallback(alternate);
         let mut job = Job::new(&runtime);
         let prompt = synthetic_prompt(fixture.path());
         let started = Instant::now();
@@ -541,7 +541,9 @@ exit 1
             "printf 'ANSWER\nFirst clause\n'\nexit 1\n",
         );
         let fallback = fixture.path().join("other-llama");
-        let runtime = SummaryRuntime::new(&primary).with_local_startup_fallback(fallback, Some(0));
+        let mut alternate = SummaryRuntime::new(fallback);
+        alternate.gpu_layers = Some(0);
+        let runtime = SummaryRuntime::new(&primary).with_startup_fallback(alternate);
         let mut job = Job::new(&runtime);
         let prompt = Prompt {
             preview: Some(PreviewMarkers {

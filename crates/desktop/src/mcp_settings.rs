@@ -386,7 +386,7 @@ impl Reader {
         {
             args.extend([
                 "--embedding-server".to_owned(),
-                semantic.executable.display().to_string(),
+                semantic.cpu_executable.display().to_string(),
                 "--embedding-weights".to_owned(),
                 semantic.weights.display().to_string(),
                 "--embedding-model".to_owned(),
