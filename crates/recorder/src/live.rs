@@ -859,7 +859,7 @@ fn append_transcript(state: &Arc<Mutex<LiveState>>, window: &Window, transcript:
             continue;
         }
         let owned_start_sample = start_sample.max(window.emit_after_sample);
-        if end_sample < owned_start_sample {
+        if end_sample <= owned_start_sample {
             continue;
         }
         let mut text = segment.text.trim().to_owned();
@@ -1279,11 +1279,23 @@ mod tests {
                 samples: vec![0; SAMPLE_RATE as usize * 10],
             },
             Transcript {
-                segments: vec![sonafolio_speech::Segment {
-                    text: "the plan is ready".into(),
-                    start_ms: 300,
-                    end_ms: 1_000,
-                }],
+                segments: vec![
+                    sonafolio_speech::Segment {
+                        text: "we chose the".into(),
+                        start_ms: 100,
+                        end_ms: 500,
+                    },
+                    sonafolio_speech::Segment {
+                        text: "the plan is ready".into(),
+                        start_ms: 300,
+                        end_ms: 1_000,
+                    },
+                    sonafolio_speech::Segment {
+                        text: "the plan is ready".into(),
+                        start_ms: 1_100,
+                        end_ms: 1_600,
+                    },
+                ],
                 language: Some("en".into()),
                 backend: "cpu".into(),
                 initialized_ggml_backend: None,
@@ -1292,10 +1304,12 @@ mod tests {
             },
         );
         let state = lock(&state);
-        assert_eq!(state.tracks[1].captions.len(), 2);
+        assert_eq!(state.tracks[1].captions.len(), 3);
         assert_eq!(state.tracks[1].captions[1].start_ms, 8_000);
         assert_eq!(state.tracks[1].captions[1].end_ms, 8_500);
         assert_eq!(state.tracks[1].captions[1].text, "the plan is ready");
+        assert_eq!(state.tracks[1].captions[2].start_ms, 8_600);
+        assert_eq!(state.tracks[1].captions[2].text, "the plan is ready");
     }
 
     #[test]
