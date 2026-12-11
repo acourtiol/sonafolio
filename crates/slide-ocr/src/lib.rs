@@ -144,7 +144,13 @@ impl Recognizer<'_> {
         expected_hash: &str,
         cancelled: &AtomicBool,
     ) -> io::Result<Recognition> {
-        let deadline = Instant::now() + JOB_TIMEOUT;
+        let availability = self.selected.availability();
+        // The first accurate Vision request can spend extra time initializing the framework.
+        let timeout = match availability.backend {
+            Backend::Vision => Duration::from_secs(40),
+            _ => JOB_TIMEOUT,
+        };
+        let deadline = Instant::now() + timeout;
         check_deadline(cancelled, deadline)?;
         let (bytes, format) = read_image(image, expected_hash)?;
         let text = match &self.selected {
@@ -171,7 +177,7 @@ impl Recognizer<'_> {
             ));
         }
         Ok(Recognition {
-            availability: self.selected.availability(),
+            availability,
             text: text.to_owned(),
         })
     }
