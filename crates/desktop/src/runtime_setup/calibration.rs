@@ -914,6 +914,8 @@ fn test_candidates(
 fn describe(result: &Measurement, locale: Language) -> String {
     let task = match result.task {
         Task::Question => locale.text("questions"),
+        Task::FrenchQuestion => locale.text("questions"),
+        Task::MixedQuestion => locale.text("questions"),
         Task::Summary => locale.text("summaries"),
         Task::Search => locale.text("model-library-search"),
     };

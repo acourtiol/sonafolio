@@ -16,6 +16,8 @@ pub const SEARCH_CONTEXT: usize = embeddings::CONTEXT_TOKENS;
 pub enum Task {
     Question,
     Summary,
+    FrenchQuestion,
+    MixedQuestion,
     Search,
 }
 
@@ -29,6 +31,12 @@ impl Task {
             }
             Self::Summary => {
                 "Summarize these meeting notes in three brief bullets. Include the release decision and the owner and deadline of the remaining action. Alice confirmed the release for Friday. Bob will finish testing by Wednesday. The team accepted a smaller first release, and no budget change was agreed."
+            }
+            Self::FrenchQuestion => {
+                "Notes de réunion : Alice a confirmé la livraison vendredi. Bob terminera les tests mercredi. Répondez en français en une phrase : qui terminera les tests et quand ?"
+            }
+            Self::MixedQuestion => {
+                "Notes de réunion (français et English): Alice confirmed the release for Friday. Bob terminera les tests mercredi. Répondez en English en une phrase : who will finish testing and when?"
             }
             Self::Search => "Find the decision about the project delivery date.",
         }
@@ -118,6 +126,8 @@ fn preserves_fixture_facts(task: Task, response: &str) -> bool {
     let required: &[&str] = match task {
         Task::Question => &["bob", "wednesday"],
         Task::Summary => &["friday", "bob", "wednesday"],
+        Task::FrenchQuestion => &["bob", "mercredi"],
+        Task::MixedQuestion => &["bob", "wednesday"],
         Task::Search => return false,
     };
     required
@@ -314,6 +324,18 @@ mod tests {
         assert!(preserves_fixture_facts(
             Task::Summary,
             "The release is Friday. Bob will finish testing on Wednesday."
+        ));
+        assert!(preserves_fixture_facts(
+            Task::FrenchQuestion,
+            "Bob terminera les tests mercredi."
+        ));
+        assert!(!preserves_fixture_facts(
+            Task::FrenchQuestion,
+            "Bob will finish the tests on Wednesday."
+        ));
+        assert!(preserves_fixture_facts(
+            Task::MixedQuestion,
+            "Bob will finish testing on Wednesday."
         ));
     }
 }
