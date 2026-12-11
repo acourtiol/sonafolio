@@ -1276,6 +1276,7 @@ save-vocabulary = Save vocabulary
 saved-microphone-unavailable-recording-will-use-the = Saved microphone unavailable. Recording will use the system default.
 saved-of-automatic-assistant-measurements = Saved { $tested } of { $total } automatic assistant measurements.
 saved-of-local-tests = Saved { $successful } of { $attempted } local tests.
+speech-test-missed-bilingual-cues = The test with { $model } missed part of the English or French speech. Automatic will look for another option for that workload.
 saved-of-model-tests = Saved { $tested } of { $total } model tests.
 saved-on-this-computer = Saved on this computer
 saved-search-model-test = Saved search model test.

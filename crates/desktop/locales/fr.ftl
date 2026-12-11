@@ -1276,6 +1276,7 @@ save-vocabulary = Enregistrer le vocabulaire
 saved-microphone-unavailable-recording-will-use-the = Le microphone enregistré est indisponible. L’enregistrement utilisera le microphone par défaut.
 saved-of-automatic-assistant-measurements = { $tested } mesures automatiques de l’assistant enregistrées sur { $total }.
 saved-of-local-tests = { $successful } tests locaux enregistrés sur { $attempted }.
+speech-test-missed-bilingual-cues = Le test avec { $model } a manqué une partie du passage en anglais ou en français. Le mode Automatique cherchera une autre option pour cette tâche.
 saved-of-model-tests = { $tested } tests du modèle enregistrés sur { $total }.
 saved-on-this-computer = Enregistré sur cet ordinateur
 saved-search-model-test = Test du modèle de recherche enregistré.

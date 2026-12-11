@@ -167,6 +167,19 @@ printf '%s' '{"transcription":[{"offsets":{"from":0,"to":100},"text":"Bonjour"}]
         }];
         let result = transcribe(&unavailable, &PathBuf::from("recording.wav")).unwrap();
         assert_eq!(result.backend, "cpu");
+        let (_second, second) = fixture("exit 2");
+        let (_third, third) = fixture("exit 2");
+        for candidate in [second, third] {
+            unavailable.fallbacks.insert(
+                0,
+                sonafolio_speech::RuntimeFallback {
+                    executable: candidate.executable,
+                    cpu_only: false,
+                },
+            );
+        }
+        let result = transcribe(&unavailable, &PathBuf::from("recording.wav")).unwrap();
+        assert_eq!(result.backend, "cpu");
         unavailable.fallbacks.insert(
             0,
             sonafolio_speech::RuntimeFallback {

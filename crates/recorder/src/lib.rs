@@ -20,7 +20,7 @@ pub use import::{
     ImportDate, ImportOptions, import_media, import_media_into_collections,
     import_media_with_options, import_wav, suggested_import_time,
 };
-pub use live::{Caption, CaptionSnapshot, CaptionSource, CaptionStatus};
+pub use live::{Caption, CaptionSnapshot, CaptionSource, CaptionStatus, live_pilot_cue_coverage};
 use live::{LiveCaptions, LiveFeed};
 pub use live_voice::{LiveSpeaker, LiveSpeakerSpan, RememberedVoiceStatus, caption_speaker};
 use live_voice::{Update as VoiceUpdate, VoiceConfig};

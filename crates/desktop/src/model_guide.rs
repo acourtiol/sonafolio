@@ -268,13 +268,7 @@ impl ModelGuide {
             {
                 return Some(&target.model);
             }
-            return estimated_candidate(
-                &scan.models,
-                &[],
-                self.model_preferences(),
-                scan.hardware,
-                live,
-            );
+            return self.automatic_estimate(live, false);
         }
         self.measured(family, live)
             .map(|target| &target.model)
@@ -322,32 +316,48 @@ impl ModelGuide {
         {
             return Some(target.model.clone());
         }
-        estimated_candidate(
-            &scan.models,
-            if include_downloads {
-                &scan.downloads
-            } else {
-                &[]
-            },
-            self.model_preferences(),
-            scan.hardware,
-            live,
-        )
-        .cloned()
+        self.automatic_estimate(live, include_downloads).cloned()
+    }
+
+    fn automatic_estimate(&self, live: bool, include_downloads: bool) -> Option<&ModelCandidate> {
+        let scan = self.scan.as_ref()?;
+        let downloads = if include_downloads {
+            scan.downloads.as_slice()
+        } else {
+            &[]
+        };
+        let candidates = scan.models.iter().chain(downloads).filter(|model| {
+            scan.benchmarks
+                .may_try_automatic_model(model, self.language, live)
+        });
+        estimated_candidate(candidates, self.model_preferences(), scan.hardware, live)
+    }
+
+    pub(super) fn allows_engine(&self, model: &Path, engine: &Engine, live: bool) -> bool {
+        self.choice != ModelChoice::Automatic
+            || self.scan.as_ref().is_none_or(|scan| {
+                !scan
+                    .benchmarks
+                    .rejected_automatic_engine(model, engine, self.language, live)
+            })
     }
 
     pub fn calibrated_backend(&self, live: bool) -> Option<&str> {
         self.measured_choice(live)?.measured_backend()
     }
 
-    fn suggested_download(&self, family: Option<Family>) -> Option<&ModelCandidate> {
+    fn suggested_download(&self, family: Option<Family>, live: bool) -> Option<&ModelCandidate> {
         let scan = self.scan.as_ref()?;
-        let model = choose_model(
-            &scan.downloads,
-            family,
-            self.model_preferences(),
-            scan.hardware,
-        )?;
+        let model = if family.is_none() {
+            self.automatic_estimate(live, true)?
+        } else {
+            choose_model(
+                &scan.downloads,
+                family,
+                self.model_preferences(),
+                scan.hardware,
+            )?
+        };
         (!scan
             .models
             .iter()
@@ -513,7 +523,7 @@ impl ModelGuide {
             ModelChoice::Family(Family::Parakeet) => true,
             ModelChoice::Automatic => self
                 .selected(None, live)
-                .or_else(|| self.suggested_download(None))
+                .or_else(|| self.suggested_download(None, live))
                 .is_some_and(|model| model.family == Family::Parakeet),
             _ => false,
         }
@@ -523,13 +533,17 @@ impl ModelGuide {
         self.scan.as_ref()?.parakeet_runtime.as_ref()
     }
 
-    fn catalog_model(&self, locale: Language) -> Result<Option<&ModelCandidate>, String> {
-        let family = match self.choice {
-            ModelChoice::Automatic => None,
-            ModelChoice::Family(family) => Some(family),
+    fn catalog_model(
+        &self,
+        locale: Language,
+        live: bool,
+    ) -> Result<Option<&ModelCandidate>, String> {
+        let candidate = match self.choice {
+            ModelChoice::Automatic => self.automatic_estimate(live, false),
+            ModelChoice::Family(family) => self.selected_by_estimate(Some(family)),
             _ => return Ok(None),
         };
-        let Some(model) = self.selected_by_estimate(family) else {
+        let Some(model) = candidate else {
             return Err(self.model_status(locale).to_owned());
         };
         Ok(Some(model))
@@ -540,11 +554,12 @@ impl ModelGuide {
         custom: Option<&Path>,
         mlx: bool,
         locale: Language,
+        live: bool,
     ) -> Result<(PathBuf, Option<Family>), String> {
         let (model, family) = if self.choice == ModelChoice::Custom {
             (custom, None)
         } else {
-            self.catalog_model(locale)?
+            self.catalog_model(locale, live)?
                 .map_or((None, None), |candidate| {
                     (Some(candidate.path.as_path()), Some(candidate.family))
                 })
@@ -728,7 +743,7 @@ impl ModelGuide {
         let summary = match self.choice {
             ModelChoice::Automatic => self.selected(None, live).map_or_else(
                 || {
-                    self.suggested_download(None).map_or_else(
+                    self.suggested_download(None, live).map_or_else(
                         || self.model_status(locale).to_owned(),
                         |model| {
                             format!(
@@ -851,7 +866,7 @@ impl ModelGuide {
         };
         if !visible
             && let Some(family) = candidate_family
-            && let Some(model) = self.suggested_download(family)
+            && let Some(model) = self.suggested_download(family, live)
             && let Some(bytes) = model.download_bytes()
         {
             view = view.child(button(
@@ -862,7 +877,7 @@ impl ModelGuide {
                     family_label(model.family, locale),
                     size_label(bytes, locale)
                 ),
-                move |reader, cx| reader.start_model_download(family, cx),
+                move |reader, cx| reader.start_model_download(family, live, cx),
                 cx,
             ));
         }
@@ -902,7 +917,7 @@ impl ModelGuide {
                 .child(div().text_sm().child(description));
             if !available
                 && let Some(bytes) = self
-                    .suggested_download(Some(family))
+                    .suggested_download(Some(family), live)
                     .and_then(ModelCandidate::download_bytes)
             {
                 item = item.child(button(
@@ -912,7 +927,7 @@ impl ModelGuide {
                         locale.text("download"),
                         size_label(bytes, locale)
                     ),
-                    move |reader, cx| reader.start_model_download(Some(family), cx),
+                    move |reader, cx| reader.start_model_download(Some(family), live, cx),
                     cx,
                 ));
             }
@@ -923,23 +938,24 @@ impl ModelGuide {
 }
 
 fn estimated_candidate<'a>(
-    installed: &'a [ModelCandidate],
-    downloads: &'a [ModelCandidate],
+    candidates: impl IntoIterator<Item = &'a ModelCandidate>,
     mut preference: ModelPreferences,
     hardware: HardwareBudget,
     live: bool,
 ) -> Option<&'a ModelCandidate> {
+    // On the qualified desktop GPU class, the stock Turbo weights keep both
+    // pilot languages within the live budget. Keep a smaller starting point
+    // for constrained hardware until it has its own measurement.
+    let multilingual_gpu = preference.language == LanguagePreference::Detect
+        && hardware
+            .gpu_budget
+            .is_some_and(|budget| budget >= 8 * 1024 * 1024 * 1024);
     preference.priority = match (preference.priority, live) {
-        (Priority::Speed, _) | (Priority::Balanced, true) => Priority::Speed,
+        (Priority::Balanced, true) if !multilingual_gpu => Priority::Speed,
         (Priority::Detail, true) => Priority::Balanced,
-        (priority, false) => priority,
+        (priority, _) => priority,
     };
-    choose_model(
-        installed.iter().chain(downloads),
-        None,
-        preference,
-        hardware,
-    )
+    choose_model(candidates, None, preference, hardware)
 }
 
 fn distinct_configuration(live: &Configuration, final_target: &Configuration) -> bool {
@@ -1135,14 +1151,14 @@ pub(super) fn default_models() -> Option<PathBuf> {
 }
 
 impl Reader {
-    fn start_model_download(&mut self, family: Option<Family>, cx: &mut Context<Self>) {
+    fn start_model_download(&mut self, family: Option<Family>, live: bool, cx: &mut Context<Self>) {
         if !self.recording.is_configuring() || self.local_setup.installing() {
             return;
         }
         let Some(model) = self
             .recording
             .model_guide
-            .suggested_download(family)
+            .suggested_download(family, live)
             .cloned()
         else {
             return;
@@ -1573,9 +1589,8 @@ mod tests {
                 language,
                 priority: Priority::Balanced,
             };
-            let live = estimated_candidate(&[], &models, preference, hardware, true).unwrap();
-            let final_target =
-                estimated_candidate(&[], &models, preference, hardware, false).unwrap();
+            let live = estimated_candidate(&models, preference, hardware, true).unwrap();
+            let final_target = estimated_candidate(&models, preference, hardware, false).unwrap();
             (live, final_target)
         };
 
@@ -1595,6 +1610,10 @@ mod tests {
             assert!(live.family.supports(language));
             assert!(final_target.family.supports(language));
         }
+
+        let (live, final_target) = stages(16 * GIB, Some(8 * GIB), 10, LanguagePreference::Detect);
+        assert_eq!(live.family, Family::Turbo);
+        assert_eq!(live.path, final_target.path);
     }
 
     #[test]
@@ -1607,7 +1626,6 @@ mod tests {
         };
         let final_model = |priority| {
             estimated_candidate(
-                &[],
                 &models,
                 ModelPreferences {
                     language: LanguagePreference::Detect,
@@ -1634,15 +1652,20 @@ mod tests {
             gpu_budget: Some(4 * GIB),
             cpu_threads: 8,
         };
-        let live = estimated_candidate(&[], &models, preferences, hardware, true).unwrap();
-        let final_target = estimated_candidate(&[], &models, preferences, hardware, false).unwrap();
+        let live = estimated_candidate(&models, preferences, hardware, true).unwrap();
+        let final_target = estimated_candidate(&models, preferences, hardware, false).unwrap();
         assert_ne!(live.path, final_target.path);
         // A resumed setup with the live model already present should still offer the better final pass.
         let installed = std::slice::from_ref(live);
         assert_eq!(
-            estimated_candidate(installed, &models, preferences, hardware, false)
-                .unwrap()
-                .path,
+            estimated_candidate(
+                installed.iter().chain(&models),
+                preferences,
+                hardware,
+                false
+            )
+            .unwrap()
+            .path,
             final_target.path
         );
         let downloads = missing_stage_downloads(&[], [Some(live), Some(final_target)]);
@@ -1669,6 +1692,38 @@ mod tests {
             missing_stage_downloads(std::slice::from_ref(live), [Some(live), Some(final_target)]);
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].path, final_target.path);
+
+        let guide = ModelGuide {
+            language: preferences.language,
+            priority: preferences.priority,
+            scan: Some(Scan {
+                hardware,
+                below_speech_floor: false,
+                device_label: String::new(),
+                models: vec![live.clone()],
+                downloads: models.clone(),
+                parakeet_runtime: None,
+                benchmarks: calibration::Benchmarks::discover(
+                    &[],
+                    calibration::Inputs {
+                        engines: Vec::new(),
+                        fastflowlm_model: None,
+                        mlx: false,
+                        drivers: String::new(),
+                    },
+                    None,
+                    String::new(),
+                    hardware,
+                    preferences.language,
+                ),
+            }),
+            ..ModelGuide::default()
+        };
+        assert!(guide.suggested_download(None, true).is_none());
+        assert_eq!(
+            guide.suggested_download(None, false).unwrap().path,
+            final_target.path
+        );
     }
 
     #[test]

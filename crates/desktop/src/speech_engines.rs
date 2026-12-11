@@ -331,11 +331,13 @@ impl SpeechEngines {
         model: &Path,
         language: Option<&str>,
         allow_fastflow: bool,
+        allowed: impl Fn(&Engine) -> bool,
     ) -> Option<Engine> {
         let supports = |engine: &Engine| {
             (allow_fastflow || engine.backend != Compute::FastFlowLmNpu)
                 && engine_supports_model(engine.backend, model)
                 && engine_supports_language(engine.backend, language)
+                && allowed(engine)
         };
         let primary = self.resolve(external);
         if let Some(engine) = primary.as_ref().filter(|engine| supports(engine)) {
@@ -539,11 +541,15 @@ impl SpeechEngines {
         .find_map(|backend| self.engine(backend))
     }
 
-    pub fn fallbacks(&self, primary: &Engine) -> Vec<RuntimeFallback> {
+    pub fn fallbacks(
+        &self,
+        primary: &Engine,
+        allowed: impl Fn(&Engine) -> bool,
+    ) -> Vec<RuntimeFallback> {
         if primary.backend == Compute::Cpu {
             return Vec::new();
         }
-        let next =
+        let alternates =
             if self.preference == Compute::Automatic || primary.backend == Compute::FastFlowLmNpu {
                 automatic_order(
                     &self.graphics,
@@ -554,7 +560,7 @@ impl SpeechEngines {
                 )
                 .into_iter()
                 .filter(|backend| {
-                    Some(*backend) != Some(primary.backend)
+                    *backend != primary.backend
                         && !matches!(
                             backend,
                             Compute::CoreMl
@@ -563,13 +569,16 @@ impl SpeechEngines {
                                 | Compute::OpenVinoGpu
                         )
                 })
-                .find_map(|backend| self.engine(backend))
+                .filter_map(|backend| self.engine(backend))
                 .filter(|engine| engine.path != primary.path)
+                .collect::<Vec<_>>()
             } else {
-                None
+                Vec::new()
             };
-        next.into_iter()
+        alternates
+            .into_iter()
             .chain(self.cpu_engine())
+            .filter(allowed)
             .map(|engine| RuntimeFallback {
                 executable: engine.path,
                 cpu_only: engine.backend == Compute::Cpu,
@@ -1640,7 +1649,9 @@ mod tests {
             ],
             ..SpeechEngines::default()
         };
-        let resolved = engines.resolve_for_model(None, &model, None, true).unwrap();
+        let resolved = engines
+            .resolve_for_model(None, &model, None, true, |_| true)
+            .unwrap();
         assert_eq!(resolved.backend, Compute::Cpu);
         assert_eq!(resolved.path, cpu);
     }

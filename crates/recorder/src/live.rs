@@ -785,6 +785,53 @@ fn transcription_worker(
     lock(&state).pending = [0; 2];
 }
 
+/// Run the bounded bundled pilot through the same window and caption handling
+/// as capture. Timing remains part of the separate speech calibration.
+pub fn live_pilot_cue_coverage(
+    config: &Configuration,
+    sample: &sonafolio_speech::calibration::Sample,
+    backend: &str,
+    cancelled: &AtomicBool,
+) -> io::Result<Option<bool>> {
+    if !sample.checks_pilot_reference(config) {
+        return Ok(None);
+    }
+
+    let mut config = config.clone();
+    config.fallbacks.clear();
+    config.prompt = None;
+    config.timeout = config.timeout.min(MAX_WINDOW_TIMEOUT);
+    let use_pipe = matches!(config.runtime, Runtime::Parakeet { .. });
+    let mut builder = WindowBuilder::new(CaptionSource::Microphone);
+    let pcm = hound::WavReader::new(Cursor::new(sample.full_wav_bytes()))
+        .and_then(|wav| wav.into_samples::<i16>().collect::<Result<Vec<_>, _>>())
+        .map_err(io::Error::other)?;
+    let (mut windows, _) = builder.push(0, &pcm);
+    windows.extend(builder.flush());
+    let state = Arc::new(Mutex::new(LiveState::new(&config)));
+    let mut transcriber = Transcriber::new(&config);
+    for window in windows {
+        let output = transcribe_window(&mut transcriber, &window, cancelled, use_pipe)?;
+        if output.backend != backend {
+            return Ok(None);
+        }
+        append_transcript(&state, &window, output);
+    }
+    let mut state = lock(&state);
+    let captions = std::mem::take(&mut state.tracks[0].captions);
+    let segments: Vec<_> = captions
+        .into_iter()
+        .map(|caption| sonafolio_speech::Segment {
+            start_ms: caption.start_ms,
+            end_ms: caption.end_ms,
+            text: caption.text,
+        })
+        .collect();
+    Ok(Some(sonafolio_speech::calibration::preserves_pilot_cues(
+        &segments,
+    )))
+}
+
 fn transcribe_window(
     transcriber: &mut Transcriber<'_>,
     window: &Window,
@@ -963,6 +1010,42 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a provisioned speech runtime, weights and the bundled pilot as PCM WAV"]
+    fn bundled_pilot_through_live_windows() {
+        let variable = |name| std::env::var_os(name).unwrap_or_else(|| panic!("Set {name}"));
+        let cancelled = AtomicBool::new(false);
+        let backend = std::env::var("SONAFOLIO_TEST_EXPECT_BACKEND").expect("Set expected backend");
+        let sample = sonafolio_speech::calibration::Sample::from_wav(
+            std::path::Path::new(&variable("SONAFOLIO_TEST_WAV")),
+            &cancelled,
+        )
+        .unwrap()
+        .with_pilot_reference();
+        let runtime = match std::env::var_os("SONAFOLIO_TEST_SHERPA_RUNTIME") {
+            Some(directory) => Runtime::Parakeet {
+                directory: directory.into(),
+            },
+            None if backend == "coreml" => Runtime::WhisperCppCoreMl,
+            None => Runtime::WhisperCpp {
+                cpu_only: backend == "cpu",
+            },
+        };
+        let config = Configuration {
+            executable: variable("SONAFOLIO_TEST_WHISPER").into(),
+            model: variable("SONAFOLIO_TEST_MODEL").into(),
+            language: None,
+            prompt: None,
+            runtime,
+            fallbacks: Vec::new(),
+            timeout: MAX_WINDOW_TIMEOUT,
+        };
+        let coverage = live_pilot_cue_coverage(&config, &sample, &backend, &cancelled)
+            .unwrap()
+            .expect("Production windows must run on the expected backend");
+        println!("backend={backend} production_live_bilingual_coverage={coverage}");
+    }
 
     #[cfg(unix)]
     #[test]

@@ -410,7 +410,7 @@ impl<'a> Transcriber<'a> {
                 self.fastflowlm.take();
                 let mut failures = vec![format!("FastFlowLM: {error}")];
                 let fallback_model = fallback_model.expect("Whisper fallback model checked");
-                for (index, fallback) in self.config.fallbacks.iter().take(2).enumerate() {
+                for (index, fallback) in self.config.fallbacks.iter().enumerate() {
                     let remaining = self.config.timeout.saturating_sub(started.elapsed());
                     if remaining.is_zero() {
                         return Err(timeout(&self.config.runtime));
@@ -574,7 +574,7 @@ fn transcribe_whisper(
         return result;
     }
     let mut failures = Vec::new();
-    for (index, fallback) in config.fallbacks.iter().take(2).enumerate() {
+    for (index, fallback) in config.fallbacks.iter().enumerate() {
         match result {
             Err(error)
                 if matches!(error.kind(), io::ErrorKind::Other | io::ErrorKind::NotFound) =>
@@ -625,13 +625,7 @@ fn fallback_configuration(
 }
 
 fn remaining_fallbacks(config: &Configuration, tried: usize) -> Vec<RuntimeFallback> {
-    config
-        .fallbacks
-        .iter()
-        .take(2)
-        .skip(tried + 1)
-        .cloned()
-        .collect()
+    config.fallbacks.iter().skip(tried + 1).cloned().collect()
 }
 
 fn transcribe_once(

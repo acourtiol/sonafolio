@@ -36,7 +36,7 @@ use sonafolio_recorder::{
     RemoteTarget, import_media_with_options, microphones,
 };
 use sonafolio_speech::{
-    Configuration,
+    Configuration, Runtime,
     catalog::{Family, LanguagePreference, ModelChoice, model_family},
     has_coreml_encoder,
     managed_runtime::Compute,
@@ -721,7 +721,7 @@ impl RecordingPanel {
             && self.configuration_available(&configuration, engine.as_ref())
         {
             if let Some(engine) = engine.as_ref().filter(|_| !self.mlx) {
-                configuration.fallbacks = self.engines.fallbacks(engine);
+                self.set_speech_fallbacks(&mut configuration, engine, live);
             }
             return Ok(Some(configuration));
         }
@@ -742,12 +742,12 @@ impl RecordingPanel {
                 self.model_guide.turbo_fallback(),
                 self.model_guide.language_code(),
             );
-            configuration.fallbacks = self.engines.fallbacks(&engine);
+            self.set_speech_fallbacks(&mut configuration, &engine, live);
             return Ok(Some(configuration));
         }
         let (model, family) =
             self.model_guide
-                .model_file(self.model.as_deref(), self.mlx, locale)?;
+                .model_file(self.model.as_deref(), self.mlx, locale, live)?;
         if family == Some(Family::Parakeet) {
             let (helper, directory) = self.model_guide.parakeet_runtime().ok_or_else(|| {
                 locale
@@ -756,14 +756,19 @@ impl RecordingPanel {
             })?;
             return Ok(Some(parakeet_configuration(helper, directory, model)));
         }
+        let allowed = |engine: &Engine| {
+            self.engines.preference != Compute::Automatic
+                || self.model_guide.allows_engine(&model, engine, live)
+        };
         let engine = (if self.mlx {
-            self.resolve_whisper()
+            self.resolve_whisper().filter(allowed)
         } else {
             self.engines.resolve_for_model(
                 self.custom_whisper(),
                 &model,
                 self.model_guide.language_code().as_deref(),
                 family == Some(Family::Turbo),
+                allowed,
             )
         })
         .ok_or_else(|| {
@@ -799,9 +804,19 @@ impl RecordingPanel {
             whisper_configuration(&engine, model, self.mlx, self.model_guide.language_code())
         };
         if !self.mlx {
-            configuration.fallbacks = self.engines.fallbacks(&engine);
+            self.set_speech_fallbacks(&mut configuration, &engine, live);
         }
         Ok(Some(configuration))
+    }
+
+    fn set_speech_fallbacks(&self, configuration: &mut Configuration, engine: &Engine, live: bool) {
+        let model = match &configuration.runtime {
+            Runtime::FastFlowLmWhisper { fallback_model } => fallback_model.as_deref(),
+            _ => Some(configuration.model.as_path()),
+        };
+        configuration.fallbacks = self.engines.fallbacks(engine, |fallback| {
+            model.is_none_or(|model| self.model_guide.allows_engine(model, fallback, live))
+        });
     }
 
     fn configuration_available(
@@ -864,7 +879,7 @@ impl RecordingPanel {
             return None;
         }
         if let Some(engine) = engine.as_ref().filter(|_| !self.mlx) {
-            configuration.fallbacks = self.engines.fallbacks(engine);
+            self.set_speech_fallbacks(&mut configuration, engine, false);
         }
         Some(configuration)
     }

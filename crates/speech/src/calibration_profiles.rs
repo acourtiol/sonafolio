@@ -25,9 +25,25 @@ pub struct Profile {
     pub load_seconds: Option<f64>,
     /// Elapsed time for a live sample of `min(audio_seconds, 8)` seconds, when measured.
     pub live_seconds: Option<f64>,
+    /// Evidence from the annotated built-in English/French sample. Custom samples
+    /// and fixed-language runs have no bilingual verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_bilingual_coverage: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_bilingual_coverage: Option<bool>,
     pub peak_ram_bytes: u64,
     pub peak_gpu_bytes: Option<u64>,
     pub measured_at: u64,
+}
+
+impl Profile {
+    pub fn bilingual_coverage(&self, live: bool) -> Option<bool> {
+        if live {
+            self.live_bilingual_coverage
+        } else {
+            self.final_bilingual_coverage
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -97,6 +113,11 @@ pub fn signature(
             }
             stamp_required(&mut hash, "whisper-executable", &config.executable)?;
             stamp_required(&mut hash, "whisper-model", &config.model)?;
+            stamp_optional(
+                &mut hash,
+                "whisper-vad",
+                &config.model.with_file_name(crate::download::VAD_FILE),
+            )?;
             #[cfg(target_os = "macos")]
             stamp_coreml_encoder(&mut hash, &config.model)?;
             stamp_runtime_libraries(
@@ -320,13 +341,22 @@ fn valid_backend(value: &str) -> bool {
         })
 }
 
-fn insert_newest(profiles: &mut BTreeMap<String, Profile>, profile: Profile) {
-    let replace = profiles
-        .get(&profile.signature)
-        .is_none_or(|current| profile.measured_at >= current.measured_at);
-    if replace {
-        profiles.insert(profile.signature.clone(), profile);
+fn insert_newest(profiles: &mut BTreeMap<String, Profile>, mut profile: Profile) {
+    if let Some(current) = profiles.get(&profile.signature) {
+        if profile.measured_at < current.measured_at {
+            return;
+        }
+        if profile.backend == current.backend {
+            // Timing a custom sample cannot erase the annotated pilot verdict.
+            profile.final_bilingual_coverage = profile
+                .final_bilingual_coverage
+                .or(current.final_bilingual_coverage);
+            profile.live_bilingual_coverage = profile
+                .live_bilingual_coverage
+                .or(current.live_bilingual_coverage);
+        }
     }
+    profiles.insert(profile.signature.clone(), profile);
 }
 
 fn bounded_profiles(profiles: BTreeMap<String, Profile>) -> Vec<Profile> {
@@ -702,6 +732,8 @@ mod tests {
             final_seconds: 3.25,
             load_seconds: Some(0.75),
             live_seconds: None,
+            final_bilingual_coverage: None,
+            live_bilingual_coverage: None,
             peak_ram_bytes: 1234,
             peak_gpu_bytes: None,
             measured_at,
@@ -724,6 +756,22 @@ mod tests {
         assert_eq!(loaded[0].measured_at, 20);
         assert_eq!(loaded[0].final_seconds, 3.25);
         assert!(serde_json::from_slice::<ProfileStore>(&fs::read(path).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn unlabelled_measurements_keep_the_pilot_verdict_for_the_same_backend() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("calibration.json");
+        let sig = signature_id('d');
+        let mut rejected = profile(&sig, 10);
+        rejected.final_bilingual_coverage = Some(false);
+        save(&path, &[rejected]).unwrap();
+        save(&path, &[profile(&sig, 20)]).unwrap();
+        assert_eq!(load(&path)[0].bilingual_coverage(false), Some(false));
+        let mut new_backend = profile(&sig, 30);
+        new_backend.backend = "vulkan".into();
+        save(&path, &[new_backend]).unwrap();
+        assert_eq!(load(&path)[0].bilingual_coverage(false), None);
     }
 
     #[test]

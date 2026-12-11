@@ -205,10 +205,15 @@ impl Benchmarks {
         hardware: HardwareBudget,
         live: bool,
     ) -> Option<&Target> {
+        let automatic_bilingual =
+            family.is_none() && preference.language == LanguagePreference::Detect;
         let measured = self
-            .for_selection(family, preference.language)
+            .for_selection(family, preference.language, live)
             .filter_map(|target| {
                 let profile = target.profile.as_ref()?;
+                if automatic_bilingual && profile.bilingual_coverage(live) == Some(false) {
+                    return None;
+                }
                 let factor = target.eligible_factor(profile, live)?;
                 let rank = recommendation_rank(
                     target.model.family,
@@ -239,10 +244,47 @@ impl Benchmarks {
             };
             device(a.1)
                 .cmp(&device(b.1))
+                .then_with(|| {
+                    let unchecked = |profile: &Profile| {
+                        automatic_bilingual && profile.bilingual_coverage(live) != Some(true)
+                    };
+                    unchecked(a.1).cmp(&unchecked(b.1))
+                })
                 .then(order)
                 .then(b.1.measured_at.cmp(&a.1.measured_at))
         })?;
         Some(best.0)
+    }
+
+    pub(super) fn may_try_automatic_model(
+        &self,
+        model: &ModelCandidate,
+        language: LanguagePreference,
+        live: bool,
+    ) -> bool {
+        let mut routes = self
+            .targets
+            .iter()
+            .filter(|target| target.model.path == model.path)
+            .peekable();
+        routes.peek().is_none()
+            || routes.any(|target| !target.rejected_automatic(live, language, &self.device))
+    }
+
+    pub(super) fn rejected_automatic_engine(
+        &self,
+        model: &Path,
+        engine: &Engine,
+        language: LanguagePreference,
+        live: bool,
+    ) -> bool {
+        self.targets.iter().any(|target| {
+            target.model.path == model
+                && target.engine.as_ref().is_some_and(|candidate| {
+                    candidate.backend == engine.backend && candidate.path == engine.path
+                })
+                && target.rejected_automatic(live, language, &self.device)
+        })
     }
 
     pub(super) fn hardware_shortfall(
@@ -257,7 +299,7 @@ impl Benchmarks {
             ModelChoice::Automatic => None,
         };
         let mut shortfall = None;
-        for target in self.for_selection(family, language) {
+        for target in self.for_selection(family, language, live) {
             let profile = target.profile.as_ref()?;
             if !target.accepts_backend(&profile.backend) {
                 return None;
@@ -277,6 +319,7 @@ impl Benchmarks {
         &self,
         family: Option<Family>,
         language: LanguagePreference,
+        live: bool,
     ) -> impl Iterator<Item = &Target> {
         let skip_parakeet = family.is_none()
             && matches!(
@@ -289,12 +332,21 @@ impl Benchmarks {
                         .profile
                         .as_ref()
                         .map_or(target.estimate_fits, |profile| {
-                            target.eligible_factor(profile, false).is_some()
+                            profile.bilingual_coverage(live) != Some(false)
+                                && target.eligible_factor(profile, live).is_some()
                         })
             });
         self.targets.iter().filter(move |target| {
+            let qualified_parakeet_live = live
+                && language == LanguagePreference::Detect
+                && target
+                    .profile
+                    .as_ref()
+                    .is_some_and(|profile| profile.live_bilingual_coverage == Some(true));
             family.is_none_or(|family| family == target.model.family)
-                && !(skip_parakeet && target.model.family == Family::Parakeet)
+                && (!skip_parakeet
+                    || target.model.family != Family::Parakeet
+                    || qualified_parakeet_live)
         })
     }
 
@@ -321,6 +373,18 @@ impl Benchmarks {
 }
 
 impl Target {
+    fn rejected_automatic(&self, live: bool, language: LanguagePreference, device: &str) -> bool {
+        self.profile.as_ref().is_some_and(|profile| {
+            ((language == LanguagePreference::Detect
+                && profile.bilingual_coverage(live) == Some(false))
+                || !self.accepts_backend(&profile.backend)
+                || self.memory_fits(profile) == Some(false)
+                || (live
+                    && live_factor(profile).is_some_and(|factor| factor > LIVE_REALTIME_LIMIT)))
+                && self.is_current(language, device)
+        })
+    }
+
     pub fn measured_backend(&self) -> Option<&str> {
         self.profile
             .as_ref()
@@ -508,7 +572,24 @@ struct CalibrationRun {
 struct Outcome {
     successful: usize,
     attempted: usize,
-    first_failure: Option<String>,
+    first_failure: Option<Diagnostic>,
+}
+
+enum Diagnostic {
+    MissingCues(Family),
+    Engine(String),
+}
+
+impl Diagnostic {
+    fn message(self, locale: Language) -> String {
+        match self {
+            Self::MissingCues(family) => locale.message(
+                "speech-test-missed-bilingual-cues",
+                &[("model", family_label(family, locale).into())],
+            ),
+            Self::Engine(error) => error,
+        }
+    }
 }
 
 impl ModelGuide {
@@ -752,13 +833,22 @@ impl Reader {
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
+                let locale = language(cx);
                 let calibration = &mut reader.recording.model_guide.calibration;
                 calibration.run = None;
-                if let Err(error) = result
-                    && error.kind() != io::ErrorKind::Interrupted
-                    && calibration.message.is_empty()
-                {
-                    calibration.message = format!("Automatic speech calibration failed: {error}");
+                if calibration.message.is_empty() {
+                    match result {
+                        Ok(Outcome {
+                            first_failure: Some(issue),
+                            ..
+                        }) => {
+                            calibration.message = issue.message(locale);
+                        }
+                        Err(error) if error.kind() != io::ErrorKind::Interrupted => {
+                            calibration.message = calibration_error(locale, &error);
+                        }
+                        _ => {}
+                    }
                 }
                 reader.scan_models(cx);
                 cx.notify();
@@ -879,7 +969,7 @@ impl Reader {
                             ],
                         );
                         match result.first_failure {
-                            Some(error) => format!("{prefix} {error}"),
+                            Some(error) => format!("{prefix} {}", error.message(locale)),
                             None => prefix,
                         }
                     }
@@ -979,7 +1069,20 @@ fn run_targets(
                     target.signature.clone(),
                     &run.cancelled,
                 )
-                .and_then(|profile| {
+                .and_then(|mut profile| {
+                    profile.live_bilingual_coverage =
+                        match sonafolio_recorder::live_pilot_cue_coverage(
+                            &target.configuration,
+                            sample,
+                            &profile.backend,
+                            &run.cancelled,
+                        ) {
+                            Ok(coverage) => coverage,
+                            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                                return Err(error);
+                            }
+                            Err(_) => None,
+                        };
                     if !current() {
                         return Err(io::Error::other(
                             "Model or engine files changed during the test.",
@@ -999,11 +1102,19 @@ fn run_targets(
             }
         };
         match test {
-            Ok(profile) => profiles.push(profile),
+            Ok(profile) => {
+                if profile.final_bilingual_coverage == Some(false)
+                    || profile.live_bilingual_coverage == Some(false)
+                {
+                    first_failure.get_or_insert(Diagnostic::MissingCues(target.model.family));
+                }
+                profiles.push(profile);
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
             Err(error) => {
-                first_failure
-                    .get_or_insert_with(|| format!("{} · {error}", target.model.family.label()));
+                first_failure.get_or_insert_with(|| {
+                    Diagnostic::Engine(format!("{} · {error}", target.model.family.label()))
+                });
             }
         }
         run.tested.store(index + 1, Relaxed);
@@ -1036,7 +1147,7 @@ pub(crate) fn bundled_pilot_sample(cancelled: &AtomicBool) -> io::Result<Sample>
     let channels = decoder.channels().get();
     let limit = sample_rate as usize * 10 * usize::from(channels);
     let samples = decoder.take(limit).collect::<Vec<_>>();
-    Sample::from_pcm(&samples, sample_rate, channels, cancelled)
+    Sample::from_pcm(&samples, sample_rate, channels, cancelled).map(Sample::with_pilot_reference)
 }
 
 fn cancelled() -> io::Error {
@@ -1084,11 +1195,77 @@ mod tests {
                 final_seconds,
                 load_seconds: None,
                 live_seconds: Some(live_seconds),
+                final_bilingual_coverage: None,
+                live_bilingual_coverage: None,
                 peak_ram_bytes: 128 * 1024 * 1024,
                 peak_gpu_bytes: None,
                 measured_at: 1,
             }),
         }
+    }
+
+    #[test]
+    fn bilingual_omission_blocks_only_the_matching_automatic_workload() {
+        let files = tempfile::tempdir().unwrap();
+        let mut fast = target(Family::Turbo, 1.0, 0.8);
+        fast.model.path = files.path().join("model.bin");
+        let engine = fast.engine.as_mut().unwrap();
+        engine.path = files.path().join("whisper");
+        std::fs::write(&fast.model.path, b"model").unwrap();
+        std::fs::write(&engine.path, b"helper").unwrap();
+        fast.configuration = whisper_configuration(engine, fast.model.path.clone(), false, None);
+        fast.signature = calibration::signature(&fast.configuration, None, "").unwrap();
+        fast.profile.as_mut().unwrap().final_bilingual_coverage = Some(false);
+        let mut qualified = target(Family::Small, 2.0, 1.5);
+        qualified.profile.as_mut().unwrap().final_bilingual_coverage = Some(true);
+        let mut bench = Benchmarks {
+            device: String::new(),
+            targets: vec![fast, qualified],
+        };
+        let preference = ModelPreferences {
+            language: LanguagePreference::Detect,
+            priority: Priority::Speed,
+        };
+        assert_eq!(
+            bench
+                .best(None, preference, HARDWARE, false)
+                .unwrap()
+                .model
+                .family,
+            Family::Small
+        );
+        assert_eq!(
+            bench
+                .best(None, preference, HARDWARE, true)
+                .unwrap()
+                .model
+                .family,
+            Family::Turbo
+        );
+        assert!(
+            bench
+                .best(Some(Family::Turbo), preference, HARDWARE, false)
+                .is_some()
+        );
+        let detect = LanguagePreference::Detect;
+        let fast = &bench.targets[0];
+        let engine = fast.engine.as_ref().unwrap();
+        assert!(!bench.may_try_automatic_model(&fast.model, detect, false));
+        assert!(bench.may_try_automatic_model(&fast.model, detect, true));
+        assert!(bench.rejected_automatic_engine(&fast.model.path, engine, detect, false));
+        assert!(!bench.rejected_automatic_engine(&fast.model.path, engine, detect, true));
+        let alternate = Engine {
+            path: engine.path.clone(),
+            backend: Compute::Metal,
+        };
+        assert!(!bench.rejected_automatic_engine(&fast.model.path, &alternate, detect, false));
+        bench.targets[0].profile.as_mut().unwrap().live_seconds = Some(8.0);
+        let fast = &bench.targets[0];
+        let engine = fast.engine.as_ref().unwrap();
+        assert!(bench.rejected_automatic_engine(&fast.model.path, engine, detect, true));
+        std::fs::write(&engine.path, b"replaced helper").unwrap();
+        assert!(!bench.rejected_automatic_engine(&fast.model.path, engine, detect, false));
+        assert!(!bench.rejected_automatic_engine(&fast.model.path, engine, detect, true));
     }
 
     #[test]
@@ -1312,6 +1489,30 @@ mod tests {
             bench.hardware_shortfall(ModelChoice::Automatic, preference.language, true),
             None
         );
+    }
+
+    #[test]
+    fn proven_live_parakeet_precedes_timing_only_cpu_whisper() {
+        let whisper = target(Family::Base, 1.0, 0.5);
+        let mut parakeet = target(Family::Parakeet, 1.0, 0.5);
+        parakeet.profile.as_mut().unwrap().live_bilingual_coverage = Some(true);
+        let bench = Benchmarks {
+            device: String::new(),
+            targets: vec![whisper, parakeet],
+        };
+        let preference = ModelPreferences {
+            language: LanguagePreference::Detect,
+            priority: Priority::Balanced,
+        };
+        let family = |live| {
+            bench
+                .best(None, preference, HARDWARE, live)
+                .unwrap()
+                .model
+                .family
+        };
+        assert_eq!(family(true), Family::Parakeet);
+        assert_eq!(family(false), Family::Base);
     }
 
     #[test]

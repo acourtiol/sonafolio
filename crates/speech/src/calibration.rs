@@ -3,7 +3,8 @@ pub use crate::calibration_profiles::{Profile, load, local_engine_signature, sav
 pub use crate::calibration_usage::ProcessUsage;
 
 use crate::{
-    Configuration, Input, Runtime, Transcriber, Transcript, load_parakeet, transcribe_once,
+    Configuration, DecodeControl, Input, Runtime, Transcriber, Transcript, load_parakeet,
+    transcribe_once, transcribe_once_with_control,
 };
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use std::{
@@ -55,6 +56,7 @@ pub struct Sample {
     live: Arc<[u8]>,
     warmup: Arc<[u8]>,
     seconds: f64,
+    pilot_reference: bool,
 }
 
 impl Sample {
@@ -65,6 +67,16 @@ impl Sample {
     /// Full normalized WAV bytes for bounded runtime qualification.
     pub fn full_wav_bytes(&self) -> &[u8] {
         &self.full
+    }
+
+    /// Attach the known English and French cues for the bundled pilot audio.
+    pub fn with_pilot_reference(mut self) -> Self {
+        self.pilot_reference = true;
+        self
+    }
+
+    pub fn checks_pilot_reference(&self, configuration: &Configuration) -> bool {
+        self.pilot_reference && configuration.language.is_none()
     }
 
     pub fn from_wav(path: &Path, cancelled: &AtomicBool) -> io::Result<Self> {
@@ -104,6 +116,7 @@ impl Sample {
             live: encode(&pcm[..live_frames])?,
             warmup: encode(&pcm[..SAMPLE_RATE as usize])?,
             seconds: pcm.len() as f64 / f64::from(SAMPLE_RATE),
+            pilot_reference: false,
         })
     }
 
@@ -143,6 +156,7 @@ impl Sample {
             live: encode(&pcm[..live_frames])?,
             warmup: encode(&pcm[..SAMPLE_RATE as usize])?,
             seconds: pcm.len() as f64 / f64::from(SAMPLE_RATE),
+            pilot_reference: false,
         })
     }
 }
@@ -234,7 +248,9 @@ pub fn measure(
         audio_seconds: sample.seconds,
         final_seconds: result.final_timing.seconds,
         load_seconds: result.load_seconds,
-        live_seconds: result.live_seconds,
+        live_seconds: result.live.as_ref().map(|timing| timing.seconds),
+        final_bilingual_coverage: result.final_timing.bilingual_coverage,
+        live_bilingual_coverage: result.live.and_then(|timing| timing.bilingual_coverage),
         peak_ram_bytes: result
             .usage
             .peak_ram()
@@ -253,12 +269,13 @@ pub fn measure(
 struct Timing {
     backend: String,
     seconds: f64,
+    bilingual_coverage: Option<bool>,
 }
 
 struct Measurement {
     final_timing: Timing,
     load_seconds: Option<f64>,
-    live_seconds: Option<f64>,
+    live: Option<Timing>,
     usage: ProcessUsage,
 }
 
@@ -275,14 +292,19 @@ fn measure_whisper(
         load_seconds: None,
     };
     let start = Instant::now();
-    let output = transcribe_once(
+    let output = transcribe_once_with_control(
         config,
         Input::Pipe(&sample.full),
         cancelled,
         start,
         Some(&mut probe),
+        &mut DecodeControl {
+            offline: true,
+            ..DecodeControl::default()
+        },
     )?;
-    let final_timing = commit_timing(output, start)?;
+    let check_reference = sample.checks_pilot_reference(config);
+    let final_timing = commit_timing(output, start, check_reference)?;
     let load_seconds = probe.load_seconds;
     let live_start = Instant::now();
     let live = transcribe_once(
@@ -292,11 +314,17 @@ fn measure_whisper(
         live_start,
         Some(&mut probe),
     );
-    let live_seconds = live_timing(live, live_start, &final_timing.backend, cancelled)?;
+    let live = live_timing(
+        live,
+        live_start,
+        &final_timing.backend,
+        check_reference,
+        cancelled,
+    )?;
     Ok(Measurement {
         final_timing,
         load_seconds,
-        live_seconds,
+        live,
         usage: probe.usage,
     })
 }
@@ -314,13 +342,20 @@ fn measure_parakeet(
     transcriber.transcribe_parakeet(sample.warmup.as_ref(), cancelled)?;
     let start = Instant::now();
     let output = transcriber.transcribe_parakeet(sample.full.as_ref(), cancelled)?;
-    let mut final_timing = commit_timing(output, start)?;
+    let check_reference = sample.checks_pilot_reference(config);
+    let mut final_timing = commit_timing(output, start, check_reference)?;
     if let Some(session) = &transcriber.parakeet {
         session.sample_usage(&mut usage);
     }
     let live_start = Instant::now();
     let live = transcriber.transcribe_parakeet(sample.live.as_ref(), cancelled);
-    let live_seconds = live_timing(live, live_start, &final_timing.backend, cancelled)?;
+    let live = live_timing(
+        live,
+        live_start,
+        &final_timing.backend,
+        check_reference,
+        cancelled,
+    )?;
     if let Some(session) = &transcriber.parakeet {
         session.sample_usage(&mut usage);
     }
@@ -328,7 +363,7 @@ fn measure_parakeet(
     Ok(Measurement {
         final_timing,
         load_seconds: Some(load_seconds),
-        live_seconds,
+        live,
         usage,
     })
 }
@@ -363,7 +398,8 @@ fn measure_fastflowlm(
         sample.seconds,
         config.timeout.saturating_sub(startup),
     )?;
-    let final_timing = commit_timing(full, start)?;
+    let check_reference = sample.checks_pilot_reference(config);
+    let final_timing = commit_timing(full, start, check_reference)?;
     session.sample_calibration_usage(&mut usage);
     let live_start = Instant::now();
     let live = transcribe(
@@ -372,29 +408,41 @@ fn measure_fastflowlm(
         sample.seconds.min(f64::from(LIVE_AUDIO_SECONDS)),
         config.timeout,
     );
-    let live_seconds = live_timing(live, live_start, &final_timing.backend, cancelled)?;
+    let live = live_timing(
+        live,
+        live_start,
+        &final_timing.backend,
+        check_reference,
+        cancelled,
+    )?;
     session.sample_calibration_usage(&mut usage);
     Ok(Measurement {
         final_timing,
         load_seconds: Some(startup.as_secs_f64()),
-        live_seconds,
+        live,
         usage,
     })
 }
 
-fn commit_timing(output: Transcript, started: Instant) -> io::Result<Timing> {
+fn commit_timing(
+    output: Transcript,
+    started: Instant,
+    check_reference: bool,
+) -> io::Result<Timing> {
     let seconds = started.elapsed().as_secs_f64();
     if matches!(output.backend.as_str(), "" | "unknown" | "mixed") {
         return Err(io::Error::other(
             "The active transcription engine could not be verified.",
         ));
     }
-    if !output.segments.iter().any(|segment| {
-        let text = segment.text.trim();
-        !(text.starts_with('[') && text.ends_with(']')
-            || text.starts_with('(') && text.ends_with(')'))
-            && text.chars().any(char::is_alphabetic)
-    }) {
+    if !check_reference
+        && !output.segments.iter().any(|segment| {
+            let text = segment.text.trim();
+            !(text.starts_with('[') && text.ends_with(']')
+                || text.starts_with('(') && text.ends_with(')'))
+                && text.chars().any(char::is_alphabetic)
+        })
+    {
         return Err(io::Error::other(
             "The sample did not return recognizable speech.",
         ));
@@ -402,21 +450,56 @@ fn commit_timing(output: Transcript, started: Instant) -> io::Result<Timing> {
     Ok(Timing {
         backend: output.backend,
         seconds,
+        bilingual_coverage: check_reference.then(|| preserves_pilot_cues(&output.segments)),
     })
+}
+
+/// Checks cue retention on the bundled sample with absolute sample timestamps.
+pub fn preserves_pilot_cues(segments: &[crate::Segment]) -> bool {
+    // The French turn begins after the English "new design on Friday" turn.
+    // Allow a segment to straddle the switch or contain both turns.
+    const SWITCH_MS: u64 = 4_300;
+    let english = ["pilot", "agreed", "test", "design", "friday"];
+    let french = ["je", "le", "prépare", "jeudi", "examen", "lundi"];
+    let mut english_hits = [false; 5];
+    let mut french_hits = [false; 6];
+    let mut prototype = false;
+    for segment in segments {
+        for word in segment
+            .text
+            .split(|character: char| !character.is_alphabetic())
+        {
+            let word = word.to_lowercase();
+            if segment.start_ms < SWITCH_MS
+                && let Some(index) = english.iter().position(|cue| *cue == word)
+            {
+                english_hits[index] = true;
+            }
+            if segment.end_ms > SWITCH_MS {
+                prototype |= word == "prototype";
+                if let Some(index) = french.iter().position(|cue| *cue == word) {
+                    french_hits[index] = true;
+                }
+            }
+        }
+    }
+    english_hits.iter().filter(|hit| **hit).count() >= 2
+        && prototype
+        && french_hits.iter().filter(|hit| **hit).count() >= 2
 }
 
 fn live_timing(
     result: io::Result<Transcript>,
     started: Instant,
     expected: &str,
+    check_reference: bool,
     cancelled: &AtomicBool,
-) -> io::Result<Option<f64>> {
+) -> io::Result<Option<Timing>> {
     check_cancelled(cancelled)?;
     Ok(result
-        .and_then(|output| commit_timing(output, started))
+        .and_then(|output| commit_timing(output, started, check_reference))
         .ok()
-        .filter(|timing| timing.backend == expected)
-        .map(|timing| timing.seconds))
+        .filter(|timing| timing.backend == expected))
 }
 
 pub(super) fn reported_load_seconds(log: &str) -> Option<f64> {
@@ -453,6 +536,30 @@ fn wav_error(error: hound::Error) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pilot_cues_require_both_spoken_languages() {
+        let english = || crate::Segment {
+            text: "For the pilot, we agreed to test the new design on Friday.".into(),
+            start_ms: 0,
+            end_ms: 4_200,
+        };
+        let french = crate::Segment {
+            text: "Je prépare le prototype jeudi.".into(),
+            start_ms: 4_400,
+            end_ms: 7_200,
+        };
+        assert!(preserves_pilot_cues(&[english(), french]));
+        assert!(!preserves_pilot_cues(&[english()]));
+        assert!(!preserves_pilot_cues(&[
+            english(),
+            crate::Segment {
+                text: "I'll prepare the prototype Thursday.".into(),
+                start_ms: 4_400,
+                end_ms: 7_200,
+            }
+        ]));
+    }
 
     #[test]
     fn normalizes_stereo_48_khz_and_caps_input_read() {

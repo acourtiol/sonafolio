@@ -24,11 +24,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ] = args.as_slice()
     else {
         return Err(
-            "Usage: benchmark_local MODE ENGINE MODEL WAV LANGUAGE REPEATS [SHERPA_ROOT]".into(),
+            "Usage: benchmark_local MODE ENGINE MODEL WAV LANGUAGE REPEATS [SHERPA_ROOT] [--pilot-reference]".into(),
         );
     };
     let mode = mode.to_str().ok_or("MODE must be a backend name")?;
-    let runtime = match (mode, trailing) {
+    let pilot_reference = trailing.iter().any(|arg| arg == "--pilot-reference");
+    let runtime_args = trailing
+        .iter()
+        .filter(|arg| arg.as_os_str() != "--pilot-reference")
+        .collect::<Vec<_>>();
+    let runtime = match (mode, runtime_args.as_slice()) {
         ("cpu", []) => Runtime::WhisperCpp { cpu_only: true },
         ("vulkan" | "rocm" | "cuda" | "metal", []) => Runtime::WhisperCpp { cpu_only: false },
         ("coreml", []) => Runtime::WhisperCppCoreMl,
@@ -70,7 +75,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         timeout: Duration::from_secs(120),
     };
     let cancelled = AtomicBool::new(false);
-    let sample = Sample::from_wav(&PathBuf::from(audio), &cancelled)?;
+    let mut sample = Sample::from_wav(&PathBuf::from(audio), &cancelled)?;
+    if pilot_reference {
+        // Use only for the exact bundled bilingual pilot fixture. The app's
+        // bounded recognizer checks known EN/FR cues, not arbitrary samples.
+        sample = sample.with_pilot_reference();
+    }
     let mut measurements = Vec::new();
     for _ in 0..repeats {
         let profile = calibration::measure(&configuration, &sample, mode.into(), &cancelled)?;
@@ -103,6 +113,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "model": transcript.model,
             "weights": transcript.weights_file,
             "language": transcript.language,
+            "pilot_reference_requested": pilot_reference,
             "measurements": measurements,
             "persistent_seconds": persistent_seconds,
             "reuses_loaded_helper": matches!(
