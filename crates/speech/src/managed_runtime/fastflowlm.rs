@@ -311,7 +311,7 @@ pub fn probe_device(executable: &Path) -> io::Result<DeviceValidation> {
 pub fn probe_device(executable: &Path) -> io::Result<DeviceValidation> {
     use std::{
         process::{Command, Stdio},
-        time::{Duration, Instant},
+        time::Duration,
     };
 
     let mut command = Command::new(executable);

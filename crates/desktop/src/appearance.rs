@@ -67,7 +67,7 @@ fn system_reduce_motion() -> bool {
         }
         let mut enabled = 1_i32;
         let ok = unsafe { SystemParametersInfoW(0x1042, 0, &mut enabled, 0) };
-        return ok != 0 && enabled == 0;
+        ok != 0 && enabled == 0
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {

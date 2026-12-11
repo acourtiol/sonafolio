@@ -298,7 +298,7 @@ pub(super) fn find_teams_choices() -> io::Result<AppChoices> {
             .iter()
             .map(teams_root_from_window)
             .collect::<Vec<_>>();
-        return Ok(teams_root_choices(&roots, std::process::id()));
+        Ok(teams_root_choices(&roots, std::process::id()))
     }
     #[cfg(not(windows))]
     {
