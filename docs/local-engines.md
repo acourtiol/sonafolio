@@ -8,6 +8,20 @@ Open **Settings → Models & hardware** to change engines or manage downloads. U
 
 See the [automatic routing and qualification guide](runtime-routing-decisions.md) for device preference, workload requirements and diagnostic details.
 
+## Recommended models
+
+| Workload | Managed choices and automatic defaults |
+| --- | --- |
+| Live transcription | Whisper Base or Small for modest hardware. Balanced with language detection starts with stock Whisper Turbo when the GPU budget is at least 8 GiB. Parakeet can supply live CPU captions when it passes the local cue and timing checks. |
+| Final transcription | Whisper Turbo for everyday use and Whisper Large for detail when it fits. Parakeet v3 is a CPU option for its supported languages with language detection. |
+| Speaker diarization and voice matching | Pyannote segmentation and CAM++ embeddings through Sherpa-ONNX. Sonafolio tests live matching and full diarization separately before using acceleration. |
+| Assistant | Qwen3 4B is the compact CPU option. Balanced on Apple silicon with up to 16 GiB gives preference to Gemma 4 E4B or Qwen3 4B to leave memory for other apps. Qwen3.5 9B and Gemma 4 12B remain available for more memory and detail. Live answers and full summaries use separate timing checks. |
+| Library search embeddings | EmbeddingGemma for the smallest download or when Speed is selected, Qwen3 Embedding for the balanced setup on computers with at least 8 GiB available, and BGE-M3 as a larger option. Accelerator use requires a vector compatibility check. |
+
+Set the transcription language when everyone speaks the same language. Choose **Detect language** for multilingual meetings. Automatic can offer English-only Whisper or Distil-Whisper variants when transcription is set to **English**. For other fixed languages, it filters to models that support the requested language. The assistant follows its separate output-language setting.
+
+With **Detect language**, Whisper.cpp re-detects the language in bounded windows during long offline transcriptions. Automatic refinement preserves the live transcript if the new version is missing substantial previously transcribed speech.
+
 ## Transcription
 
 | Computer | Engines Sonafolio can set up |
