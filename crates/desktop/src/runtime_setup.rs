@@ -915,6 +915,12 @@ impl LocalSetup {
             None => 0,
         };
         let mut order = preferred_models(accelerated, self.inventory.available_ram, self.priority);
+        if self.compute == Compute::Automatic
+            && self.priority == Priority::Balanced
+            && self.reserve_unified_memory()
+        {
+            order.sort_by_key(|model| !compact_assistant(*model));
+        }
         if self.priority == Priority::Speed
             && let Some(engine) = engine
         {
@@ -938,6 +944,11 @@ impl LocalSetup {
         self.assistant_models(false).next()
     }
 
+    fn reserve_unified_memory(&self) -> bool {
+        cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && self.inventory.total_ram <= 16 * GIB
+    }
+
     fn assistant_models(
         &self,
         reserve_headroom: bool,
@@ -947,10 +958,7 @@ impl LocalSetup {
             if custom.is_some() {
                 return None;
             }
-            if reserve_headroom
-                && self.model.is_none()
-                && !matches!(model, AssistantModel::Qwen4B | AssistantModel::GemmaE4B)
-            {
+            if reserve_headroom && self.model.is_none() && !compact_assistant(model) {
                 return None;
             }
             let (_, path) = self
@@ -969,9 +977,7 @@ impl LocalSetup {
         live: bool,
     ) -> Option<(AssistantRoute<'_>, Option<AssistantModel>, &Path)> {
         let default = self.engine()?;
-        let reserve_headroom = live
-            && cfg!(all(target_os = "macos", target_arch = "aarch64"))
-            && self.inventory.total_ram <= 16 * GIB;
+        let reserve_headroom = live && self.reserve_unified_memory();
         let mut routes = self.assistant_models(reserve_headroom).filter_map(|model| {
             self.assistant_route(default, model, task, live)
                 .map(|route| (route, model.0, model.1))
@@ -1454,6 +1460,10 @@ fn preferred_models(accelerated: u64, ram: u64, priority: Priority) -> Vec<Assis
                 .filter(|model| !fits(*model, accelerated) && fits(*model, ram)),
         )
         .collect()
+}
+
+fn compact_assistant(model: AssistantModel) -> bool {
+    matches!(model, AssistantModel::Qwen4B | AssistantModel::GemmaE4B)
 }
 
 pub(super) fn assistant_memory(bytes: u64) -> u64 {
@@ -2133,6 +2143,22 @@ mod tests {
             },
         );
         assert_eq!(routes, [npu, measured_gpu, unmeasured_gpu, cpu]);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn balanced_16_gib_mac_recommends_a_compact_assistant() {
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("llama-server");
+        std::fs::write(&executable, b"runtime").unwrap();
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.inventory.assistant_engines = vec![(Compute::Metal, executable)];
+        setup.inventory.acceleration = vec![(Compute::Metal, 12 * GIB)];
+        setup.inventory.available_ram = 12 * GIB;
+        setup.inventory.total_ram = 16 * GIB;
+        assert_eq!(setup.model_order()[0], AssistantModel::GemmaE4B);
+        setup.priority = Priority::Detail;
+        assert_eq!(setup.model_order()[0], AssistantModel::Gemma12B);
     }
 
     #[test]
