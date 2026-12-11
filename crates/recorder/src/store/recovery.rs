@@ -114,7 +114,7 @@ pub(super) fn local_library(root: &Path) -> io::Result<bool> {
 }
 
 pub(super) struct StageLease {
-    _guard: File,
+    guard: File,
     path: PathBuf,
 }
 
@@ -132,10 +132,7 @@ impl StageLease {
             .truncate(false)
             .open(&path)?;
         match guard.try_lock() {
-            Ok(()) => Ok(Some(Self {
-                _guard: guard,
-                path,
-            })),
+            Ok(()) => Ok(Some(Self { guard, path })),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => Err(error),
         }
@@ -144,6 +141,14 @@ impl StageLease {
     /// Call only after the stage is removed or published. Its identifier is never reused.
     pub fn discard(self) {
         let _ = fs::remove_file(&self.path);
+    }
+}
+
+impl Drop for StageLease {
+    fn drop(&mut self) {
+        // On Unix a child being spawned can briefly inherit the open file
+        // description. Release the lock even if that copy has yet to close.
+        let _ = self.guard.unlock();
     }
 }
 
@@ -1024,6 +1029,30 @@ mod tests {
                 Duration::ZERO,
             )
             .unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn dropping_the_writer_releases_the_lease_while_an_inherited_handle_is_open() {
+        let staging = tempfile::tempdir().unwrap();
+        let lease = StageLease::try_acquire(staging.path(), "session")
+            .unwrap()
+            .unwrap();
+        let inherited = lease.guard.try_clone().unwrap();
+        assert!(
+            StageLease::try_acquire(staging.path(), "session")
+                .unwrap()
+                .is_none()
+        );
+
+        drop(lease);
+
+        assert!(
+            StageLease::try_acquire(staging.path(), "session")
+                .unwrap()
+                .is_some()
+        );
+        drop(inherited);
     }
 
     #[test]
