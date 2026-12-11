@@ -59,6 +59,7 @@ pub(super) fn transcribe(
     cancelled: &AtomicBool,
     started: Instant,
     calibration: Option<&mut calibration::Probe>,
+    control: &DecodeControl<'_>,
 ) -> io::Result<Transcript> {
     let executable = config.executable.canonicalize()?;
     let model_path = config.model.canonicalize()?;
@@ -94,6 +95,7 @@ pub(super) fn transcribe(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(File::create_new(&diagnostics)?));
+    control.configure_whisper(&mut command, config, cancelled);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
     if cpu_only {

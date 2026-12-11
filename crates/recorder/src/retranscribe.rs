@@ -9,8 +9,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sonafolio_inference::{Client as RemoteClient, Endpoint};
 use sonafolio_notebook::{Notebook, stage_current_session_text, vocabulary};
-use sonafolio_speech::{Configuration, PARAKEET_MODEL_ID, Runtime, Transcriber};
+use sonafolio_speech::{
+    Configuration, PARAKEET_MODEL_ID, Runtime, Segment, Transcriber, Transcript,
+};
 use std::{
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::{self, BufWriter, Read, Write},
     path::Path,
@@ -37,6 +40,37 @@ pub struct Retranscribed {
     pub warning: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProgressPhase {
+    Preparing,
+    Transcribing,
+    Saving,
+    Complete,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Progress {
+    pub phase: ProgressPhase,
+    pub percent: Option<u8>,
+}
+
+enum Update {
+    Source(&'static str),
+    Progress(Progress),
+}
+
+fn report_progress(mut report: impl FnMut(Progress)) -> impl FnMut(Update) {
+    let mut previous = None;
+    move |update| {
+        if let Update::Progress(progress) = update
+            && previous != Some(progress)
+        {
+            previous = Some(progress);
+            report(progress);
+        }
+    }
+}
+
 enum Mode<'a> {
     Local(&'a Configuration),
     Remote {
@@ -59,7 +93,26 @@ pub fn retranscribe(
         session_dir,
         Mode::Local(config),
         cancelled,
-        &mut progress,
+        &mut |update| {
+            if let Update::Source(source) = update {
+                progress(source);
+            }
+        },
+        false,
+    )
+}
+
+pub fn retranscribe_with_progress(
+    session_dir: &Path,
+    config: &Configuration,
+    cancelled: &AtomicBool,
+    progress: impl FnMut(Progress),
+) -> io::Result<Retranscribed> {
+    retranscribe_inner(
+        session_dir,
+        Mode::Local(config),
+        cancelled,
+        &mut report_progress(progress),
         false,
     )
 }
@@ -72,6 +125,15 @@ pub fn retranscribe_automatically(
     config: &Configuration,
     cancelled: &AtomicBool,
 ) -> io::Result<Option<Retranscribed>> {
+    retranscribe_automatically_with_progress(session_dir, config, cancelled, |_| {})
+}
+
+pub fn retranscribe_automatically_with_progress(
+    session_dir: &Path,
+    config: &Configuration,
+    cancelled: &AtomicBool,
+    progress: impl FnMut(Progress),
+) -> io::Result<Option<Retranscribed>> {
     if !automatic_refinement_needed(session_dir, config)? {
         return Ok(None);
     }
@@ -79,7 +141,7 @@ pub fn retranscribe_automatically(
         session_dir,
         Mode::Local(config),
         cancelled,
-        &mut |_| {},
+        &mut report_progress(progress),
         true,
     );
     result.map(Some)
@@ -206,6 +268,42 @@ pub fn retranscribe_remote(
     cancelled: &AtomicBool,
     mut progress: impl FnMut(&str),
 ) -> io::Result<Retranscribed> {
+    retranscribe_remote_inner(
+        session_dir,
+        endpoint,
+        requested_language,
+        cancelled,
+        &mut |update| {
+            if let Update::Source(source) = update {
+                progress(source);
+            }
+        },
+    )
+}
+
+pub fn retranscribe_remote_with_progress(
+    session_dir: &Path,
+    endpoint: Endpoint,
+    requested_language: Option<&str>,
+    cancelled: &AtomicBool,
+    progress: impl FnMut(Progress),
+) -> io::Result<Retranscribed> {
+    retranscribe_remote_inner(
+        session_dir,
+        endpoint,
+        requested_language,
+        cancelled,
+        &mut report_progress(progress),
+    )
+}
+
+fn retranscribe_remote_inner(
+    session_dir: &Path,
+    endpoint: Endpoint,
+    requested_language: Option<&str>,
+    cancelled: &AtomicBool,
+    progress: &mut impl FnMut(Update),
+) -> io::Result<Retranscribed> {
     let model = endpoint.model().trim().to_owned();
     let origin = endpoint.origin().to_owned();
     let client = RemoteClient::new(endpoint).map_err(remote_error)?;
@@ -218,7 +316,7 @@ pub fn retranscribe_remote(
             requested_language,
         },
         cancelled,
-        &mut progress,
+        progress,
         false,
     )
 }
@@ -227,7 +325,7 @@ fn retranscribe_inner(
     session_dir: &Path,
     mode: Mode<'_>,
     cancelled: &AtomicBool,
-    progress: &mut impl FnMut(&str),
+    progress: &mut impl FnMut(Update),
     automatic: bool,
 ) -> io::Result<Retranscribed> {
     let session_dir = session_dir.canonicalize()?;
@@ -356,6 +454,38 @@ fn retranscribe_inner(
     let mut warning = None;
 
     let result = (|| {
+        progress(Update::Progress(Progress {
+            phase: ProgressPhase::Preparing,
+            percent: None,
+        }));
+        let scratch = tempfile::tempdir()?;
+        let mut prepared = Vec::new();
+        let mut total_duration = 0u64;
+        for (source, audio_path) in legs {
+            check_cancelled(cancelled)?;
+            let wav_path = if !remote
+                && audio_path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+            {
+                audio_path
+            } else {
+                let path = scratch.path().join(format!("{source}.wav"));
+                decode_audio(&audio_path, &path, cancelled)?;
+                path
+            };
+            let wav = hound::WavReader::open(&wav_path).map_err(io::Error::other)?;
+            let duration = u64::from(wav.duration())
+                .saturating_mul(1000)
+                .checked_div(u64::from(wav.spec().sample_rate))
+                .unwrap_or_default();
+            prepared.push((source, wav_path, duration));
+            total_duration = total_duration.saturating_add(duration);
+        }
+        let reference = local_config
+            .as_ref()
+            .and_then(|_| Notebook::open_version(&session_dir, "v1").ok());
+        let mut done = 0u64;
         let mut lines = Vec::new();
         let mut detected_languages = Vec::new();
         let mut actual_model = String::new();
@@ -366,24 +496,63 @@ fn retranscribe_inner(
             Mode::Remote { client, .. } => Some(client),
             Mode::Local(_) => None,
         };
-        for (source, audio_path) in &legs {
+        for (source, wav_path, duration) in prepared {
             check_cancelled(cancelled)?;
-            progress(source);
-            let scratch = tempfile::tempdir()?;
+            progress(Update::Source(source));
+            progress(Update::Progress(Progress {
+                phase: ProgressPhase::Transcribing,
+                percent: None,
+            }));
+            let mut last = done;
+            let mut report = |at: u64| {
+                let processed = done.saturating_add(at.min(duration));
+                if processed >= last && total_duration > 0 {
+                    last = processed;
+                    let percent = processed
+                        .saturating_mul(100)
+                        .checked_div(total_duration)
+                        .unwrap_or_default()
+                        .min(99) as u8;
+                    progress(Update::Progress(Progress {
+                        phase: ProgressPhase::Transcribing,
+                        percent: Some(percent),
+                    }));
+                }
+            };
             match (&mode, &mut transcriber, &remote_client) {
-                (Mode::Local(_), Some(transcriber), _) => {
-                    let wav_path = if audio_path
-                        .extension()
-                        .and_then(|v| v.to_str())
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+                (Mode::Local(config), Some(transcriber), _) => {
+                    let mut transcript = transcriber.transcribe_offline_file(
+                        &wav_path,
+                        cancelled,
+                        false,
+                        &mut |percent| report(duration.saturating_mul(u64::from(percent)) / 100),
+                    )?;
+                    if !matches!(config.runtime, Runtime::Parakeet { .. }) {
+                        repair_suspect_output(
+                            transcriber,
+                            &mut transcript,
+                            source,
+                            &wav_path,
+                            duration,
+                            reference.as_ref(),
+                            cancelled,
+                        )?;
+                    }
+                    if automatic
+                        && let Some(reference) = reference.as_ref()
+                        && let Some(audio) = AudioPresence::scan(&wav_path, cancelled)?
+                        && significant_missing_intervals(
+                            &transcript.segments,
+                            &reference.transcript,
+                            source,
+                            duration,
+                            &audio,
+                        )
                     {
-                        audio_path.to_path_buf()
-                    } else {
-                        let wav = scratch.path().join("input.wav");
-                        decode_audio(audio_path, &wav, cancelled)?;
-                        wav
-                    };
-                    let transcript = transcriber.transcribe_file(&wav_path, cancelled)?;
+                        return Err(invalid(&format!(
+                            "{source} audio is missing substantial previously transcribed speech; the original transcript was preserved."
+                        )));
+                    }
                     if let Some(language) = transcript.language.as_ref()
                         && !detected_languages.contains(language)
                     {
@@ -399,7 +568,10 @@ fn retranscribe_inner(
                             segment.start_ms,
                             segment.end_ms,
                             &segment.text,
-                            transcript.language.as_deref(),
+                            transcript
+                                .language
+                                .as_deref()
+                                .filter(|language| *language != "mixed"),
                         );
                     }
                 }
@@ -410,9 +582,7 @@ fn retranscribe_inner(
                     _,
                     Some(client),
                 ) => {
-                    let wav = scratch.path().join("normalized.wav");
-                    decode_audio(audio_path, &wav, cancelled)?;
-                    let samples = read_mono_16k(&wav, cancelled)?;
+                    let samples = read_mono_16k(&wav_path, cancelled)?;
                     for (start, end) in speech_slices(&samples, cancelled)? {
                         check_cancelled(cancelled)?;
                         let request = pcm_wav(&samples[start..end])?;
@@ -445,6 +615,7 @@ fn retranscribe_inner(
                                 response.language.as_deref(),
                             );
                         }
+                        report(end as u64 * 1000 / u64::from(SAMPLE_RATE));
                     }
                     actual_model.clone_from(&version_model);
                     weights_file = Value::String(version_model.clone());
@@ -452,8 +623,14 @@ fn retranscribe_inner(
                 }
                 _ => return Err(invalid("Invalid re-transcription engine state")),
             }
+            report(duration);
+            done = done.saturating_add(duration);
         }
         check_cancelled(cancelled)?;
+        progress(Update::Progress(Progress {
+            phase: ProgressPhase::Saving,
+            percent: None,
+        }));
         lines.sort_by(|a, b| {
             a["startMs"]
                 .as_u64()
@@ -691,7 +868,13 @@ fn retranscribe_inner(
     })();
 
     match result {
-        Ok(result) => Ok(result),
+        Ok(result) => {
+            progress(Update::Progress(Progress {
+                phase: ProgressPhase::Complete,
+                percent: Some(100),
+            }));
+            Ok(result)
+        }
         Err(error) => {
             if published
                 && !committed
@@ -721,6 +904,312 @@ fn validate_remote_audio_paths(
         }
     }
     Ok(())
+}
+
+fn normalized_words(text: &str) -> String {
+    text.split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn suspect_repetition(segments: &[Segment]) -> Option<(u64, u64)> {
+    let mut phrases: HashMap<String, (usize, u64, u64)> = HashMap::new();
+    let mut run: Option<(String, usize, u64)> = None;
+    for segment in segments {
+        let phrase = normalized_words(&segment.text);
+        if phrase.split_whitespace().count() < 4 {
+            run = None;
+            continue;
+        }
+        let count = phrases
+            .entry(phrase.clone())
+            .or_insert((0, segment.start_ms, segment.end_ms));
+        count.0 += 1;
+        count.2 = count.2.max(segment.end_ms);
+        match &mut run {
+            Some((previous, count, _)) if previous == &phrase => *count += 1,
+            _ => run = Some((phrase, 1, segment.start_ms)),
+        }
+        if let Some((_, count, start)) = &run
+            && *count >= 8
+            && segment.end_ms.saturating_sub(*start) >= 20_000
+        {
+            // A run can continue much further than the first segment that crosses the threshold.
+            let end = segments
+                .iter()
+                .rev()
+                .find(|later| normalized_words(&later.text) == normalized_words(&segment.text))
+                .map_or(segment.end_ms, |later| later.end_ms);
+            return Some((*start, end));
+        }
+    }
+    phrases
+        .into_values()
+        .filter(|(count, start, end)| {
+            *count >= 12
+                && count.saturating_mul(3) >= segments.len().saturating_mul(2)
+                && end.saturating_sub(*start) >= 30_000
+        })
+        .max_by_key(|(count, _, _)| *count)
+        .map(|(_, start, end)| (start, end))
+}
+
+const SIGNAL_BIN_MS: u64 = 100;
+
+struct AudioPresence(Vec<bool>);
+
+impl AudioPresence {
+    fn scan(wav: &Path, cancelled: &AtomicBool) -> io::Result<Option<Self>> {
+        let mut reader = hound::WavReader::open(wav).map_err(io::Error::other)?;
+        let spec = reader.spec();
+        if spec.sample_format != SampleFormat::Int
+            || spec.bits_per_sample != 16
+            || spec.channels != 1
+            || spec.sample_rate != SAMPLE_RATE
+        {
+            return Ok(None);
+        }
+        let bin_size = (u64::from(SAMPLE_RATE) * SIGNAL_BIN_MS / 1000) as usize;
+        let mut bins = Vec::new();
+        for (index, sample) in reader.samples::<i16>().enumerate() {
+            if index % bin_size == 0 {
+                check_cancelled(cancelled)?;
+                bins.push(false);
+            }
+            // Check for near-digital silence only. This must not substitute for a VAD.
+            if sample.map_err(io::Error::other)?.unsigned_abs() >= 16
+                && let Some(bin) = bins.last_mut()
+            {
+                *bin = true;
+            }
+        }
+        Ok(Some(Self(bins)))
+    }
+
+    fn near(&self, start_ms: u64, end_ms: u64) -> bool {
+        let start = (start_ms.saturating_sub(250) / SIGNAL_BIN_MS) as usize;
+        let end = (end_ms.saturating_add(250).div_ceil(SIGNAL_BIN_MS) as usize).min(self.0.len());
+        self.0
+            .get(start..end)
+            .is_some_and(|bins| bins.contains(&true))
+    }
+}
+
+fn suspect_speech_gap(
+    segments: &[Segment],
+    rows: &[sonafolio_notebook::TranscriptRow],
+    source: &str,
+    duration: u64,
+    audio: &AudioPresence,
+) -> Option<(u64, u64)> {
+    const WINDOW_MS: u64 = 45_000;
+    let mut prior = BTreeMap::<u64, HashSet<String>>::new();
+    for row in rows
+        .iter()
+        .filter(|row| row.source == source && !row.marker && !row.timing_unavailable)
+    {
+        if row.start_ms < duration && audio.near(row.start_ms, row.end_ms) {
+            let words = normalized_words(row.original_text.as_deref().unwrap_or(&row.text));
+            if words.split_whitespace().count() >= 4 {
+                prior
+                    .entry(row.start_ms / WINDOW_MS)
+                    .or_default()
+                    .insert(words);
+            }
+        }
+    }
+    let mut gaps = prior.into_iter().filter_map(|(window, phrases)| {
+        let start = window.saturating_mul(WINDOW_MS);
+        let end = start.saturating_add(WINDOW_MS).min(duration);
+        (phrases.len() >= 5
+            && !segments.iter().any(|segment| {
+                segment.start_ms < end && segment.end_ms > start && !segment.text.trim().is_empty()
+            }))
+        .then_some((start, end))
+    });
+    let (start, end) = gaps.next()?;
+    Some((start, gaps.next_back().map_or(end, |(_, end)| end)))
+}
+
+// Compare distinct previously voiced intervals, rather than individual rows, because a
+// later decoder may split or join captions differently. A short timing allowance also
+// accommodates differences in the models' estimated word boundaries.
+fn significant_missing_intervals(
+    segments: &[Segment],
+    rows: &[sonafolio_notebook::TranscriptRow],
+    source: &str,
+    duration: u64,
+    audio: &AudioPresence,
+) -> bool {
+    const TIMING_ALLOWANCE_MS: u64 = 1_000;
+    const MIN_MISSING: usize = 5;
+    const MIN_INTERVALS: usize = 10;
+
+    let mut previous: Vec<(u64, u64)> = rows
+        .iter()
+        .filter(|row| row.source == source && !row.marker && !row.timing_unavailable)
+        .filter(|row| row.start_ms < row.end_ms && row.start_ms < duration)
+        .filter(|row| audio.near(row.start_ms, row.end_ms.min(duration)))
+        .filter(|row| {
+            normalized_words(row.original_text.as_deref().unwrap_or(&row.text))
+                .split_whitespace()
+                .count()
+                >= 4
+        })
+        .map(|row| (row.start_ms, row.end_ms.min(duration)))
+        .collect();
+    previous.sort_unstable();
+    let mut distinct: Vec<(u64, u64)> = Vec::new();
+    for (start, end) in previous {
+        if let Some(last) = distinct.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            distinct.push((start, end));
+        }
+    }
+
+    let mut candidate: Vec<_> = segments
+        .iter()
+        .filter(|segment| segment.start_ms < segment.end_ms && !segment.text.trim().is_empty())
+        .map(|segment| (segment.start_ms, segment.end_ms))
+        .collect();
+    candidate.sort_unstable();
+    let mut covered_until: Option<u64> = None;
+    let mut next = 0;
+    let mut missing = 0;
+    for &(start, end) in &distinct {
+        while let Some(&(candidate_start, candidate_end)) = candidate.get(next) {
+            if candidate_start > end.saturating_add(TIMING_ALLOWANCE_MS) {
+                break;
+            }
+            covered_until = Some(covered_until.unwrap_or_default().max(candidate_end));
+            next += 1;
+        }
+        if covered_until.is_none_or(|end| end.saturating_add(TIMING_ALLOWANCE_MS) <= start) {
+            missing += 1;
+        }
+    }
+    distinct.len() >= MIN_INTERVALS
+        && missing >= MIN_MISSING
+        && missing.saturating_mul(5) >= distinct.len()
+}
+
+pub(crate) fn repair_suspect_output(
+    transcriber: &mut Transcriber<'_>,
+    transcript: &mut Transcript,
+    source: &str,
+    wav: &Path,
+    duration: u64,
+    reference: Option<&Notebook>,
+    cancelled: &AtomicBool,
+) -> io::Result<()> {
+    let audio = AudioPresence::scan(wav, cancelled)?;
+    let remove_silence = |segments: &mut Vec<Segment>| {
+        if let Some(audio) = &audio {
+            segments.retain(|segment| audio.near(segment.start_ms, segment.end_ms));
+        }
+    };
+    let suspect = |segments: &[Segment]| {
+        let repetition = suspect_repetition(segments);
+        let gap = audio.as_ref().zip(reference).and_then(|(audio, book)| {
+            suspect_speech_gap(segments, &book.transcript, source, duration, audio)
+        });
+        match (repetition, gap) {
+            (Some((a, b)), Some((c, d))) => Some((a.min(c), b.max(d))),
+            (a, b) => a.or(b),
+        }
+    };
+    remove_silence(&mut transcript.segments);
+    if let Some((from, to)) = suspect(&transcript.segments) {
+        let start = from.saturating_sub(1000);
+        let end = to.saturating_add(1000).min(duration);
+        let retry = tempfile::Builder::new().suffix(".wav").tempfile()?;
+        write_wav_range(wav, retry.path(), start, end, cancelled)?;
+        let mut fresh =
+            transcriber.transcribe_offline_file(retry.path(), cancelled, true, &mut |_| {})?;
+        if fresh.model != transcript.model || fresh.weights_file != transcript.weights_file {
+            return Err(io::Error::other(format!(
+                "{source} audio used a different model during the retry.",
+            )));
+        }
+        if fresh.backend != transcript.backend {
+            crate::record_backend(&mut transcript.backend, &fresh.backend);
+        }
+        for segment in &mut fresh.segments {
+            segment.start_ms = segment.start_ms.saturating_add(start);
+            segment.end_ms = segment.end_ms.saturating_add(start);
+        }
+        transcript.segments.retain(|old| {
+            // Keep the preceding and following speech, including natural repetitions.
+            old.end_ms <= from || old.start_ms >= to
+        });
+        transcript
+            .segments
+            .extend(fresh.segments.into_iter().filter(|segment| {
+                // Padding supplies acoustic context. Keep only segments intersecting the repair.
+                segment.start_ms < to && segment.end_ms > from
+            }));
+        transcript.segments.sort_by_key(|segment| segment.start_ms);
+        remove_silence(&mut transcript.segments);
+        if let Some((start, end)) = suspect(&transcript.segments) {
+            return Err(invalid(&format!(
+                "{source} audio still has repetitive or missing speech between {} and {} after retrying.",
+                format_ms(start),
+                format_ms(end),
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn write_wav_range(
+    original: &Path,
+    target: &Path,
+    start_ms: u64,
+    end_ms: u64,
+    cancelled: &AtomicBool,
+) -> io::Result<()> {
+    let mut reader = hound::WavReader::open(original).map_err(io::Error::other)?;
+    let spec = reader.spec();
+    let frame = |ms: u64| {
+        (ms.saturating_mul(u64::from(spec.sample_rate)) / 1000).min(u64::from(reader.duration()))
+            as u32
+    };
+    let start = frame(start_ms);
+    let end = frame(end_ms);
+    reader.seek(start).map_err(io::Error::other)?;
+    let mut writer = WavWriter::create(target, spec).map_err(io::Error::other)?;
+    let count = u64::from(end.saturating_sub(start)) * u64::from(spec.channels);
+    let copy = |index: usize| {
+        if index.is_multiple_of(SAMPLE_RATE as usize) {
+            check_cancelled(cancelled)
+        } else {
+            Ok(())
+        }
+    };
+    match spec.sample_format {
+        SampleFormat::Int => {
+            for (index, sample) in reader.samples::<i32>().take(count as usize).enumerate() {
+                copy(index)?;
+                writer
+                    .write_sample(sample.map_err(io::Error::other)?)
+                    .map_err(io::Error::other)?;
+            }
+        }
+        SampleFormat::Float => {
+            for (index, sample) in reader.samples::<f32>().take(count as usize).enumerate() {
+                copy(index)?;
+                writer
+                    .write_sample(sample.map_err(io::Error::other)?)
+                    .map_err(io::Error::other)?;
+            }
+        }
+    }
+    writer.finalize().map_err(io::Error::other)
 }
 
 fn decode_audio(source: &Path, target: &Path, cancelled: &AtomicBool) -> io::Result<()> {
@@ -1350,14 +1839,32 @@ mod tests {
         let (endpoint, requests, server) = local_remote_fixture(&[200, 200]);
         let origin = endpoint.origin().to_owned();
 
-        let result = retranscribe_remote(
+        let mut updates = Vec::new();
+        let result = retranscribe_remote_with_progress(
             session,
             endpoint,
             Some("en"),
             &AtomicBool::new(false),
-            |_| {},
+            |update| {
+                if update.phase == ProgressPhase::Complete {
+                    let descriptor: Value =
+                        serde_json::from_slice(&fs::read(session.join("session.json")).unwrap())
+                            .unwrap();
+                    assert_ne!(descriptor["activeVersion"], "v1");
+                }
+                updates.push(update);
+            },
         )
         .unwrap();
+        assert_eq!(updates.first().unwrap().phase, ProgressPhase::Preparing);
+        assert_eq!(updates.last().unwrap().percent, Some(100));
+        assert!(updates.iter().any(|update| update.percent == Some(50)));
+        assert!(
+            updates
+                .iter()
+                .filter_map(|update| update.percent)
+                .is_sorted()
+        );
         server.join().unwrap();
         assert_ne!(fs::read(session.join("session.json")).unwrap(), initial);
         assert_eq!(fs::read(session.join("session.txt")).unwrap(), session_text);
@@ -1565,6 +2072,215 @@ mod tests {
             fallbacks: Vec::new(),
             timeout: Duration::from_secs(1),
         }
+    }
+
+    #[test]
+    fn repetition_guard_keeps_short_repetitions_and_detects_a_long_loop() {
+        let rows = |count| {
+            (0..count)
+                .map(|index| Segment {
+                    text: "Repeat these four words.".into(),
+                    start_ms: index * 3_000,
+                    end_ms: (index + 1) * 3_000,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(suspect_repetition(&rows(3)), None);
+        assert_eq!(suspect_repetition(&rows(16)), Some((0, 48_000)));
+    }
+
+    #[test]
+    fn missing_interval_guard_tolerates_merged_rows_drift_and_silent_phantoms() {
+        let row = |index: u64| sonafolio_notebook::TranscriptRow {
+            timing_unavailable: false,
+            seq: index,
+            part_index: 0,
+            insertion_id: None,
+            speaker_participant_id: None,
+            cluster_key: None,
+            machine_cluster_key: None,
+            pinned: false,
+            original_text: None,
+            start_ms: index * 5_000,
+            end_ms: index * 5_000 + 1_000,
+            source: "Local".into(),
+            label: String::new(),
+            text: "Four clear spoken words".into(),
+            marker: false,
+            split: false,
+        };
+        let rows = (0..20).map(row).collect::<Vec<_>>();
+        let segments = |indexes: &[u64]| {
+            indexes
+                .iter()
+                .map(|&index| Segment {
+                    text: "Recognized spoken words".into(),
+                    start_ms: index * 5_000 + 800,
+                    end_ms: index * 5_000 + 1_800,
+                })
+                .collect::<Vec<_>>()
+        };
+        let voiced = AudioPresence(vec![true; 1_000]);
+        let alternate = (0..20).filter(|index| index % 4 != 0).collect::<Vec<_>>();
+        assert!(significant_missing_intervals(
+            &segments(&alternate),
+            &rows,
+            "Local",
+            100_000,
+            &voiced
+        ));
+        let merged = (0..10)
+            .map(|index| Segment {
+                text: "Several joined spoken words".into(),
+                start_ms: index * 10_000 + 800,
+                end_ms: index * 10_000 + 6_800,
+            })
+            .collect::<Vec<_>>();
+        assert!(!significant_missing_intervals(
+            &merged, &rows, "Local", 100_000, &voiced
+        ));
+        let silent = AudioPresence(vec![false; 1_000]);
+        assert!(!significant_missing_intervals(
+            &[],
+            &rows,
+            "Local",
+            100_000,
+            &silent
+        ));
+        assert!(!significant_missing_intervals(
+            &segments(&alternate),
+            &rows[..9],
+            "Local",
+            100_000,
+            &voiced
+        ));
+        let many_rows = (0..30).map(row).collect::<Vec<_>>();
+        let few_missing = (0..30).filter(|index| index % 6 != 0).collect::<Vec<_>>();
+        let longer_audio = AudioPresence(vec![true; 1_500]);
+        assert!(!significant_missing_intervals(
+            &segments(&few_missing),
+            &many_rows,
+            "Local",
+            150_000,
+            &longer_audio
+        ));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn automatic_refinement_preserves_original_when_scattered_intervals_are_missing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let session = temp.path();
+        write_remote_session(session, &["Local"]);
+        fs::write(
+            session.join("session.json"),
+            r#"{"schemaVersion":4,"id":"meeting","endedAtUtc":"2026-01-01T00:02:00Z","retainedAudioSources":["Local"],"activeVersion":"v1","weightsFile":"small.bin","versions":[]}"#,
+        )
+        .unwrap();
+        fs::write(
+            session.join("local.wav"),
+            pcm_wav(&vec![500; SAMPLE_RATE as usize * 100]).unwrap(),
+        )
+        .unwrap();
+        let reference = (0..20)
+            .map(|index| {
+                json!({
+                    "seq":index,"kind":"segment","source":"Local",
+                    "startMs":index*5000,"endMs":index*5000+1000,
+                    "text":"Four clear spoken words"
+                })
+                .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(session.join("transcript.jsonl"), reference).unwrap();
+        let output = json!({
+            "transcription": (0..20).filter(|index| index % 4 != 0).map(|index| json!({
+                "text":format!("Different recognized spoken words {index}"),
+                "offsets":{"from":index*5000, "to":index*5000+1000}
+            })).collect::<Vec<_>>(),
+            "result":{"language":"mixed"}
+        });
+        let executable = session.join("whisper-fixture");
+        fs::write(
+            &executable,
+            format!("#!/bin/sh\nwhile [ \"$1\" != \"-of\" ]; do shift; done\nprintf '%s' '{output}' > \"$2.json\"\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let config = Configuration {
+            executable,
+            model: PathBuf::from("large-v3.bin"),
+            language: Some("en".into()),
+            ..config()
+        };
+        let before = fs::read(session.join("session.json")).unwrap();
+        let error =
+            retranscribe_automatically(session, &config, &AtomicBool::new(false)).unwrap_err();
+        assert!(error.to_string().contains("missing substantial"));
+        assert_eq!(fs::read(session.join("session.json")).unwrap(), before);
+        assert_eq!(fs::read_dir(session.join("versions")).unwrap().count(), 0);
+
+        let result = retranscribe(session, &config, &AtomicBool::new(false), |_| {}).unwrap();
+        assert_ne!(result.version, "v1");
+        let version_lines = fs::read_to_string(
+            session
+                .join("versions")
+                .join(result.version)
+                .join("transcript.jsonl"),
+        )
+        .unwrap();
+        let first: Value = serde_json::from_str(version_lines.lines().next().unwrap()).unwrap();
+        assert!(first["lang"].is_null());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn repeated_retry_does_not_replace_the_active_transcript() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let session = temp.path();
+        write_remote_session(session, &["Local"]);
+        let descriptor = session.join("session.json");
+        let initial = fs::read(&descriptor).unwrap();
+        fs::write(
+            session.join("local.wav"),
+            pcm_wav(&vec![500; SAMPLE_RATE as usize * 27]).unwrap(),
+        )
+        .unwrap();
+        let output = json!({
+            "transcription": (0..8).map(|index| json!({
+                "text":"Phantom words from nowhere",
+                "offsets":{"from":index*3000, "to":(index+1)*3000}
+            })).collect::<Vec<_>>()
+        });
+        let executable = session.join("whisper-fixture");
+        fs::write(
+            &executable,
+            format!("#!/bin/sh\nwhile [ \"$1\" != \"-of\" ]; do shift; done\nprintf '%s' '{output}' > \"$2.json\"\n"),
+        ).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let error = retranscribe_with_progress(
+            session,
+            &Configuration {
+                executable,
+                ..config()
+            },
+            &AtomicBool::new(false),
+            |progress| assert_ne!(progress.phase, ProgressPhase::Complete),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            error
+                .to_string()
+                .contains("Local audio still has repetitive or missing speech")
+        );
+        assert_eq!(fs::read(&descriptor).unwrap(), initial);
+        assert_eq!(fs::read_dir(session.join("versions")).unwrap().count(), 0);
     }
 
     #[test]

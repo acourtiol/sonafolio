@@ -12,6 +12,44 @@ use std::{
     time::Duration,
 };
 
+const VAD_BYTES: u64 = 885_098;
+pub(crate) const VAD_FILE: &str = "ggml-silero-v6.2.0.bin";
+const VAD_URL: &str = "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin";
+const VAD_SHA256: &str = "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987";
+
+pub(crate) fn verified_whisper_vad(weights: &Path, cancelled: &AtomicBool) -> Option<PathBuf> {
+    let path = weights.with_file_name(VAD_FILE);
+    if !path.symlink_metadata().ok()?.file_type().is_file() {
+        return None;
+    }
+    verify_contents(
+        &mut File::open(&path).ok()?,
+        VAD_BYTES,
+        VAD_SHA256,
+        cancelled,
+    )
+    .ok()?;
+    Some(path)
+}
+
+fn download_whisper_vad(weights: &Path, cancelled: &AtomicBool) -> io::Result<()> {
+    let path = weights.with_file_name(VAD_FILE);
+    if fs::symlink_metadata(&path).is_ok() {
+        return Ok(());
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing model directory"))?;
+    let temporary = fetch_to_temp(VAD_URL, VAD_BYTES, VAD_SHA256, parent, cancelled, |_| {})?;
+    temporary.as_file().sync_all()?;
+    check_cancelled(cancelled)?;
+    match temporary.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.error),
+    }
+}
+
 /// Keeps the staging directory protected until the downloaded file is published or dropped.
 pub(crate) struct DownloadedTemp {
     temporary: tempfile::NamedTempFile,
@@ -171,6 +209,10 @@ pub fn download_model_with_accelerator(
     download_artifact(&model.path, artifact, cancelled, |bytes| {
         received.store(bytes, Ordering::Relaxed);
     })?;
+    // VAD is an optional companion: an unavailable VAD artifact must not invalidate
+    // a verified transcription model. Never fetch it from the inference path.
+    let _ = download_whisper_vad(&model.path, cancelled);
+    check_cancelled(cancelled)?;
     let Some(accelerator) = accelerator else {
         return Ok(());
     };

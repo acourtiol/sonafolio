@@ -8,6 +8,7 @@ mod download;
 mod linux_process_socket;
 pub mod managed_runtime;
 pub mod model_storage;
+mod offline;
 pub mod openvino;
 mod parakeet;
 mod parakeet_audio;
@@ -236,6 +237,45 @@ pub struct Transcriber<'a> {
     fastflowlm: Option<managed_runtime::fastflowlm::Session>,
 }
 
+#[derive(Default)]
+struct DecodeControl<'a> {
+    offline: bool,
+    retry: bool,
+    windowed: bool,
+    progress: Option<&'a mut dyn FnMut(u8)>,
+}
+
+impl DecodeControl<'_> {
+    fn configure_whisper(
+        &self,
+        command: &mut Command,
+        config: &Configuration,
+        cancelled: &AtomicBool,
+    ) {
+        if self.offline {
+            // CLI builds share --max-context with whisper-server. A positive first-pass
+            // budget lets vocabulary prompts work while bounding decoded history.
+            command.args([
+                "--max-context",
+                if config.prompt.is_some() && !self.retry {
+                    "128"
+                } else {
+                    "0"
+                },
+            ]);
+            if self.retry {
+                command.arg("--no-fallback");
+            } else if !self.windowed
+                && let Some(vad) = download::verified_whisper_vad(&config.model, cancelled)
+            {
+                command
+                    .args(["--vad", "--vad-speech-pad-ms", "160", "--vad-model"])
+                    .arg(vad);
+            }
+        }
+    }
+}
+
 impl<'a> Transcriber<'a> {
     pub fn new(config: &'a Configuration) -> Self {
         Self {
@@ -251,20 +291,59 @@ impl<'a> Transcriber<'a> {
         path: &Path,
         cancelled: &AtomicBool,
     ) -> io::Result<Transcript> {
+        self.transcribe_input(Input::File(path), cancelled, &mut DecodeControl::default())
+    }
+
+    /// Bounds decoder history for long-form files on Whisper.cpp and reports native progress
+    /// where available. Retries reset history and sample only at the initial temperature.
+    pub fn transcribe_offline_file(
+        &mut self,
+        path: &Path,
+        cancelled: &AtomicBool,
+        retry: bool,
+        progress: &mut dyn FnMut(u8),
+    ) -> io::Result<Transcript> {
+        if self.config.language.is_none()
+            && matches!(
+                self.config.runtime,
+                Runtime::WhisperCpp { .. } | Runtime::WhisperCppCoreMl
+            )
+            && let Some(result) = self.transcribe_offline_windows(path, cancelled, retry, progress)
+        {
+            return result;
+        }
+        self.transcribe_input(
+            Input::File(path),
+            cancelled,
+            &mut DecodeControl {
+                offline: true,
+                retry,
+                windowed: false,
+                progress: Some(progress),
+            },
+        )
+    }
+
+    fn transcribe_input(
+        &mut self,
+        input: Input<'_>,
+        cancelled: &AtomicBool,
+        control: &mut DecodeControl<'_>,
+    ) -> io::Result<Transcript> {
         if matches!(self.config.runtime, Runtime::Parakeet { .. }) {
-            return self.transcribe_parakeet(BufReader::new(File::open(path)?), cancelled);
+            return match input {
+                Input::File(path) => {
+                    self.transcribe_parakeet(BufReader::new(File::open(path)?), cancelled)
+                }
+                Input::Pipe(bytes) => self.transcribe_parakeet(&bytes[..], cancelled),
+            };
         }
         if self.fallback.is_none()
             && matches!(self.config.runtime, Runtime::FastFlowLmWhisper { .. })
         {
-            return self.transcribe_fastflowlm(Input::File(path), cancelled);
+            return self.transcribe_fastflowlm(input, cancelled, control);
         }
-        transcribe_whisper(
-            self.config,
-            Input::File(path),
-            cancelled,
-            &mut self.fallback,
-        )
+        transcribe_whisper(self.config, input, cancelled, &mut self.fallback, control)
     }
 
     pub fn transcribe_wav_bytes(
@@ -272,23 +351,15 @@ impl<'a> Transcriber<'a> {
         wav: Vec<u8>,
         cancelled: &AtomicBool,
     ) -> io::Result<Transcript> {
-        if matches!(self.config.runtime, Runtime::Parakeet { .. }) {
-            return self.transcribe_parakeet(wav.as_slice(), cancelled);
-        }
         let wav = Arc::from(wav);
-        let input = Input::Pipe(&wav);
-        if self.fallback.is_none()
-            && matches!(self.config.runtime, Runtime::FastFlowLmWhisper { .. })
-        {
-            return self.transcribe_fastflowlm(input, cancelled);
-        }
-        transcribe_whisper(self.config, input, cancelled, &mut self.fallback)
+        self.transcribe_input(Input::Pipe(&wav), cancelled, &mut DecodeControl::default())
     }
 
     fn transcribe_fastflowlm(
         &mut self,
         input: Input<'_>,
         cancelled: &AtomicBool,
+        control: &mut DecodeControl<'_>,
     ) -> io::Result<Transcript> {
         let duration = input.wav_duration_ms();
         let started = Instant::now();
@@ -346,9 +417,10 @@ impl<'a> Transcriber<'a> {
                     }
                     let mut config = fallback_configuration(self.config, fallback, fallback_model);
                     config.timeout = remaining;
-                    match transcribe_whisper(&config, input, cancelled, &mut None) {
+                    match transcribe_whisper(&config, input, cancelled, &mut None, control) {
                         Ok(transcript) => {
                             config.fallbacks = remaining_fallbacks(self.config, index);
+                            config.timeout = self.config.timeout;
                             self.fallback = Some(config);
                             return Ok(transcript);
                         }
@@ -484,6 +556,7 @@ fn transcribe_whisper(
     input: Input<'_>,
     cancelled: &AtomicBool,
     active_fallback: &mut Option<Configuration>,
+    control: &mut DecodeControl<'_>,
 ) -> io::Result<Transcript> {
     let config = active_fallback.as_ref().unwrap_or(config);
     if config.timeout.is_zero() {
@@ -493,7 +566,7 @@ fn transcribe_whisper(
         ));
     }
     let started = Instant::now();
-    let mut result = transcribe_once(config, input, cancelled, started, None);
+    let mut result = transcribe_once_with_control(config, input, cancelled, started, None, control);
     if matches!(
         config.runtime,
         Runtime::WhisperCpp { cpu_only: true } | Runtime::MlxWhisper | Runtime::Parakeet { .. }
@@ -511,7 +584,7 @@ fn transcribe_whisper(
             result => return result,
         }
         let mut fallback = fallback_configuration(config, fallback, &config.model);
-        result = transcribe_once(&fallback, input, cancelled, started, None);
+        result = transcribe_once_with_control(&fallback, input, cancelled, started, None, control);
         if result.is_ok() {
             // Avoid restarting a failing driver for each remaining caption window.
             fallback.fallbacks = remaining_fallbacks(config, index);
@@ -566,7 +639,25 @@ fn transcribe_once(
     input: Input<'_>,
     cancelled: &AtomicBool,
     started: Instant,
+    calibration: Option<&mut calibration::Probe>,
+) -> io::Result<Transcript> {
+    transcribe_once_with_control(
+        config,
+        input,
+        cancelled,
+        started,
+        calibration,
+        &mut DecodeControl::default(),
+    )
+}
+
+fn transcribe_once_with_control(
+    config: &Configuration,
+    input: Input<'_>,
+    cancelled: &AtomicBool,
+    started: Instant,
     mut calibration: Option<&mut calibration::Probe>,
+    control: &mut DecodeControl<'_>,
 ) -> io::Result<Transcript> {
     if cancelled.load(Ordering::Relaxed) {
         return Err(io::Error::new(
@@ -587,7 +678,7 @@ fn transcribe_once(
             }
         })
     {
-        return whisper_server::transcribe(config, input, cancelled, started, calibration);
+        return whisper_server::transcribe(config, input, cancelled, started, calibration, control);
     }
     let tmp = tempfile::tempdir()?;
     let output = tmp.path().join("transcript.json");
@@ -597,6 +688,20 @@ fn transcribe_once(
         Input::Pipe(_) => (Path::new("-"), Stdio::piped()),
     };
     let (mut command, weights_file, model) = command_for(config, path, &output)?;
+    let whisper_cli = matches!(
+        config.runtime,
+        Runtime::WhisperCpp { .. } | Runtime::WhisperCppCoreMl
+    );
+    if whisper_cli {
+        control.configure_whisper(&mut command, config, cancelled);
+    }
+    let stderr = File::create_new(&diagnostics)?;
+    let progress_log = if whisper_cli && control.progress.is_some() {
+        command.arg("--print-progress");
+        Some(File::open(&diagnostics)?)
+    } else {
+        None
+    };
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -606,7 +711,7 @@ fn transcribe_once(
     let mut child = command
         .stdin(stdin)
         .stdout(Stdio::null())
-        .stderr(Stdio::from(File::create(&diagnostics)?))
+        .stderr(Stdio::from(stderr))
         .spawn()?;
     let written = if let Input::Pipe(wav) = input {
         let wav = Arc::clone(wav);
@@ -628,6 +733,8 @@ fn transcribe_once(
     } else {
         None
     };
+    let mut progress_log = progress_log.zip(control.progress.as_deref_mut());
+    let mut progress_lines = Vec::new();
     loop {
         if cancelled.load(Ordering::Relaxed) {
             let _ = child.kill();
@@ -639,6 +746,9 @@ fn transcribe_once(
         }
         if let Some(probe) = calibration.as_deref_mut() {
             probe.usage.sample(&child);
+        }
+        if let Some((log, progress)) = progress_log.as_mut() {
+            read_whisper_progress(log, &mut progress_lines, progress);
         }
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -720,6 +830,30 @@ fn transcribe_once(
     })
 }
 
+fn read_whisper_progress(log: &mut File, pending: &mut Vec<u8>, report: &mut dyn FnMut(u8)) {
+    let _ = log.take(8 * 1024).read_to_end(pending);
+    if let Some(end) = pending.iter().rposition(|byte| *byte == b'\n') {
+        for line in pending[..end].split(|byte| *byte == b'\n') {
+            if let Some(percent) = std::str::from_utf8(line)
+                .ok()
+                .and_then(|line| {
+                    line.trim()
+                        .strip_prefix("whisper_print_progress_callback: progress =")
+                })
+                .and_then(|value| value.strip_suffix('%'))
+                .and_then(|value| value.trim().parse::<u8>().ok())
+                .filter(|value| *value <= 100)
+            {
+                report(percent);
+            }
+        }
+        pending.drain(..=end);
+    }
+    if pending.len() >= 8 * 1024 {
+        pending.clear();
+    }
+}
+
 fn timeout(runtime: &Runtime) -> io::Error {
     io::Error::new(
         io::ErrorKind::TimedOut,
@@ -763,7 +897,13 @@ fn observed_backend(runtime: &Runtime, log: &str) -> &'static str {
 
 fn initialized_ggml_backend(log: &str) -> Option<&'static str> {
     let mut backend = None;
-    for line in log.lines().map(str::trim_start) {
+    // The VAD model initializes its own backend. Its CPU placement says nothing
+    // about the encoder and decoder that were loaded earlier by the ASR model.
+    for line in log
+        .lines()
+        .map(str::trim_start)
+        .take_while(|line| !line.starts_with("whisper_vad_init_"))
+    {
         if line
             .strip_prefix("whisper_init_with_params_no_state: use gpu")
             .and_then(|value| value.split_once('='))
@@ -1014,6 +1154,18 @@ mod accelerator_tests {
                 "whisper_backend_init_gpu: using MTL0 backend\nwhisper_backend_init_gpu: failed to initialize MTL0"
             ),
             "cpu"
+        );
+    }
+
+    #[test]
+    fn cpu_voice_activity_detection_does_not_override_asr_offload() {
+        let log = "whisper_init_with_params_no_state: use gpu    = 1\n\
+            whisper_backend_init_gpu: using MTL0 backend\n\
+            whisper_vad_init_from_file_with_params: loading VAD model\n\
+            whisper_backend_init_gpu: no GPU found";
+        assert_eq!(
+            observed_backend(&Runtime::WhisperCpp { cpu_only: false }, log),
+            "metal"
         );
     }
 

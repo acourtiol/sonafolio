@@ -1205,7 +1205,23 @@ fn finish_transcript(
             outcome.keep_live(complete, source, duration_ms, lines);
             continue;
         }
-        match transcriber.transcribe_file(&track, cancelled) {
+        let transcript = transcriber
+            .transcribe_offline_file(&track, cancelled, false, &mut |_| {})
+            .and_then(|mut transcript| {
+                if !matches!(config.runtime, sonafolio_speech::Runtime::Parakeet { .. }) {
+                    crate::retranscribe::repair_suspect_output(
+                        &mut transcriber,
+                        &mut transcript,
+                        source.name(),
+                        &track,
+                        duration_ms,
+                        None,
+                        cancelled,
+                    )?;
+                }
+                Ok(transcript)
+            });
+        match transcript {
             Ok(result) => {
                 outcome.observe(
                     result.language.as_deref(),
@@ -1220,7 +1236,10 @@ fn finish_transcript(
                         segment.end_ms,
                         duration_ms,
                         &segment.text,
-                        result.language.clone(),
+                        result
+                            .language
+                            .clone()
+                            .filter(|language| language != "mixed"),
                     )
                 }));
             }
@@ -1879,6 +1898,74 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].kind, LineKind::Marker);
         assert!(result.failure.unwrap().contains("cancelled"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn final_pass_preserves_live_caption_when_offline_retry_still_repeats() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let track = scratch.path().join("local.wav");
+        let spec = WavSpec {
+            channels: 1,
+            sample_rate: SAMPLE_RATE,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        };
+        let mut wav = WavWriter::create(&track, spec).unwrap();
+        for _ in 0..SAMPLE_RATE * 27 {
+            wav.write_sample(500_i16).unwrap();
+        }
+        wav.finalize().unwrap();
+        let output = json!({
+            "transcription": (0..8).map(|row| json!({
+                "text": "Phantom words from nowhere",
+                "offsets": {"from": row * 3000, "to": (row + 1) * 3000}
+            })).collect::<Vec<_>>(),
+        });
+        let helper = scratch.path().join("whisper-fixture");
+        fs::write(
+            &helper,
+            format!(
+                "#!/bin/sh\ncase \" $* \" in *' --max-context 0 '*) ;; *) exit 2 ;; esac\nwhile [ \"$1\" != \"-of\" ]; do shift; done\nprintf '%s' '{output}' > \"$2.json\"\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        let config = Configuration {
+            executable: helper,
+            model: scratch.path().join("ggml-base-q8_0.bin"),
+            language: None,
+            prompt: None,
+            runtime: sonafolio_speech::Runtime::WhisperCpp { cpu_only: true },
+            fallbacks: Vec::new(),
+            timeout: Duration::from_secs(5),
+        };
+        let preview = CaptionTrack {
+            captions: vec![Caption {
+                source: CaptionSource::Microphone,
+                start_ms: 100,
+                end_ms: 300,
+                text: "Recovered live words".into(),
+                language: Some("en".into()),
+            }],
+            ..Default::default()
+        };
+        let mut lines = Vec::new();
+        let result = finish_transcript(
+            &config,
+            vec![(LineSource::Local, track, true)],
+            Some([preview, CaptionTrack::default()]),
+            27_000,
+            &AtomicBool::new(false),
+            &mut lines,
+            false,
+        );
+        assert!(result.failure.unwrap().contains("still has repetitive"));
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "Recovered live words");
+        assert_eq!(lines[1].kind, LineKind::Marker);
     }
 
     #[test]
