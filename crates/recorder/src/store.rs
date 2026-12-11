@@ -21,6 +21,8 @@ use std::{
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
+#[cfg(test)]
+mod endurance;
 mod recovery;
 use recovery::{CheckpointWriter, StageLease, discard_checkpoint, local_library};
 pub use recovery::{RecoveryIssue, RecoveryReport, recover_library};
