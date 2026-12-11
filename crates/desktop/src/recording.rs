@@ -2567,10 +2567,12 @@ impl Reader {
     }
 
     pub(super) fn abort_chrome_start(&mut self, cx: &mut Context<Self>) {
+        self.sync_capture_notes(cx);
         if let Some(active) = &self.recording.active {
             if let Err(error) = active.discard_provisional_capture() {
                 self.status = error.to_string();
             }
+            self.recording.keep_workspace = true;
             cx.notify();
         }
     }

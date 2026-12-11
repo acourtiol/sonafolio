@@ -530,9 +530,7 @@ impl SpeakerAnalysis {
             warning = Some(format!("Could not refresh all notebook files. {error}"));
         }
         for projection in projections {
-            if let Err(error) =
-                projection.publish(&self.session, std::slice::from_ref(&self.version))
-            {
+            if let Err(error) = projection.publish(&self.session) {
                 warning.get_or_insert_with(|| {
                     format!("Could not refresh all notebook files. {error}")
                 });
@@ -1022,9 +1020,7 @@ impl SpeakerNameReview {
             warning = Some(format!("Could not refresh all notebook files. {error}"));
         }
         for projection in projections {
-            if let Err(error) =
-                projection.publish(&self.session, std::slice::from_ref(&self.version))
-            {
+            if let Err(error) = projection.publish(&self.session) {
                 warning.get_or_insert_with(|| {
                     format!("Could not refresh all notebook files. {error}")
                 });

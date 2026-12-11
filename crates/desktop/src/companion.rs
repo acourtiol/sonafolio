@@ -464,9 +464,10 @@ impl Reader {
             self.companion.connection = None;
             self.companion.selected_prep = None;
             if let Some(active) = active {
-                active.revoke_companion_capture();
                 if cancel_start {
                     self.abort_chrome_start(cx);
+                } else {
+                    active.revoke_companion_capture();
                 }
             }
             return ok("detached");

@@ -540,7 +540,7 @@ pub fn apply_transcript_edits<'a>(
     };
     record(crate::recover_seal_updates(session));
     for projection in projections {
-        record(projection.publish(session, &edited_version));
+        record(projection.publish(session));
     }
     Ok(TextChange {
         notebook,

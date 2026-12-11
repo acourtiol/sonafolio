@@ -48,6 +48,8 @@ jobs:
   build:
     needs: preflight
     environment: ${{ (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.rehearse_release)) && 'google-oauth-release' || 'desktop-ci' }}
+    env:
+      SONAFOLIO_GOOGLE_EXPECTED_CLIENT_ID: ${{ vars.SONAFOLIO_GOOGLE_EXPECTED_CLIENT_ID }}
     strategy:
       fail-fast: false
       matrix:
@@ -84,6 +86,19 @@ jobs:
         run: |
           echo "::error::Approve production Calendar OAuth and qualify the signed rehearsal before publishing."
           exit 1
+      - if: env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true'
+        name: Check release OAuth configuration
+        shell: bash
+        env:
+          SONAFOLIO_GOOGLE_CLIENT_ID: ${{ secrets.SONAFOLIO_GOOGLE_CLIENT_ID }}
+          SONAFOLIO_GOOGLE_CLIENT_SECRET: ${{ secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET }}
+        run: |
+          if [[ -z "$SONAFOLIO_GOOGLE_EXPECTED_CLIENT_ID" ||
+            "$SONAFOLIO_GOOGLE_CLIENT_ID" != "$SONAFOLIO_GOOGLE_EXPECTED_CLIENT_ID" ||
+            -z "$SONAFOLIO_GOOGLE_CLIENT_SECRET" ]]; then
+            echo "::error::The release OAuth client does not match the configured production client."
+            exit 1
+          fi
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update

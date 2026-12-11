@@ -50,10 +50,7 @@ while True:
         elif request.get('ticket') != 'fixture-control-ticket' or state.get('document') != request['document']:
             reply.update(ok=False, status='session-needed')
         elif kind == 'bind':
-            if control.get('rejectBind'):
-                reply.update(ok=False, status='session-needed')
-            else:
-                reply.update(status='bind', approval='fixture-approval')
+            reply.update(status='bind', approval='fixture-approval')
         elif kind == 'detach':
             state['phase'] = 'ready'
             reply['status'] = 'detached'
@@ -87,10 +84,13 @@ while True:
             )
         file.write_text(json.dumps(state))
     elif kind == 'pair-approved' and request.get('bindingToken') == 'fixture-approval':
-        token = 'fixture-token-' + str(time.monotonic_ns())
-        session = control['sessionId']
-        url = request['url']
-        reply = {'ok': True, 'status': 'paired', 'bindingToken': token, 'sessionId': session}
+        if control.get('rejectPair'):
+            reply = {'ok': False, 'status': 'approval-expired'}
+        else:
+            token = 'fixture-token-' + str(time.monotonic_ns())
+            session = control['sessionId']
+            url = request['url']
+            reply = {'ok': True, 'status': 'paired', 'bindingToken': token, 'sessionId': session}
     elif kind == 'pair' and request.get('pairingCode') == 'ABCD1234':
         token = 'fixture-token-' + str(time.monotonic_ns())
         session = control['sessionId']

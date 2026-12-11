@@ -210,11 +210,12 @@ async function exerciseCompanion() {
     type: "rawKeyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39,
   }, panel.sessionId);
   assert.equal(await evaluate(panel.sessionId, "document.activeElement.id"), "tab-prep", "arrow keys skip disabled tabs");
-  await control("companion-silent", false, false, { rejectBind: true });
+  await control("companion-silent", false, false, { rejectPair: true });
   await activatePanelControl(panel, "#start");
   await waitFor(panel.sessionId, "!document.getElementById('start-form').hidden && !document.getElementById('start').disabled", "failed binding returns to the Start form");
   const bindingEvents = await events();
-  assert.ok(bindingEvents.some(event => event.kind === "bind" && event.fixtureStatus === "session-needed"));
+  assert.ok(bindingEvents.some(event => event.kind === "bind" && event.fixtureAccepted));
+  assert.ok(bindingEvents.some(event => event.kind === "pair-approved" && event.fixtureStatus === "approval-expired"));
   assert.ok(bindingEvents.some(event => event.kind === "detach" && event.fixtureAccepted));
   const afterFailure = JSON.parse(await readFile(join(profile, "companion.json"), "utf8"));
   assert.equal(afterFailure.phase, "ready", "binding rejection detached the newly started recorder");

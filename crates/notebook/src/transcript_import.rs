@@ -778,6 +778,28 @@ mod tests {
     }
 
     #[test]
+    fn edited_import_notes_can_be_backed_up_with_a_legacy_seal() {
+        let temp = tempfile::tempdir().unwrap();
+        let (path, _) =
+            import_transcript(temp.path(), None, "review.txt", "Synthetic notes.").unwrap();
+        let manifest_path = path.join("manifest.json");
+        let mut manifest: Value = crate::read_json(&manifest_path).unwrap();
+        let entries = manifest["files"].as_array_mut().unwrap();
+        assert!(
+            entries
+                .iter()
+                .all(|entry| entry["name"] != "notebook/notebook.json")
+        );
+        entries.push(seal_entry(&path, "notebook/notebook.json").unwrap());
+        fs::write(manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+        Notebook::save_notes(&path, "", "Reviewed this import.").unwrap();
+        crate::backup::export_backup(&path, &temp.path().join("notes.zip")).unwrap();
+        fs::write(path.join("notebook/imported-source.txt"), "altered source").unwrap();
+        assert!(crate::backup::export_backup(&path, &temp.path().join("altered.zip")).is_err());
+    }
+
+    #[test]
     fn structured_import_reads_transcript_envelopes_and_rejects_unknown_json() {
         let value = r#"{"title":"Call","summary":{"text":"private summary"},"notes":{"text":"private notes"},"transcript":{"segments":[{"text":"public utterance","startMs":900}]}}"#;
         let parsed = parse_transcript(value).unwrap();

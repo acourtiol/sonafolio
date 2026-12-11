@@ -6,10 +6,14 @@ deb="$(realpath "${1:-target/sonafolio-pilot/sonafolio_$(python3 -c 'import toml
 rpm="$(realpath "${2:-$(find target/sonafolio-pilot -maxdepth 1 -name 'sonafolio-*.rpm' -print -quit)}")"
 test -f "$deb" && test -f "$rpm"
 checker="$repo_root/packaging/release/chrome_store.py"
-docker run --rm --env SONAFOLIO_CHROME_STORE_ID --volume "$checker:/tmp/verify-chrome-host.py:ro" --volume "$deb:/tmp/sonafolio.deb:ro" ubuntu:24.04 sh -euxc '
+verify_env=(--env SONAFOLIO_CHROME_STORE_ID --env SONAFOLIO_VERIFY_GOOGLE_OAUTH --env SONAFOLIO_GOOGLE_EXPECTED_CLIENT_ID)
+docker run --rm "${verify_env[@]}" --volume "$checker:/tmp/verify-chrome-host.py:ro" --volume "$deb:/tmp/sonafolio.deb:ro" ubuntu:24.04 sh -euxc '
   apt-get update
   DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/sonafolio.deb x11-utils xvfb xauth mesa-vulkan-drivers python3
   test -x /usr/bin/sonafolio
+  if [ "${SONAFOLIO_VERIFY_GOOGLE_OAUTH:-false}" = true ]; then
+    /usr/bin/sonafolio --verify-google-oauth
+  fi
   command -v curl
   test -s /etc/ssl/certs/ca-certificates.crt
   test -x /opt/sonafolio/bin/sonafolio-mcp
@@ -26,9 +30,12 @@ docker run --rm --env SONAFOLIO_CHROME_STORE_ID --volume "$checker:/tmp/verify-c
   set -e
   if [ "$status" -ne 124 ]; then cat /tmp/sonafolio-launch.log; exit 1; fi
 '
-docker run --rm --env SONAFOLIO_CHROME_STORE_ID --volume "$checker:/tmp/verify-chrome-host.py:ro" --volume "$rpm:/tmp/sonafolio.rpm:ro" fedora:44 sh -euxc '
+docker run --rm "${verify_env[@]}" --volume "$checker:/tmp/verify-chrome-host.py:ro" --volume "$rpm:/tmp/sonafolio.rpm:ro" fedora:44 sh -euxc '
   dnf install -y /tmp/sonafolio.rpm xorg-x11-server-Xvfb xorg-x11-xauth mesa-dri-drivers python3
   test -x /usr/bin/sonafolio
+  if [ "${SONAFOLIO_VERIFY_GOOGLE_OAUTH:-false}" = true ]; then
+    /usr/bin/sonafolio --verify-google-oauth
+  fi
   command -v curl
   test -s /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem
   test -x /opt/sonafolio/bin/sonafolio-mcp

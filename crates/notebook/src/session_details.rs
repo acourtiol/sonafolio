@@ -122,7 +122,7 @@ fn transact(
                 Notebook::project_version_with_metadata(path, item, &meta)?
             };
             let files = stage_transcript_projections(path, item, &version_book)?;
-            staged_projections.push((item.clone(), files));
+            staged_projections.extend(files);
         }
         projected
     } else {
@@ -170,10 +170,8 @@ fn transact(
             previous_session_txt.as_deref(),
         )
     })());
-    for (version, files) in staged_projections {
-        for projection in files {
-            record(projection.publish(path, std::slice::from_ref(&version)));
-        }
+    for projection in staged_projections {
+        record(projection.publish(path));
     }
     Ok(TextChange {
         notebook: updated_notebook,

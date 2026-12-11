@@ -909,7 +909,7 @@ fn run(
     );
     let mut browser_audio_started = false;
     let mut browser_received_audio = false;
-    let mut discard_provisional = false;
+    let mut cancel_provisional = false;
     let mut waiting_to_start_microphone = options.provisional_chrome_start;
     let mut teams: Option<Arc<SlideSession>> = None;
     let mut speaker_hints = speaker_hints::Timeline::default();
@@ -944,10 +944,13 @@ fn run(
                     break;
                 }
                 Ok(Control::DiscardProvisional) => {
-                    if meeting.current.target == RemoteTarget::Browser {
-                        discard_provisional =
-                            !browser_received_audio && !writer.has_capture_annotations();
-                        break;
+                    if options.provisional_chrome_start
+                        && meeting.current.target == RemoteTarget::Browser
+                    {
+                        if let Some(browser) = &mut meeting.browser {
+                            browser.revoke();
+                        }
+                        cancel_provisional = true;
                     }
                 }
                 Ok(Control::Notes {
@@ -1212,6 +1215,14 @@ fn run(
                     }
                 }
             }
+            if cancel_provisional
+                && meeting.current.target == RemoteTarget::Browser
+                && !browser_received_audio
+                && !writer.has_meeting_media()
+            {
+                break;
+            }
+            cancel_provisional = false;
             if waiting_to_start_microphone
                 && (browser_received_audio || meeting.current.target != RemoteTarget::Browser)
                 && let Some(inputs) = &mut capture
@@ -1382,7 +1393,11 @@ fn run(
     if let Some(window) = teams.take() {
         window.close();
     }
-    if discard_provisional {
+    if outcome.is_ok()
+        && cancel_provisional
+        && !browser_received_audio
+        && !writer.has_meeting_content()
+    {
         fail_pending_requests(&controls, state, pending_mutes);
         writer.discard();
         return Err(io::Error::other(ProvisionalCaptureDiscarded));
