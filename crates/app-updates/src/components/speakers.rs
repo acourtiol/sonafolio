@@ -170,35 +170,43 @@ impl Pack {
             })?;
             progress.received += sdk.bytes();
         }
-        let models = stage.join("models");
-        fs::create_dir_all(&models)?;
-        fetch::download(
-            client,
-            &self.embedding,
-            &models.join("3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"),
-            cancel,
-            progress,
-        )?;
-        let seg = temp.path().join("segment.tar.bz2");
-        fetch::download(client, &self.segmentation, &seg, cancel, progress)?;
-        let files = ["model.onnx", "LICENSE"]
-            .into_iter()
-            .map(|leaf| {
-                let src = format!("sherpa-onnx-pyannote-segmentation-3-0/{leaf}");
-                (src.clone(), format!("models/{src}"))
-            })
-            .collect();
-        unpack(&seg, stage, &files, cancel)?;
-        let licenses = stage.join("licenses");
-        fs::create_dir_all(&licenses)?;
-        for item in &self.licenses {
+        let resources = stage.join("resources");
+        if resources.is_dir() {
+            for name in ["models", "licenses"] {
+                fs::rename(resources.join(name), stage.join(name))?;
+            }
+            fs::remove_dir(resources)?;
+        } else {
+            let models = stage.join("models");
+            fs::create_dir_all(&models)?;
             fetch::download(
                 client,
-                &item.asset,
-                &licenses.join(&item.filename),
+                &self.embedding,
+                &models.join("3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"),
                 cancel,
                 progress,
             )?;
+            let seg = temp.path().join("segment.tar.bz2");
+            fetch::download(client, &self.segmentation, &seg, cancel, progress)?;
+            let files = ["model.onnx", "LICENSE"]
+                .into_iter()
+                .map(|leaf| {
+                    let src = format!("sherpa-onnx-pyannote-segmentation-3-0/{leaf}");
+                    (src.clone(), format!("models/{src}"))
+                })
+                .collect();
+            unpack(&seg, stage, &files, cancel)?;
+            let licenses = stage.join("licenses");
+            fs::create_dir_all(&licenses)?;
+            for item in &self.licenses {
+                fetch::download(
+                    client,
+                    &item.asset,
+                    &licenses.join(&item.filename),
+                    cancel,
+                    progress,
+                )?;
+            }
         }
         if let Some((asset, prefix)) = &self.cuda {
             let downloaded = temp.path().join("cuda.tar.bz2");

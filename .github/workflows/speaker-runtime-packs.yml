@@ -57,7 +57,8 @@ jobs:
             if [ "$previous" != "$current" ] && [ "$newest" = "$previous" ]; then
               echo "::notice::Keeping the newer qualified Sherpa release $previous."
               changed=false
-            elif cmp -s target/previous/INPUTS.sha256 target/speaker-packs/INPUTS.sha256; then
+            elif cmp -s target/previous/INPUTS.sha256 target/speaker-packs/INPUTS.sha256 &&
+              gh release view "$latest" --json assets --jq '.assets[].name' | grep -Ex 'sonafolio-speakers-v1-(linux-x64|linux-arm64|windows-x64|windows-arm64|macos-arm64)\.tar\.gz' | sort -u | grep -c . | grep -qx 5; then
               changed=false
             fi
           fi

@@ -198,6 +198,9 @@ def pack(platform, output, runtime, helper):
     with tarfile.open(output / f"sonafolio-speakers-v1-{platform}.tar.gz", "w:gz") as archive:
         for name in ("bin", "lib", "THIRD_PARTY_NOTICES.txt", "manifest.json"):
             archive.add(runtime / name, arcname=name)
+        # Separate namespace keeps v1 readers that fetch data independently compatible.
+        for name in ("models", "licenses"):
+            archive.add(runtime / name, arcname=f"resources/{name}")
 
 
 def main():

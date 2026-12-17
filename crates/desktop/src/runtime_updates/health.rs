@@ -472,6 +472,38 @@ fn local_whisper_model(cancel: &AtomicBool) -> io::Result<Option<std::path::Path
 #[cfg(test)]
 mod tests {
     #[test]
+    #[ignore = "downloads the published Sherpa-ONNX pack into a temporary directory"]
+    fn online_speaker_upgrade() {
+        use sonafolio_app_updates::{
+            components,
+            runtimes::{self, RuntimePlatform},
+        };
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let root = tempfile::tempdir().unwrap();
+        let platform = RuntimePlatform::current().unwrap();
+        let component = components::discover(platform, "speakers", Some(2_000_003), &cancel)
+            .unwrap()
+            .unwrap();
+        component
+            .install(root.path(), &cancel, |entry| {
+                super::verify("speakers", entry, None, None, &cancel)
+            })
+            .unwrap();
+        assert_eq!(
+            runtimes::active_version(root.path(), "speakers")
+                .unwrap()
+                .unwrap()
+                .0,
+            component.revision()
+        );
+        assert!(
+            components::discover(platform, "speakers", Some(component.revision()), &cancel)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
     fn publisher_device_aliases_require_an_enumerated_adapter() {
         for (backend, line) in [
             ("metal", "  MTL0: Apple M4"),
