@@ -1,34 +1,34 @@
 {
-  "python": "3.15.2",
-  "version": "2026.5.0.0",
-  "revision": 1796204624,
+  "python": "3.15.3",
+  "version": "2026.5.1.0",
+  "revision": 1796828960,
   "packages": [
     {
-      "file": "python-3.15.2-embed-amd64.zip",
-      "url": "https://www.python.org/ftp/python/3.15.2/python-3.15.2-embed-amd64.zip",
-      "bytes": 13740486,
-      "sha256": "d012f3aa29cf07436dae8aea1fec0fd195c2612a0b059b1f915ae0afb9ad1f62",
+      "file": "python-3.15.3-embed-amd64.zip",
+      "url": "https://www.python.org/ftp/python/3.15.3/python-3.15.3-embed-amd64.zip",
+      "bytes": 13724207,
+      "sha256": "7a81e95e5d28752c0a22b3eb6511738ce22749c78d58785bcd41678477b1be50",
       "destination": "interpreter"
     },
     {
-      "file": "openvino_genai-2026.5.0.0-2866-cp315-cp315-win_amd64.whl",
-      "url": "https://files.pythonhosted.org/packages/35/fc/e1fe6d9e1e80d7c532b90423b6b16925fa8259c5035487cf5b88bfcbd92b/openvino_genai-2026.5.0.0-2866-cp315-cp315-win_amd64.whl",
-      "bytes": 4575045,
-      "sha256": "49501b2fdc075bb88914db9131c8f4473fe2c1f141b0430116cff067afa46cae",
+      "file": "openvino_genai-2026.5.1.0-2906-cp315-cp315-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/a0/cd/524c12ac77484b8fea3008fe2cb3d9027ec00c9005b4cec544ecd89bfd89/openvino_genai-2026.5.1.0-2906-cp315-cp315-win_amd64.whl",
+      "bytes": 4603682,
+      "sha256": "e9d67d64ad89f5a35a1407af4cb52426ecbaeccc2d2390d9e59671355655b7e4",
       "destination": "packages"
     },
     {
-      "file": "openvino_tokenizers-2026.5.0.0-py3-none-win_amd64.whl",
-      "url": "https://files.pythonhosted.org/packages/a4/16/f2819007b5db945f5ca59269fe885eb425431f6f88bf0752433c9f3457b9/openvino_tokenizers-2026.5.0.0-py3-none-win_amd64.whl",
-      "bytes": 1560950,
-      "sha256": "020adbc841f65cb52b396a84a2dc62a816fd06a4c928ef2e1ecc3e3c91c6d19c",
+      "file": "openvino_tokenizers-2026.5.1.0-py3-none-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/72/e0/053b9e6fc9a1f29386729162c4779f867c866863f416de43d8dd565b97b0/openvino_tokenizers-2026.5.1.0-py3-none-win_amd64.whl",
+      "bytes": 1561115,
+      "sha256": "882d5d4a399a6ab72a8b7c5c0d1afacb4ef59d9d6797e27f86219a628e9947e7",
       "destination": "packages"
     },
     {
-      "file": "openvino-2026.5.0-23836-cp315-cp315-win_amd64.whl",
-      "url": "https://files.pythonhosted.org/packages/c1/29/a59e709be11dfc72622987de1c16889f1efc8196033556acdf2171ad9a78/openvino-2026.5.0-23836-cp315-cp315-win_amd64.whl",
-      "bytes": 86807860,
-      "sha256": "5de5144b79d3db0578a36a3be23ef099673afcd5bc65fad5a34018420d757c22",
+      "file": "openvino-2026.5.1-23908-cp315-cp315-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/40/bf/c440f1a455b730a9b2165a008f8ce083cd562f7f0e04e48fa72e2f2200d8/openvino-2026.5.1-23908-cp315-cp315-win_amd64.whl",
+      "bytes": 87605110,
+      "sha256": "06546af15841186970f91d3f816b1dde4f3b0b58eb2d85f6030ff654316d69c2",
       "destination": "packages"
     },
     {

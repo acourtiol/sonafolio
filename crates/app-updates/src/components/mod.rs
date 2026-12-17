@@ -183,8 +183,8 @@ mod tests {
         let win = RuntimePlatform::WindowsX86_64;
         let mac = RuntimePlatform::MacosAarch64;
         let linux = RuntimePlatform::LinuxX86_64;
-        assert_eq!(baseline_bytes(win, "speech-openvino"), Some(119_422_436));
-        assert_eq!(baseline_bytes(linux, "speech-openvino"), Some(123_336_568));
+        assert_eq!(baseline_bytes(win, "speech-openvino"), Some(120_232_209));
+        assert_eq!(baseline_bytes(linux, "speech-openvino"), Some(120_257_746));
         assert_eq!(baseline_bytes(mac, "speech-openvino"), None);
         assert!(baseline_bytes(win, "speakers").unwrap() > 43_000_000);
         assert!(baseline_bytes(mac, "speakers").unwrap() < 36_000_000);
