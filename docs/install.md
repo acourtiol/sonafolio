@@ -8,20 +8,15 @@ The [Sonafolio home page](https://sonafolio.acourtiol.com/) suggests an installe
 | Windows 11, x64 | `Sonafolio-VERSION-windows-x64.exe` |
 | Ubuntu 24.04 or compatible x86-64 Linux | `sonafolio_VERSION_amd64.deb` |
 | Fedora 44 or compatible x86-64 Linux | `sonafolio-VERSION-1.x86_64.rpm` |
+| Windows 11, ARM64 | `Sonafolio-VERSION-windows-arm64.exe` |
+| Ubuntu 24.04 or compatible ARM64 Linux | `sonafolio_VERSION_arm64.deb` |
+| Fedora 44 or compatible ARM64 Linux | `sonafolio-VERSION-1.aarch64.rpm` |
 
 ## App updates
 
-In version 1.1.1 or later, open **Settings → Downloads → App updates**. On Windows x64 and Apple silicon, enable **Download updates automatically** to check daily while the app is open. An existing automatic schedule stays in effect. Sonafolio downloads a signed update while idle and shows a notice in the sidebar. Save your work and choose **Restart and apply** when ready. Active recordings and unsaved edits block restart.
+In version 1.1.2 or later, open **Settings → Downloads → App updates**. On Windows and Apple silicon, enable **Download updates automatically** to check daily while the app is open. An existing automatic schedule stays in effect. Sonafolio downloads a signed update while idle and shows a notice in the sidebar. Save your work and choose **Restart and apply** when ready. Active recordings and unsaved edits block restart.
 
 If you use 1.0.0, install the new version once from the website. This enables future app updates and connects Sonafolio to the new source for runtime downloads. Linux uses your package manager for installation. Preview builds and unpackaged copies can use the release page.
-
-### Native ARM64 previews
-
-The **Native ARM64 desktop preview** workflow builds a Windows 11 installer and
-portable ZIP, an `arm64` DEB for Ubuntu 24.04 and compatible systems, and an
-`aarch64` RPM for Fedora 44 and compatible systems. These CI artifacts check the
-native binaries and package installation. Physical device qualification is
-tracked per accelerator and workload.
 
 ## macOS
 

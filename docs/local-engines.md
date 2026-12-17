@@ -29,13 +29,14 @@ With **Detect language**, Whisper.cpp re-detects the language in bounded windows
 | Computer | Engines Sonafolio can set up |
 | --- | --- |
 | Windows 11 x64 | Whisper.cpp on CPU, Vulkan, NVIDIA CUDA, or ROCm. OpenVINO for compatible Intel GPUs and NPUs. FastFlowLM for supported AMD XDNA2 NPUs. |
-| Windows 11 ARM64 preview | Native CPU engines and Adreno OpenCL packages for speech and the assistant. Experimental Hexagon support requires a separately installed runtime. |
+| Windows 11 ARM64 | Native CPU engines and Adreno OpenCL packages for speech and the assistant. Experimental Hexagon support requires a separately installed runtime. |
 | Apple silicon, macOS 15 or later | Whisper.cpp with Metal, Core ML, or CPU. The Core ML helper uses a matching downloaded encoder and enables Metal for decoding. |
 | Ubuntu, Fedora, and compatible x86-64 Linux | Whisper.cpp on CPU, Vulkan, NVIDIA CUDA, or ROCm. OpenVINO for compatible Intel GPUs and NPUs. FastFlowLM for supported AMD XDNA2 NPUs. |
+| Ubuntu, Fedora, and compatible ARM64 Linux | Native CPU engines for speech and the assistant. |
 
-### Snapdragon preview
+### Snapdragon on Windows
 
-The Windows ARM64 preview can download the Adreno engines from the signed catalog. Sonafolio checks the GPU driver and runs a local sample before activating each package. Physical Snapdragon performance and compatibility remain unverified.
+Sonafolio for Windows ARM64 can download the Adreno engines from the signed catalog. Sonafolio checks the GPU driver and runs a local sample before activating each package. Physical Snapdragon performance and compatibility remain unverified.
 
 For experimental Hexagon inference, install a trusted Windows ARM64 runtime with signed HTP libraries and a compatible driver. See the [llama.cpp Windows prerequisites](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/snapdragon/windows.md). Keep Windows signature enforcement enabled. Set either environment variable before launching Sonafolio, using the absolute path to the executable you trust.
 
@@ -58,7 +59,7 @@ Choose **Install speaker detection** when prompted in a notebook. Sonafolio down
 
 ## Local assistant and library search
 
-The local assistant uses llama.cpp to prepare briefs, draft summaries, and answer questions. On Windows and x86-64 Linux it can use CPU, Vulkan, CUDA, or ROCm. On Apple silicon it can use Metal or CPU. Library search runs a separate embedding model and uses GPU offload when the engine can produce compatible vectors. Manage the assistant and its models in **Models & hardware**. [llama.cpp](https://github.com/ggml-org/llama.cpp)
+The local assistant uses llama.cpp to prepare briefs, draft summaries, and answer questions. On x86-64 Windows and Linux it can use CPU, Vulkan, CUDA, or ROCm. On Apple silicon it can use Metal or CPU. Library search runs a separate embedding model and uses GPU offload when the engine can produce compatible vectors. Manage the assistant and its models in **Models & hardware**. [llama.cpp](https://github.com/ggml-org/llama.cpp)
 
 ## Media import and slide text
 

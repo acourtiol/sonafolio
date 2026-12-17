@@ -1,6 +1,6 @@
 # Development
 
-Sonafolio's desktop app runs on Windows 11 x64, Apple silicon macOS 15 or later, and x86-64 Linux. CI builds with stable Rust. The workspace manifest declares the minimum Rust version.
+Sonafolio's desktop app runs on Windows 11 and Linux (x64 and ARM64), and on Macs with Apple silicon running macOS 15 or later. CI builds with stable Rust. The workspace manifest declares the minimum Rust version.
 
 ## Run and test
 

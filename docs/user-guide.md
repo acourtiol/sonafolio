@@ -146,6 +146,6 @@ The local server uses standard input and output. A connected AI client may send 
 
 ## Updates and troubleshooting
 
-Open **Settings → Downloads → App updates** to check for a new Sonafolio release. On Windows x64 and Apple silicon, turn on **Download updates automatically** to download signed updates while the app is idle. Save your work and choose **Restart and apply** when ready. Linux users install an updated package from the release page.
+Open **Settings → Downloads → App updates** to check for a new Sonafolio release. On Windows and Apple silicon, turn on **Download updates automatically** to download signed updates while the app is idle. Save your work and choose **Restart and apply** when ready. Linux users install an updated package from the release page.
 
 Open **Settings → Downloads** to check progress or retry a runtime or model download. For recording problems, open **Diagnostics** in Sonafolio and copy the latest error for a support request. Do not send recordings, calendar links, or access tokens with a report.
