@@ -138,6 +138,10 @@ struct Reader {
     live_text: bool,
     live_scroll: gpui::ScrollHandle,
     library_scroll: gpui::ScrollHandle,
+    meeting_setting: Option<settings::MeetingSetting>,
+    setting_focus: gpui::FocusHandle,
+    last_setting: usize,
+    focus_setting: bool,
     settings_section: settings::Section,
     capture_advanced: bool,
     connections_advanced: bool,
@@ -346,6 +350,10 @@ impl Reader {
             live_text: false,
             live_scroll: Default::default(),
             library_scroll: gpui::ScrollHandle::new(),
+            meeting_setting: None,
+            setting_focus: cx.focus_handle(),
+            last_setting: 0,
+            focus_setting: false,
             settings_section: settings::Section::General,
             capture_advanced: false,
             connections_advanced: false,
@@ -959,6 +967,9 @@ impl Render for Reader {
         self.sync_library_catalog(cx);
         self.prepare_onboarding_name(cx);
         self.sync_overview(cx);
+        if self.settings_open && std::mem::take(&mut self.focus_setting) {
+            window.focus(&self.setting_focus, cx);
+        }
         self.focus_correction(window, cx);
         self.focus_voice_editor(window, cx);
         self.focus_search(window, cx);

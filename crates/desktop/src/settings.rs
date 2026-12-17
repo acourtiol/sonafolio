@@ -18,6 +18,26 @@ pub(super) enum Section {
     Downloads,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum MeetingSetting {
+    Identity,
+    Vocabulary,
+    Voices,
+    Audio,
+    Connections,
+}
+impl MeetingSetting {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Identity => "your-identity",
+            Self::Vocabulary => "vocabulary",
+            Self::Voices => "saved-voices",
+            Self::Audio => "audio-retention",
+            Self::Connections => "connections",
+        }
+    }
+}
+
 impl Section {
     const ALL: [Self; 6] = [
         Self::General,
@@ -105,6 +125,7 @@ impl Reader {
         self.local_identity_editor = None;
         self.cancel_speech_calibration(cx);
         self.cancel_assistant_calibration(cx);
+        self.meeting_setting = None;
         self.settings_open = false;
         cx.notify();
     }
@@ -239,6 +260,65 @@ impl Reader {
     ) -> impl IntoElement {
         let locale = language(cx);
 
+        if let Some(setting) = self.meeting_setting {
+            let detail = match setting {
+                MeetingSetting::Identity => self.render_local_identity(cx).into_any_element(),
+                MeetingSetting::Vocabulary => self.render_global_vocabulary(cx).into_any_element(),
+                MeetingSetting::Audio => self.render_audio_retention(cx).into_any_element(),
+                MeetingSetting::Voices => self.render_voice_settings(cx).into_any_element(),
+                MeetingSetting::Connections => div()
+                    .flex()
+                    .flex_col()
+                    .gap_5()
+                    .child(self.google_connections(cx))
+                    .children(self.render_chrome_setup(cx))
+                    .child(self.render_shared_folder_settings(cx))
+                    .child(self.render_mcp_settings(cx))
+                    .into_any_element(),
+            };
+            return div()
+                .id("meeting-preference")
+                .flex()
+                .flex_col()
+                .gap_5()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(
+                    crate::workspace::action(
+                        "settings-return",
+                        locale.text("back").into(),
+                        |r, c| {
+                            if r.loading {
+                                return;
+                            }
+                            if r.global_vocabulary_editor
+                                .as_ref()
+                                .is_some_and(|e| e.is_dirty())
+                            {
+                                r.global_vocabulary_message = language(c)
+                                    .text("save-or-cancel-the-vocabulary-edits-before")
+                                    .into();
+                            } else {
+                                r.global_vocabulary_editor = None;
+                                r.local_identity_editor = None;
+                                r.meeting_setting = None;
+                                r.focus_setting = true;
+                            }
+                            c.notify();
+                        },
+                        cx,
+                    )
+                    .track_focus(&self.setting_focus)
+                    .child(format!("‹  {}", locale.text("meeting-settings-index"))),
+                )
+                .child(crate::workspace::heading(
+                    "meeting-setting-title",
+                    locale.text(setting.title()),
+                ))
+                .child(detail)
+                .into_any_element();
+        }
         let title = locale.text("settings");
         let system = locale.text("follow-system");
         let back = locale.text("back").to_owned();
@@ -447,6 +527,64 @@ impl Reader {
         };
         let content = match self.settings_section {
             Section::General => body
+                .child({
+                    let mut index = div().flex().flex_col().gap_2().child(
+                        div()
+                            .id("settings-inventory")
+                            .role(Role::Heading)
+                            .aria_level(3)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(locale.text("meeting-settings-index")),
+                    );
+                    for (i, (setting, hint)) in [
+                        (MeetingSetting::Identity, "identity-scope"),
+                        (MeetingSetting::Vocabulary, "vocabulary-scope"),
+                        (MeetingSetting::Voices, "voice-scope"),
+                        (MeetingSetting::Audio, "retention-scope"),
+                        (MeetingSetting::Connections, "access-scope"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let label = locale.text(setting.title());
+                        let label = if matches!(setting, MeetingSetting::Identity)
+                            && !self.local_identity.name.trim().is_empty()
+                        {
+                            format!("{} · {}", label, self.local_identity.name)
+                        } else {
+                            label.to_owned()
+                        };
+                        index = index.child(
+                            crate::workspace::action(
+                                ("meeting-setting", i),
+                                format!("{} · {}", label, locale.text(hint)),
+                                move |r, c| {
+                                    r.last_setting = i;
+                                    r.meeting_setting = Some(setting);
+                                    r.focus_setting = true;
+                                    c.notify();
+                                },
+                                cx,
+                            )
+                            .when(i == self.last_setting, |s| {
+                                s.track_focus(&self.setting_focus)
+                            })
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_2()
+                            .py_1()
+                            .child(div().max_w_full().text_color(palette.accent).child(label))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(palette.muted)
+                                    .child(locale.text(hint)),
+                            ),
+                        );
+                    }
+                    index
+                })
                 .child(
                     group()
                         .child(crate::controls::field(language_title, languages))
@@ -491,7 +629,6 @@ impl Reader {
                                 )),
                         )),
                 )
-                .child(group().child(self.render_local_identity(cx)))
                 .when_some(self.render_login_item(cx), |panel, login| {
                     panel.child(group().child(login))
                 })
@@ -652,6 +789,7 @@ impl Reader {
                 .child(sections)
                 .child(panel.child(content)),
         )
+        .into_any_element()
     }
 
     fn render_models_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
