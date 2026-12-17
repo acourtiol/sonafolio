@@ -228,24 +228,6 @@ enum Work {
 }
 
 impl Manager {
-    pub(super) fn component_pending(&self, id: &str) -> bool {
-        self.authorize_scan
-            .as_ref()
-            .is_some_and(|ids| ids.contains(id))
-            || self.job.as_ref().is_some_and(|job| {
-                (!job.installing && !job.checking_models)
-                    || job
-                        .transfer
-                        .as_ref()
-                        .is_some_and(|(active, _)| active == id)
-            })
-            || self.offers.iter().any(|offer| {
-                offer.id() == id
-                    && self.offer_is_authorized(id, offer.revision())
-                    && self.retry_after == 0
-            })
-    }
-
     fn should_plan(&self) -> bool {
         !self.planned && self.settings.mode == Mode::Automatic && !self.settings.setup_paused
     }
@@ -324,7 +306,6 @@ fn now() -> u64 {
 }
 const DAY: u64 = 24 * 60 * 60;
 const COMPONENTS: &[&str] = &[
-    "mcp",
     "speakers",
     "speech-openvino",
     "speech-fastflowlm",

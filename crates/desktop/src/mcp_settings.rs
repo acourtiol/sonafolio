@@ -79,7 +79,6 @@ impl Reader {
         let locale = language(cx);
         let heading = locale.text("external-tools-mcp");
         let p = colors(cx);
-        let installed = crate::runtime_updates::active_path("mcp").is_some();
         let enabled = settings.consent.enabled;
         let guide_label = locale.text("mcp-setup-guide");
         let mut section = div()
@@ -137,13 +136,7 @@ impl Reader {
                     .when(settings.root.is_some() && !settings.loading, |row| {
                         row.child(crate::controls::switch(
                             "mcp-enabled",
-                            locale.text(if enabled {
-                                "mcp-enabled"
-                            } else if installed {
-                                "mcp-enable"
-                            } else {
-                                "mcp-install-enable"
-                            }),
+                            locale.text(if enabled { "mcp-enabled" } else { "mcp-enable" }),
                             enabled,
                             |r, on, c| r.change_mcp(|policy| policy.enabled = on, c),
                             cx,
@@ -167,9 +160,7 @@ impl Reader {
                     cx,
                 ));
         }
-        if let Some(notice) = &settings.notice
-            && (!installed || notice != locale.text("mcp-install-requested"))
-        {
+        if let Some(notice) = &settings.notice {
             section = section.child(mcp_notice(notice.clone()));
         }
         if settings.root.is_none() {
@@ -184,22 +175,6 @@ impl Reader {
         }
         section = section.child(
             action_row()
-                .when(!installed, |row| {
-                    row.when(!self.runtime_updates.component_pending("mcp"), |row| {
-                        row.child(button(
-                            "mcp-install",
-                            locale.text("install-mcp").into(),
-                            |r, c| r.request_runtime_component("mcp", c),
-                            cx,
-                        ))
-                    })
-                    .child(button(
-                        "mcp-downloads",
-                        locale.text("downloads").into(),
-                        Reader::open_downloads,
-                        cx,
-                    ))
-                })
                 .when(!settings.guide, |row| {
                     row.child(workspace::primary(
                         "mcp-copy",
@@ -451,15 +426,7 @@ impl Reader {
                     Ok((consent, legacy_access)) => {
                         settings.legacy_access = legacy_access;
                         settings.consent = consent;
-                        if enabling
-                            && settings.consent.enabled
-                            && crate::runtime_updates::active_path("mcp").is_none()
-                        {
-                            settings.notice = Some(locale.text("mcp-install-requested").into());
-                            reader.request_runtime_component("mcp", cx);
-                        } else {
-                            settings.notice = Some(locale.text("access-settings-saved").into());
-                        }
+                        settings.notice = Some(locale.text("access-settings-saved").into());
                     }
                     Err(error) => {
                         settings.notice = Some(locale.message(
@@ -479,14 +446,9 @@ impl Reader {
             return;
         };
         let locale = language(cx);
-        // The desktop launcher path is stable while the server is downloading.
         let executable = std::env::current_exe().ok();
         let Some(executable) = executable.filter(|path| path.is_file()) else {
-            self.mcp_settings.notice = Some(
-                locale
-                    .text("the-sonafolio-mcp-executable-is-missing-from")
-                    .into(),
-            );
+            self.mcp_settings.notice = Some(locale.text("mcp-launcher-missing").into());
             cx.notify();
             return;
         };

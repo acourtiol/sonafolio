@@ -595,7 +595,6 @@ impl Reader {
 }
 pub(crate) fn name(id: &str) -> &str {
     match id {
-        "mcp" => "MCP",
         "speakers" => "Sherpa-ONNX",
         "speech-openvino" => "Intel OpenVINO",
         "speech-cpu" => "Whisper CPU",

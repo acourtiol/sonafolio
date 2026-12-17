@@ -128,9 +128,9 @@ In Chrome, the Sonafolio side panel is the companion for Google Meet, Teams web,
 
 ## External tools
 
-In **Settings → Connections → MCP server**, turn on **Install and enable** (or **Enable local access** if installed). This requests the server download when needed. Select the collections and types of content to share. For meetings without a collection, check **Include recordings outside collections**. A notebook in several collections requires access to each one. Changes apply to the next request.
+In **Settings → Connections → MCP server**, turn on **Enable local access**. The server is built into Sonafolio and runs only when a client starts it. Select the collections and types of content to share. For meetings without a collection, check **Include recordings outside collections**. A notebook in several collections requires access to each one. Changes apply to the next request.
 
-Open **Setup guide** and choose **Copy JSON**. Merge the Sonafolio entry into your local MCP client’s configuration. If it has separate fields for a local stdio server, use **Copy command** and **Copy arguments**. The arguments are a JSON array. For apps with one argument per line, enter each array item separately. Once installation finishes, restart the client and ask it to list your Sonafolio meetings. All apps using this configuration share the same permissions. If older connections have separate permissions, choose **Revoke older connections** and reconnect them with the shared configuration. Disabling MCP revokes access for all configurations in this library.
+Open **Setup guide** and choose **Copy JSON**. Merge the Sonafolio entry into your local MCP client’s configuration. If it has separate fields for a local stdio server, use **Copy command** and **Copy arguments**. The arguments are a JSON array. For apps with one argument per line, enter each array item separately. Restart the client and ask it to list your Sonafolio meetings. All apps using this configuration share the same permissions. If older connections have separate permissions, choose **Revoke older connections** and reconnect them with the shared configuration. Disabling MCP revokes access for all configurations in this library.
 
 Clients that only accept a remote URL cannot launch this local server. Use **Copy context for AI** in a notebook to share a selected excerpt with them.
 

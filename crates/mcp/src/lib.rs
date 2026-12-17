@@ -1,6 +1,7 @@
 //! Opt-in, read-only MCP access to a local recording library.
 pub mod audit;
 mod catalog;
+pub mod cli;
 pub mod consent;
 mod corpus;
 #[cfg(test)]
