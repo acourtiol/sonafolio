@@ -182,6 +182,12 @@ fn generate_and_append_inner(
         "sonafolioRecapTemplate".to_owned(),
         serde_json::Value::String(request.template.key().to_owned()),
     );
+    if request.template == RecapTemplate::Default && !request.previous_structure.is_empty() {
+        extra.insert(
+            "sonafolioSeriesOutline".to_owned(),
+            serde_json::Value::Bool(true),
+        );
+    }
     if automatic {
         extra.insert(
             "sonafolioAutomaticVersion".to_owned(),

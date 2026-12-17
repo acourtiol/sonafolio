@@ -1,5 +1,8 @@
 use super::*;
-use crate::timestamp;
+use crate::{
+    notebook_extras::{DraftSelection, template_label},
+    timestamp,
+};
 use sonafolio_assistant::SummaryStore;
 use sonafolio_notebook::NotebookMoment;
 use std::{
@@ -11,13 +14,30 @@ pub(crate) struct OverviewPreview {
     pub(crate) path: PathBuf,
     pub(crate) version: String,
     summary: String,
-    automatic_draft: String,
+    draft: Option<sonafolio_notebook::NotebookDraft>,
+    position: (usize, usize),
+    pub(super) source_focus: Vec<gpui::FocusHandle>,
     pub(crate) moments: Vec<NotebookMoment>,
     pub(crate) loaded: bool,
     pub(crate) load_error: bool,
     pub(super) more_open: bool,
     timeline_limit: usize,
     _load: gpui::Task<()>,
+}
+
+impl OverviewPreview {
+    pub(crate) fn keep_visible_revision(
+        &mut self,
+        draft: &sonafolio_notebook::NotebookDraft,
+    ) -> bool {
+        if let Some(visible) = &self.draft {
+            if visible.id != draft.id {
+                self.position.1 += 1;
+            }
+            return true;
+        }
+        false
+    }
 }
 
 pub(crate) fn current_summary(path: &Path, version: &str) -> io::Result<String> {
@@ -70,6 +90,19 @@ fn meeting_timeline(book: &Notebook, moments: &[NotebookMoment]) -> Vec<(u64, Ti
 
 impl Reader {
     pub(crate) fn sync_overview(&mut self, cx: &mut Context<Self>) {
+        // Preserve source focus and scroll geometry while verifying a claim in the transcript.
+        if self.notebook_tab == NotebookTab::Transcript
+            && self.recap_source.is_some()
+            && self.overview_preview.as_ref().is_some_and(|p| {
+                self.local_path.as_ref() == Some(&p.path)
+                    && self
+                        .notebook
+                        .as_ref()
+                        .is_some_and(|b| b.active_version == p.version)
+            })
+        {
+            return;
+        }
         if self.notebook_tab != NotebookTab::Notes
             || self.notebook.is_none()
             || self.tools.is_some()
@@ -104,23 +137,10 @@ impl Reader {
                 .background_spawn(async move {
                     let summary = current_summary(&book_path, &transcript);
                     let annotations = Notebook::read_annotations(&book_path).map(|annotations| {
-                        let draft = annotations
-                            .drafts
-                            .iter()
-                            .rev()
-                            .find(|draft| {
-                                draft.version_id == transcript
-                                    && draft
-                                        .extra
-                                        .get("sonafolioAutomaticVersion")
-                                        .and_then(|v| v.as_str())
-                                        == Some(transcript.as_str())
-                            })
-                            .map(|draft| draft.text.clone())
-                            .unwrap_or_default();
+                        let drafts = annotations.drafts;
                         let mut moments = annotations.entries;
                         moments.sort_by_key(|moment| moment.elapsed_ms);
-                        (moments, draft)
+                        (moments, drafts)
                     });
                     let load_error = summary.is_err() || annotations.is_err();
                     (
@@ -137,7 +157,20 @@ impl Reader {
                 {
                     preview.summary = summary;
                     preview.moments = annotations.0;
-                    preview.automatic_draft = annotations.1;
+                    if let Some(book) = &r.notebook
+                        && let Some(index) = DraftSelection::resolve(
+                            r.recap_selection.as_ref(),
+                            book,
+                            &annotations.1,
+                        )
+                    {
+                        let draft = &annotations.1[index];
+                        r.recap_selection = Some(DraftSelection::new(book, draft));
+                        preview.position = (index + 1, annotations.1.len());
+                        preview.source_focus =
+                            draft.text.lines().map(|_| c.focus_handle()).collect();
+                        preview.draft = Some(draft.clone());
+                    }
                     preview.loaded = true;
                     preview.load_error = load_error;
                     c.notify();
@@ -148,7 +181,9 @@ impl Reader {
             path,
             version,
             summary: String::new(),
-            automatic_draft: String::new(),
+            draft: None,
+            position: (0, 0),
+            source_focus: vec![],
             moments: Vec::new(),
             loaded: false,
             load_error: false,
@@ -164,15 +199,106 @@ impl Reader {
         let l = language(cx);
         let mut panel = div()
             .w_full()
-            .p_4()
+            .pr_1()
+            .flex_shrink_0()
             .flex()
             .flex_col()
             .items_start()
             .gap_2()
-            .rounded_lg()
-            .bg(p.surface)
-            .border_1()
-            .border_color(p.border);
+            .line_height(px(24.))
+            .text_size(px(15.));
+        if self.local_path.is_some()
+            && self
+                .recording
+                .automatic_recaps
+                .contains(&(preview.path.clone(), preview.version.clone()))
+        {
+            panel = panel.child(
+                div()
+                    .id("auto-recap-waiting")
+                    .role(Role::Status)
+                    .text_sm()
+                    .text_color(p.muted)
+                    .child(
+                        l.text(if self.awaiting_speakers(&preview.path, &preview.version) {
+                            "recap-awaiting-speakers"
+                        } else if self.slide_recognition.awaiting_text(&preview.path) {
+                            "recap-awaiting-slides"
+                        } else {
+                            "preparing-private-recap"
+                        }),
+                    ),
+            );
+        }
+        if self.local_path.is_some()
+            && let Some(draft) = &preview.draft
+        {
+            let template = draft
+                .extra
+                .get("sonafolioRecapTemplate")
+                .and_then(|v| v.as_str())
+                .and_then(sonafolio_assistant::recap::RecapTemplate::from_key)
+                .unwrap_or_default();
+            panel = panel
+                .child(
+                    div()
+                        .id("auto-recap-heading")
+                        .role(Role::Heading)
+                        .aria_level(2)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(15.))
+                        .child(format!(
+                            "{} {}/{} · {}",
+                            l.text("private-recap-draft"),
+                            preview.position.0,
+                            preview.position.1,
+                            template_label(template, l)
+                        )),
+                )
+                .when(
+                    draft
+                        .extra
+                        .get("sonafolioSeriesOutline")
+                        .and_then(|v| v.as_bool())
+                        == Some(true),
+                    |panel| panel.child(div().text_sm().child(l.text("previous-outline"))),
+                )
+                .child(div().text_sm().text_color(p.muted).child(l.message(
+                    "evidence-used-of-lines",
+                    &[
+                        ("included", draft.included.to_string()),
+                        ("total", draft.total.to_string()),
+                    ],
+                )))
+                .when(draft.excerpted, |panel| {
+                    panel.child(
+                        div()
+                            .text_sm()
+                            .text_color(p.warning)
+                            .child(l.text("long-notes-or-evidence-were-excerpted")),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(crate::button(
+                            "prepare-from-recap",
+                            l.text("share-minutes").into(),
+                            Reader::share_minutes,
+                            cx,
+                        ))
+                        .child(crate::button(
+                            "draft-history",
+                            l.text("review-recap-drafts").into(),
+                            Reader::show_notebook_drafts,
+                            cx,
+                        )),
+                )
+                .child(self.cited_recap(&draft.text, preview, cx));
+            panel = panel.child(div().w_full().my_2().border_t_1().border_color(p.border));
+        }
         let highlights = preview
             .moments
             .iter()
@@ -180,8 +306,8 @@ impl Reader {
         if highlights.clone().next().is_some() {
             panel = panel.child(
                 div()
-                    .font_family(DISPLAY)
-                    .text_size(px(25.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(15.))
                     .child(l.text("actions-decisions")),
             );
             for (index, moment) in highlights.enumerate() {
@@ -202,31 +328,43 @@ impl Reader {
                 panel = panel.child(
                     div()
                         .flex()
-                        .flex_wrap()
-                        .gap_2()
+                        .flex_col()
+                        .w_full()
+                        .flex_shrink_0()
+                        .gap_1()
+                        .pb_2()
+                        .border_b_1()
+                        .border_color(p.border)
                         .items_start()
-                        .child(super::super::button(
-                            ("overview-source", index),
-                            format!("{} · {kind}", timestamp(at)),
-                            move |reader, cx| {
-                                if !reader.loading {
-                                    reader.open_moment_transcript(at, cx);
-                                    if reader.playback.is_some() {
-                                        reader.seek_playback(
-                                            std::time::Duration::from_millis(at),
-                                            cx,
-                                        );
+                        .child(
+                            super::action(
+                                ("overview-source", index),
+                                format!("{} · {kind}", timestamp(at)),
+                                move |reader, cx| {
+                                    if !reader.loading {
+                                        reader.open_moment_transcript(at, cx);
+                                        if reader.playback.is_some() {
+                                            reader.seek_playback(
+                                                std::time::Duration::from_millis(at),
+                                                cx,
+                                            );
+                                        }
                                     }
-                                }
-                            },
-                            cx,
-                        ))
-                        .child(div().flex_1().min_w(px(140.)).child(moment.text.clone()))
+                                },
+                                cx,
+                            )
+                            .text_sm()
+                            .text_color(p.accent)
+                            .hover(|s| s.underline())
+                            .focus_visible(|s| s.underline())
+                            .child(format!("{} · {kind}", timestamp(at))),
+                        )
+                        .child(div().w_full().child(moment.text.clone()))
                         .when_some(moment.owner(), |row, owner| {
                             row.child(div().text_sm().text_color(p.muted).child(owner.to_owned()))
                         })
                         .when(moment.kind == "Decision", |row| {
-                            row.child(super::super::button(
+                            row.child(super::super::secondary_button(
                                 ("copy-decision", index),
                                 l.text("copy-decision").into(),
                                 move |reader, cx| {
@@ -245,51 +383,29 @@ impl Reader {
         if let Some(timeline) = self.render_meeting_timeline(preview, cx) {
             panel = panel.child(timeline);
         }
-        if self.local_path.is_some()
-            && self
-                .recording
-                .automatic_recaps
-                .contains(&(preview.path.clone(), preview.version.clone()))
+        if preview.draft.is_some()
+            && self.local_path.is_some()
+            && preview.summary.trim().is_empty()
+            && !preview.load_error
         {
-            panel = panel.child(
-                div()
-                    .id("auto-recap-waiting")
-                    .role(Role::Status)
-                    .text_sm()
-                    .text_color(p.muted)
-                    .child(l.text("preparing-private-recap")),
-            );
+            return Some(panel.into_any_element());
         }
-        if self.local_path.is_some() && !preview.automatic_draft.is_empty() {
-            panel = panel
-                .child(
-                    div()
-                        .id("auto-recap-heading")
-                        .role(Role::Heading)
-                        .aria_level(2)
-                        .font_family(DISPLAY)
-                        .text_size(px(25.))
-                        .child(l.text("private-recap-draft")),
-                )
-                .child(crate::assistant::render_markdown(&preview.automatic_draft))
-                .child(super::super::button(
-                    "review-auto-recap",
-                    l.text("review-recap-drafts").into(),
-                    Reader::show_notebook_drafts,
-                    cx,
-                ));
-            if preview.summary.trim().is_empty() {
-                return Some(panel.into_any_element());
-            }
+        if preview.loaded && preview.draft.is_none() && self.local_path.is_some() {
+            panel = panel.child(crate::button(
+                "overview-create-recap",
+                l.text("draft-a-recap").into(),
+                Reader::show_notebook_drafts,
+                cx,
+            ));
         }
         panel = panel.child(
             div()
                 .id("overview-summary-heading")
                 .role(Role::Heading)
                 .aria_level(2)
-                .font_family(DISPLAY)
-                .text_size(px(25.))
-                .child(l.text("meeting-summary")),
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(15.))
+                .child(l.text("transcript-summary")),
         );
         if !preview.loaded {
             panel = panel.child(l.text("loading-meeting-summary"));
@@ -318,6 +434,24 @@ impl Reader {
                             l.text("a-transcript-is-needed-to-create-a")
                         }),
                 )
+                .when(
+                    !has_transcript && self.notebook.as_ref().is_some_and(|b| !b.audio.is_empty()),
+                    |panel| {
+                        panel
+                            .child(super::primary(
+                                "recover-transcript",
+                                l.text("re-transcribe-retained-audio").into(),
+                                Reader::show_retranscription_setup,
+                                cx,
+                            ))
+                            .child(super::super::button(
+                                "recover-setup",
+                                l.text("set-up-transcription").into(),
+                                Reader::review_device_setup,
+                                cx,
+                            ))
+                    },
+                )
                 .when(has_transcript, |panel| {
                     panel.child(super::super::button(
                         "summary-open",
@@ -328,6 +462,154 @@ impl Reader {
                 });
         }
         Some(panel.into_any_element())
+    }
+    fn cited_recap(
+        &self,
+        text: &str,
+        preview: &OverviewPreview,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = colors(cx);
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .border_l_2()
+            .border_color(p.accent)
+            .pl_3();
+        for (i, line) in text.lines().enumerate() {
+            let Some((point, index, at)) = line
+                .trim_end()
+                .strip_suffix(']')
+                .and_then(|l| l.rsplit_once('['))
+                .and_then(|(point, stamp)| {
+                    let at = sonafolio_notebook::exports::parse_elapsed(stamp)?;
+                    if stamp != timestamp(at) {
+                        return None;
+                    }
+                    let index = crate::notebook_extras::unique_source(self.notebook.as_ref()?, at);
+                    Some((point, index, at))
+                })
+            else {
+                content = content.child(crate::assistant::render_markdown(line));
+                continue;
+            };
+            let l = language(cx);
+            let Some(index) = index else {
+                content = content
+                    .child(crate::assistant::render_markdown(line))
+                    .child(
+                        crate::button(
+                            ("verify-source", i),
+                            l.text("check-transcript").into(),
+                            move |r, c| {
+                                r.recap_source = Some(i);
+                                r.select_notebook_tab(NotebookTab::Transcript, c);
+                                r.open_transcript_find(c);
+                            },
+                            cx,
+                        )
+                        .track_focus(&preview.source_focus[i]),
+                    );
+                continue;
+            };
+            let book = self.notebook.as_ref().unwrap();
+            let source = &book.transcript[index];
+            let label = format!("{} · {}", timestamp(at), l.text("preview-source"));
+            let expanded = self.recap_source == Some(i);
+            let focus = preview.source_focus[i].clone();
+            let prompt = format!("{} “{}”", l.text("verify-question"), point.trim());
+            let mut section = div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_1()
+                .w_full()
+                .child(crate::assistant::render_markdown(point.trim_end()))
+                .child(
+                    super::action(
+                        ("recap-source", i),
+                        label.clone(),
+                        move |r, c| {
+                            r.recap_source = (!expanded).then_some(i);
+                            c.notify();
+                        },
+                        cx,
+                    )
+                    .track_focus(&focus)
+                    .aria_expanded(expanded)
+                    .text_sm()
+                    .text_color(p.accent)
+                    .hover(|s| s.underline())
+                    .focus_visible(|s| s.underline())
+                    .child(label),
+                );
+            if expanded {
+                let mut excerpt = div().flex().flex_col().gap_2().py_2().text_sm().w_full();
+                for (j, row) in book
+                    .transcript
+                    .iter()
+                    .enumerate()
+                    .skip(index.saturating_sub(1))
+                    .take(if index == 0 { 2 } else { 3 })
+                {
+                    if row.marker || row.text.trim().is_empty() {
+                        continue;
+                    }
+                    excerpt = excerpt.child(
+                        div()
+                            .text_color(if j == index { p.text } else { p.muted })
+                            .child(format!("{} · {}", row.label, row.text)),
+                    );
+                }
+                let at = source.start_ms;
+                section = section
+                    .on_key_down(cx.listener(move |r, e: &gpui::KeyDownEvent, w, c| {
+                        if e.keystroke.key == "escape" {
+                            r.recap_source = None;
+                            w.focus(&focus, c);
+                            c.stop_propagation();
+                            c.notify();
+                        }
+                    }))
+                    .child(excerpt)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(crate::button(
+                                ("jump-source", i),
+                                l.text("check-transcript").into(),
+                                move |r, c| r.focus_transcript_row(index, c),
+                                cx,
+                            ))
+                            .when(!book.audio.is_empty(), |s| {
+                                s.child(crate::button(
+                                    ("play-source", i),
+                                    l.text("play-source").into(),
+                                    move |r, c| {
+                                        r.seek_playback(std::time::Duration::from_millis(at), c);
+                                        if r.playback.as_ref().is_some_and(|p| !p.is_playing())
+                                            && r.status.is_empty()
+                                        {
+                                            r.toggle_playback(c);
+                                        }
+                                    },
+                                    cx,
+                                ))
+                            })
+                            .child(crate::button(
+                                ("ask-source", i),
+                                l.text("ask-source").into(),
+                                move |r, c| r.open_meeting_question(Some(prompt.clone()), c),
+                                cx,
+                            )),
+                    );
+            }
+            content = content.child(section);
+        }
+        content
     }
     fn render_meeting_timeline(
         &self,
@@ -469,7 +751,14 @@ mod tests {
             r#"{"seq":3,"kind":"Segment","source":"Remote","startMs":300,"endMs":500,"text":"Third"}"#, "
 "
         )).unwrap();
-        let book = Notebook::open(path).unwrap();
+        let mut book = Notebook::open(path).unwrap();
+        assert_eq!(crate::notebook_extras::unique_source(&book, 0), None);
+        assert_eq!(crate::notebook_extras::unique_source(&book, 1000), None);
+        book.transcript[1].timing_unavailable = true;
+        book.transcript[2].marker = true;
+        assert_eq!(crate::notebook_extras::unique_source(&book, 0), Some(0));
+        book.transcript[1].timing_unavailable = false;
+        book.transcript[2].marker = false;
         let moments = [NotebookMoment::new(200, MomentKind::Decision, "Ship").unwrap()];
         let timeline = meeting_timeline(&book, &moments);
         assert!(matches!(

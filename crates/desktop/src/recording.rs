@@ -4076,28 +4076,73 @@ impl Reader {
         let Some(engine) = self.local_setup.assistant(AssistantTask::Summary) else {
             return;
         };
+        let series_templates = self.series_templates.clone();
         let job = (path.to_owned(), notebook.active_version.clone());
         if !self.recording.automatic_recaps.insert(job.clone()) {
             return;
         }
         let path = path.to_owned();
-        let notebook = notebook.clone();
+        let version = notebook.active_version.clone();
+        let library = self.recording.library.clone();
         let locale = language(cx);
         let requested_language = self.assistant.requested_language();
-        let (handle, ticket) = self.assistant_queue.request();
         cx.spawn(async move |reader, cx| {
+            // Speaker work yields to assistant tickets. Wait before taking a slot,
+            // or a pending diarization pass could never start.
+            let (handle, ticket) = loop {
+                let Ok(next) = reader.update(cx, |reader, cx| {
+                    if !reader.assistant.enabled || reader.recording.library != library {
+                        reader.recording.automatic_recaps.remove(&job);
+                        cx.notify();
+                        return None;
+                    }
+                    if reader.awaiting_speakers(&path, &version) {
+                        if !reader.speaker_detection_running()
+                            && !reader.recording.busy_with_audio()
+                            && !reader.assistant_queue.has_work()
+                        {
+                            reader.continue_speaker_detection(cx);
+                        }
+                        return Some(None);
+                    }
+                    if reader.slide_recognition.awaiting_text(&path) {
+                        return Some(None);
+                    }
+                    Some(Some(reader.assistant_queue.request()))
+                }) else {
+                    return;
+                };
+                match next {
+                    Some(Some(slot)) => break slot,
+                    None => return,
+                    Some(None) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(400))
+                            .await
+                    }
+                }
+            };
             let result = ticket
                 .run(
                     &reader,
                     cx,
                     |_| {},
                     move |cancelled| {
-                        if sonafolio_assistant::recap::has_automatic_draft(
-                            &path,
-                            &notebook.active_version,
-                        )? {
+                        if sonafolio_assistant::recap::has_automatic_draft(&path, &version)? {
                             return Ok(None);
                         }
+                        let notebook = Notebook::open(&path)?;
+                        if notebook.active_version != version || notebook.archived {
+                            return Ok(None);
+                        }
+                        let template = Notebook::calendar_series_id(&path)
+                            .ok()
+                            .flatten()
+                            .and_then(|id| series_templates.get(&id))
+                            .and_then(|s| RecapTemplate::from_key(s))
+                            .unwrap_or_default();
+                        let previous_structure =
+                            crate::notebook_extras::series_layout(&path, &notebook, template);
                         let draft = generate_automatic_and_append(
                             DraftRequest {
                                 session_dir: &path,
@@ -4106,8 +4151,8 @@ impl Reader {
                                 model_path: &engine.model,
                                 model_sha256: engine.sha256,
                                 model_context: calibration::CONTEXT,
-                                template: RecapTemplate::Default,
-                                previous_structure: &[],
+                                template,
+                                previous_structure: &previous_structure,
                             },
                             &engine.runtime,
                             cancelled,
@@ -4119,6 +4164,7 @@ impl Reader {
                 .await;
             drop(handle);
             let _ = reader.update(cx, |reader, cx| {
+                reader.continue_speaker_detection(cx);
                 reader.recording.automatic_recaps.remove(&job);
                 if reader.local_path.as_ref() == Some(&job.0)
                     && reader
@@ -4130,9 +4176,18 @@ impl Reader {
                         if !matches!(error, sonafolio_assistant::SummaryError::Cancelled) {
                             reader.status = super::assistant::assistant_error(error, locale);
                         }
-                    } else {
-                        reader.overview_preview = None;
-                        reader.sync_overview(cx);
+                    } else if let Ok(Some(draft)) = &result {
+                        if let Some(extras) = &mut reader.notebook_extras {
+                            extras.receive_automatic(draft);
+                        }
+                        if !reader
+                            .overview_preview
+                            .as_mut()
+                            .is_some_and(|p| p.keep_visible_revision(draft))
+                        {
+                            reader.overview_preview = None;
+                            reader.sync_overview(cx);
+                        }
                     }
                 }
                 cx.notify();

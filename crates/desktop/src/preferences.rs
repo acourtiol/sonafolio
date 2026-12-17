@@ -25,6 +25,7 @@ pub(super) struct Preferences {
     pub app_updates: super::app_updates::Settings,
     pub runtime_updates: super::runtime_updates::Settings,
     pub consent_notice: Option<super::onboarding::ConsentNotice>,
+    pub series_templates: std::collections::BTreeMap<String, String>,
     pub onboarding_progress: Option<super::onboarding::Progress>,
     pub exclude_app_windows_from_capture: Option<bool>,
     pub recording_library: Option<PathBuf>,
@@ -148,6 +149,7 @@ impl Reader {
 
     pub(super) fn current_preferences(&self) -> Preferences {
         let mut current = Preferences {
+            series_templates: self.series_templates.clone(),
             appearance: self.appearance,
             app_updates: self.app_updates.settings.clone(),
             runtime_updates: self.runtime_updates.settings.clone(),

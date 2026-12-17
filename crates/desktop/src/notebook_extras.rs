@@ -26,7 +26,48 @@ use std::{
     time::Duration,
 };
 
+pub(crate) struct DraftSelection {
+    session: String,
+    version: String,
+    id: String,
+}
+
+impl DraftSelection {
+    pub(crate) fn new(book: &Notebook, draft: &sonafolio_notebook::NotebookDraft) -> Self {
+        Self {
+            session: book.id.clone(),
+            version: draft.version_id.clone(),
+            id: draft.id.clone(),
+        }
+    }
+    pub(crate) fn resolve(
+        current: Option<&Self>,
+        book: &Notebook,
+        drafts: &[sonafolio_notebook::NotebookDraft],
+    ) -> Option<usize> {
+        let selected = current.filter(|s| {
+            s.session == book.id && s.version == book.active_version && !s.id.is_empty()
+        });
+        drafts
+            .iter()
+            .rposition(|d| {
+                d.version_id == book.active_version && selected.is_some_and(|s| s.id == d.id)
+            })
+            .or_else(|| {
+                drafts
+                    .iter()
+                    .rposition(|d| d.version_id == book.active_version)
+            })
+    }
+}
+
 pub(super) struct NotebookExtras {
+    series: Option<String>,
+    series_template: Option<RecapTemplate>,
+    headings: Vec<String>,
+    loading_headings: bool,
+    retry_generation: bool,
+    skip_outline: bool,
     annotations: NotebookAnnotations,
     view: View,
     recap_template: RecapTemplate,
@@ -103,6 +144,17 @@ fn meeting_local_date(book: &Notebook) -> Option<chrono::NaiveDate> {
     Some(utc.with_timezone(&offset).date_naive())
 }
 
+pub(super) fn unique_source(book: &Notebook, at: u64) -> Option<usize> {
+    let mut matches = book.transcript.iter().enumerate().filter(|(_, row)| {
+        !row.marker
+            && !row.timing_unavailable
+            && !row.text.trim().is_empty()
+            && row.start_ms / 1000 == at / 1000
+    });
+    let (index, _) = matches.next()?;
+    matches.next().is_none().then_some(index)
+}
+
 fn cited_draft_points<'a>(
     book: &'a Notebook,
     draft: &'a sonafolio_notebook::NotebookDraft,
@@ -125,14 +177,7 @@ fn cited_draft_points<'a>(
                 return None;
             }
             let at = parse_elapsed(stamp)?;
-            let mut sources = book.transcript.iter().filter(|row| {
-                !row.marker
-                    && !row.timing_unavailable
-                    && !row.text.trim().is_empty()
-                    && row.start_ms / 1000 == at / 1000
-            });
-            let source = sources.next()?;
-            sources.next().is_none().then_some((point, source))
+            Some((point, &book.transcript[unique_source(book, at)?]))
         })
         .take(12)
         .collect()
@@ -174,6 +219,28 @@ fn recap_headings(text: &str) -> Vec<String> {
         }
     }
     headings
+}
+
+pub(super) fn series_layout(path: &Path, book: &Notebook, template: RecapTemplate) -> Vec<String> {
+    path.parent()
+        .filter(|parent| parent.file_name().is_some_and(|name| name == "sessions"))
+        .and_then(Path::parent)
+        .and_then(|root| {
+            Notebook::calendar_series_id(path)
+                .ok()
+                .flatten()
+                .map(|series_id| (root, series_id))
+        })
+        .filter(|_| template == RecapTemplate::Default)
+        .map(|(root, series_id)| {
+            previous_series_recap_structure(
+                root,
+                &book.id,
+                book.started_at_utc.as_deref(),
+                &series_id,
+            )
+        })
+        .unwrap_or_default()
 }
 
 fn previous_series_recap_structure(
@@ -220,6 +287,15 @@ fn previous_series_recap_structure(
     Vec::new()
 }
 
+pub(crate) fn template_label(template: RecapTemplate, locale: Language) -> &'static str {
+    locale.text(match template {
+        RecapTemplate::Default => "recap-template-default",
+        RecapTemplate::OneToOne => "recap-template-one-to-one",
+        RecapTemplate::ProjectSync => "recap-template-project-sync",
+        RecapTemplate::Interview => "recap-template-interview",
+    })
+}
+
 fn saved_recap_template(annotations: &NotebookAnnotations) -> RecapTemplate {
     annotations
         .drafts
@@ -248,6 +324,15 @@ struct DraftJob {
 }
 
 impl NotebookExtras {
+    pub(crate) fn receive_automatic(&mut self, draft: &sonafolio_notebook::NotebookDraft) {
+        if let View::Drafts { selected, .. } = &mut self.view
+            && !self.annotations.drafts.iter().any(|d| d.id == draft.id)
+        {
+            selected.get_or_insert(self.annotations.drafts.len());
+            self.annotations.drafts.push(draft.clone());
+        }
+    }
+
     pub fn render(
         &self,
         book: Option<&Notebook>,
@@ -279,7 +364,7 @@ impl NotebookExtras {
         if !self.generating() && !setup.installing() {
             panel = panel.child(button(
                 "close-notebook-extras",
-                locale.text("back-to-transcript").into(),
+                locale.text("back").into(),
                 Reader::hide_notebook_extras,
                 cx,
             ));
@@ -597,6 +682,8 @@ impl NotebookExtras {
                 ));
         } else if !assistant.enabled {
             panel = panel.child(super::assistant::disabled_notice(cx));
+        } else if self.loading_headings {
+            panel = panel.child(locale.text("checking-outline"));
         } else if !setup.ready() || setup.installing() {
             panel = panel.child(setup.render_assistant(AssistantTask::Summary, false, false, cx));
         } else {
@@ -640,11 +727,79 @@ impl NotebookExtras {
                     ))
                     .child(button(
                         "generate-recap",
-                        locale.text("generate-draft").into(),
+                        locale
+                            .text(if self.retry_generation {
+                                "retry"
+                            } else {
+                                "generate-draft"
+                            })
+                            .into(),
                         Reader::generate_notebook_recap,
                         cx,
                     )),
             );
+        }
+        if job.is_none() && assistant.enabled {
+            let hint = match self.recap_template {
+                RecapTemplate::Default => "outline-default",
+                RecapTemplate::OneToOne => "outline-one",
+                RecapTemplate::Interview => "outline-interview",
+                RecapTemplate::ProjectSync => "outline-sync",
+            };
+            panel = panel.child(div().text_sm().child(locale.text(hint)));
+            if self.series.is_some() {
+                if let Some(book) = book {
+                    panel = panel.child(div().text_sm().child(format!(
+                        "{} · {}",
+                        locale.text("meeting-series-title"),
+                        book.title
+                    )));
+                }
+                let mut actions = div().flex().flex_wrap().gap_2();
+                if let Some(saved) = self.series_template {
+                    actions = actions
+                        .child(format!(
+                            "{} · {}",
+                            locale.text("series-default"),
+                            template_label(saved, locale)
+                        ))
+                        .child(button(
+                            "reset-series",
+                            locale.text("series-reset").into(),
+                            |r, c| r.save_series_template(true, c),
+                            cx,
+                        ));
+                }
+                if self.series_template != Some(self.recap_template) {
+                    actions = actions.child(button(
+                        "save-series",
+                        locale.text("series-save").into(),
+                        |r, c| r.save_series_template(false, c),
+                        cx,
+                    ));
+                }
+                panel = panel.child(actions);
+                if self.recap_template == RecapTemplate::Default && !self.headings.is_empty() {
+                    panel = panel
+                        .child(div().text_sm().child(format!(
+                            "{} · {}",
+                            locale.text("previous-outline"),
+                            self.headings.join(" · ")
+                        )))
+                        .child(crate::controls::checkbox(
+                            "skip-outline",
+                            locale.text("standard-once"),
+                            self.skip_outline,
+                            |r, c| {
+                                if let Some(e) = &mut r.notebook_extras {
+                                    e.skip_outline = !e.skip_outline;
+                                    c.notify();
+                                }
+                            },
+                            cx,
+                        ));
+                }
+            }
         }
         if self.annotations.drafts.is_empty() {
             if !assistant.enabled {
@@ -655,7 +810,11 @@ impl NotebookExtras {
         let mut revisions = div().flex().flex_wrap().gap_2();
         for (index, draft) in self.annotations.drafts.iter().enumerate().rev() {
             let date = draft.created_utc.get(..10).unwrap_or(&draft.created_utc);
-            let version = &draft.version_id;
+            let version = if book.is_some_and(|b| b.active_version != draft.version_id) {
+                locale.text("earlier-transcript")
+            } else {
+                &draft.version_id
+            };
             let label = locale.message(
                 "draft",
                 &[
@@ -666,14 +825,26 @@ impl NotebookExtras {
             );
             revisions = revisions.child(button(
                 ("recap-revision", index),
-                label,
+                if selected == Some(index) {
+                    format!("✓ {label}")
+                } else {
+                    label
+                },
                 move |reader, cx| {
                     if let Some(NotebookExtras {
+                        annotations,
                         view: View::Drafts { selected, .. },
                         ..
                     }) = &mut reader.notebook_extras
                     {
                         *selected = Some(index);
+                        if let Some(book) = &reader.notebook
+                            && let Some(draft) = annotations.drafts.get(index)
+                            && draft.version_id == book.active_version
+                        {
+                            reader.recap_selection = Some(DraftSelection::new(book, draft));
+                            reader.recap_source = None;
+                        }
                         cx.notify();
                     }
                 },
@@ -799,15 +970,31 @@ impl Reader {
         match Notebook::read_annotations(path) {
             Ok(annotations) => {
                 let decision_links = DecisionLinks::load(path).unwrap_or_default();
+                let series = Notebook::calendar_series_id(path).ok().flatten();
+                let series_template = series
+                    .as_ref()
+                    .and_then(|id| self.series_templates.get(id))
+                    .and_then(|s| RecapTemplate::from_key(s));
+                let headings = Vec::new();
+                let selected = DraftSelection::resolve(
+                    self.recap_selection.as_ref(),
+                    book,
+                    &annotations.drafts,
+                );
+                let layout_source = if drafting && series.is_some() {
+                    Some((path.clone(), book.clone()))
+                } else {
+                    None
+                };
                 let recap_template = if drafting {
-                    saved_recap_template(&annotations)
+                    series_template.unwrap_or_else(|| saved_recap_template(&annotations))
                 } else {
                     RecapTemplate::Default
                 };
                 let view = if drafting {
                     self.refresh_local_setup(cx);
                     View::Drafts {
-                        selected: annotations.drafts.len().checked_sub(1),
+                        selected: selected.or_else(|| annotations.drafts.len().checked_sub(1)),
                         job: None,
                     }
                 } else {
@@ -840,17 +1027,77 @@ impl Reader {
                 self.playback = None;
                 self.status.clear();
                 self.notebook_extras = Some(NotebookExtras {
+                    series,
+                    series_template,
+                    headings,
+                    loading_headings: layout_source.is_some(),
+                    retry_generation: false,
+                    skip_outline: false,
                     annotations,
                     view,
                     recap_template,
                     earlier_decisions: None,
                     decision_links,
                 });
+                if let Some((path, book)) = layout_source {
+                    let id = book.id.clone();
+                    cx.spawn(async move |reader, cx| {
+                        let headings = cx
+                            .background_spawn(async move {
+                                series_layout(&path, &book, RecapTemplate::Default)
+                            })
+                            .await;
+                        let _ = reader.update(cx, |reader, cx| {
+                            if reader.notebook.as_ref().is_some_and(|b| b.id == id)
+                                && let Some(extras) = &mut reader.notebook_extras
+                            {
+                                extras.loading_headings = false;
+                                extras.headings = headings;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                }
             }
             Err(error) => {
                 self.status = locale.message(
                     "could-not-open-the-notebook",
                     &[("error", (error).to_string())],
+                )
+            }
+        }
+        cx.notify();
+    }
+
+    fn save_series_template(&mut self, reset: bool, cx: &mut Context<Self>) {
+        let Some(extras) = self.notebook_extras.as_ref() else {
+            return;
+        };
+        let Some(id) = extras.series.clone() else {
+            return;
+        };
+        let next = (!reset).then_some(extras.recap_template);
+        let mut prefs = self.current_preferences();
+        if let Some(template) = next {
+            prefs
+                .series_templates
+                .insert(id, template.key().to_string());
+        } else {
+            prefs.series_templates.remove(&id);
+        }
+        match prefs.save() {
+            Ok(()) => {
+                self.series_templates = prefs.series_templates;
+                if let Some(extras) = &mut self.notebook_extras {
+                    extras.series_template = next;
+                }
+                self.status.clear();
+            }
+            Err(error) => {
+                self.status = language(cx).message(
+                    "could-not-save-your-app-settings",
+                    &[("error", error.to_string())],
                 )
             }
         }
@@ -1142,6 +1389,18 @@ impl Reader {
                 return;
             }
         };
+        let previous_structure = self
+            .notebook_extras
+            .as_mut()
+            .filter(|e| e.recap_template == RecapTemplate::Default)
+            .map(|e| {
+                if std::mem::take(&mut e.skip_outline) {
+                    vec![]
+                } else {
+                    e.headings.clone()
+                }
+            })
+            .unwrap_or_default();
         let template = self
             .notebook_extras
             .as_ref()
@@ -1181,28 +1440,6 @@ impl Reader {
                             .into();
                     },
                     move |cancelled| {
-                        let previous_structure = path
-                            .parent()
-                            .filter(|parent| {
-                                parent.file_name().is_some_and(|name| name == "sessions")
-                            })
-                            .and_then(Path::parent)
-                            .and_then(|root| {
-                                Notebook::calendar_series_id(&path)
-                                    .ok()
-                                    .flatten()
-                                    .map(|series_id| (root, series_id))
-                            })
-                            .filter(|_| template == RecapTemplate::Default)
-                            .map(|(root, series_id)| {
-                                previous_series_recap_structure(
-                                    root,
-                                    &book.id,
-                                    book.started_at_utc.as_deref(),
-                                    &series_id,
-                                )
-                            })
-                            .unwrap_or_default();
                         generate_and_append(
                             DraftRequest {
                                 session_dir: &path,
@@ -1234,6 +1471,7 @@ impl Reader {
                 if let Some(NotebookExtras {
                     view: View::Drafts { selected, job },
                     annotations,
+                    retry_generation,
                     ..
                 }) = &mut reader.notebook_extras
                 {
@@ -1241,11 +1479,17 @@ impl Reader {
                     if !active.handle.matches(&flag) {
                         return;
                     }
+                    *retry_generation =
+                        matches!(&result,Err(error) if !matches!(error,SummaryError::Cancelled));
                     let was_interrupted = active.handle.interrupted_by_recording();
                     *job = None;
                     match result {
                         Ok(draft) => {
                             *selected = Some(annotations.drafts.len());
+                            if let Some(book) = &reader.notebook {
+                                reader.recap_selection = Some(DraftSelection::new(book, &draft));
+                                reader.recap_source = None;
+                            }
                             annotations.drafts.push(draft);
                             reader.status =
                                 locale.text("draft-saved-review-it-before-adding-it").into();
@@ -1361,6 +1605,40 @@ mod recurring_recap_tests {
             .unwrap();
         }
         Notebook::set_calendar_series_id(&session, series).unwrap();
+    }
+
+    #[test]
+    fn chosen_revision_survives_a_late_result_but_never_crosses_transcripts() {
+        let dir = tempfile::tempdir().unwrap();
+        write_session(
+            dir.path(),
+            "current",
+            "2026-12-01T10:00:00Z",
+            &"ab".repeat(32),
+            None,
+        );
+        fs::write(dir.path().join("sessions/current/transcript.jsonl"), "").unwrap();
+        let book = Notebook::open(&dir.path().join("sessions/current")).unwrap();
+        let draft = |id: &str, version: &str| sonafolio_notebook::NotebookDraft {
+            id: id.into(),
+            version_id: version.into(),
+            ..Default::default()
+        };
+        let drafts = [
+            draft("manual", &book.active_version),
+            draft("automatic", &book.active_version),
+            draft("older", "old"),
+        ];
+        let choice = DraftSelection::new(&book, &drafts[0]);
+        assert_eq!(DraftSelection::resolve(None, &book, &drafts), Some(1));
+        assert_eq!(
+            DraftSelection::resolve(Some(&choice), &book, &drafts),
+            Some(0)
+        );
+        assert_eq!(
+            DraftSelection::resolve(Some(&choice), &book, &drafts[2..]),
+            None
+        );
     }
 
     #[test]

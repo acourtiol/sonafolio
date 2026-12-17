@@ -1558,6 +1558,10 @@ impl Reader {
     }
 
     pub(super) fn show_meeting_chat(&mut self, cx: &mut Context<Self>) {
+        self.open_meeting_question(None, cx);
+    }
+
+    pub(crate) fn open_meeting_question(&mut self, prompt: Option<String>, cx: &mut Context<Self>) {
         let Some(book) = &self.notebook else { return };
         let path = self
             .local_path
@@ -1574,7 +1578,7 @@ impl Reader {
             version: book.active_version.clone(),
             readonly,
         };
-        self.open_chat(scope, book.title.clone(), cx);
+        self.open_chat_with_prompt(scope, book.title.clone(), prompt, cx);
     }
 
     pub(super) fn show_matter_chat(
@@ -1604,6 +1608,15 @@ impl Reader {
     }
 
     fn open_chat(&mut self, scope: ChatScope, title: String, cx: &mut Context<Self>) {
+        self.open_chat_with_prompt(scope, title, None, cx);
+    }
+    fn open_chat_with_prompt(
+        &mut self,
+        scope: ChatScope,
+        title: String,
+        prompt: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.loading || self.editing_notebook() || self.chat_working() {
             return;
         }
@@ -1632,7 +1645,7 @@ impl Reader {
                             scope,
                             title,
                             log,
-                            selected,
+                            selected: if prompt.is_some() { None } else { selected },
                             question: new_question(cx),
                             renaming: None,
                             archived_visible: false,
@@ -1644,6 +1657,9 @@ impl Reader {
                             conversation_scroll: scroll,
                             job: None,
                         });
+                        if let Some(prompt) = prompt {
+                            reader.choose_chat_recipe(&prompt, false, cx);
+                        }
                     }
                     Err(error) => {
                         reader.status = language(cx).message(

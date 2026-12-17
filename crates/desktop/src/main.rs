@@ -123,6 +123,10 @@ struct Reader {
     reminders: reminders::Reminders,
     appearance: AppearanceSettings,
     notebook_tab: workspace::NotebookTab,
+    series_templates: std::collections::BTreeMap<String, String>,
+    recap_selection: Option<notebook_extras::DraftSelection>,
+    recap_source: Option<usize>,
+    focus_source: Option<FocusHandle>,
     overview_preview: Option<workspace::overview::OverviewPreview>,
     notebook_tab_focus: [FocusHandle; 5],
     transcript_options: bool,
@@ -335,6 +339,10 @@ impl Reader {
         Self {
             appearance,
             notebook_tab: workspace::NotebookTab::Notes,
+            series_templates: preferences.series_templates.clone(),
+            recap_selection: None,
+            recap_source: None,
+            focus_source: None,
             overview_preview: None,
             notebook_tab_focus: std::array::from_fn(|_| cx.focus_handle()),
             transcript_options: false,
@@ -681,6 +689,12 @@ impl Reader {
             self.notebook_tab = workspace::NotebookTab::Notes;
             self.transcript_options = false;
         }
+        if self.notebook.as_ref().is_none_or(|old| {
+            old.id != notebook.id || old.active_version != notebook.active_version
+        }) {
+            self.recap_selection = None;
+            self.recap_source = None;
+        }
         self.overview_preview = None;
         self.speakers.reset_view();
         self.slide_index = None;
@@ -967,6 +981,9 @@ impl Render for Reader {
         self.sync_library_catalog(cx);
         self.prepare_onboarding_name(cx);
         self.sync_overview(cx);
+        if let Some(focus) = self.focus_source.take() {
+            window.focus(&focus, cx);
+        }
         if self.settings_open && std::mem::take(&mut self.focus_setting) {
             window.focus(&self.setting_focus, cx);
         }

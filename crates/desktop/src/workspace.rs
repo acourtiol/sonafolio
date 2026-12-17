@@ -1036,6 +1036,28 @@ impl Reader {
                     )
                 },
             )
+            .when(
+                self.recap_source.is_some() && self.notebook_tab == NotebookTab::Transcript,
+                |s| {
+                    s.child(crate::button(
+                        "return-recap",
+                        l.text("return-recap").into(),
+                        |r, c| {
+                            r.recap_open = true;
+                            if let Some(focus) = r
+                                .overview_preview
+                                .as_ref()
+                                .and_then(|p| p.source_focus.get(r.recap_source?))
+                                .cloned()
+                            {
+                                r.focus_source = Some(focus);
+                            }
+                            r.select_notebook_tab(NotebookTab::Notes, c);
+                        },
+                        cx,
+                    ))
+                },
+            )
             .when_some(
                 self.playback_outputs
                     .as_ref()
