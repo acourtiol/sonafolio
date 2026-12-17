@@ -2134,27 +2134,27 @@ fn remote_mount(root: &Path) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        if let Ok(output) = std::process::Command::new("/sbin/mount").output() {
-            if let Ok(text) = String::from_utf8(output.stdout) {
-                let mut best = (0usize, false);
-                for line in text.lines() {
-                    let Some((_, rest)) = line.split_once(" on ") else {
-                        continue;
-                    };
-                    let Some((mount, details)) = rest.rsplit_once(" (") else {
-                        continue;
-                    };
-                    let mount_path = Path::new(mount);
-                    if root.starts_with(mount_path) && mount.len() >= best.0 {
-                        let kind = details.split([',', ')']).next().unwrap_or("");
-                        best = (
-                            mount.len(),
-                            matches!(kind, "nfs" | "smbfs" | "afpfs" | "webdav" | "fuse"),
-                        );
-                    }
+        if let Ok(output) = std::process::Command::new("/sbin/mount").output()
+            && let Ok(text) = String::from_utf8(output.stdout)
+        {
+            let mut best = (0usize, false);
+            for line in text.lines() {
+                let Some((_, rest)) = line.split_once(" on ") else {
+                    continue;
+                };
+                let Some((mount, details)) = rest.rsplit_once(" (") else {
+                    continue;
+                };
+                let mount_path = Path::new(mount);
+                if root.starts_with(mount_path) && mount.len() >= best.0 {
+                    let kind = details.split([',', ')']).next().unwrap_or("");
+                    best = (
+                        mount.len(),
+                        matches!(kind, "nfs" | "smbfs" | "afpfs" | "webdav" | "fuse"),
+                    );
                 }
-                return best.1;
             }
+            return best.1;
         }
     }
     #[cfg(target_os = "windows")]
