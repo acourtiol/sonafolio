@@ -113,3 +113,15 @@ Use a fresh macOS account and the packaged app in Applications. Record the OS bu
 3. In separate Zoom and Teams meetings, confirm a cropped preview. Change slides twice and pin one unchanged frame. Verify timestamps, recognized text and transcript navigation. Check that the crop excludes the gallery and that a new meeting requires confirmation again.
 4. Leave Full Disk Access off. With speaker cues and mute reminders disabled, verify that slide capture never needs app control. Enable Teams cues, then follow [Apple’s scoped access guidance](https://support.apple.com/en-us/149699) to choose Teams only. Check both denial and temporary approval using Ask First. Repeat for mute reminders with one meeting app running.
 5. Revoke Teams access or let it expire. Verify that cues stop without stale names or a false mute warning, that no global permission is shown as granted, and that slide capture remains independent. Reapprove access and retry. Repeat microphone denial and recovery separately.
+
+### Partial qualification on macOS 27.3 (26C62)
+
+Tested the ad-hoc signed Sonafolio 1.0.0 build from commit `1dfc624` on Apple silicon using an existing account.
+
+- The screen recording shortcut opened the correct pane. With system audio access alone, Sonafolio reported that screen access was missing. After granting screen access and relaunching, the app detected the grant and listed the synthetic window on the active Space.
+- Chrome 151 captured three frames each for simulated Meet, Teams and Zoom tabs with a profile-scoped native host fixture. The installed desktop executable passed the native messaging check separately.
+- A separate offline test fed rendered slides through the crop, change detection, pinning and JPEG code. It retained three distinct slides and one pinned duplicate at the expected timestamps. Apple Vision recognized all three slide numbers and excluded the text outside the crop.
+- The Privacy & Security shortcut sometimes left System Settings on the Microphone page. Sonafolio reported microphone access as pending while the system toggle was on. macOS prompted again when recording started.
+- Permission prompts interrupted automation before it could mute the microphone. For unattended tests, use synthetic frames with no audio input. For live tests, have an operator present to stop recording immediately if automation loses control.
+
+Live native preview through saved slides, transcript navigation, and per-app approval, expiry and revocation in Zoom and Teams remain unverified.
