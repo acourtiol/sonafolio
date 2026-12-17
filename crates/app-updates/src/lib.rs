@@ -74,7 +74,7 @@ fn newest_compatible_release(body: &str) -> io::Result<Option<OfficialRelease>> 
             if !version.pre.is_empty() || !version.build.is_empty() {
                 return None;
             }
-            let names = [
+            let mut names = vec![
                 format!("Sonafolio-{version}-windows-x64.exe"),
                 format!("Sonafolio-{version}-macos-arm64.dmg"),
                 format!("sonafolio_{version}_amd64.deb"),
@@ -82,6 +82,13 @@ fn newest_compatible_release(body: &str) -> io::Result<Option<OfficialRelease>> 
                 "SHA256SUMS".to_owned(),
                 "SHA256SUMS.sigstore.json".to_owned(),
             ];
+            if version >= Version::new(1, 1, 2) {
+                names.extend([
+                    format!("Sonafolio-{version}-windows-arm64.exe"),
+                    format!("sonafolio_{version}_arm64.deb"),
+                    format!("sonafolio-{version}-1.aarch64.rpm"),
+                ]);
+            }
             let mut seen = std::collections::BTreeSet::new();
             if release
                 .assets
@@ -241,7 +248,11 @@ pub fn official_offer(
 }
 
 pub fn official_release_supported() -> bool {
-    platform_supported() || cfg!(all(target_os = "linux", target_arch = "x86_64"))
+    platform_supported()
+        || cfg!(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))
 }
 
 const PACKAGE_ID: &str = "SonafolioDesktop";
@@ -307,7 +318,10 @@ pub fn bootstrap() {
 /// Whether this build targets one of the packaged updater platforms and architectures.
 pub fn platform_supported() -> bool {
     cfg!(any(
-        all(target_os = "windows", target_arch = "x86_64"),
+        all(
+            target_os = "windows",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
         all(target_os = "macos", target_arch = "aarch64")
     ))
 }
@@ -593,17 +607,22 @@ fn has_unsafe_url_path(raw: &str, parsed: &Url) -> bool {
 fn target_channel(channel: &str) -> io::Result<String> {
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     let suffix = Some("win-x64");
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    let suffix = Some("win-arm64");
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     let suffix = Some("osx-arm64");
     #[cfg(not(any(
-        all(target_os = "windows", target_arch = "x86_64"),
+        all(
+            target_os = "windows",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
         all(target_os = "macos", target_arch = "aarch64")
     )))]
     let suffix: Option<&str> = None;
     let suffix = suffix.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::Unsupported,
-            "Updates are available only for Windows x64 and macOS Apple silicon builds.",
+            "Updates are available only for Windows x64, Windows ARM64 and macOS Apple silicon builds.",
         )
     })?;
     validate_channel(channel)?;
@@ -1254,6 +1273,14 @@ mod tests {
 
     #[test]
     fn feed_filename_maps_channel_and_platform() {
+        #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+        {
+            assert_eq!(feed_filename("").unwrap(), "releases.win-arm64.json");
+            assert_eq!(
+                feed_filename("preview").unwrap(),
+                "releases.preview-win-arm64.json"
+            );
+        }
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
             assert_eq!(feed_filename("").unwrap(), "releases.win-x64.json");
@@ -1408,7 +1435,10 @@ mod tests {
     fn unpackaged_test_executable_does_not_have_an_installation() {
         assert!(installed_version().is_none());
         #[cfg(not(any(
-            all(target_os = "windows", target_arch = "x86_64"),
+            all(
+                target_os = "windows",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ),
             all(target_os = "macos", target_arch = "aarch64")
         )))]
         assert!(!platform_supported());
