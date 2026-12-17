@@ -173,8 +173,9 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          & target/release/sonafolio-desktop.exe --verify-update-key $env:SONAFOLIO_UPDATE_PUBLIC_KEY
-          if ($LASTEXITCODE -ne 0) { throw "Incorrect update key" }
+          $probe = Start-Process -FilePath (Resolve-Path target/release/sonafolio-desktop.exe).Path -Wait -PassThru `
+            -ArgumentList '--verify-update-key', $env:SONAFOLIO_UPDATE_PUBLIC_KEY
+          if ($probe.ExitCode -ne 0) { throw "Update key probe failed with exit code $($probe.ExitCode)" }
           ./packaging/windows/package-preview.ps1 -ReleaseDirectory target/release -OutputZip target/Sonafolio-Preview-windows-x64.zip -VpkOutputDirectory target/Sonafolio-Velopack-windows-x64
           New-Item -ItemType Directory -Force target/installers | Out-Null
           Copy-Item -LiteralPath 'target/Sonafolio-Velopack-windows-x64/SonafolioDesktop-win-x64-Setup.exe' -Destination 'target/installers/Sonafolio-Windows-Setup.exe'
