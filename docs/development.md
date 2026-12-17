@@ -11,7 +11,7 @@ cargo run -p sonafolio-desktop -- /path/to/session
 cargo test --locked --workspace
 ```
 
-The optional session path opens an existing notebook folder. A development app can also start without one.
+Omit the session path to start without opening a notebook.
 
 ## Windows
 
@@ -22,7 +22,7 @@ cargo build --locked --release -p sonafolio-desktop
 & .\target\release\sonafolio-desktop.exe
 ```
 
-Optional ROCm inference uses the matched Unsloth release for the detected GPU. Runtime packages are installed and checked by the app.
+Optional ROCm inference uses the matched Unsloth release for the detected GPU. Sonafolio installs and checks the runtime packages.
 
 ## macOS
 
@@ -81,7 +81,7 @@ sonafolio-sync <shared-folder> <library-uuid> <item-uuid> apply <revision-uuid> 
 sonafolio-sync <shared-folder> <library-uuid> <item-uuid> resolve <chosen-revision-uuid> <reviewed-tip-uuid> <other-reviewed-tip-uuid> [...]
 ```
 
-To run the standalone MCP server against an explicit data location, use `sonafolio-mcp --storage-root FOLDER`. See the app's client and collection controls in the user guide. [External tools](user-guide.md#external-tools)
+For a local MCP client, use the configuration from **Settings → Connections → MCP server**. Developers can also run the standalone server against a specific folder with `sonafolio-mcp --storage-root FOLDER`. See the app's client and collection controls in the user guide. [External tools](user-guide.md#external-tools)
 
 ## Build and release notes
 

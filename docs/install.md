@@ -1,6 +1,6 @@
 # Install Sonafolio
 
-Choose your computer's installer from the [Sonafolio home page](https://sonafolio.acourtiol.com/) when a compatible desktop release is available. You can also download it from [Sonafolio releases](https://github.com/acourtiol/sonafolio/releases). Sonafolio does not require an app account.
+The [Sonafolio home page](https://sonafolio.acourtiol.com/) suggests an installer for your computer. Check the operating system and processor before downloading. You can also download it from [Sonafolio releases](https://github.com/acourtiol/sonafolio/releases). Sonafolio does not require an app account.
 
 | Computer | Package |
 | --- | --- |
@@ -13,7 +13,7 @@ Choose your computer's installer from the [Sonafolio home page](https://sonafoli
 
 In version 1.1.1 or later, open **Settings → Downloads → App updates**. On Windows x64 and Apple silicon, enable **Download updates automatically** to check daily while the app is open. An existing automatic schedule stays in effect. Sonafolio downloads a signed update while idle and shows a notice in the sidebar. Save your work and choose **Restart and apply** when ready. Active recordings and unsaved edits block restart.
 
-If you use 1.0.0, install the new version once from the website to get this feature and continue receiving runtime downloads from the new runtime repository. Linux uses your package manager for installation. Preview builds and unpackaged copies can use the release page.
+If you use 1.0.0, install the new version once from the website. This enables future app updates and connects Sonafolio to the new source for runtime downloads. Linux uses your package manager for installation. Preview builds and unpackaged copies can use the release page.
 
 ### Native ARM64 previews
 
@@ -54,7 +54,9 @@ sudo dnf install ./sonafolio-VERSION-1.x86_64.rpm
 
 These are standalone packages. They are not signed as an APT or RPM repository. Ask your IT team to review them if your organization requires installation from an approved package repository.
 
-Automatic captures your microphone and the default audio monitor when PulseAudio or PipeWire-Pulse provides one. The Chrome companion can capture a selected meeting tab. Automatic setup downloads FFmpeg for media import if a system installation is unavailable. Automatic inference uses compatible, qualified local engines and falls back to the CPU. The Downloads settings can check for newer installers. Download the matching DEB or RPM and install it with your package manager. Recording links are available on Windows and macOS. Native presentation capture is available on Windows and macOS.
+With **Automatic** selected, Sonafolio records your microphone and the default audio monitor if PulseAudio or PipeWire-Pulse provides one. The Chrome companion can capture a meeting tab you select.
+
+Setup downloads FFmpeg for media import if it can’t find a system installation. Sonafolio checks which local engines work on your computer and can fall back to the CPU. For app updates, check **Settings → Downloads** and install the matching DEB or RPM with your package manager. Recording links are available on Windows and macOS. For presentation capture on Linux, see the [system picker requirements](user-guide.md#record).
 
 Linux Calendar connections use Secret Service. Start and unlock a desktop keyring before connecting a Google account.
 
@@ -66,11 +68,11 @@ Joining a call now? Choose **Open recording setup** while the device check runs.
 
 Open **Today** for recent meetings and your next recording. During a recording, use the private notepad and mark actions, decisions, questions, or bookmarks. Afterward, review the transcript and use **Prepare minutes** to choose what to export.
 
-In a desktop release with Google Calendar enabled, open **Settings → Connections** and choose **Connect Google Calendar**. Sonafolio requests read-only access to events on calendars you own. You can also add a calendar link in Agenda. To use Google Drive, choose a dedicated synced folder in **Settings → Shared notebooks** on Windows or macOS. On Linux, save a full backup ZIP and transfer it through the Drive website. [Calendar connection guide and release status](https://sonafolio.acourtiol.com/#calendar) · [Drive setup](https://sonafolio.acourtiol.com/#drive)
+In a desktop release with Google Calendar enabled, open **Settings → Connections** and choose **Connect Google Calendar**. Sonafolio requests read-only access to events on calendars you own. You can also add a calendar link in Agenda. To use Google Drive, choose a dedicated synced folder in **Settings → Connections → Shared notebooks** on Windows or macOS. On Linux, save a full backup ZIP and transfer it through the Drive website. [Calendar connection guide and release status](https://sonafolio.acourtiol.com/#calendar) · [Drive setup](https://sonafolio.acourtiol.com/#drive)
 
 ## Verify a download
 
-Each tagged release includes a checksum file and a Sigstore signature bundle. To verify the release signature, install Cosign 3 and use the exact tag for your installer. This example verifies version 1.0.0.
+Each desktop release includes a checksum file and a Sigstore signature bundle. To verify the release signature, install Cosign 3 and use the exact tag for your installer. This example verifies version 1.0.0.
 
 ```sh
 cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity "https://github.com/acourtiol/sonafolio/.github/workflows/desktop-preview.yml@refs/tags/v1.0.0" --certificate-oidc-issuer "https://token.actions.githubusercontent.com" SHA256SUMS
