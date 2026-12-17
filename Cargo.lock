@@ -6734,6 +6734,7 @@ dependencies = [
  "libc",
  "lopdf",
  "regex",
+ "roxmltree 0.21.2",
  "rrule",
  "rustybuzz",
  "serde",

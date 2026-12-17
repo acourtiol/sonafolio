@@ -2,6 +2,7 @@
 //!
 //! The result retains the original bytes and source identity alongside extracted
 //! page text, so callers can store the source and cite the page that supplied text.
+mod office;
 use lopdf::Document;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -30,6 +31,8 @@ pub enum DocumentFormat {
     Pdf,
     PlainText,
     Markdown,
+    Word,
+    PowerPoint,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,10 +109,19 @@ pub fn extract_document(source_name: &str, source_bytes: Vec<u8>) -> io::Result<
         .map(|(_, extension)| extension.to_ascii_lowercase())
         .unwrap_or_default();
     let (format, pages) = match extension.as_str() {
+        "docx" => (DocumentFormat::Word, office::extract(&source_bytes, false)?),
+        "pptx" => (
+            DocumentFormat::PowerPoint,
+            office::extract(&source_bytes, true)?,
+        ),
         "pdf" => (DocumentFormat::Pdf, extract_pdf(&source_bytes)?),
         "txt" | "text" => (DocumentFormat::PlainText, extract_utf8(&source_bytes)?),
         "md" | "markdown" => (DocumentFormat::Markdown, extract_utf8(&source_bytes)?),
-        _ => return Err(invalid("Use a PDF, text, or Markdown document.")),
+        _ => {
+            return Err(invalid(
+                "Use a PDF, DOCX, PPTX, text, or Markdown document.",
+            ));
+        }
     };
     let sha256 = hex::encode(Sha256::digest(&source_bytes));
     Ok(ExtractedDocument {
