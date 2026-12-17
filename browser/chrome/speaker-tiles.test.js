@@ -51,3 +51,99 @@ test("Meet and Teams speaking evidence in isolated Chromium tiles", { skip: !chr
     await rm(profile, { recursive: true, force: true, maxRetries: 3 });
   }
 });
+
+test("French companion keeps capture controls and notes usable at narrow widths", { skip: !chrome }, async () => {
+  const definition = JSON.parse(await readFile(new URL("companion-ui.json", import.meta.url)));
+  const html = (await readFile(new URL("companion.html", import.meta.url), "utf8"))
+    .replace('<script type="module" src="companion.js"></script>', "")
+    .replace("</body>", `<script>
+      const byId = id => document.getElementById(id);
+      byId("setup").hidden = true;
+      for (const id of ["workspace","controls","privacy"]) byId(id).hidden = false;
+      byId("phase-label").textContent = "Enregistrement";
+      byId("elapsed").textContent = "02:37";
+      byId("privacy").textContent = "Masquer le contenu";
+      for (const tab of ${JSON.stringify(definition.tabs)}) {
+        const button = byId("tab-" + tab.id);
+        button.title = button.lastElementChild.textContent = tab.label.fr;
+        button.firstElementChild.innerHTML = ${JSON.stringify(definition.icons)}[tab.icon];
+        button.setAttribute("aria-selected", String(tab.id === "notes"));
+        byId(tab.id + "-panel").hidden = tab.id !== "notes";
+      }
+      for (const id of ["stop","pause"]) byId(id).insertAdjacentHTML("afterbegin", '<span class="action-icon"></span>');
+      const results = document.createElement("pre");
+      results.id = "results";
+      results.textContent = JSON.stringify({
+        overflow: document.documentElement.scrollWidth > innerWidth,
+        controls: byId("stop").getBoundingClientRect().bottom <= innerHeight,
+        readable: byId("note").clientHeight >= 140,
+        tabs: byId("tabs").scrollWidth <= byId("tabs").clientWidth
+      });
+      document.body.append(results);
+    </script></body>`);
+  const root = await mkdtemp(join(tmpdir(), "sonafolio-layout-"));
+  try {
+    const { writeFile, copyFile } = await import("node:fs/promises");
+    const { pathToFileURL } = await import("node:url");
+    await writeFile(join(root, "panel.html"), html);
+    for (const file of ["capture.css", "companion.css"]) await copyFile(new URL(file, import.meta.url), join(root, file));
+    const { stdout } = await run(chrome, ["--headless", "--no-first-run", "--disable-background-networking",
+      "--disable-gpu", "--window-size=320,460", "--user-data-dir=" + join(root, "profile"),
+      ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), "--dump-dom", pathToFileURL(join(root, "panel.html")).href], { timeout: 30000 });
+    assert.deepEqual(JSON.parse(stdout.match(/<pre id="results">([^<]+)<\/pre>/)[1]),
+      { overflow: false, controls: true, readable: true, tabs: true });
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("companion keeps a detached draft recoverable and copies only on request", { skip: !chrome }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "sonafolio-recovery-"));
+  const { writeFile, copyFile } = await import("node:fs/promises");
+  const { pathToFileURL } = await import("node:url");
+  try {
+    for (const file of ["capture.css", "companion.css", "companion.js", "companion-ui.json",
+      "live-transcript.js", "native-channel.js", "capture-utils.js"]) {
+      await copyFile(new URL(file, import.meta.url), join(root, file));
+    }
+    const html = (await readFile(new URL("companion.html", import.meta.url), "utf8"))
+      .replace('<script type="module" src="companion.js"></script>', `<script>
+        let receive, copied;
+        Object.defineProperty(navigator, "clipboard", {value: {writeText: async value => { copied = value; }}});
+        window.chrome.runtime = {
+          getURL: name => new URL(name, location.href).href,
+          connect: () => ({
+            onMessage: {addListener: callback => {receive = callback;}},
+            onDisconnect: {addListener: () => {}},
+            postMessage: ({request}) => queueMicrotask(() => receive({
+              request, ok:false, status:"app-unavailable", draft:{after:"Keep Friday private"}
+            }))
+          })
+        };
+      </script><script type="module">
+        import "./companion.js";
+        const el = id => document.getElementById(id);
+        setTimeout(async () => {
+          const button = el("copy-draft");
+          const visible = button.getClientRects().length > 0;
+          const before = copied === undefined;
+          button.click();
+          await Promise.resolve();
+          const result = document.createElement("pre");
+          result.id = "results";
+          result.textContent = JSON.stringify({visible, before, copied, draft:el("note").value,
+            readOnly:el("note").readOnly, warning:!!el("note-status").textContent});
+          document.body.append(result);
+        }, 200);
+      </script>`);
+    await writeFile(join(root, "panel.html"), html);
+    const { stdout } = await run(chrome, ["--headless", "--no-first-run", "--disable-background-networking",
+      "--disable-gpu", "--allow-file-access-from-files", "--virtual-time-budget=500",
+      "--user-data-dir=" + join(root, "profile"), ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),
+      "--dump-dom", pathToFileURL(join(root, "panel.html")).href], { timeout: 30000 });
+    assert.deepEqual(JSON.parse(stdout.match(/<pre id="results">([^<]+)<\/pre>/)[1]),
+      {visible:true, before:true, copied:"Keep Friday private", draft:"Keep Friday private", readOnly:true, warning:true});
+  } finally {
+    await rm(root, { recursive:true, force:true, maxRetries:3 });
+  }
+});

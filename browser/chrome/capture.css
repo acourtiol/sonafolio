@@ -2,14 +2,14 @@
 @font-face { font-family: "Instrument Serif"; src: url("fonts/InstrumentSerif-Regular.woff2") format("woff2"); font-display: swap; }
 :root {
   color-scheme: light dark;
-  --canvas: #f8f6f1; --surface: #fffdfa; --ink: #202d45; --muted: #546273;
-  --line: #c9c5be; --action: #9c432e; --on-action: white;
+  --canvas: #faf9f6; --surface: #fffefa; --ink: #1c1b18; --muted: #69665e;
+  --line: #e6e3dc; --action: #9c432e; --on-action: white;
   font: 16px/1.5 "Instrument Sans", "Segoe UI", -apple-system, system-ui, sans-serif;
   color: var(--ink); background: var(--canvas);
 }
 * { box-sizing: border-box; }
 body { margin: 0; }
-.masthead { color: #fff7e9; background: #202d45; }
+.masthead { color: #eceae4; background: #1c1b18; }
 .masthead-inner, main { width: min(100% - 40px, 760px); margin-inline: auto; }
 .masthead-inner, .row, .wordmark { display: flex; align-items: center; gap: .75rem; }
 .masthead-inner { min-height: 74px; justify-content: space-between; }
@@ -29,7 +29,7 @@ button { cursor: pointer; font-weight: 600; }
 .primary { background: var(--action); color: var(--on-action); border-color: var(--action); }
 button:not(:disabled):hover { filter: brightness(.92); }
 button:disabled { opacity: .55; cursor: default; }
-.masthead button { background: transparent; color: #fff7e9; border-color: #9faab8; }
+.masthead button { background: transparent; color: #eceae4; border-color: #9faab8; }
 .masthead button:disabled { visibility: hidden; }
 :focus-visible { outline: 3px solid var(--action); outline-offset: 3px; }
 .masthead :focus-visible { outline-color: #f5a27f; }
@@ -42,6 +42,9 @@ canvas { width: 100%; display: block; background: #172030; border-radius: 6px; c
 #status:not(:empty), #audio-activity { border-inline-start: 3px solid var(--action); padding-inline-start: .7rem; margin-block: 1.2rem; }
 [hidden] { display: none !important; }
 @media (prefers-color-scheme: dark) {
-  :root { --canvas: #171f2d; --surface: #222c3c; --ink: #fff7e9; --muted: #bdc8d6; --line: #516074; --action: #f5a27f; --on-action: #202d45; }
+  :root { --canvas: #161615; --surface: #212120; --ink: #eceae4; --muted: #a6a299; --line: #34332f; --action: #f5a27f; --on-action: #1c1b18; }
 }
 @media (forced-colors: active) { canvas { outline: 2px solid CanvasText; } }
+
+::selection { color: var(--on-action); background: var(--action); }
+input, textarea { caret-color: var(--action); }

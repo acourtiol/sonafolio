@@ -46,6 +46,7 @@
         <option value="slides" data-fr="Présentation uniquement">Slides only</option>
       </select>
       <p id="mode-hint" class="hint" aria-live="polite"></p>
+      <p class="hint" data-fr="Fermer ce panneau ne coupe pas la capture. Utilisez Pause ou Arrêter pour interrompre l’enregistrement.">Closing this panel keeps capture running. Use Pause or Stop to interrupt recording.</p>
       <details id="output-settings">
         <summary data-fr="Sortie audio">Audio output</summary>
         <label for="output" data-fr="Appareil de sortie">Output device</label>
@@ -70,8 +71,10 @@
 
     <section id="notes-panel" role="tabpanel" aria-labelledby="tab-notes">
       <label for="note" data-fr="Notes privées">Private notes</label>
-      <textarea id="note" maxlength="100000" rows="12"></textarea>
+      <textarea id="note" maxlength="100000" rows="5"></textarea>
       <p id="note-status" role="status"></p>
+      <button id="copy-draft" type="button" data-fr="Copier mon brouillon" hidden>Copy my draft</button>
+      <span id="copy-result" role="status"></span>
       <button id="retry-note" type="button" data-fr="Réappliquer mon texte" hidden>Reapply my draft</button>
       <button id="use-saved" type="button" data-fr="Reprendre les notes enregistrées" hidden>Use saved notes</button>
     </section>

@@ -46,6 +46,7 @@ async function loadCompanionUI() {
       if (button.querySelector(".tab-icon svg")?.getAttribute("stroke") === "black") button.querySelector(".tab-icon svg").setAttribute("stroke", "currentColor");
       button.querySelector(".tab-icon svg")?.querySelectorAll("[stroke='black']").forEach(node => node.setAttribute("stroke", "currentColor"));
       button.lastElementChild.textContent = tab.label[fr ? "fr" : "en"];
+      button.title = button.lastElementChild.textContent;
       if (ui.tabs.children[index] !== button) ui.tabs.insertBefore(button, ui.tabs.children[index] ?? null);
       index++;
     }
@@ -102,7 +103,7 @@ const statuses = {
   "another-meeting": ["Sonafolio is connected to another meeting.", "Sonafolio est connecté à une autre réunion."],
   "tab-changed": ["Open Sonafolio again from the meeting tab.", "Rouvrez Sonafolio depuis l’onglet de réunion."],
   "capture-unavailable": ["Tab capture is unavailable. Reconnect from this tab.", "La capture est indisponible. Reconnectez cet onglet."],
-  "capture-disconnected": ["Tab disconnected. Check the microphone recording in Sonafolio.", "Onglet déconnecté. Vérifiez le micro dans Sonafolio."],
+  "capture-disconnected": ["Tab capture stopped. Reconnect this tab and check the microphone in Sonafolio.", "Capture interrompue. Reconnectez cet onglet et vérifiez le micro dans Sonafolio."],
   "audio-backpressure": ["The recorder could not keep up with tab audio. Reconnect this tab.", "L’enregistreur n’a pas pu suivre le son de l’onglet. Reconnectez cet onglet."],
   "stale-capture": ["Tab audio arrived too late. Reconnect this tab.", "Le son de l’onglet est arrivé trop tard. Reconnectez cet onglet."],
   "audio-binding-expired": ["The tab audio connection expired. Reconnect this tab.", "La connexion audio de l’onglet a expiré. Reconnectez cet onglet."],
@@ -113,6 +114,9 @@ const statuses = {
   "slides-active": ["Presentation capture connected", "Capture de présentation connectée"],
   "connecting": ["Connecting the tab…", "Connexion de l’onglet…"],
   "live-speakers-unavailable": ["Live speaker labels are unavailable.", "L’identification des intervenants en direct est indisponible."],
+  "live-speakers-off": ["Live speaker labels are off for this recording.", "L’identification des locuteurs en direct est désactivée pour cet enregistrement."],
+  "live-speakers-keep-call-responsive": ["Automatic skipped live speaker labels to keep this call responsive.", "Le mode automatique a réservé les ressources à l’appel."],
+  "capture-deferred": ["Recording audio. Transcription will start when the local model is ready.", "Enregistrement audio en cours. La transcription démarrera dès que le modèle local sera prêt."],
   "captions-live": ["Live transcript", "Transcription en direct"],
   "captions-paused": ["Transcription paused", "Transcription en pause"],
   "caption-gaps": ["Some speech may be missing from the live transcript.", "Il peut manquer des passages dans la transcription en direct."],
@@ -199,10 +203,10 @@ port.onMessage.addListener(reply => {
     pending.delete(reply.request);
     resolve?.(reply);
   } else if (reply.kind === "activity") {
-    ui["audio-status"].textContent = status(reply.status);
+    updateText(ui["audio-status"], status(reply.status));
   } else if (reply.kind === "media-ended") {
     mediaActive = false;
-    ui["audio-status"].textContent = status(reply.status);
+    updateText(ui["audio-status"], status(reply.status));
     controls();
   } else if (reply.kind === "preview") {
     const image = new Image();
@@ -226,7 +230,8 @@ port.onDisconnect.addListener(() => {
   connected = linked = false;
   clearRecordingStatus();
   ui.workspace.hidden = ui.privacy.hidden = ui.setup.hidden = true;
-  if (ui.note.value !== noteBase) {
+  if (ui.note.value !== noteBase || awaitingNoteReceipt || conflict) {
+    ui["copy-draft"].hidden = false;
     ui.workspace.hidden = hidden;
     ui.privacy.hidden = false;
     select("notes");
@@ -314,6 +319,7 @@ function clearRecordingStatus() {
 function showDetachedDraft(draft, canDiscard) {
   if (draft?.after === undefined) return;
   detachedDraft = canDiscard;
+  ui["copy-draft"].hidden = false;
   ui.workspace.hidden = hidden;
   ui.privacy.hidden = false;
   ui.note.value = draft.after;
@@ -411,7 +417,7 @@ async function poll() {
     phase = reply.status;
     mediaActive = !!reply.capturing;
     captureMode = reply.mode || captureMode;
-    if (reply.media) ui["audio-status"].textContent = status(reply.media);
+    if (reply.media) updateText(ui["audio-status"], status(reply.media));
     controls();
     const audio = ui["capture-input-status"];
     const states = reply.audioState;
@@ -426,7 +432,10 @@ async function poll() {
         waiting: tr("Waiting for audio", "En attente de son"),
       })[state] ?? tr("Unknown", "Inconnu");
       const message = tr("Microphone", "Micro") + " · " + label(states[0])
-        + "  |  " + tr("Meeting audio", "Son de la réunion") + " · " + label(states[1]);
+        + "  |  " + tr("Meeting audio", "Son de la réunion") + " · " + label(states[1])
+        + (states[1] === "quiet" && mediaActive && captureMode !== "slides" && phase === "recording"
+          ? tr(". Can you hear the meeting? Check tab playback.", ". Entendez-vous la réunion ? Vérifiez le son de l’onglet.")
+          : "");
       if (audio.textContent !== message) audio.textContent = message;
     }
     if (phase === "saved" || phase === "saving") {
@@ -446,7 +455,7 @@ async function poll() {
     disableUnavailableTabs(false);
     updateRecordingStatus(phase === "paused" ? tr("Paused", "En pause") : tr("Recording", "Enregistrement"), reply.elapsed);
     const captionStatus = reply.captionsFellBehind ? "live-captions-fell-behind" : reply.captionStatus;
-    ui["caption-status"].textContent = [status(captionStatus), status(reply.speakerStatus)].filter(Boolean).join(" · ");
+    updateText(ui["caption-status"], [status(captionStatus), status(reply.speakerStatus)].filter(Boolean).join(" · "));
     ui.prep.textContent = reply.prep || tr("Choose a meeting in Agenda to see its preparation.", "Choisissez une réunion dans l’ordre du jour.");
     cursor = reply.cursor;
     appendTranscript(reply.rows, reply.speakerSpans, reply.micName);
@@ -572,24 +581,41 @@ function renderAssistant(reply, captionStatus) {
   if (recap !== lastRecap) { lastRecap = recap; items(ui.recap, reply.recap); }
   if (answer !== lastAnswer) { lastAnswer = answer; items(ui.answer, reply.answer); }
   const time = reply.recap.length ? tr("Captured through ", "Transcrit jusqu’à ") + clock(reply.through) : "";
-  const captionWarning = ["caption-gaps", "live-captions-fell-behind"].includes(captionStatus)
+  const captionWarning = ["capture-deferred", "caption-gaps", "live-captions-fell-behind"].includes(captionStatus)
     ? status(captionStatus) : "";
-  ui["summary-status"].textContent = [time, status(reply.ai || (!time ? "waiting" : "")),
-    captionWarning].filter(Boolean).join(" · ");
+  updateText(ui["summary-status"], [time, status(reply.ai || (!time ? "waiting" : "")),
+    captionWarning].filter(Boolean).join(" · "));
   if (reply.ai || reply.answered || reply.question) questionPending = !!reply.question || reply.ai === "companion-thinking";
-  ui["answer-status"].textContent = status(reply.ai || answerStatus)
-    || (reply.answered && !reply.answer.length ? tr("The captured speech does not answer this question.", "La transcription disponible ne permet pas de répondre.") : "");
+  updateText(ui["answer-status"], status(reply.ai || answerStatus)
+    || (reply.answered && !reply.answer.length ? tr("The captured speech does not answer this question.", "La transcription disponible ne permet pas de répondre.") : ""));
   ui.ask.disabled = questionPending;
   ui["ask-settings"].hidden = ui["summary-settings"].hidden = reply.ai !== "companion-model-unavailable";
 }
 
+ui["copy-draft"].addEventListener("click", async () => {
+  const draft = ui.note.value;
+  try {
+    await navigator.clipboard.writeText(draft);
+    if (ui.note.value === draft) {
+      ui["copy-result"].textContent = tr("Draft copied", "Brouillon copié");
+    }
+  } catch {
+    ui.note.focus();
+    ui.note.select();
+    ui["copy-result"].textContent = tr("Text selected. Use your keyboard to copy.", "Texte sélectionné. Copiez-le au clavier.");
+  }
+});
+
 function setConflict() {
+  ui["copy-draft"].hidden = false;
   conflict = true;
   ui["note-status"].textContent = tr("Notes changed elsewhere. Your text is still here.", "Les notes ont été modifiées ailleurs. Votre texte est toujours ici.");
   ui["retry-note"].hidden = ui["use-saved"].hidden = false;
 }
 function clearConflict() {
   conflict = false;
+  ui["copy-draft"].hidden = true;
+  ui["copy-result"].textContent = "";
   ui["retry-note"].hidden = ui["use-saved"].hidden = true;
 }
 async function saveNote() {
@@ -600,6 +626,8 @@ async function saveNote() {
   notesSaving = false;
   if (disconnected) return;
   if (reply.ok) {
+    ui["copy-draft"].hidden = true;
+    ui["copy-result"].textContent = "";
     noteBase = after;
     noteRevision = reply.revision;
     awaitingNoteReceipt = !!reply.noteSession && reply.persistedRevision !== reply.revision;
@@ -612,11 +640,13 @@ async function saveNote() {
     setConflict();
   } else {
     ui["note-status"].textContent = tr("Unsaved. Keep the panel open to retry or copy your text.", "Non enregistré. Gardez le panneau ouvert pour réessayer ou copier votre texte.");
+    ui["copy-draft"].hidden = false;
     ui["retry-note"].hidden = false;
   }
 }
 ui.note.addEventListener("input", () => {
   if (!noteReady) return;
+  ui["copy-result"].textContent = "";
   void call("draft", { before: noteBase, after: ui.note.value, revision: noteRevision });
   void saveNote();
 });
@@ -632,6 +662,7 @@ ui["retry-note"].addEventListener("click", async () => {
 ui["use-saved"].addEventListener("click", async () => {
   if (detachedDraft && (await call("drop-draft")).ok) {
     detachedDraft = false;
+    clearConflict();
     ui.note.value = noteBase = "";
     awaitingNoteReceipt = false;
     await poll();
@@ -649,7 +680,7 @@ ui["use-saved"].addEventListener("click", async () => {
 async function start(kind) {
   starting = true;
   ui.start.disabled = ui.reconnect.disabled = true;
-  captureMode = ui.mode.value;
+  if (kind === "start" || !captureMode) captureMode = ui.mode.value;
   ui["setup-status"].textContent = status("connecting");
   const reply = await call(kind, { mode: captureMode, output: ui.output.value, allowDefault: ui["allow-default"].checked }, 100000);
   starting = false;
@@ -743,7 +774,7 @@ ui["ask-form"].addEventListener("submit", async event => {
     answerStatus = reply.status;
     questionPending = false;
     ui.ask.disabled = false;
-    ui["answer-status"].textContent = status(reply.status);
+    updateText(ui["answer-status"], status(reply.status));
   }
 });
 ui["choose-output"].addEventListener("click", async () => {
