@@ -113,6 +113,15 @@ pub(super) fn register_fonts(cx: &App) {
     if let Err(error) = cx.text_system().add_fonts(vec![
         Cow::Borrowed(include_bytes!("../../../assets/brand/InstrumentSans.ttf")),
         Cow::Borrowed(include_bytes!(
+            "../../../assets/brand/InstrumentSans-500.ttf"
+        )),
+        Cow::Borrowed(include_bytes!(
+            "../../../assets/brand/InstrumentSans-600.ttf"
+        )),
+        Cow::Borrowed(include_bytes!(
+            "../../../assets/brand/InstrumentSans-700.ttf"
+        )),
+        Cow::Borrowed(include_bytes!(
             "../../../assets/brand/InstrumentSerif-Regular.ttf"
         )),
     ]) {
@@ -263,8 +272,8 @@ pub(super) fn heading(id: &'static str, text: impl Into<String>) -> Stateful<Div
         .aria_level(2)
         .aria_label(text.clone())
         .font_family(DISPLAY)
-        .text_size(px(24.))
-        .line_height(px(32.))
+        .text_size(px(27.))
+        .line_height(px(34.))
         .child(text)
 }
 
@@ -289,6 +298,17 @@ where
         })
 }
 
+/// Standard width tiers leave room for localized action labels to wrap.
+pub(super) fn action_width(label: &str, secondary: bool) -> gpui::Pixels {
+    px(match label.chars().count() {
+        0..=6 if secondary => 80.,
+        0..=10 => 112.,
+        11..=17 => 160.,
+        18..=25 => 216.,
+        _ => 272.,
+    })
+}
+
 pub(super) fn primary<F>(
     id: impl Into<ElementId>,
     label: String,
@@ -301,7 +321,8 @@ where
     let p = colors(cx);
     action(id, label.clone(), activate, cx)
         .flex()
-        .self_start()
+        .min_h(px(36.))
+        .w(action_width(&label, false))
         .max_w_full()
         .items_center()
         .justify_center()
@@ -339,7 +360,7 @@ impl NotebookTab {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Destination {
+pub(super) enum Destination {
     Today,
     Meetings,
     Agenda,
@@ -380,19 +401,25 @@ impl Reader {
         cx.notify();
     }
 
-    fn navigate(&mut self, to: Destination, cx: &mut Context<Self>) {
+    pub(super) fn prepare_navigation(&mut self, to: Destination, cx: &mut Context<Self>) -> bool {
         self.nav_menu_open = false;
         if self.settings_open {
             self.close_settings(cx);
             if self.settings_open {
-                return;
+                return false;
             }
         }
         if self.recording.visible && to != Destination::Record {
             self.leave_recording_page(cx);
             if self.recording.visible {
-                return;
+                return false;
             }
+        }
+        true
+    }
+    pub(super) fn navigate(&mut self, to: Destination, cx: &mut Context<Self>) {
+        if !self.prepare_navigation(to, cx) {
+            return;
         }
         match to {
             Destination::Today | Destination::Meetings => {
@@ -663,13 +690,8 @@ impl Reader {
                     .min_h_0()
                     .overflow_y_scroll()
                     .pt_4();
-                if !compact
-                    && navigating
-                    && self.tools.is_none()
-                    && !self.loading
-                    && let Some(library) = &self.local_library
-                {
-                    for (i, (idx, item)) in library.visible().take(5).enumerate() {
+                if !compact && let Some(library) = &self.local_library {
+                    for (i, (idx, item)) in library.recent().enumerate() {
                         if i == 0 {
                             recent = recent.child(
                                 div()
@@ -685,9 +707,10 @@ impl Reader {
                             action(
                                 ("recent", idx),
                                 title.clone(),
-                                move |r, c| r.open_local_session(idx, false, c),
+                                move |r, c| r.open_recent_session(idx, c),
                                 cx,
                             )
+                            .disabled(!can_navigate)
                             .w_full()
                             .text_sm()
                             .text_color(p.muted)

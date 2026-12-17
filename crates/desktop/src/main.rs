@@ -29,6 +29,7 @@ mod localization;
 mod mcp_settings;
 mod meeting_advisories;
 mod meeting_mute;
+mod menus;
 mod microphone_test;
 mod model_guide;
 mod model_library;
@@ -120,6 +121,8 @@ actions!(
 actions!(notebook, [HideSonafolio]);
 
 struct Reader {
+    #[cfg(target_os = "macos")]
+    menu_state: Option<menus::MenuState>,
     agenda: agenda::Agenda,
     reminders: reminders::Reminders,
     appearance: AppearanceSettings,
@@ -148,8 +151,10 @@ struct Reader {
     last_setting: usize,
     focus_setting: bool,
     settings_section: settings::Section,
+    capture_permissions: bool,
     capture_advanced: bool,
     connections_advanced: bool,
+    models_choices_open: bool,
     models_tools_open: bool,
     settings_tab_focus: [FocusHandle; 6],
     settings_scroll: [gpui::ScrollHandle; 6],
@@ -358,6 +363,8 @@ impl Reader {
             today: true,
             overview_scroll: Default::default(),
             original_scroll: Default::default(),
+            #[cfg(target_os = "macos")]
+            menu_state: None,
             nav_menu_open: false,
             rail_collapsed: false,
             exports_open: false,
@@ -371,8 +378,10 @@ impl Reader {
             last_setting: 0,
             focus_setting: false,
             settings_section: settings::Section::General,
+            capture_permissions: false,
             capture_advanced: false,
             connections_advanced: false,
+            models_choices_open: false,
             models_tools_open: false,
             settings_tab_focus: std::array::from_fn(|_| cx.focus_handle()),
             settings_scroll: std::array::from_fn(|_| gpui::ScrollHandle::new()),
@@ -986,6 +995,8 @@ impl Reader {
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "macos")]
+        self.sync_menus(cx);
         self.sync_library_catalog(cx);
         self.prepare_onboarding_name(cx);
         self.sync_overview(cx);
@@ -1047,7 +1058,7 @@ impl Render for Reader {
             }
         }
         if navigating && self.shared_revision.is_some() {
-            heading = heading.child(button(
+            heading = heading.child(crate::back_button(
                 "shared-back",
                 language(cx).text("back-to-shared-notebooks").into(),
                 Self::show_shared_library,
@@ -1465,6 +1476,7 @@ impl Render for Reader {
             .gap_2()
             .px(px(if compact { 16. } else { 30. }))
             .py(px(if compact { 14. } else { 22. }))
+            .children(self.menu_bar(window, cx))
             .child(heading)
             .when_some(self.render_recording_link_stop(cx), |root, prompt| {
                 root.child(prompt)
@@ -1515,6 +1527,7 @@ impl Render for Reader {
             .id("reader")
             .track_focus(&self.focus)
             .key_context(context)
+            .on_action(cx.listener(Reader::menu_command))
             .on_action(cx.listener(|r, _: &ToggleRail, _, c| {
                 r.rail_collapsed = !r.rail_collapsed;
                 c.notify()
@@ -1612,7 +1625,7 @@ fn button<F>(
 where
     F: Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
 {
-    styled_button(id, label, false, activate, cx)
+    styled_button(id, label, ButtonKind::Standard, activate, cx)
 }
 
 fn secondary_button<F>(
@@ -1624,13 +1637,31 @@ fn secondary_button<F>(
 where
     F: Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
 {
-    styled_button(id, label, true, activate, cx)
+    styled_button(id, label, ButtonKind::Secondary, activate, cx)
+}
+
+enum ButtonKind {
+    Standard,
+    Secondary,
+    Back,
+}
+
+fn back_button<F>(
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    activate: F,
+    cx: &mut Context<Reader>,
+) -> gpui_base::Button
+where
+    F: Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
+{
+    styled_button(id, label, ButtonKind::Back, activate, cx)
 }
 
 fn styled_button<F>(
     id: impl Into<gpui::ElementId>,
     label: String,
-    secondary: bool,
+    kind: ButtonKind,
     activate: F,
     cx: &mut Context<Reader>,
 ) -> gpui_base::Button
@@ -1638,9 +1669,13 @@ where
     F: Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
 {
     let palette = colors(cx);
+    let back = matches!(kind, ButtonKind::Back);
+    let secondary = matches!(kind, ButtonKind::Secondary);
+    let width = workspace::action_width(&label, secondary);
     workspace::action(id, label.clone(), activate, cx)
         .flex()
-        .self_start()
+        .w(width)
+        .min_h(px(if secondary { 30. } else { 36. }))
         .max_w_full()
         .items_center()
         .justify_center()
@@ -1648,7 +1683,7 @@ where
         .font_weight(gpui::FontWeight::MEDIUM)
         .rounded_md()
         .px_3()
-        .py_2()
+        .py(px(if secondary { 4. } else { 6. }))
         .border_1()
         .border_color(if secondary {
             palette.background
@@ -1663,6 +1698,14 @@ where
         .text_color(palette.text)
         .hover(|style| style.bg(palette.selected))
         .focus_visible(|style| style.border_color(palette.accent))
+        .when(back, |b| {
+            b.gap_2()
+                .when(label.chars().count() > 6, |b| b.w(width + px(22.)))
+                .border_color(palette.accent)
+                .text_color(palette.accent)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("←")
+        })
         .child(label)
 }
 
@@ -1853,6 +1896,7 @@ fn main() {
             })
             .unwrap_or(preferred);
         let bounds = Bounds::centered(None, initial, cx);
+        menus::bind(cx);
         text_entry::bind_keys(cx);
         text_entry::multiline::bind_keys(cx);
         #[cfg(target_os = "macos")]
@@ -1994,6 +2038,14 @@ fn main() {
                 cx.new(|cx| {
                     let mut reader = Reader::new(window, cx);
                     reader.install_system_tray(window, cx);
+                    let weak = cx.weak_entity();
+                    App::on_action(cx, move |_: &menus::QuitApp, app| {
+                        let _ = weak.update(app, |r, c| {
+                            if r.request_application_quit(c) {
+                                c.quit()
+                            }
+                        });
+                    });
                     reader.open_at_startup(path, cx);
                     reader.monitor_recording_links(link_receiver, cx);
                     reader.repair_chrome_registration(cx);

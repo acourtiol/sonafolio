@@ -97,7 +97,7 @@ impl FollowUp {
             .min_h_0()
             .flex_1()
             .gap_3()
-            .child(button(
+            .child(crate::back_button(
                 "follow-up-close",
                 locale.text("back-to-collection").into(),
                 Reader::close_collection_editor,
@@ -394,7 +394,7 @@ impl FollowUp {
                         )
                         .disabled(self.export_job.is_some()),
                     )
-                    .child(button(
+                    .child(crate::back_button(
                         "follow-up-back-to-moments",
                         locale.text("back-to-moments").into(),
                         Reader::close_follow_up_review,

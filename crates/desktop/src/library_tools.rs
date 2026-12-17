@@ -341,7 +341,7 @@ impl Reader {
                     "document-page-heading",
                     heading.clone(),
                 ))
-                .child(button(
+                .child(crate::back_button(
                     "close-document-page",
                     l.text("back-to-search-results").into(),
                     |r, cx| {

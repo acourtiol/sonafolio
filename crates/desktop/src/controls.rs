@@ -23,6 +23,11 @@ pub(super) fn meeting_languages() -> Vec<(sonafolio_languages::Language, SharedS
         .collect()
 }
 
+/// Keep related actions on one baseline and wrap them on narrow windows.
+pub(super) fn action_row() -> gpui::Div {
+    div().flex().flex_wrap().items_center().gap_2()
+}
+
 pub(super) fn field(label: impl Into<SharedString>, control: impl IntoElement) -> gpui::Div {
     div()
         .w_full()
@@ -32,7 +37,12 @@ pub(super) fn field(label: impl Into<SharedString>, control: impl IntoElement) -
         .items_center()
         .justify_between()
         .gap_2()
-        .child(div().text_sm().child(label.into()))
+        .child(
+            div()
+                .text_size(px(14.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(label.into()),
+        )
         .child(control)
 }
 
@@ -59,7 +69,7 @@ where
         .flex()
         .items_center()
         .gap_2()
-        .self_start()
+        .min_h(px(32.))
         .rounded_md()
         .border_1()
         .border_color(gpui::transparent_black())
@@ -116,7 +126,7 @@ pub(super) fn checkbox(
         })
         .flex()
         .items_center()
-        .self_start()
+        .min_h(px(32.))
         .max_w_full()
         .min_w_0()
         .flex_shrink_0()
@@ -209,7 +219,8 @@ where
     let p = colors(cx);
     crate::workspace::action(id, label.to_string(), activate, cx)
         .aria_expanded(expanded)
-        .w_full()
+        .w(px(320.))
+        .max_w_full()
         .flex()
         .gap_3()
         .items_center()
@@ -282,4 +293,37 @@ pub(super) fn download_progress(
         );
     }
     row
+}
+
+pub(crate) fn help(id: &'static str, text: &'static str, cx: &gpui::App) -> impl IntoElement {
+    let p = colors(cx);
+    gpui_base::Popover::new(id)
+        .trigger_with(move |_, _, _| {
+            gpui_base::Button::new((id, 0usize))
+                .accessibility_label(text)
+                .size(px(26.))
+                .rounded_full()
+                .border_1()
+                .border_color(p.border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(p.muted)
+                .hover(|s| s.bg(p.selected))
+                .focus_visible(|s| s.border_color(p.accent))
+                .child("?")
+                .tooltip(move |_, c| c.new(|_| crate::workspace::Tooltip(text.into())).into())
+                .into_any_element()
+        })
+        .content(move |_, _, _| {
+            div()
+                .w(px(270.))
+                .rounded_md()
+                .shadow_md()
+                .p_3()
+                .bg(p.surface)
+                .text_color(p.text)
+                .text_sm()
+                .child(text)
+        })
 }

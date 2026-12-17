@@ -1066,7 +1066,7 @@ impl ChatPanel {
                         cx,
                     ))
                 } else {
-                    heading.child(button(
+                    heading.child(crate::back_button(
                         "chat-close",
                         language(cx).text("back").into(),
                         Reader::close_chat,
@@ -1117,7 +1117,7 @@ impl ChatPanel {
                                 Reader::open_cited_transcript,
                                 cx,
                             ))
-                            .child(button(
+                            .child(crate::back_button(
                                 "chat-close-cited-line",
                                 language(cx).text("back-to-conversation").into(),
                                 Reader::dismiss_evidence,

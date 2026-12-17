@@ -362,7 +362,7 @@ impl NotebookExtras {
                     .child(title),
             );
         if !self.generating() && !setup.installing() {
-            panel = panel.child(button(
+            panel = panel.child(crate::back_button(
                 "close-notebook-extras",
                 locale.text("back").into(),
                 Reader::hide_notebook_extras,

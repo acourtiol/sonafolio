@@ -127,6 +127,15 @@ impl LocalLibrary {
         &self.root
     }
 
+    /// The sidebar stays independent of searches, tags and collection filters.
+    pub(super) fn recent(&self) -> impl Iterator<Item = (usize, &NotebookListing)> {
+        self.sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| !item.archived)
+            .take(5)
+    }
+
     pub(super) fn visible(&self) -> impl Iterator<Item = (usize, &NotebookListing)> {
         self.sessions.iter().enumerate().filter(|(index, item)| {
             (self.view.archived_visible || !item.archived)
@@ -402,10 +411,7 @@ impl Reader {
         panel = panel
             .child(div().w_full().child(self.library_filter_input.clone()))
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
+                crate::controls::action_row()
                     .child(button(
                         "library-search",
                         locale.text("search-across-meetings").into(),
@@ -911,6 +917,28 @@ impl Reader {
         review_minutes: bool,
         cx: &mut Context<Self>,
     ) {
+        self.open_session(index, review_minutes, !self.today, cx);
+    }
+
+    pub(super) fn open_recent_session(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.loading
+            || self.editing_notebook()
+            || self.editing_collection()
+            || !self.prepare_navigation(crate::workspace::Destination::Meetings, cx)
+        {
+            return;
+        }
+        self.close_library_tools(cx);
+        self.open_session(index, false, false, cx);
+    }
+
+    fn open_session(
+        &mut self,
+        index: usize,
+        review_minutes: bool,
+        follow_search: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.loading {
             return;
         }
@@ -921,7 +949,7 @@ impl Reader {
             return;
         };
         let path = item.path.clone();
-        let hit = (!self.today)
+        let hit = follow_search
             .then(|| library.matches.get(&index).cloned())
             .flatten();
         self.loading = true;
@@ -1143,6 +1171,40 @@ fn listing_details(item: &NotebookListing, locale: Language) -> Vec<String> {
 mod restore_tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn recent_meetings_ignore_filters_and_exclude_archives() {
+        let temp = tempfile::tempdir().unwrap();
+        for n in 1..=7 {
+            let folder = temp.path().join("sessions").join(n.to_string());
+            fs::create_dir_all(&folder).unwrap();
+            let stamp = format!("2026-01-0{n}T10:00:00Z");
+            fs::write(folder.join("session.json"),serde_json::json!({"schemaVersion":4,"id":n.to_string(),"startedAtUtc":stamp,"endedAtUtc":stamp}).to_string()).unwrap();
+            fs::write(
+                folder.join("meta.json"),
+                serde_json::json!({"title":format!("Project {n}"),"archived":n==6}).to_string(),
+            )
+            .unwrap();
+        }
+        let mut library = LocalLibrary::open(temp.path().to_owned()).unwrap();
+        library.query = "unrelated search".into();
+        library.view.archived_visible = true;
+        assert_eq!(library.visible().count(), 0);
+        let recent = library
+            .recent()
+            .map(|(index, entry)| (index, entry.title.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            recent,
+            [
+                (0, "Project 7"),
+                (2, "Project 5"),
+                (3, "Project 4"),
+                (4, "Project 3"),
+                (5, "Project 2")
+            ]
+        );
+    }
 
     #[test]
     fn restores_to_a_fresh_local_library() {

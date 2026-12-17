@@ -94,7 +94,7 @@ impl PeopleEditor {
                 cx,
             ));
         }
-        actions = actions.child(button(
+        actions = actions.child(crate::back_button(
             "back-from-people",
             t.text("back").into(),
             Reader::close_collection_editor,
