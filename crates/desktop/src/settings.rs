@@ -23,8 +23,6 @@ pub(super) enum MeetingSetting {
     Identity,
     Vocabulary,
     Voices,
-    Audio,
-    Connections,
 }
 impl MeetingSetting {
     fn title(self) -> &'static str {
@@ -32,8 +30,6 @@ impl MeetingSetting {
             Self::Identity => "your-identity",
             Self::Vocabulary => "vocabulary",
             Self::Voices => "saved-voices",
-            Self::Audio => "audio-retention",
-            Self::Connections => "connections",
         }
     }
 }
@@ -136,14 +132,7 @@ impl Reader {
             .id("global-vocabulary-settings")
             .flex()
             .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .id("global-vocabulary-heading")
-                    .role(Role::Heading)
-                    .aria_level(3)
-                    .child(locale.text("vocabulary")),
-            );
+            .gap_2();
         if let Some(editor) = &self.global_vocabulary_editor {
             section = section.child(editor.render(cx));
             if !self.global_vocabulary_message.is_empty() {
@@ -239,10 +228,15 @@ impl Reader {
                     .id("audio-retention-heading")
                     .role(Role::Heading)
                     .aria_level(3)
+                    .text_size(gpui::px(16.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .aria_label(heading)
-                    .child(heading),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(heading)
+                    .child(crate::controls::help("retention-help", explanation, cx)),
             )
-            .child(div().text_sm().child(explanation))
             .child(choices)
             .when(selected == AudioRetention::TranscriptOnly, |section| {
                 section.child(
@@ -264,17 +258,7 @@ impl Reader {
             let detail = match setting {
                 MeetingSetting::Identity => self.render_local_identity(cx).into_any_element(),
                 MeetingSetting::Vocabulary => self.render_global_vocabulary(cx).into_any_element(),
-                MeetingSetting::Audio => self.render_audio_retention(cx).into_any_element(),
                 MeetingSetting::Voices => self.render_voice_settings(cx).into_any_element(),
-                MeetingSetting::Connections => div()
-                    .flex()
-                    .flex_col()
-                    .gap_5()
-                    .child(self.google_connections(cx))
-                    .children(self.render_chrome_setup(cx))
-                    .child(self.render_shared_folder_settings(cx))
-                    .child(self.render_mcp_settings(cx))
-                    .into_any_element(),
             };
             return div()
                 .id("meeting-preference")
@@ -285,7 +269,7 @@ impl Reader {
                 .min_h_0()
                 .overflow_y_scroll()
                 .child(
-                    crate::workspace::action(
+                    crate::back_button(
                         "settings-return",
                         locale.text("back").into(),
                         |r, c| {
@@ -309,8 +293,7 @@ impl Reader {
                         },
                         cx,
                     )
-                    .track_focus(&self.setting_focus)
-                    .child(format!("‹  {}", locale.text("meeting-settings-index"))),
+                    .track_focus(&self.setting_focus),
                 )
                 .child(crate::workspace::heading(
                     "meeting-setting-title",
@@ -393,7 +376,12 @@ impl Reader {
             .when(!sidebar, |s| s.flex_wrap().border_b_1().pb_3())
             .border_color(palette.border);
         for (i, section) in Section::ALL.into_iter().enumerate() {
-            let label = section.label(locale);
+            let label = match section {
+                Section::Capture if !sidebar => locale.text("tab-recording"),
+                Section::Models if !sidebar => locale.text("tab-models"),
+                Section::Library if !sidebar => locale.text("tab-library"),
+                _ => section.label(locale),
+            };
             let selected = section == self.settings_section;
             sections = sections.child(
                 crate::workspace::action(
@@ -483,7 +471,12 @@ impl Reader {
                     .items_center()
                     .justify_between()
                     .child(crate::workspace::heading("settings-heading", title))
-                    .child(button("close-settings", back, Reader::close_settings, cx)),
+                    .child(crate::back_button(
+                        "close-settings",
+                        back,
+                        Reader::close_settings,
+                        cx,
+                    )),
             );
         let current = self.settings_section as usize;
         let panel = div()
@@ -533,6 +526,7 @@ impl Reader {
                             .id("settings-inventory")
                             .role(Role::Heading)
                             .aria_level(3)
+                            .text_size(gpui::px(16.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(locale.text("meeting-settings-index")),
                     );
@@ -540,27 +534,33 @@ impl Reader {
                         (MeetingSetting::Identity, "identity-scope"),
                         (MeetingSetting::Vocabulary, "vocabulary-scope"),
                         (MeetingSetting::Voices, "voice-scope"),
-                        (MeetingSetting::Audio, "retention-scope"),
-                        (MeetingSetting::Connections, "access-scope"),
                     ]
                     .into_iter()
                     .enumerate()
                     {
                         let label = locale.text(setting.title());
-                        let label = if matches!(setting, MeetingSetting::Identity)
-                            && !self.local_identity.name.trim().is_empty()
-                        {
-                            format!("{} · {}", label, self.local_identity.name)
-                        } else {
-                            label.to_owned()
+                        let value = match setting {
+                            MeetingSetting::Identity
+                                if !self.local_identity.name.trim().is_empty() =>
+                            {
+                                self.local_identity.name.clone()
+                            }
+                            MeetingSetting::Vocabulary => locale.text("edit-vocabulary").into(),
+                            MeetingSetting::Voices => locale.text("manage-saved-voices").into(),
+                            _ => locale.text("preference-unset").into(),
                         };
                         index = index.child(
                             crate::workspace::action(
                                 ("meeting-setting", i),
-                                format!("{} · {}", label, locale.text(hint)),
+                                format!("{} · {} · {}", label, value, locale.text(hint)),
                                 move |r, c| {
                                     r.last_setting = i;
                                     r.meeting_setting = Some(setting);
+                                    match setting {
+                                        MeetingSetting::Voices => r.open_voice_settings(c),
+                                        MeetingSetting::Vocabulary => r.edit_global_vocabulary(c),
+                                        _ => {}
+                                    }
                                     r.focus_setting = true;
                                     c.notify();
                                 },
@@ -569,18 +569,37 @@ impl Reader {
                             .when(i == self.last_setting, |s| {
                                 s.track_focus(&self.setting_focus)
                             })
+                            .w_full()
                             .flex()
                             .items_center()
-                            .flex_wrap()
-                            .gap_2()
-                            .py_1()
-                            .child(div().max_w_full().text_color(palette.accent).child(label))
+                            .gap_3()
+                            .px_3()
+                            .py_2()
+                            .min_h(gpui::px(44.))
+                            .bg(palette.surface)
+                            .rounded_md()
+                            .border_1()
+                            .border_color(palette.border)
+                            .hover(|s| s.bg(palette.selected))
+                            .focus_visible(|s| s.border_color(palette.accent))
+                            .tooltip(move |_, c| {
+                                c.new(|_| crate::workspace::Tooltip(locale.text(hint).into()))
+                                    .into()
+                            })
                             .child(
                                 div()
+                                    .flex_1()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
                                     .text_sm()
                                     .text_color(palette.muted)
-                                    .child(locale.text(hint)),
-                            ),
+                                    .child(value),
+                            )
+                            .child(div().text_xl().text_color(palette.accent).child("›")),
                         );
                     }
                     index
@@ -642,8 +661,26 @@ impl Reader {
                     cx,
                 ))),
             Section::Capture => body
-                .when_some(crate::permissions::panel(cx, false), |body, p| {
-                    body.child(group().child(p))
+                .when(cfg!(target_os = "macos"), |body| {
+                    body.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(crate::controls::disclosure(
+                                "capture-permissions",
+                                locale.text("mac-access-title"),
+                                self.capture_permissions,
+                                |r, c| {
+                                    r.capture_permissions = !r.capture_permissions;
+                                    c.notify();
+                                },
+                                cx,
+                            ))
+                            .when(self.capture_permissions, |s| {
+                                s.children(crate::permissions::panel(cx, false))
+                            }),
+                    )
                 })
                 .child(
                     group()
@@ -652,11 +689,11 @@ impl Reader {
                                 .id("recording-settings-heading")
                                 .role(Role::Heading)
                                 .aria_level(3)
+                                .text_size(gpui::px(16.))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(locale.text("recording-recording")),
                         )
-                        .child(self.recording.render_microphone(cx))
-                        .child(self.render_microphone_test(cx))
+                        .child(self.recording.render_microphone(self, cx))
                         .child(crate::recording::render_audio_preference(
                             "default-meeting-audio",
                             self.recording.default_meeting_audio(),
@@ -679,6 +716,8 @@ impl Reader {
                 .child(group().child(self.render_audio_retention(cx)))
                 .child(
                     group()
+                        .flex_row()
+                        .items_center()
                         .child(crate::controls::switch(
                             "refine-after-recording",
                             locale.text("refine-after-recording"),
@@ -686,11 +725,11 @@ impl Reader {
                             Reader::set_refine_after_recording,
                             cx,
                         ))
-                        .child(
-                            div()
-                                .text_sm()
-                                .child(locale.text("refine-after-recording-help")),
-                        ),
+                        .child(crate::controls::help(
+                            "refine-help",
+                            locale.text("refine-after-recording-help"),
+                            cx,
+                        )),
                 )
                 .when_some(self.render_capture_privacy(cx), |panel, privacy| {
                     panel.child(group().child(privacy))
@@ -698,18 +737,7 @@ impl Reader {
                 .child(
                     group()
                         .child(self.render_indicator_settings(cx))
-                        .child(self.render_live_speaker_settings(cx))
-                        .when(
-                            sonafolio_speakers::LocalSpeakers::discover().is_err(),
-                            |view| {
-                                view.child(crate::button(
-                                    "install-speaker-runtime-in-settings",
-                                    locale.text("install-speaker-detection").into(),
-                                    Reader::request_speaker_runtime,
-                                    cx,
-                                ))
-                            },
-                        ),
+                        .child(self.render_live_speaker_settings(cx)),
                 )
                 .when_some(
                     self.render_meeting_advisory_settings(cx),
@@ -735,21 +763,20 @@ impl Reader {
                         .when(self.capture_advanced, |s| {
                             s.child(
                                 expanded_settings(palette.border)
-                                    .child(self.render_slide_text_settings(cx))
-                                    .child(group().child(self.render_voice_settings(cx))),
+                                    .child(self.render_slide_text_settings(cx)),
                             )
                         }),
                 ),
             Section::Models => body.child(self.render_models_settings(cx)),
             Section::Library => body
                 .child(group().child(self.render_transcript_timestamps(cx)))
-                .child(group().child(self.render_global_vocabulary(cx)))
                 .child(group().child(self.render_export_filename_settings(cx)))
                 .child(group().child(self.render_projection_maintenance(cx)))
                 .child(group().child(self.render_library_catalog(cx)))
                 .child(group().child(self.render_diagnostics(cx))),
             Section::Connections => body
                 .child(group().child(self.google_connections(cx)))
+                .child(group().child(self.render_mcp_settings(cx)))
                 .when_some(self.render_chrome_setup(cx), |panel, chrome| {
                     panel.child(group().child(chrome))
                 })
@@ -769,14 +796,10 @@ impl Reader {
                             cx,
                         ))
                         .when(self.connections_advanced, |s| {
-                            s.child(
-                                expanded_settings(palette.border)
-                                    .when_some(
-                                        self.render_recording_link_settings(cx),
-                                        |panel, links| panel.child(links),
-                                    )
-                                    .child(group().child(self.render_mcp_settings(cx))),
-                            )
+                            s.child(expanded_settings(palette.border).when_some(
+                                self.render_recording_link_settings(cx),
+                                |panel, links| panel.child(links),
+                            ))
                         }),
                 ),
             Section::Downloads => body.child(self.render_downloads(cx)),
@@ -816,10 +839,7 @@ impl Reader {
         let testing = recording.model_guide.testing_models() || self.assistant_testing();
         let tools_open = self.models_tools_open || testing;
         let mut page = div().flex().flex_col().gap_5().child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
+            crate::controls::action_row()
                 .child(crate::workspace::primary(
                     "settings-recommended-setup",
                     l.text("review-recommended-setup").into(),
@@ -833,23 +853,42 @@ impl Reader {
                     cx,
                 )),
         );
-        page = page.child(
-            divider()
-                .children(recording.model_guide.render_hardware_warning(
-                    "settings-hardware-warning",
-                    true,
-                    cx,
-                ))
-                .child(
-                    recording
-                        .engines
-                        .render_settings(recording.custom_whisper(), cx),
-                )
-                .child(crate::controls::field(
-                    l.text("transcription-model"),
-                    recording.model_guide.render_model_picker(false, false, cx),
-                )),
-        );
+        let expanded = self.models_choices_open;
+        let device = recording
+            .model_guide
+            .onboarding_device_label()
+            .unwrap_or(l.text("checking-this-device"));
+        page = page
+            .child(div().text_sm().text_color(p.muted).child(device.to_owned()))
+            .child(crate::controls::disclosure(
+                "model-choices",
+                l.text("model-choices"),
+                expanded,
+                |r, c| {
+                    r.models_choices_open = !r.models_choices_open;
+                    c.notify()
+                },
+                cx,
+            ));
+        page = page.when(expanded, |v| {
+            v.child(
+                divider()
+                    .children(recording.model_guide.render_hardware_warning(
+                        "settings-hardware-warning",
+                        true,
+                        cx,
+                    ))
+                    .child(
+                        recording
+                            .engines
+                            .render_settings(recording.custom_whisper(), cx),
+                    )
+                    .child(crate::controls::field(
+                        l.text("transcription-model"),
+                        recording.model_guide.render_model_picker(false, false, cx),
+                    )),
+            )
+        });
         if let Some(id) = recording.engines.pending_publisher() {
             page = page.child(self.render_component_download(&id, cx));
         }
@@ -860,7 +899,7 @@ impl Reader {
             |reader, _, cx| reader.toggle_assistant(cx),
             cx,
         ));
-        if self.assistant.enabled {
+        if self.assistant.enabled && expanded {
             assistant = assistant.child(setup.render_assistant(
                 AssistantTask::Question,
                 true,
@@ -873,42 +912,29 @@ impl Reader {
         {
             assistant = assistant.child(self.render_component_download(&id, cx));
         }
-        page.child(assistant)
-            .child(
-                divider()
-                    .child(
-                        div()
-                            .id("media-settings-heading")
-                            .role(Role::Heading)
-                            .aria_level(3)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(l.text("media-imports")),
+        page.child(assistant).child(
+            div()
+                .flex()
+                .flex_col()
+                .child(crate::controls::disclosure(
+                    "models-advanced-tools",
+                    l.text("model-tests-and-tools"),
+                    tools_open,
+                    |reader, cx| {
+                        reader.models_tools_open = !reader.models_tools_open;
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .when(tools_open, |section| {
+                    section.child(
+                        expanded_settings(p.border)
+                            .child(recording.model_guide.render_calibration(cx))
+                            .child(self.render_assistant_calibration(cx))
+                            .child(divider().child(setup.render_semantic_search(cx))),
                     )
-                    .child(setup.render_media(cx)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(crate::controls::disclosure(
-                        "models-advanced-tools",
-                        l.text("model-tests-and-tools"),
-                        tools_open,
-                        |reader, cx| {
-                            reader.models_tools_open = !reader.models_tools_open;
-                            cx.notify();
-                        },
-                        cx,
-                    ))
-                    .when(tools_open, |section| {
-                        section.child(
-                            expanded_settings(p.border)
-                                .child(recording.model_guide.render_calibration(cx))
-                                .child(self.render_assistant_calibration(cx))
-                                .child(divider().child(setup.render_semantic_search(cx))),
-                        )
-                    }),
-            )
+                }),
+        )
     }
 
     fn save_appearance(&mut self, cx: &mut Context<Self>) {
@@ -956,6 +982,8 @@ impl Reader {
                     .id("reader-timestamp-heading")
                     .role(Role::Heading)
                     .aria_level(3)
+                    .text_size(gpui::px(16.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .aria_label(title)
                     .child(title),
             )
@@ -973,6 +1001,8 @@ impl Reader {
                 .id("capture-privacy-heading")
                 .role(Role::Heading)
                 .aria_level(3)
+                .text_size(gpui::px(16.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .aria_label(heading)
                 .child(heading),
         );
@@ -1065,20 +1095,5 @@ pub(super) fn option(
     activate: impl Fn(&mut Reader, &mut Context<Reader>) + Clone + 'static,
     cx: &mut Context<Reader>,
 ) -> AnyElement {
-    if selected {
-        div()
-            .id(id)
-            .role(Role::Status)
-            .aria_label(
-                language(cx).message("settings-selected", &[("label", (label).to_string())]),
-            )
-            .bg(colors(cx).selected)
-            .rounded_md()
-            .px_3()
-            .py_2()
-            .child(label.to_owned())
-            .into_any_element()
-    } else {
-        button(id, label.to_owned(), activate, cx).into_any_element()
-    }
+    crate::controls::radio(id, label.to_owned(), selected, activate, cx).into_any_element()
 }

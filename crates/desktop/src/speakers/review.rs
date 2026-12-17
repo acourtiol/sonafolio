@@ -700,13 +700,7 @@ impl Reader {
 
     pub(crate) fn render_voice_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = language(cx);
-        let mut panel = div().flex().flex_col().gap_2().child(
-            div()
-                .id("voice-settings-heading")
-                .role(Role::Heading)
-                .aria_level(3)
-                .child(locale.text("saved-voices")),
-        );
+        let mut panel = div().flex().flex_col().gap_3();
         if let Some(review) = &self.speakers.review.backfill {
             return panel.child(review.render(self.speakers.review.enrollment.is_some(), cx));
         }
@@ -726,13 +720,11 @@ impl Reader {
                 cx,
             )));
         };
-        panel = panel
-            .child(
-                div()
-                    .text_sm()
-                    .child(locale.text("saved-voices-are-stored-on-this-computer")),
-            )
-            .child(self.render_qualified_settings(cx));
+        panel = panel.child(
+            div()
+                .text_sm()
+                .child(locale.text("saved-voices-are-stored-on-this-computer")),
+        );
         if let Some(deletion) = &self.speakers.review.deletion {
             let confirmation_label = match deletion {
                 VoiceDeletion::Sample { .. } => locale.text("delete-this-sample"),
@@ -751,10 +743,7 @@ impl Reader {
             }
             return panel.child(
                 confirmation.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
+                    crate::controls::action_row()
                         .child(button(
                             "confirm-forget-voices",
                             confirmation_label.into(),
@@ -790,18 +779,30 @@ impl Reader {
                 .bg(colors(cx).surface)
                 .p_3()
                 .rounded_md()
-                .child(div().child(name.clone()))
-                .child(div().flex().child(button(
-                    ("forget-person-voices", index),
-                    locale.text("forget-this-voice").into(),
-                    move |reader, cx| {
-                        reader.request_voice_deletion(
-                            VoiceDeletion::Person { person: id.clone() },
-                            cx,
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(name.clone()),
                         )
-                    },
-                    cx,
-                )));
+                        .child(button(
+                            ("forget-person-voices", index),
+                            locale.text("forget-this-voice").into(),
+                            move |reader, cx| {
+                                reader.request_voice_deletion(
+                                    VoiceDeletion::Person { person: id.clone() },
+                                    cx,
+                                )
+                            },
+                            cx,
+                        )),
+                );
             for (sample, enrollment) in person.voiceprint.iter().enumerate() {
                 let selection = VoiceDeletion::Sample {
                     person: person.id.clone(),
@@ -817,8 +818,12 @@ impl Reader {
                         .flex()
                         .gap_2()
                         .items_center()
-                        .child(locale.message("voice-sample", &[("date", (date).to_string())]))
-                        .child(button(
+                        .child(
+                            div().flex_1().text_sm().text_color(colors(cx).muted).child(
+                                locale.message("voice-sample", &[("date", (date).to_string())]),
+                            ),
+                        )
+                        .child(crate::secondary_button(
                             ("forget-voice-sample", index * 100 + sample),
                             locale.text("delete-sample").into(),
                             move |reader, cx| reader.request_voice_deletion(selection.clone(), cx),
@@ -828,31 +833,24 @@ impl Reader {
             }
             panel = panel.child(list);
         }
-        panel.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .when(!any, |row| row.child(locale.text("no-saved-voices")))
-                .child(button(
-                    "forget-all-voices",
-                    locale.text("forget-all-voice-data").into(),
-                    |reader, cx| reader.request_voice_deletion(VoiceDeletion::All, cx),
-                    cx,
-                ))
-                .child(button(
-                    "close-voice-profiles",
-                    locale.text("close-voice-list").into(),
-                    |reader, cx| {
-                        reader.speakers.review.profiles = None;
-                        cx.notify();
-                    },
-                    cx,
-                )),
-        )
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .when(!any, |row| row.child(locale.text("no-saved-voices")))
+                    .child(button(
+                        "forget-all-voices",
+                        locale.text("forget-all-voice-data").into(),
+                        |reader, cx| reader.request_voice_deletion(VoiceDeletion::All, cx),
+                        cx,
+                    )),
+            )
+            .child(self.render_qualified_settings(cx))
     }
 
-    fn open_voice_settings(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_voice_settings(&mut self, cx: &mut Context<Self>) {
         if self.loading {
             return;
         }

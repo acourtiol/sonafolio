@@ -396,10 +396,7 @@ impl Reader {
                     .child(locale.text("use-a-labelled-json-file-with-recordings")),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
+                crate::controls::action_row()
                     .child(button(
                         "evaluate-labelled-voices",
                         locale.text("evaluate-labelled-voices").into(),

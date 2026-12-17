@@ -193,8 +193,9 @@ impl Reader {
         .collect();
         div()
             .flex()
-            .flex_col()
-            .gap_1()
+            .items_center()
+            .gap_2()
+            .child(div().text_sm().child(locale.text("live-speaker-labels")))
             .child(crate::controls::select(
                 "live-speaker-labels",
                 locale.text("live-speaker-labels"),
@@ -208,11 +209,11 @@ impl Reader {
                 },
                 cx,
             ))
-            .child(
-                div()
-                    .text_sm()
-                    .child(locale.text("live-speaker-labels-help")),
-            )
+            .child(crate::controls::help(
+                "speaker-label-help",
+                locale.text("live-speaker-labels-help"),
+                cx,
+            ))
     }
 
     pub(super) fn start_live_speaker_labels(&mut self, recording: &sonafolio_recorder::Recording) {

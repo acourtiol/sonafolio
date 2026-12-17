@@ -167,21 +167,36 @@ impl Reader {
         cx.notify();
     }
 
-    pub(super) fn render_microphone_test(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn microphone_test_action(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = language(cx);
-        let Some(job) = &self.microphone_test.current else {
-            return div()
-                .id("microphone-test")
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(button(
-                    "start-microphone-test",
-                    locale.text("test-microphone").into(),
-                    Reader::start_default_microphone_test,
-                    cx,
-                ));
-        };
+        match &self.microphone_test.current {
+            None => button(
+                "start-microphone-test",
+                locale.text("test-microphone").into(),
+                Reader::start_default_microphone_test,
+                cx,
+            ),
+            Some(job) if job.worker_done.load(Ordering::Acquire) => button(
+                "restart-microphone-test",
+                locale.text("test-again").into(),
+                Reader::start_default_microphone_test,
+                cx,
+            ),
+            Some(_) => button(
+                "stop-microphone-test",
+                locale.text("stop-test").into(),
+                Reader::stop_microphone_test,
+                cx,
+            ),
+        }
+    }
+
+    pub(super) fn microphone_test_details(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let locale = language(cx);
+        let job = self.microphone_test.current.as_ref()?;
         let progress = job
             .progress
             .lock()
@@ -257,22 +272,7 @@ impl Reader {
                     ),
             );
         }
-        if !job.worker_done.load(Ordering::Acquire) {
-            section = section.child(button(
-                "stop-microphone-test",
-                locale.text("stop-test").into(),
-                Reader::stop_microphone_test,
-                cx,
-            ));
-        } else if job.worker_done.load(Ordering::Acquire) {
-            section = section.child(button(
-                "restart-microphone-test",
-                locale.text("test-again").into(),
-                Reader::start_default_microphone_test,
-                cx,
-            ));
-        }
-        section
+        Some(section)
     }
 
     fn start_default_microphone_test(&mut self, cx: &mut Context<Self>) {

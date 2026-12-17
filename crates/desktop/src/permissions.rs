@@ -59,13 +59,36 @@ pub(super) fn panel(cx: &mut Context<Reader>, screen_only: bool) -> Option<AnyEl
             .flex()
             .flex_col()
             .gap_2()
-            .child(locale.text("mac-access-title"))
-            .child(locale.text(if screen {
-                "mac-screen-ready"
-            } else {
-                "mac-screen-help"
-            }));
-        let mut actions = div().flex().flex_wrap().gap_2();
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(locale.text("mac-access-title")),
+                    )
+                    .when(!screen_only, |row| {
+                        row.child(crate::controls::help(
+                            "mac-screen-info",
+                            locale.text(if screen {
+                                "mac-screen-ready"
+                            } else {
+                                "mac-screen-help"
+                            }),
+                            cx,
+                        ))
+                    }),
+            )
+            .when(screen_only, |panel| {
+                panel.child(locale.text(if screen {
+                    "mac-screen-ready"
+                } else {
+                    "mac-screen-help"
+                }))
+            });
+        let mut actions = div().flex().flex_wrap().items_center().gap_2();
         for (key, pane) in [
             ("mac-screen", "Privacy_ScreenCapture"),
             ("mac-microphone", "Privacy_Microphone"),
@@ -94,15 +117,18 @@ pub(super) fn panel(cx: &mut Context<Reader>, screen_only: bool) -> Option<AnyEl
             ));
         }
         if !screen_only {
-            panel = panel
-                .child(locale.text(microphone_status()))
-                .child(locale.text(if scoped() {
+            panel = panel.child(div().text_sm().child(locale.text(microphone_status())));
+            actions = actions.child(crate::controls::help(
+                "mac-privacy-info",
+                locale.text(if scoped() {
                     "mac-scoped-help"
                 } else if unsafe { AXIsProcessTrusted() } != 0 {
                     "mac-ax-ready"
                 } else {
                     "mac-ax-help"
-                }));
+                }),
+                cx,
+            ));
         }
         if let Ok(exe) = std::env::current_exe()
             && let Some(bundle) = exe

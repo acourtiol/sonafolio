@@ -563,7 +563,12 @@ impl Reader {
                     cx,
                 )));
         }
-        let mut choices = div().flex().flex_wrap().gap_2();
+        let mut choices = gpui_base::RadioGroup::new("slide-text-options")
+            .aria_label(locale.text("slide-text"))
+            .axis(gpui::Axis::Horizontal)
+            .flex()
+            .flex_wrap()
+            .gap_2();
         for (index, (choice, label)) in [
             (ModelData::Automatic, locale.text("automatic-language-data")),
             (

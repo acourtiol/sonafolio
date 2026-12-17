@@ -71,7 +71,7 @@ impl PublishDialog {
     pub(super) fn render(&self, loading: bool, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
         let title = locale.text("publish-to-shared-folder");
-        let mut actions = div().flex().flex_wrap().gap_2();
+        let mut actions = crate::controls::action_row();
         if !loading {
             if self.destination.is_some() {
                 actions = actions.child(button(
@@ -93,7 +93,7 @@ impl PublishDialog {
                     |reader, cx| reader.choose_shared_folder(FolderTarget::Publish, cx),
                     cx,
                 ))
-                .child(button(
+                .child(crate::back_button(
                     "publish-notebook-back",
                     locale.text("back").into(),
                     Reader::close_shared_publish,
@@ -231,7 +231,7 @@ impl Reader {
 
     pub(super) fn render_shared_folder_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = language(cx);
-        let mut actions = div().flex().flex_wrap().gap_2();
+        let mut actions = crate::controls::action_row();
         if !self.loading {
             actions = actions
                 .child(button(
@@ -589,10 +589,7 @@ pub(super) fn render_revision_feedback(
         )
         .child(reader.revision_feedback_input.clone())
         .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
+            crate::controls::action_row()
                 .child(button(
                     "save-revision-feedback",
                     locale.text("save-feedback").into(),

@@ -635,7 +635,7 @@ impl RecordingPanel {
             .then_some(progress.microphone_muted)
     }
 
-    pub fn render_microphone(&self, cx: &mut Context<Reader>) -> impl IntoElement {
+    pub fn render_microphone(&self, reader: &Reader, cx: &mut Context<Reader>) -> impl IntoElement {
         let locale = language(cx);
         let inventory = self.microphone_inventory.as_ref();
         let default = locale.text("system-default");
@@ -669,7 +669,7 @@ impl RecordingPanel {
                 Reader::set_microphone,
                 cx,
             ));
-        let mut choices = div().flex().flex_wrap().items_center().gap_2();
+        let mut choices = crate::controls::action_row().child(reader.microphone_test_action(cx));
         if self.scanning_microphones {
             choices = choices.child(
                 div()
@@ -715,7 +715,7 @@ impl RecordingPanel {
             }
         }
         panel = panel.child(choices);
-        panel
+        panel.children(reader.microphone_test_details(cx))
     }
 
     pub fn live_caption_option(&self, cx: &mut Context<Reader>) -> impl IntoElement {
@@ -1021,10 +1021,7 @@ impl RecordingPanel {
                 || self.retry_playback_audio_only.is_some()
             {
                 panel = panel.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
+                    crate::controls::action_row()
                         .child(button(
                             "capture-retry-playback",
                             locale.text("retry-playback").into(),
@@ -1171,10 +1168,7 @@ impl RecordingPanel {
                         .child(warning),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
+                    crate::controls::action_row()
                         .child(button(
                             "capture-confirm-system-audio",
                             locale.text("use-system-audio").into(),
@@ -1421,10 +1415,7 @@ impl RecordingPanel {
                     ));
                 }
                 console = console.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
+                    crate::controls::action_row()
                         .child(
                             button(
                                 "recording-tools",
@@ -1969,15 +1960,14 @@ impl RecordingPanel {
                                 .child(details.date.clone())
                         },
                     )
-                    .child(button(
+                    .child(crate::controls::switch(
                         "import-split",
-                        if self.split_channels {
-                            locale.text("use-separate-stereo-tracks")
-                        } else {
-                            locale.text("mix-channels-into-one-track")
-                        }
-                        .into(),
-                        Reader::toggle_split_channels,
+                        locale.text("use-separate-stereo-tracks"),
+                        self.split_channels,
+                        |r, checked, c| {
+                            r.recording.split_channels = checked;
+                            c.notify()
+                        },
                         cx,
                     ))
                     .when(
@@ -1988,9 +1978,7 @@ impl RecordingPanel {
                     ),
             );
         } else if is_recording {
-            panel = panel
-                .child(self.render_microphone(cx))
-                .child(reader.render_microphone_test(cx));
+            panel = panel.child(self.render_microphone(reader, cx));
         } else {
             panel = panel.child(locale.text("the-new-transcript-will-appear-alongside-your"));
         }
@@ -2196,7 +2184,7 @@ impl RecordingPanel {
                     ))
                 }
             })
-            .child(button(
+            .child(crate::back_button(
                 "capture-cancel",
                 locale.text("back").into(),
                 Reader::hide_recording_setup,
@@ -2398,10 +2386,7 @@ impl Reader {
                         }),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
+                    crate::controls::action_row()
                         .child(crate::workspace::primary(
                             "chrome-approve",
                             locale.text("allow-this-tab").into(),
@@ -3262,11 +3247,6 @@ impl Reader {
             self.scan_models(cx);
         }
         self.save_preferences();
-        cx.notify();
-    }
-
-    fn toggle_split_channels(&mut self, cx: &mut Context<Self>) {
-        self.recording.split_channels = !self.recording.split_channels;
         cx.notify();
     }
 

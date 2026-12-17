@@ -29,10 +29,7 @@ impl Reader {
             .items_start()
             .gap_1()
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
+                crate::controls::action_row()
                     .child(
                         button(
                             "setup-chrome-companion",
@@ -50,7 +47,15 @@ impl Reader {
                             cx,
                         )
                         .disabled(matches!(self.chrome_setup, ChromeSetup::Registering)),
-                    ),
+                    )
+                    .when(!self.companion.trusted.is_empty(), |actions| {
+                        actions.child(button(
+                            "chrome-revoke",
+                            locale.text("companion-revoke").into(),
+                            Reader::revoke_companion,
+                            cx,
+                        ))
+                    }),
             )
             .child(
                 div()
@@ -58,14 +63,6 @@ impl Reader {
                     .text_color(crate::appearance::colors(cx).muted)
                     .child(locale.text("optional-capture-only-the-meet-or-teams")),
             );
-        let panel = panel.when(!self.companion.trusted.is_empty(), |panel| {
-            panel.child(button(
-                "chrome-revoke",
-                locale.text("companion-revoke").into(),
-                Reader::revoke_companion,
-                cx,
-            ))
-        });
         let panel = match &self.chrome_setup {
             ChromeSetup::Idle => panel,
             ChromeSetup::Registering => panel.child(
