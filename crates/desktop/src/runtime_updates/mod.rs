@@ -77,6 +77,9 @@ pub(super) struct Settings {
     pending: bool,
     held_revisions: BTreeMap<String, u64>,
     removed: BTreeSet<String>,
+    #[serde(default)]
+    pub(crate) excluded_models: BTreeSet<String>,
+    pub(crate) setup_paused: bool,
 }
 
 #[derive(Clone)]
@@ -149,6 +152,8 @@ struct Job {
 }
 pub(super) struct Manager {
     pub settings: Settings,
+    pub(crate) planned: bool,
+    pub(crate) planned_bytes: u64,
     started: bool,
     job: Option<Job>,
     offers: Vec<Offer>,
@@ -171,6 +176,28 @@ enum Work {
 }
 
 impl Manager {
+    pub(super) fn component_pending(&self, id: &str) -> bool {
+        self.authorize_scan
+            .as_ref()
+            .is_some_and(|ids| ids.contains(id))
+            || self.job.as_ref().is_some_and(|job| {
+                (!job.installing && !job.checking_models)
+                    || job
+                        .transfer
+                        .as_ref()
+                        .is_some_and(|(active, _)| active == id)
+            })
+            || self.offers.iter().any(|offer| {
+                offer.id() == id
+                    && self.offer_is_authorized(id, offer.revision())
+                    && self.retry_after == 0
+            })
+    }
+
+    fn should_plan(&self) -> bool {
+        !self.planned && self.settings.mode == Mode::Automatic && !self.settings.setup_paused
+    }
+
     fn offer_is_authorized(&self, id: &str, revision: u64) -> bool {
         (self.settings.mode == Mode::Automatic && !self.requested_components.contains(id))
             || self.approved_offers.get(id) == Some(&revision)
@@ -210,6 +237,8 @@ impl Manager {
         let scan_requested = settings.pending && settings.mode != Mode::Manual;
         Self {
             settings,
+            planned: false,
+            planned_bytes: 0,
             started: false,
             job: None,
             offers: Vec::new(),
@@ -511,6 +540,12 @@ impl Reader {
     }
     fn recommended_components(&self) -> Vec<&'static str> {
         let mut ids = Vec::new();
+        if self.local_setup.decoder().is_none()
+            && (publisher_supports("media-ffmpeg")
+                || cfg!(all(target_os = "macos", target_arch = "aarch64")))
+        {
+            ids.push("media-ffmpeg");
+        }
         if self.speakers.automatic && sonafolio_speakers::LocalSpeakers::discover().is_err() {
             ids.push("speakers");
         }
@@ -853,6 +888,98 @@ impl Reader {
             && !self.notebook_drafting()
     }
 
+    pub(crate) fn setup_space_available(&self, bytes: u64) -> bool {
+        bytes == 0
+            || cache_root()
+                .and_then(|path| sonafolio_recorder::available_bytes(&path).ok())
+                .is_none_or(|free| free >= bytes.saturating_mul(2))
+    }
+
+    fn plan_idle_setup(&mut self, cx: &mut Context<Self>) {
+        use crate::runtime_setup::Resource;
+        use sonafolio_speech::{SpeechAccelerator, model_storage::CatalogModel};
+        let accelerator = self
+            .recording
+            .engines
+            .supports_openvino_hardware()
+            .then_some(SpeechAccelerator::OpenVino);
+        let fast = self
+            .recording
+            .engines
+            .supports_amd_fastflowlm_device()
+            .then(|| self.recording.engines.onboarding_fastflowlm_asset())
+            .flatten();
+        let guide = &self.recording.model_guide;
+        let mut stages = guide.onboarding_stages();
+        if !self.recording.refine_after_recording {
+            stages[1] = None;
+        }
+        let mut models = guide.onboarding_download_models(&stages, accelerator);
+        let mut resources = self.local_setup.onboarding_download_resources(fast);
+        let settings = &self.runtime_updates.settings;
+        let allowed = |m: CatalogModel| !settings.excluded_models.contains(&format!("{m:?}"));
+        models.retain(|m| allowed(CatalogModel::Speech(m.family)));
+        resources.retain(|r| match r {
+            Resource::Model(m) => self.assistant.enabled && allowed(CatalogModel::Assistant(*m)),
+            Resource::EmbeddingModel(m) => allowed(CatalogModel::Search(*m)),
+            Resource::Package(_) => {
+                (self.assistant.enabled || self.local_setup.semantic_enabled())
+                    && r.package_id().is_none_or(|id| {
+                        !settings.removed.contains(&id)
+                            && !settings.held_revisions.contains_key(&id)
+                    })
+            }
+            Resource::WhisperRuntime(_) => !settings.removed.contains("speech-fastflowlm"),
+            Resource::SlideText(m) => allowed(CatalogModel::SlideText(*m)),
+        });
+        let bytes = models
+            .iter()
+            .map(|m| crate::model_guide::speech_model_download_bytes(m, accelerator))
+            .sum::<u64>()
+            + resources.iter().map(|r| r.bytes()).sum::<u64>()
+            + self
+                .recommended_downloads()
+                .iter()
+                .filter(|(id, _)| {
+                    !resources
+                        .iter()
+                        .any(|r| r.package_id().as_deref() == Some(*id))
+                })
+                .map(|(_, b)| *b)
+                .sum::<u64>();
+        self.runtime_updates.planned = true;
+        self.runtime_updates.planned_bytes = bytes;
+        if !self.setup_space_available(bytes) {
+            self.runtime_updates.settings.setup_paused = true;
+            self.runtime_updates
+                .errors
+                .push(crate::appearance::language(cx).text("setup-space").into());
+            cx.notify();
+            return;
+        }
+        let first = !self.runtime_updates.settings.recommended;
+        self.runtime_updates.settings.recommended = true;
+        self.runtime_updates.scan_requested |= first || bytes > 0;
+        if first && let Err(e) = self.try_save_preferences() {
+            self.runtime_updates.settings.recommended = false;
+            self.status = e.to_string();
+            cx.notify();
+            return;
+        }
+        if models.is_empty() && resources.is_empty() {
+            return;
+        }
+        if accelerator.is_some() {
+            self.local_setup
+                .set_onboarding_speech_models(models.clone());
+        }
+        if fast.is_none() {
+            self.start_onboarding_model_downloads(models, cx);
+        }
+        self.local_setup_recommended(resources, cx);
+        cx.notify();
+    }
+
     fn runtime_tick(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = &self.runtime_updates.job {
             if job.installing && !self.runtime_idle() {
@@ -862,6 +989,14 @@ impl Reader {
         }
         let s = &self.runtime_updates;
         if !self.runtime_idle() || self.local_setup.scanning() {
+            return;
+        }
+        if s.should_plan()
+            && self.onboarding.is_none()
+            && !self.loading
+            && self.recording.model_guide.scan_ready()
+        {
+            self.plan_idle_setup(cx);
             return;
         }
         let has_offer = s.offers.iter().any(|offer| {
@@ -1180,6 +1315,22 @@ mod tests {
         );
         assert!(legacy_revision(win, "speech-fastflowlm").is_some());
         assert_eq!(legacy_revision(win, "speakers"), None);
+    }
+
+    #[test]
+    fn background_setup_honors_manual_and_paused_preferences() {
+        let mut manager = Manager::new(serde_json::from_str("{}").unwrap());
+        assert!(manager.should_plan());
+        manager.planned = true;
+        assert!(!manager.should_plan());
+        for json in [
+            r#"{"mode":"manual"}"#,
+            r#"{"mode":"notify"}"#,
+            r#"{"setupPaused":true}"#,
+        ] {
+            let manager = Manager::new(serde_json::from_str(json).unwrap());
+            assert!(!manager.should_plan());
+        }
     }
 
     #[test]

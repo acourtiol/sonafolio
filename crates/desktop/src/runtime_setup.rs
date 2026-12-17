@@ -1281,29 +1281,13 @@ impl LocalSetup {
             panel = panel.child(locale.text("media-decoder-ready"));
         } else if self.scanning {
             panel = panel.child(locale.text("checking-for-the-media-decoder"));
-        } else if sonafolio_speech::supports_mlx()
-            || cfg!(all(target_os = "linux", target_arch = "x86_64"))
-        {
+        } else {
             panel = panel.child(button(
-                "media-install-publisher",
-                locale.text("install-media-decoder").into(),
-                Reader::request_media_runtime,
+                "media-progress",
+                locale.text("downloads").into(),
+                Reader::open_downloads,
                 cx,
             ));
-        } else if let Some(package) = runtime_tools::available(Tool::Media).next() {
-            let size = size_label(package.bytes, locale);
-            panel = panel.child(
-                button(
-                    "media-install-engine",
-                    locale.message(
-                        "runtime-setup-install-media-decoder",
-                        &[("size", (size).to_string())],
-                    ),
-                    move |reader, cx| reader.install_local(Resource::Package(package), cx),
-                    cx,
-                )
-                .disabled(self.installing()),
-            );
         }
         if self.custom_media.is_some() {
             panel = panel.child(button(
@@ -1637,7 +1621,7 @@ impl Reader {
             return None;
         }
         let locale = language(cx);
-        let mut ready = vec![locale.text("notes-and-sample-playback")];
+        let mut ready = vec![locale.text("notes")];
         if self
             .recording
             .speech_configuration(locale)
@@ -1660,7 +1644,20 @@ impl Reader {
                 .p_3()
                 .rounded_md()
                 .bg(crate::appearance::colors(cx).surface)
-                .child(locale.text("setting-up-local-features"))
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(locale.text("setting-up-local-features")),
+                )
+                .when(self.runtime_updates.planned_bytes > 0, |v| {
+                    v.child(locale.message(
+                        "estimated-download",
+                        &[(
+                            "value1",
+                            size_label(self.runtime_updates.planned_bytes, locale),
+                        )],
+                    ))
+                })
                 .child(
                     div()
                         .text_sm()
@@ -1706,6 +1703,14 @@ impl Reader {
     }
 
     pub(super) fn download_library_model(&mut self, model: CatalogModel, cx: &mut Context<Self>) {
+        if self
+            .runtime_updates
+            .settings
+            .excluded_models
+            .remove(&format!("{model:?}"))
+        {
+            self.save_preferences();
+        }
         let resource = match model {
             CatalogModel::Speech(family) => return self.download_library_speech(family, cx),
             CatalogModel::Assistant(model) => Resource::Model(model),
@@ -1761,6 +1766,7 @@ impl Reader {
             return;
         }
         if self.loading
+            || self.recording.busy_with_audio()
             || self.local_setup.installing()
             || self.local_setup.scanning
             || self.recording.model_guide.testing_models()
@@ -1835,6 +1841,7 @@ impl Reader {
 
     fn install_local(&mut self, resource: Resource, cx: &mut Context<Self>) {
         if self.loading
+            || self.recording.busy_with_audio()
             || self.local_setup.installing()
             || self.local_setup.scanning
             || (self.recording.downloading_tools() && !self.local_setup.onboarding_active)
@@ -1956,6 +1963,7 @@ impl Reader {
     }
 
     fn cancel_local_setup(&mut self, cx: &mut Context<Self>) {
+        self.runtime_updates.settings.setup_paused = true;
         self.local_setup.onboarding_active = false;
         self.local_setup.onboarding_resources.clear();
         self.local_setup.onboarding_pending = false;
@@ -1984,6 +1992,9 @@ impl Reader {
     }
 
     pub(super) fn cancel_pending_setup(&mut self) {
+        if self.local_setup.onboarding_pending {
+            self.runtime_updates.settings.setup_paused = true;
+        }
         self.local_setup.onboarding_pending = false;
         self.save_preferences();
     }

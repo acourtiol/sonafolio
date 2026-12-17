@@ -210,7 +210,7 @@ impl Reader {
                     .when(draft.estimated_bytes != Some(0), |actions| {
                         actions.child(secondary_button(
                             "welcome-continue",
-                            l.text("set-up-later").into(),
+                            l.text("setup-background").into(),
                             Reader::finish_onboarding,
                             cx,
                         ))
@@ -641,9 +641,19 @@ impl Reader {
     }
 
     fn confirm_onboarding_setup(&mut self, cx: &mut Context<Self>) {
+        if let Some(size) = self.onboarding.as_ref().and_then(|d| d.estimated_bytes)
+            && !self.setup_space_available(size)
+        {
+            self.status = language(cx).text("setup-space").into();
+            cx.notify();
+            return;
+        }
         let Some(draft) = self.accept_onboarding(cx) else {
             return;
         };
+        self.runtime_updates.planned = true;
+        self.runtime_updates.settings.setup_paused = false;
+        self.runtime_updates.planned_bytes = draft.estimated_bytes.unwrap_or_default();
         self.request_recommended_runtime_packs(cx);
         if draft.estimated_fastflowlm_runtime.is_none() {
             self.start_onboarding_model_downloads(draft.estimated_models, cx);

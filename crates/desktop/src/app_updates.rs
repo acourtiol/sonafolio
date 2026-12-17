@@ -145,26 +145,26 @@ impl Reader {
             },
             cx,
         );
-        section = section.child(crate::controls::field(
-            locale.text("update-check-cadence"),
-            cadence,
-        ));
-
-        if updates.checking {
-            section = section.child(
+        let actions = crate::controls::action_row().child(cadence);
+        let actions = if updates.checking {
+            actions.child(
                 div()
                     .id("official-release-checking")
                     .role(Role::Status)
                     .child(locale.text("checking-for-updates")),
-            );
+            )
         } else {
-            section = section.child(button(
+            actions.child(button(
                 "check-official-release",
                 locale.text("check-for-updates").into(),
                 Reader::check_official_release,
                 cx,
-            ));
-        }
+            ))
+        };
+        section = section.child(crate::controls::field(
+            locale.text("update-check-cadence"),
+            actions,
+        ));
 
         if updates.checked && updates.message.is_empty() {
             if let Some(release) = &updates.release {
@@ -174,14 +174,18 @@ impl Reader {
                         "official-release-available",
                         &[("version", release.version.to_string())],
                     );
-                    section = section.child(div().text_sm().child(found)).child(button(
-                        "open-official-release",
-                        locale.text("open-release-page").into(),
-                        move |_, _| {
-                            let _ = open::that_detached(&release_url);
-                        },
-                        cx,
-                    ));
+                    section = section.child(
+                        crate::controls::action_row()
+                            .child(div().text_sm().child(found))
+                            .child(button(
+                                "open-official-release",
+                                locale.text("open-release-page").into(),
+                                move |_, _| {
+                                    let _ = open::that_detached(&release_url);
+                                },
+                                cx,
+                            )),
+                    );
                 } else {
                     section =
                         section.child(div().text_sm().child(locale.text("app-is-up-to-date")));
@@ -206,7 +210,7 @@ impl Reader {
         Some(section.into_any_element())
     }
 
-    fn check_official_release(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn check_official_release(&mut self, cx: &mut Context<Self>) {
         if self.app_updates.checking {
             return;
         }

@@ -295,7 +295,7 @@ impl Reader {
             }
         })
         .detach();
-        let (preferences, status) = match preferences::Preferences::load() {
+        let (mut preferences, status) = match preferences::Preferences::load() {
             Ok(preferences) => (preferences, String::new()),
             Err(error) => (
                 preferences::Preferences::default(),
@@ -305,6 +305,9 @@ impl Reader {
                 ),
             ),
         };
+        if !status.is_empty() {
+            preferences.runtime_updates.setup_paused = true;
+        }
         let focus = cx.focus_handle();
         let playback_seek = cx.new(|cx| {
             text_entry::TextEntry::localized(cx.focus_handle(), "elapsed-time-for-example-03-25")

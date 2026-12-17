@@ -262,6 +262,7 @@ impl Reader {
         let Some(inventory) = &self.model_library.inventory else {
             return;
         };
+        let excluded = format!("{:?}", inventory.rows[index].model);
         let Some((root, files)) = inventory
             .managed_root
             .clone()
@@ -278,6 +279,14 @@ impl Reader {
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
+                if result.is_ok() {
+                    reader
+                        .runtime_updates
+                        .settings
+                        .excluded_models
+                        .insert(excluded);
+                    reader.save_preferences();
+                }
                 let locale = language(cx);
                 reader.status = match result {
                     Ok(None) => locale.text("model-downloads-removed").into(),
@@ -387,7 +396,7 @@ impl Reader {
                 .items_center()
                 .gap_3()
                 .child(heading("model-library-title", locale.text("model-library"), 2).text_2xl())
-                .child(button(
+                .child(crate::back_button(
                     "leave-model-library",
                     locale.text("back-to-settings").into(),
                     Reader::leave_model_library,

@@ -279,6 +279,32 @@ impl Reader {
             .flex()
             .flex_col()
             .gap_6()
+            .when(has_active && runtime.planned_bytes > 0, |v| {
+                v.child(l.message(
+                    "estimated-download",
+                    &[(
+                        "value1",
+                        crate::model_guide::size_label(runtime.planned_bytes, l),
+                    )],
+                ))
+            })
+            .when(
+                runtime.settings.setup_paused && runtime.settings.mode == Mode::Automatic,
+                |v| {
+                    v.child(button(
+                        "resume-automatic",
+                        l.text("resume-setup").into(),
+                        |r, c| {
+                            r.runtime_updates.settings.setup_paused = false;
+                            r.runtime_updates.planned = false;
+                            r.save_preferences();
+                            r.runtime_tick(c);
+                            c.notify();
+                        },
+                        cx,
+                    ))
+                },
+            )
             .child(active)
             .when(has_recent, |page| page.child(recent))
             .child(available)
@@ -325,6 +351,10 @@ impl Reader {
             None,
             move |reader, mode, cx| {
                 reader.runtime_updates.settings.mode = mode;
+                if mode == Mode::Automatic {
+                    reader.runtime_updates.planned = false;
+                    reader.runtime_updates.settings.setup_paused = false;
+                }
                 if let Some(job) = &reader.runtime_updates.job {
                     job.cancel.store(true, Ordering::Release);
                 }
@@ -339,7 +369,7 @@ impl Reader {
             locale.text("update-policy"),
             policies,
         ));
-        let mut actions = div().flex().flex_wrap().gap_2();
+        let mut actions = crate::controls::action_row();
         if updates.job.is_none() {
             actions = actions.child(button(
                 "check-runtimes",
