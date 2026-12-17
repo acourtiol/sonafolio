@@ -50,6 +50,7 @@ impl SummaryOrigin {
 
 #[derive(Clone)]
 struct SummarySource {
+    matter_ids: Vec<String>,
     path: PathBuf,
     origin: SummaryOrigin,
     writable: bool,
@@ -70,6 +71,7 @@ impl SummarySource {
             title: book.title.clone(),
             version: book.active_version.clone(),
             language: book.language.clone(),
+            matter_ids: book.matter_ids.clone(),
             transcript: book
                 .transcript
                 .iter()
@@ -879,6 +881,7 @@ impl Reader {
                             (!source.language.is_empty()).then_some(source.language.as_str());
                         SummaryGenerator::generate_and_append_with_preview(
                             SummaryRequest {
+                                matter_ids: &source.matter_ids,
                                 session_id: &source.id,
                                 session_dir: &source.path,
                                 transcript_version: &source.version,

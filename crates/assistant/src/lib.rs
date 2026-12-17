@@ -10,6 +10,7 @@ pub mod meeting_prep;
 pub mod question;
 pub mod recap;
 pub mod retrieval;
+mod terminology;
 mod writing;
 
 use serde::{Deserialize, Serialize};
@@ -26,7 +27,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const PROMPT_VERSION: u32 = 6;
+const PROMPT_VERSION: u32 = 7;
 const COMPLETE: &str = "<!-- SONAFOLIO_SUMMARY_COMPLETE -->";
 const INCOMPLETE_SUMMARY: &str =
     "The model could not finish this summary. No revision was saved. Try another summary model.";
@@ -45,6 +46,7 @@ pub struct TranscriptLine {
 }
 
 pub struct SummaryRequest<'a> {
+    pub matter_ids: &'a [String],
     pub session_id: &'a str,
     pub session_dir: &'a Path,
     pub transcript_version: &'a str,
@@ -407,7 +409,21 @@ impl SummaryGenerator {
         let context = (request.model_context as usize).clamp(4096, MAX_CONTEXT);
         let language = language_instruction(request.requested_language, request.source_language)?;
         let output_tokens = (context / 4).min(2048);
-        let final_prefix = prompt(&language);
+        let spelling = terminology::guidance(
+            sonafolio_notebook::vocabulary::session_library(request.session_dir),
+            request.matter_ids,
+            request
+                .transcript
+                .iter()
+                .filter(|row| !row.marker)
+                .map(|row| row.text.as_str()),
+        );
+        let language = format!("{language}{spelling}");
+        let final_prefix = prompt(
+            &language,
+            request.requested_language,
+            request.source_language,
+        );
         let map_prefix = format!(
             "{}\n{language}\nFinish with this exact final line: {COMPLETE}\n\nSource material, in chronological order:\n",
             writing::EXTRACT
@@ -546,9 +562,14 @@ impl SummaryGenerator {
     }
 }
 
-fn prompt(language: &str) -> String {
+fn prompt(language: &str, requested: Option<&str>, source: Option<&str>) -> String {
+    let headings = if french_output(output_name(requested, source)) {
+        "Résumé, Sujets clés, Points de vue, Actions et engagements"
+    } else {
+        "Summary, Key topics, Key statements, Follow-ups and commitments"
+    };
     format!(
-        "{}\n{}\n{language}\nUse four headings, each beginning with '## ', in this order: summary, key topics, key statements, follow-ups and commitments. Write the headings in the output language. Include the speaker with any quoted key statement. If a section has no evidence, say so briefly. Finish with this exact final line: {COMPLETE}\n\nMeeting evidence, in chronological order:\n",
+        "{}\n{}\n{language}\nUse four headings, each beginning with '## ', in this order: {headings}. Translate headings into the output language. Attribute statements by name using indirect speech. Never put quotation marks around translations or paraphrases. If a section has no evidence, say so briefly. Finish with this exact final line: {COMPLETE}\n\nMeeting evidence, in chronological order:\n",
         writing::SUMMARY,
         writing::STYLE
     )
@@ -590,19 +611,37 @@ fn spread_indices(len: usize, limit: usize) -> impl Iterator<Item = usize> {
         }
     })
 }
+fn automatic_language(value: &str) -> bool {
+    value.is_empty()
+        || value.eq_ignore_ascii_case("auto")
+        || value.eq_ignore_ascii_case("follow transcript")
+}
+
+fn output_name<'a>(requested: Option<&'a str>, source: Option<&'a str>) -> &'a str {
+    let value = requested.unwrap_or("").trim();
+    if automatic_language(value) {
+        source.unwrap_or("").trim()
+    } else {
+        value
+    }
+}
+
+fn french_output(selected: &str) -> bool {
+    let tag = selected
+        .split(['-', ' ', '('])
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    matches!(tag.as_str(), "fr" | "french" | "français" | "francais")
+}
+
 fn language_instruction(
     requested: Option<&str>,
     source: Option<&str>,
 ) -> Result<String, SummaryError> {
     let value = requested.unwrap_or("").trim();
-    let auto = value.is_empty()
-        || value.eq_ignore_ascii_case("auto")
-        || value.eq_ignore_ascii_case("follow transcript");
-    let selected = if auto {
-        source.unwrap_or("").trim()
-    } else {
-        value
-    };
+    let auto = automatic_language(value);
+    let selected = output_name(requested, source);
     let named_language = sonafolio_languages::Language::from_code_or_name(selected);
     let mut instruction = if auto {
         if let Some(language) = named_language {
@@ -621,12 +660,7 @@ fn language_instruction(
         let name = named_language.map_or(value, |language| language.name);
         format!("Write the entire output in {name}; preserve names and quotations.")
     };
-    let tag = selected
-        .split(['-', ' ', '('])
-        .next()
-        .unwrap_or("")
-        .to_lowercase();
-    if matches!(tag.as_str(), "fr" | "french" | "français" | "francais") {
+    if french_output(selected) {
         instruction.push(' ');
         instruction.push_str(writing::FRENCH);
     }
@@ -1124,6 +1158,7 @@ echo '<!-- SONAFOLIO_SUMMARY_COMPLETE -->' >> "$output"
         let run = |lines: &[TranscriptLine], language: &str| {
             SummaryGenerator::generate_and_append(
                 SummaryRequest {
+                    matter_ids: &[],
                     session_id: "long",
                     session_dir: &session_dir,
                     transcript_version: "v1",
@@ -1287,6 +1322,7 @@ echo '<!-- SONAFOLIO_SUMMARY_COMPLETE -->' >> "$output"
         runtime.job_timeout = Duration::from_secs(900);
         let result = SummaryGenerator::generate_and_append(
             SummaryRequest {
+                matter_ids: &[],
                 session_id: "synthetic-french-qualification",
                 session_dir: &session_dir,
                 transcript_version: "v1",

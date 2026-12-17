@@ -181,7 +181,7 @@ impl SpellingReview {
                         .child(button(
                             ("spelling-mode", index),
                             if entry.prompt_only {
-                                locale.text("guide-transcription-only")
+                                locale.text("prefer-this-spelling")
                             } else {
                                 locale.text("correct-matching-text")
                             }

@@ -10,7 +10,7 @@ pub(super) const EXTRACT: &str = "Make compact working notes for the final write
 
 pub(super) const RECAP: &str = "Write a short recap for attendees. Begin directly with the main outcome. Use the author's notes for emphasis. State each point once. Keep tentative proposals and open questions distinct from decisions. Give an action's owner, status and deadline when recorded. End each point drawn from a timed record with its supplied [HH:MM:SS]. Omit empty sections.";
 
-pub(super) const PREP: &str = "Name the meeting or project and its purpose in the first sentence. Include prior decisions and unfinished actions relevant to this invitation. End with one or two questions to bring. A promise and its due date are evidence of an assignment. Unless the source confirms completion, ask whether it happened. If the invite has no stated purpose, say so.";
+pub(super) const PREP: &str = "Name the meeting or project and its purpose in the first sentence. Include prior decisions and unfinished actions relevant to this invitation. End with one or two questions about unresolved issues. If a date or owner is already known, ask about progress or blockers instead of asking for that detail. A promise and its due date are evidence of an assignment. Unless the source confirms completion, ask whether it happened. If the invite has no stated purpose, say so.";
 
 pub(super) const STYLE: &str = "Use direct verbs and the team's own terms. Keep names and quotations intact. Avoid generic introductions and repeated conclusions.";
 

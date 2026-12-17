@@ -44,6 +44,7 @@ fn bilingual_outcomes_and_follow_up_on_a_real_model() {
 
     let summary = SummaryGenerator::generate_and_append(
         SummaryRequest {
+            matter_ids: &book.matter_ids,
             session_id: &book.id,
             session_dir: dir.path(),
             transcript_version: &book.active_version,
@@ -121,6 +122,8 @@ fn bilingual_outcomes_and_follow_up_on_a_real_model() {
         summary.contains("19 juin") && summary.contains("16 juin") && summary.contains("Idriss")
     );
     let french = summary.to_lowercase();
+    assert!(french.contains("## résumé"));
+    assert!(!summary.contains('«') && !summary.contains('“') && !summary.contains('"'));
     assert_eq!(summary.lines().filter(|l| l.starts_with("## ")).count(), 4);
     assert!(
         [

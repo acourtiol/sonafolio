@@ -119,6 +119,23 @@ fn generate_and_append_inner(
     let output_tokens = (context / 4).min(1600);
     progress(SummaryPhase::ReadingTranscript);
     let annotations = Notebook::read_annotations(request.session_dir)?;
+    let spelling = super::terminology::guidance(
+        sonafolio_notebook::vocabulary::session_library(request.session_dir),
+        &book.matter_ids,
+        book.transcript
+            .iter()
+            .filter(|r| !r.marker)
+            .map(|r| r.text.as_str())
+            .chain([annotations.notes.as_str()])
+            .chain(annotations.entries.iter().map(|e| e.text.as_str()))
+            .chain(
+                annotations
+                    .slides
+                    .iter()
+                    .filter_map(|s| s.ocr_text.as_deref()),
+            ),
+    );
+    let language = format!("{language}{spelling}");
     let evidence = prepare(
         book,
         &annotations,
