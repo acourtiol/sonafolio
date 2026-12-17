@@ -36,7 +36,12 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let cdp;
 
 async function ab(...args) {
-  const { stdout } = await run("agent-browser", ["--session", session, ...args], { maxBuffer: 8 * 1024 * 1024 });
+  // Windows npm shims are .cmd files. Keep test arguments out of a shell.
+  const cli = process.env.SONAFOLIO_TEST_BROWSER_CLI;
+  const command = cli ? process.execPath : "agent-browser";
+  const argv = ["--session", session, ...args];
+  if (cli) argv.unshift(cli);
+  const { stdout } = await run(command, argv, { maxBuffer: 8 * 1024 * 1024 });
   return stdout.trim();
 }
 

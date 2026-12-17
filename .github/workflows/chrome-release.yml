@@ -109,6 +109,10 @@ jobs:
           python -m PyInstaller --onefile browser/chrome/tests/native-fixture.py
       - run: npm install --global agent-browser@0.45.0
       - run: agent-browser install
+      - if: runner.os == 'Windows'
+        run: |
+          $cli = Join-Path (npm root --global) 'agent-browser/bin/agent-browser.js'
+          "SONAFOLIO_TEST_BROWSER_CLI=$((Resolve-Path $cli).Path)" >> $env:GITHUB_ENV
       - if: runner.os == 'Linux'
         run: xvfb-run -a node browser/chrome/tests/smoke.mjs --slides-silent
       - if: runner.os != 'Linux'
