@@ -126,6 +126,8 @@ impl Cache {
             cache.legacy_oauth_data =
                 !cache.meetings.is_empty() || !cache.briefs.is_empty() || cache.refreshed.is_some();
             cache.clear_agenda();
+        } else {
+            cache.meetings.retain(|meeting| !meeting.all_day);
         }
         Ok(cache)
     }
@@ -210,9 +212,11 @@ impl Cache {
         if self.refreshed.is_some_and(|last| last > started) {
             return Ok(());
         }
-        let keys: BTreeSet<_> = window.meetings.iter().map(|m| m.id.as_str()).collect();
+        let mut meetings = window.meetings;
+        meetings.retain(|meeting| !meeting.all_day);
+        let keys: BTreeSet<_> = meetings.iter().map(|m| m.id.as_str()).collect();
         self.briefs.retain(|key, _| keys.contains(key.as_str()));
-        self.meetings = window.meetings;
+        self.meetings = meetings;
         self.skipped = window.skipped;
         self.refreshed = Some(started);
         Ok(())
@@ -232,6 +236,72 @@ pub(super) fn library_key(root: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_keeps_timed_meetings_and_discards_all_day_calendar_events() {
+        let all_day = Meeting {
+            id: "all-day".into(),
+            start: "2026-12-09".into(),
+            end: "2026-12-11".into(),
+            all_day: true,
+            ..Default::default()
+        };
+        let timed = Meeting {
+            id: "timed".into(),
+            start: "2026-12-09T14:00:00+01:00".into(),
+            end: "2026-12-09T15:00:00+01:00".into(),
+            ..Default::default()
+        };
+        for method in [Method::OAuth, Method::Feed] {
+            let connection = Connection {
+                id: Uuid::new_v4(),
+                method,
+                client: None,
+            };
+            let mut cache = Cache::default();
+            cache.set_calendar(Some(connection));
+            cache
+                .replace_events(
+                    connection,
+                    FeedWindow {
+                        meetings: vec![all_day.clone(), timed.clone()],
+                        skipped: 0,
+                    },
+                    1,
+                )
+                .unwrap();
+            assert_eq!(cache.meetings.len(), 1);
+            assert_eq!(cache.meetings[0].id, timed.id);
+            assert_eq!(cache.skipped, 0);
+        }
+    }
+
+    #[test]
+    fn load_discards_all_day_events_from_older_feed_snapshots() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("agenda.json");
+        let mut old = Cache::default();
+        old.set_calendar(Some(Connection {
+            id: Uuid::new_v4(),
+            method: Method::Feed,
+            client: None,
+        }));
+        old.meetings = vec![
+            Meeting {
+                id: "all-day".into(),
+                all_day: true,
+                ..Default::default()
+            },
+            Meeting {
+                id: "timed".into(),
+                ..Default::default()
+            },
+        ];
+        serde_json::to_writer(File::create(&file).unwrap(), &old).unwrap();
+        let cache = Cache::load(&file).unwrap();
+        assert_eq!(cache.meetings.len(), 1);
+        assert_eq!(cache.meetings[0].id, "timed");
+    }
 
     #[test]
     fn oauth_agenda_keeps_events_out_of_settings_and_scrubs_legacy_snapshots() {
