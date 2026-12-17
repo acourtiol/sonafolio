@@ -208,3 +208,15 @@ test("late speaker spans label captions and separate speakers in the same meetin
   assert.deepEqual(transcriptParagraphs(rows).map(row => row.speaker), [1, "Camille"]);
   assert.equal(captionSpeaker(spans, 1800, 2600), undefined);
 });
+
+test("one caption can span multiple voice windows without guessing ties", () => {
+  const spans = [
+    { startMs: 0, endMs: 3000, speaker: 1 },
+    { startMs: 3000, endMs: 5000, speaker: "1" },
+    { startMs: 5000, endMs: 8000, speaker: 1 },
+  ];
+  assert.equal(captionSpeaker(spans, 0, 10000), 1);
+  assert.equal(captionSpeaker(spans, 0, 11000), undefined);
+  assert.equal(captionSpeaker(spans, 2000, 6000), undefined);
+  assert.equal(captionSpeaker(spans, 3000, 5000), "1");
+});

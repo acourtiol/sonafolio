@@ -32,9 +32,22 @@ pub(super) struct SpeakerCuePanel {
     notice: Option<String>,
     remembered: bool,
     remembered_notice: Option<String>,
+    unavailable: Option<&'static str>,
 }
 
 impl SpeakerCuePanel {
+    pub(super) fn live_label_status(
+        &self,
+        progress: &sonafolio_recorder::Progress,
+    ) -> Option<&'static str> {
+        if progress.live_speakers_enabled {
+            (progress.remembered_voices == Some(RememberedVoiceStatus::Unavailable))
+                .then_some("live-speakers-unavailable")
+        } else {
+            self.unavailable
+        }
+    }
+
     pub(super) fn reset(&mut self) {
         *self = Self {
             generation: self.generation.wrapping_add(1),
@@ -198,17 +211,23 @@ impl Reader {
             )
     }
 
-    pub(super) fn start_live_speaker_labels(&self, recording: &sonafolio_recorder::Recording) {
-        let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        if recording.captions().is_some()
-            && self
-                .recording
-                .live_speaker_labels
-                .enabled(threads, self.local_setup.available_ram())
-            && let Ok(path) = crate::speakers::profile_path()
-        {
-            let _ = recording.label_live_speakers(path);
+    pub(super) fn start_live_speaker_labels(&mut self, recording: &sonafolio_recorder::Recording) {
+        self.recording.speaker_cues.unavailable = None;
+        if recording.captions().is_none() {
+            return;
         }
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let mode = self.recording.live_speaker_labels;
+        self.recording.speaker_cues.unavailable = if mode == LiveSpeakerMode::Off {
+            Some("live-speakers-off")
+        } else if !mode.enabled(threads, self.local_setup.available_ram()) {
+            Some("live-speakers-keep-call-responsive")
+        } else {
+            crate::speakers::profile_path()
+                .and_then(|path| recording.label_live_speakers(path))
+                .err()
+                .map(|_| "live-speakers-unavailable")
+        };
     }
 
     fn toggle_live_saved_voices(&mut self, cx: &mut Context<Self>) {

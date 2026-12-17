@@ -526,9 +526,7 @@ impl Reader {
                     "ai": live.status, "captionStatus": caption_status, "captionsFellBehind": captions_fell_behind,
                     "micName": progress.live_speakers_enabled.then(|| self.local_identity.name.trim()),
                     "speakerSpans": &progress.live_speaker_spans[progress.live_speaker_spans.len().saturating_sub(32)..],
-                    "speakerStatus": (progress.live_speakers_enabled
-                        && progress.remembered_voices == Some(sonafolio_recorder::RememberedVoiceStatus::Unavailable))
-                        .then_some("live-speakers-unavailable"),
+                    "speakerStatus": self.recording.speaker_cues.live_label_status(&progress),
                     "audioState": companion_audio_state(&progress),
                 });
                 if let Some(connection) = &self.companion.connection {

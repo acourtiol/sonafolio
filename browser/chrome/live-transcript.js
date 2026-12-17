@@ -25,7 +25,18 @@ export function transcriptParagraphs(captions) {
 
 export function captionSpeaker(spans, start, end) {
   const duration = Math.max(1, end - start);
-  return spans.find(span =>
-    Math.min(end, span.endMs) - Math.max(start, span.startMs) >= duration * 0.6
-  )?.speaker;
+  // Spans arrive sorted and disjoint. Skip earlier windows on long calls.
+  let lo = 0, hi = spans.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (spans[mid].endMs <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  const totals = new Map();
+  for (let i = lo; i < spans.length && spans[i].startMs < end; i++) {
+    const { speaker, startMs, endMs } = spans[i];
+    const total = (totals.get(speaker) ?? 0) + Math.min(end, endMs) - Math.max(start, startMs);
+    if (total * 5 >= duration * 3) return speaker;
+    totals.set(speaker, total);
+  }
 }

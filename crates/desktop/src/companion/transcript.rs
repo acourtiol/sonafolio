@@ -13,6 +13,26 @@ pub(crate) struct Paragraph {
     characters: usize,
 }
 
+impl Paragraph {
+    pub(crate) fn label(&self, l: crate::localization::Language) -> String {
+        match &self.speaker {
+            Some(sonafolio_recorder::LiveSpeaker::Person(number)) => {
+                l.message("live-speaker-person", &[("number", number.to_string())])
+            }
+            Some(sonafolio_recorder::LiveSpeaker::Known(name)) if name.is_empty() => {
+                l.text("live-speaker-you").to_owned()
+            }
+            Some(sonafolio_recorder::LiveSpeaker::Known(name)) => name.clone(),
+            None => l
+                .text(match self.source {
+                    CaptionSource::Microphone => "companion-mic-label",
+                    CaptionSource::Meeting => "meeting-audio",
+                })
+                .to_owned(),
+        }
+    }
+}
+
 pub(crate) fn paragraphs(
     captions: &[Caption],
     spans: &[LiveSpeakerSpan],

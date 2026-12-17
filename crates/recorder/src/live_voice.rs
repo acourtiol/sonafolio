@@ -44,16 +44,26 @@ pub struct LiveSpeakerSpan {
 pub fn caption_speaker(spans: &[LiveSpeakerSpan], start: u64, end: u64) -> Option<&LiveSpeaker> {
     let duration = end.saturating_sub(start).max(1);
     let first = spans.partition_point(|span| span.end_ms <= start);
-    spans[first..]
-        .iter()
-        .take_while(|span| span.start_ms < end)
-        .find(|span| {
-            let overlap = end
-                .min(span.end_ms)
-                .saturating_sub(start.max(span.start_ms));
-            overlap.saturating_mul(5) >= duration.saturating_mul(3)
-        })
-        .map(|span| &span.speaker)
+    // The recorder publishes sorted, disjoint windows. A single ASR segment
+    // can span several of them. Count silence against the majority threshold.
+    let mut totals: Vec<(&LiveSpeaker, u64)> = Vec::new();
+    for span in spans[first..].iter().take_while(|span| span.start_ms < end) {
+        let overlap = end
+            .min(span.end_ms)
+            .saturating_sub(start.max(span.start_ms));
+        let total =
+            if let Some((_, total)) = totals.iter_mut().find(|(who, _)| **who == span.speaker) {
+                *total += overlap;
+                *total
+            } else {
+                totals.push((&span.speaker, overlap));
+                overlap
+            };
+        if u128::from(total) * 5 >= u128::from(duration) * 3 {
+            return Some(&span.speaker);
+        }
+    }
+    None
 }
 
 #[derive(Clone)]
@@ -233,6 +243,24 @@ fn voice_slice(window: Window) -> (u64, u64, Vec<f32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_captions_require_a_majority_across_disjoint_windows() {
+        let spans =
+            [(0, 3, 1), (3, 5, 2), (5, 8, 1)].map(|(start_ms, end_ms, id)| LiveSpeakerSpan {
+                start_ms,
+                end_ms,
+                speaker: LiveSpeaker::Person(id),
+            });
+        assert_eq!(
+            caption_speaker(&spans, 0, 10),
+            Some(&LiveSpeaker::Person(1))
+        );
+        assert_eq!(caption_speaker(&spans, 0, 11), None);
+        assert_eq!(caption_speaker(&spans, 2, 6), None);
+        assert_eq!(caption_speaker(&spans, 3, 5), Some(&LiveSpeaker::Person(2)));
+        assert_eq!(caption_speaker(&spans, 5, 5), None);
+    }
 
     #[test]
     fn overlap_from_the_previous_window_is_excluded_from_hint_ranges_and_audio() {

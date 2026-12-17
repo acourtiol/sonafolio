@@ -2085,3 +2085,6 @@ chrome-connection-repaired = Chrome connection repaired. Open Sonafolio from the
 
 speaker-cuda-unavailable = CUDA speaker acceleration could not be installed. Speaker analysis will use the CPU.
 fastflowlm-amd-xdna2-npu = FastFlowLM · AMD XDNA2 NPU + Whisper model
+live-speakers-off = Live speaker labels are off for this recording.
+live-speakers-keep-call-responsive = Automatic skipped live speaker labels to keep this call responsive.
+live-labels-provisional = Live speaker labels are estimates. Check names after the meeting.
