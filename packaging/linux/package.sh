@@ -6,6 +6,12 @@ cd "$repo_root"
 version="${1:-$(python3 -c 'import tomllib; print(tomllib.load(open("crates/desktop/Cargo.toml","rb"))["package"]["version"])')}"
 out="${2:-target/sonafolio-pilot}"
 release="${SONAFOLIO_RELEASE_DIR:-target/release}"
+arch="$(dpkg --print-architecture)"
+case "$arch" in
+    amd64) elf_machine='Advanced Micro Devices X86-64' ;;
+    arm64) elf_machine='AArch64' ;;
+    *) echo "Unsupported Debian architecture: $arch" >&2; exit 1 ;;
+esac
 cache_root="${SONAFOLIO_CACHE_ROOT:-$HOME/.cache/sonafolio-linux-build}"
 mkdir -p "$cache_root"
 build_root="${SONAFOLIO_BUILD_DIR:-$(mktemp -d "$cache_root/package.XXXXXX")}"
@@ -19,6 +25,13 @@ mkdir -p "$stage/opt/sonafolio/bin" "$stage/usr/bin" \
 
 for executable in sonafolio-desktop sonafolio-mcp sonafolio-browser-host; do
   test -x "$release/$executable" || { echo "Missing built executable: $release/$executable" >&2; exit 1; }
+  if ! LC_ALL=C readelf -h "$release/$executable" | awk -F ': *' -v expected="$elf_machine" '
+      /^[[:space:]]*Machine:/ && $2 == expected { found = 1 }
+      END { exit !found }
+  '; then
+    echo "Expected a native $arch executable: $release/$executable" >&2
+    exit 1
+  fi
   install -m755 "$release/$executable" "$stage/opt/sonafolio/bin/$executable"
 done
 python3 packaging/build-chrome.py --unpacked --output "$stage/opt/sonafolio/bin/browser/chrome"
@@ -34,27 +47,25 @@ find "$stage/opt/sonafolio" -type d -exec chmod 755 {} +
 find "$stage/opt/sonafolio" -type f -perm /111 -exec chmod 755 {} +
 find "$stage/opt/sonafolio" -type f ! -perm /111 -exec chmod 644 {} +
 
-arch="$(dpkg --print-architecture)"
-test "$arch" = amd64 || { echo "Linux release packages currently require x86_64/amd64" >&2; exit 1; }
-deb="$out/sonafolio_${version}_amd64.deb"
+deb="$out/sonafolio_${version}_$arch.deb"
 mkdir -p "$control/DEBIAN"
 cat > "$control/DEBIAN/control" <<EOF
 Package: sonafolio
 Version: $version
 Section: sound
 Priority: optional
-Architecture: amd64
+Architecture: $arch
 Maintainer: Sonafolio contributors
 Depends: libc6 (>= 2.39), libstdc++6, libgcc-s1, libgomp1, curl, ca-certificates, libasound2t64, libfontconfig1, libfreetype6, libx11-6, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxrandr2, libxi6, libxext6, libxrender1, libxfixes3
 Suggests: ffmpeg
 Description: Private, local-first meeting notes and transcription
  Sonafolio keeps meeting recordings and transcripts on this device.
 EOF
-rm -rf "$control/root"
+rm -rf "${control:?}/root"
 cp -a "$stage/." "$control/root/"
 mkdir -p "$control/root/DEBIAN"
 cp "$control/DEBIAN/control" "$control/root/DEBIAN/control"
-deb_tmp="$(mktemp "$out/.sonafolio_${version}_amd64.deb.tmp.XXXXXX")"
+deb_tmp="$(mktemp "$out/.sonafolio_${version}_$arch.deb.tmp.XXXXXX")"
 dpkg-deb --build --root-owner-group "$control/root" "$deb_tmp" >/dev/null
 chmod 644 "$deb_tmp"
 mv -f "$deb_tmp" "$deb"

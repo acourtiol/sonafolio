@@ -2,9 +2,16 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-deb="$(realpath "${1:-target/sonafolio-pilot/sonafolio_$(python3 -c 'import tomllib; print(tomllib.load(open("crates/desktop/Cargo.toml","rb"))["package"]["version"])')_amd64.deb}")"
-rpm="$(realpath "${2:-$(find target/sonafolio-pilot -maxdepth 1 -name 'sonafolio-*.rpm' -print -quit)}")"
+architecture="$(dpkg --print-architecture)"
+case "$architecture" in
+  amd64) rpm_arch=x86_64 ;;
+  arm64) rpm_arch=aarch64 ;;
+  *) echo "Unsupported architecture for native package verification: $architecture" >&2; exit 1 ;;
+esac
+deb="$(realpath "${1:-target/sonafolio-pilot/sonafolio_$(python3 -c 'import tomllib; print(tomllib.load(open("crates/desktop/Cargo.toml","rb"))["package"]["version"])')_$architecture.deb}")"
+rpm="$(realpath "${2:-$(find target/sonafolio-pilot -maxdepth 1 -name "sonafolio-*.$rpm_arch.rpm" -print -quit)}")"
 test -f "$deb" && test -f "$rpm"
+test "$(dpkg-deb --field "$deb" Architecture)" = "$architecture"
 checker="$repo_root/packaging/release/chrome_store.py"
 verify_env=(--env SONAFOLIO_CHROME_STORE_ID --env SONAFOLIO_VERIFY_GOOGLE_OAUTH --env SONAFOLIO_GOOGLE_EXPECTED_CLIENT_ID)
 docker run --rm "${verify_env[@]}" --volume "$checker:/tmp/verify-chrome-host.py:ro" --volume "$deb:/tmp/sonafolio.deb:ro" ubuntu:24.04 sh -euxc '
@@ -32,6 +39,7 @@ docker run --rm "${verify_env[@]}" --volume "$checker:/tmp/verify-chrome-host.py
 '
 docker run --rm "${verify_env[@]}" --volume "$checker:/tmp/verify-chrome-host.py:ro" --volume "$rpm:/tmp/sonafolio.rpm:ro" fedora:44 sh -euxc '
   dnf install -y /tmp/sonafolio.rpm xorg-x11-server-Xvfb xorg-x11-xauth mesa-dri-drivers python3
+  test "$(rpm -q --qf "%{ARCH}" sonafolio)" = "$(uname -m)"
   test -x /usr/bin/sonafolio
   if [ "${SONAFOLIO_VERIFY_GOOGLE_OAUTH:-false}" = true ]; then
     /usr/bin/sonafolio --verify-google-oauth

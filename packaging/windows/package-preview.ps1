@@ -3,6 +3,8 @@ param(
     [string] $ReleaseDirectory,
     [Parameter(Mandatory = $true)]
     [string] $OutputZip,
+    [ValidateSet('x64', 'arm64')]
+    [string] $Architecture = 'x64',
     [string] $VpkOutputDirectory,
     [string] $ReleaseVersion,
     [string] $ChannelName,
@@ -24,7 +26,8 @@ if ([string]::IsNullOrWhiteSpace($ReleaseVersion)) {
 if ($ReleaseVersion -notmatch '^\d+\.\d+\.\d+$') {
     throw "ReleaseVersion must be three numeric components (for example 0.1.0): $ReleaseVersion"
 }
-$runtime = 'win-x64'
+$runtime = "win-$Architecture"
+$machine = if ($Architecture -eq 'arm64') { 0xAA64 } else { 0x8664 }
 if ($ChannelName -and $ChannelName -notmatch '\A[A-Za-z0-9][A-Za-z0-9.-]{0,59}\z') {
     throw "Invalid Velopack channel name: $ChannelName"
 }
@@ -33,7 +36,7 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ("sonafolio-preview-" + [guid]::New
 $app = Join-Path $root 'Sonafolio'
 $extensionSource = Join-Path $PSScriptRoot '..\..\browser\chrome'
 
-function Assert-GuiExecutable([string] $Path) {
+function Assert-NativeExecutable([string] $Path, [switch] $Gui) {
     $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
     try {
         if ($reader.ReadUInt16() -ne 0x5A4D) { throw "Invalid Windows executable: $Path" }
@@ -41,9 +44,10 @@ function Assert-GuiExecutable([string] $Path) {
         $pe = $reader.ReadInt32()
         $reader.BaseStream.Position = $pe
         if ($reader.ReadUInt32() -ne 0x4550) { throw "Invalid PE header: $Path" }
+        if ($reader.ReadUInt16() -ne $machine) { throw "Expected a native $Architecture executable: $Path" }
         # IMAGE_OPTIONAL_HEADER.Subsystem sits 68 bytes into the optional header.
         $reader.BaseStream.Position = $pe + 24 + 68
-        if ($reader.ReadUInt16() -ne 2) {
+        if ($Gui -and $reader.ReadUInt16() -ne 2) {
             throw "Sonafolio's desktop executable must use the Windows GUI subsystem. A console build opens an extra window."
         }
     } finally { $reader.Dispose() }
@@ -62,7 +66,9 @@ try {
         }
     }
 
-    Assert-GuiExecutable (Join-Path $release 'sonafolio-desktop.exe')
+    Assert-NativeExecutable (Join-Path $release 'sonafolio-desktop.exe') -Gui
+    Assert-NativeExecutable (Join-Path $release 'sonafolio-browser-host.exe')
+    Assert-NativeExecutable (Join-Path $release 'sonafolio-mcp.exe')
     New-Item -ItemType Directory -Path $app -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $release 'sonafolio-desktop.exe') -Destination $app
     Copy-Item -LiteralPath (Join-Path $release 'sonafolio-browser-host.exe') -Destination $app
@@ -112,7 +118,7 @@ try {
             '--packDir', $app,
             '--mainExe', 'sonafolio-desktop.exe',
             '--runtime', $runtime,
-            '--framework', 'vcredist143-x64',
+            '--framework', "vcredist143-$Architecture",
             '--channel', $channel,
             '--outputDir', $vpkOutput,
             '--skipVeloAppCheck'

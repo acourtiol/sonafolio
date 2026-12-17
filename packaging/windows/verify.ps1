@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)] [string] $Installer,
-    [Parameter(Mandatory = $true)] [string] $ReleaseDirectory
+    [Parameter(Mandatory = $true)] [string] $ReleaseDirectory,
+    [switch] $SmokeLaunch
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,5 +36,13 @@ if ($env:SONAFOLIO_VERIFY_GOOGLE_OAUTH -eq 'true') {
     $probe = Start-Process -FilePath (Join-Path $current 'sonafolio-desktop.exe') `
         -ArgumentList '--verify-google-oauth' -Wait -PassThru
     if ($probe.ExitCode -ne 0) { throw 'Installed Google OAuth client validation failed.' }
+}
+if ($SmokeLaunch) {
+    $app = Start-Process -FilePath (Join-Path $current 'sonafolio-desktop.exe') -PassThru
+    try {
+        if ($app.WaitForExit(5000)) { throw "Installed Sonafolio exited during startup with $($app.ExitCode)." }
+    } finally {
+        if (-not $app.HasExited) { Stop-Process -Id $app.Id -ErrorAction SilentlyContinue }
+    }
 }
 Write-Output 'Windows Setup installed the verified desktop and companion binaries.'

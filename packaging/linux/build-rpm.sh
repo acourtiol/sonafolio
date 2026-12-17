@@ -5,6 +5,11 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 version="${1:-$(python3 -c 'import tomllib; print(tomllib.load(open("crates/desktop/Cargo.toml","rb"))["package"]["version"])')}"
 out="${2:-target/sonafolio-pilot}"
 cd "$repo_root"
+case "$(dpkg --print-architecture)" in
+    amd64) rpm_arch=x86_64 ;;
+    arm64) rpm_arch=aarch64 ;;
+    *) echo 'Unsupported architecture for the native RPM build.' >&2; exit 1 ;;
+esac
 cache_root="${SONAFOLIO_CACHE_ROOT:-$HOME/.cache/sonafolio-linux-build}"
 mkdir -p "$cache_root"
 cache="$(mktemp -d "$cache_root/rpm.XXXXXX")"
@@ -25,7 +30,7 @@ docker run --rm --volume "$cache/rpmbuild:/rpmbuild" \
   setpriv --reuid="$BUILD_UID" --regid="$BUILD_GID" --clear-groups env HOME=/tmp/rpm-home \
     rpmbuild -bb --define "_topdir /rpmbuild" --define "debug_package %{nil}" /rpmbuild/SPECS/sonafolio.spec
 '
-rpm_source="$(find "$cache/rpmbuild/RPMS" -type f -name "sonafolio-${version}-1*.rpm" -print -quit)"
+rpm_source="$(find "$cache/rpmbuild/RPMS/$rpm_arch" -type f -name "sonafolio-${version}-1*.$rpm_arch.rpm" -print -quit)"
 test -n "$rpm_source"
 rpmfile="$out/$(basename "$rpm_source")"
 rpm_tmp="$(mktemp "$out/.$(basename "$rpm_source").tmp.XXXXXX")"
