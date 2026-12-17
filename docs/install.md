@@ -11,9 +11,9 @@ Choose your computer's installer from the [Sonafolio home page](https://sonafoli
 
 ## App updates
 
-In version 1.1.0 or later, open **Settings → Downloads → App updates**. On Windows x64 and Apple silicon, enable **Download updates automatically** to check daily while the app is open. An existing automatic schedule stays in effect. Sonafolio downloads a signed update while idle and shows a notice in the sidebar. Save your work and choose **Restart and apply** when ready. Active recordings and unsaved edits block restart.
+In version 1.1.1 or later, open **Settings → Downloads → App updates**. On Windows x64 and Apple silicon, enable **Download updates automatically** to check daily while the app is open. An existing automatic schedule stays in effect. Sonafolio downloads a signed update while idle and shows a notice in the sidebar. Save your work and choose **Restart and apply** when ready. Active recordings and unsaved edits block restart.
 
-If you use 1.0.0, install the new version once from the website to get this feature. Linux uses your package manager for installation. Preview builds and unpackaged copies can use the release page.
+If you use 1.0.0, install the new version once from the website to get this feature and continue receiving runtime downloads from the new runtime repository. Linux uses your package manager for installation. Preview builds and unpackaged copies can use the release page.
 
 ### Native ARM64 previews
 
