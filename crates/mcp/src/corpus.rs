@@ -182,6 +182,16 @@ impl Corpus {
                     }
                 };
                 append("Summary", &minutes.summary, None, None, None, false);
+                if let Some(recap) = &minutes.recap {
+                    append(
+                        "Recap",
+                        &recap.text,
+                        Some(&recap.draft_id),
+                        None,
+                        None,
+                        false,
+                    );
+                }
                 append(
                     "ApprovedNotes",
                     &minutes.selected_notes,

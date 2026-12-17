@@ -2002,7 +2002,7 @@ link-open-notebook-to-series = Link “{ $title }” to this series
 notebook-linked-to-series = Linked the notebook to this series.
 could-not-link-notebook-to-series = Could not link the notebook to this series. { $error }
 
-draft-minutes-email = Draft email
+draft-minutes-email = Open email draft
 minutes-copied-for-long-email = Minutes copied. Paste them into the email draft.
 
 choose-earlier-decision = This replaces an earlier decision…
@@ -2143,3 +2143,14 @@ ask-source = Ask about this
 return-recap = Return to recap
 checking-outline = Checking the previous meeting’s outline…
 meeting-series-title = Meeting series
+minutes-draft-choice = Only checked lines will be included. Review for private details.
+all-notes-included = All private notes included
+private-excluded = Private notes excluded
+choose-marked-items = Choose marked items
+marked-count = Items
+quotes-count = Quotes
+lines-count = Recap lines
+minutes-markdown = Copy Markdown
+minutes-outdated = The transcript changed or is unavailable. Reopen the meeting and review the minutes again.
+clipboard-warning = This message is too long for an email link. Copying will replace your clipboard. Paste the minutes into the draft before sending.
+copy-open-email = Copy and open email draft

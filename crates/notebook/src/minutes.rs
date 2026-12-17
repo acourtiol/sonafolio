@@ -11,6 +11,8 @@ pub const FILE_NAME: &str = "minutes.json";
 #[derive(Clone, Debug, Default)]
 pub struct Selection {
     pub summary: bool,
+    /// Explicit, zero-based line choices from a single private draft.
+    pub recap: Option<(String, Vec<usize>)>,
     pub private_notes: bool,
     pub moments: Vec<String>,
     pub slides: Vec<String>,
@@ -41,6 +43,13 @@ pub struct TranscriptQuote {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ReviewedRecap {
+    pub draft_id: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Minutes {
     pub schema_version: u32,
     pub revision: Uuid,
@@ -49,6 +58,8 @@ pub struct Minutes {
     pub transcript_digest: String,
     pub title: String,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recap: Option<ReviewedRecap>,
     pub selected_notes: String,
     #[serde(default)]
     pub transcript_quotes: Vec<TranscriptQuote>,
@@ -70,6 +81,7 @@ impl Minutes {
             transcript_digest: digest(book),
             title: book.title.clone(),
             summary: String::new(),
+            recap: None,
             selected_notes: String::new(),
             transcript_quotes: Vec::new(),
             items: Vec::new(),
@@ -137,6 +149,32 @@ impl Minutes {
         } else {
             String::new()
         };
+        self.recap = selection.recap.as_ref().and_then(|(id, lines)| {
+            if id.is_empty() || lines.is_empty() {
+                return None;
+            }
+            let mut matching = annotations
+                .drafts
+                .iter()
+                .filter(|d| d.id == *id && d.version_id == book.active_version);
+            let draft = matching.next()?;
+            if matching.next().is_some() {
+                return None;
+            }
+            let selected: std::collections::BTreeSet<_> = lines.iter().copied().collect();
+            let text = draft
+                .text
+                .lines()
+                .enumerate()
+                .filter(|(i, line)| selected.contains(i) && !line.trim().is_empty())
+                .map(|(_, line)| line)
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!text.is_empty()).then(|| ReviewedRecap {
+                draft_id: id.clone(),
+                text,
+            })
+        });
         self.selected_notes = if selection.private_notes {
             annotations.notes.clone()
         } else {
@@ -171,6 +209,7 @@ impl Minutes {
 
     pub fn has_content(&self) -> bool {
         !(self.summary.trim().is_empty()
+            && self.recap.is_none()
             && self.selected_notes.trim().is_empty()
             && self.transcript_quotes.is_empty()
             && self.items.is_empty())
@@ -179,9 +218,13 @@ impl Minutes {
     /// The preview and clipboard use precisely this representation.
     pub fn text(&self, french: bool) -> String {
         let mut blocks = vec![self.title.clone()];
-        for part in [&self.summary, &self.selected_notes] {
+        for part in [
+            self.summary.as_str(),
+            self.recap.as_ref().map_or("", |r| r.text.as_str()),
+            self.selected_notes.as_str(),
+        ] {
             if !part.trim().is_empty() {
-                blocks.push(part.clone());
+                blocks.push(part.to_owned());
             }
         }
         for quote in &self.transcript_quotes {
@@ -355,6 +398,36 @@ mod tests {
             meeting_cues: Default::default(),
             slides: Vec::new(),
         }
+    }
+
+    #[test]
+    fn recap_is_opt_in_version_bound_and_frozen() {
+        let book = book();
+        let mut a = NotebookAnnotations {
+            notes: "PRIVATE".into(),
+            ..Default::default()
+        };
+        a.drafts.push(crate::NotebookDraft {
+            id: "d".into(),
+            version_id: book.active_version.clone(),
+            text: "Thursday?\nFriday.\nPRIVATE".into(),
+            ..Default::default()
+        });
+        let mut s = Selection::default();
+        assert!(!Minutes::prepare(&book, &a, "", &s).has_content());
+        s.recap = Some(("d".into(), vec![1, 1]));
+        let m = Minutes::prepare(&book, &a, "", &s);
+        a.drafts[0].version_id = "earlier".into();
+        a.drafts[0].text = "Monday".into();
+        assert!(!Minutes::prepare(&book, &a, "", &s).has_content());
+        assert_eq!(m.recap.as_ref().unwrap().text, "Friday.");
+        assert!(!m.text(false).contains("PRIVATE"));
+        s.private_notes = true;
+        assert!(
+            Minutes::prepare(&book, &a, "", &s)
+                .text(true)
+                .contains("PRIVATE")
+        );
     }
 
     #[test]

@@ -117,6 +117,9 @@ pub(super) fn checkbox(
         .flex()
         .items_center()
         .self_start()
+        .max_w_full()
+        .min_w_0()
+        .flex_shrink_0()
         .gap_2()
         .py_1()
         .rounded_md()
@@ -144,7 +147,7 @@ pub(super) fn checkbox(
                     ))
                 }),
         )
-        .child(label)
+        .child(div().min_w_0().flex_shrink(1.).child(label))
 }
 
 pub(super) fn radio(

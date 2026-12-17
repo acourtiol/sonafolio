@@ -15,6 +15,8 @@ pub(super) struct MinutesReview {
     previous: Option<Uuid>,
     writable: bool,
     advanced: bool,
+    draft: Option<usize>,
+    confirm_clipboard: bool,
 }
 
 impl MinutesReview {
@@ -25,7 +27,17 @@ impl MinutesReview {
         cx: &mut Context<Reader>,
     ) -> impl IntoElement {
         let l = language(cx);
+        let palette = crate::appearance::colors(cx);
+        let heading = |text: String| {
+            div()
+                .pt_3()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(text)
+        };
         let mut panel = div()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
             .flex()
             .flex_col()
             .gap_2()
@@ -39,6 +51,60 @@ impl MinutesReview {
                 cx,
             ));
         }
+        if let Some(i) = self.draft {
+            let draft = &self.annotations.drafts[i];
+            panel = panel
+                .child(heading(format!(
+                    "{} {}",
+                    l.text("private-recap-draft"),
+                    i + 1
+                )))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(palette.muted)
+                        .child(l.text("minutes-draft-choice")),
+                );
+            let mut list = div()
+                .id("review-recap-lines")
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .max_h(gpui::px(174.))
+                .overflow_y_scroll();
+            for (j, line) in draft
+                .text
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| !line.trim().is_empty())
+            {
+                let id = draft.id.clone();
+                list = list.child(crate::controls::checkbox(
+                    ("minutes-line", j),
+                    line.trim_start_matches('#').trim().to_owned(),
+                    self.selection
+                        .recap
+                        .as_ref()
+                        .is_some_and(|(_, lines)| lines.contains(&j)),
+                    move |r, c| {
+                        r.update_minutes(c, |selection| {
+                            let (_, lines) =
+                                selection.recap.get_or_insert_with(|| (id.clone(), vec![]));
+                            if lines.contains(&j) {
+                                lines.retain(|n| *n != j);
+                            } else {
+                                lines.push(j);
+                            }
+                        })
+                    },
+                    cx,
+                ));
+            }
+            panel = panel.child(list);
+        }
         if !self.annotations.notes.is_empty() {
             panel = panel.child(crate::controls::checkbox(
                 "minutes-private",
@@ -47,6 +113,24 @@ impl MinutesReview {
                 |r, cx| r.update_minutes(cx, |s| s.private_notes = !s.private_notes),
                 cx,
             ));
+        }
+        if self.selection.private_notes {
+            panel = panel
+                .child(
+                    div()
+                        .text_color(crate::appearance::colors(cx).warning)
+                        .child(l.text("all-notes-included")),
+                )
+                .child(
+                    div()
+                        .id("private-preview")
+                        .max_h(gpui::px(124.))
+                        .overflow_y_scroll()
+                        .child(self.preview.selected_notes.clone()),
+                );
+        }
+        if !self.annotations.entries.is_empty() {
+            panel = panel.child(heading(l.text("choose-marked-items").into()));
         }
         for (i, entry) in self.annotations.entries.iter().enumerate() {
             let id = entry.id.clone();
@@ -81,6 +165,9 @@ impl MinutesReview {
         if !self.book.transcript.is_empty() {
             let mut quotes = div()
                 .id("minutes-transcript-quotes")
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -118,10 +205,9 @@ impl MinutesReview {
                 ));
             }
             panel = panel
-                .child(l.text("include-transcript-quotes"))
+                .child(heading(l.text("include-transcript-quotes").into()))
                 .child(quotes);
         }
-        let palette = crate::appearance::colors(cx);
         let preview = l.text("outgoing-preview");
         panel = panel.child(
             div()
@@ -142,9 +228,63 @@ impl MinutesReview {
                         .text_size(gpui::px(25.))
                         .child(preview),
                 )
+                .child(
+                    div()
+                        .id("review-scope")
+                        .role(Role::Status)
+                        .text_sm()
+                        .text_color(if self.preview.selected_notes.is_empty() {
+                            palette.muted
+                        } else {
+                            palette.warning
+                        })
+                        .child(format!(
+                            "{} · {} {} · {} {} · {} {}",
+                            l.text(if self.preview.selected_notes.is_empty() {
+                                "private-excluded"
+                            } else {
+                                "all-notes-included"
+                            }),
+                            l.text("marked-count"),
+                            self.preview.items.len(),
+                            l.text("quotes-count"),
+                            self.preview.transcript_quotes.len(),
+                            l.text("lines-count"),
+                            self.preview
+                                .recap
+                                .as_ref()
+                                .map_or(0, |r| r.text.lines().count())
+                        )),
+                )
+                .when(!self.preview.summary.is_empty(), |s| {
+                    s.child(div().text_sm().child(l.text("transcript-summary")))
+                })
                 .child(div().child(self.preview.text(l.is_french()))),
         );
         if self.preview.has_content() {
+            if self.confirm_clipboard {
+                panel = panel
+                    .child(
+                        div()
+                            .id("email-clipboard-warning")
+                            .role(Role::Status)
+                            .text_color(palette.warning)
+                            .child(l.text("clipboard-warning")),
+                    )
+                    .child(button(
+                        "cancel-email",
+                        l.text("cancel").into(),
+                        |r, c| {
+                            if let Some(review) =
+                                r.export_dialog.as_mut().and_then(|d| d.minutes.as_mut())
+                            {
+                                review.confirm_clipboard = false;
+                                c.notify();
+                            }
+                        },
+                        cx,
+                    ));
+            }
             let mut formats = div().flex().flex_wrap().gap_2();
             for (i, kind) in [
                 ExportKind::Word,
@@ -177,8 +317,19 @@ impl MinutesReview {
                     ))
                     .child(button(
                         "minutes-email",
-                        l.text("draft-minutes-email").into(),
+                        l.text(if self.confirm_clipboard {
+                            "copy-open-email"
+                        } else {
+                            "draft-minutes-email"
+                        })
+                        .into(),
                         Reader::draft_reviewed_minutes_email,
+                        cx,
+                    ))
+                    .child(button(
+                        "copy-markdown-minutes",
+                        l.text("minutes-markdown").into(),
+                        |r, c| r.copy_reviewed_markdown(c),
                         cx,
                     ))
                     .when(self.advanced, |s| {
@@ -293,6 +444,29 @@ fn toggle(ids: &mut Vec<String>, id: &str) {
     }
 }
 
+enum DraftEmail {
+    Open(String),
+    ConfirmClipboard,
+    CopyAndOpen(String),
+}
+
+fn draft_email(title: &str, text: &str, confirmed: bool) -> DraftEmail {
+    let subject: String = title
+        .chars()
+        .take(200)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let base = format!("mailto:?subject={}", mailto_value(&subject));
+    let url = format!("{base}&body={}", mailto_value(text));
+    if url.len() <= 8192 {
+        DraftEmail::Open(url)
+    } else if confirmed {
+        DraftEmail::CopyAndOpen(base)
+    } else {
+        DraftEmail::ConfirmClipboard
+    }
+}
+
 fn mailto_value(value: &str) -> String {
     use std::fmt::Write;
     let mut field = String::new();
@@ -343,6 +517,9 @@ impl Reader {
         cx.spawn(async move |reader, cx| {
             let result = cx
                 .background_spawn(async move {
+                    if !minutes.matches_transcript(&Notebook::open_transcript(&session)?) {
+                        return Err(io::Error::other(locale.text("minutes-outdated")));
+                    }
                     let library = folder.open()?;
                     let path = library.reviewed_minutes_destination(minutes.revision)?;
                     sonafolio_notebook::exports::export_minutes(
@@ -423,7 +600,26 @@ impl Reader {
                             };
                             let preview =
                                 Minutes::prepare(book, &annotations, &summary, &selection);
+                            let draft = crate::notebook_extras::DraftSelection::resolve(
+                                r.recap_selection.as_ref(),
+                                book,
+                                &annotations.drafts,
+                            )
+                            .filter(|&i| {
+                                !annotations.drafts[i].id.is_empty()
+                                    && annotations
+                                        .drafts
+                                        .iter()
+                                        .filter(|d| {
+                                            d.id == annotations.drafts[i].id
+                                                && d.version_id == version
+                                        })
+                                        .count()
+                                        == 1
+                            });
                             dialog.minutes = Some(MinutesReview {
+                                draft,
+                                confirm_clipboard: false,
                                 book: book.clone(),
                                 advanced: false,
                                 annotations,
@@ -449,6 +645,7 @@ impl Reader {
 
     fn update_minutes(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Selection)) {
         if let Some(review) = self.export_dialog.as_mut().and_then(|d| d.minutes.as_mut()) {
+            review.confirm_clipboard = false;
             change(&mut review.selection);
             review.preview.select(
                 &review.book,
@@ -461,11 +658,33 @@ impl Reader {
         }
     }
 
+    fn copy_reviewed_markdown(&mut self, cx: &mut Context<Self>) {
+        let Some(review) = self.export_dialog.as_ref().and_then(|d| d.minutes.as_ref()) else {
+            return;
+        };
+        let l = language(cx);
+        if self.minutes_current(&review.preview) {
+            cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                "# {}\n",
+                review.preview.text(l.is_french())
+            )));
+            self.status = l.text("preview-copied").into();
+        } else {
+            self.status = l.text("minutes-outdated").into();
+        }
+        cx.notify();
+    }
+
     fn copy_reviewed_minutes(&mut self, plain: bool, cx: &mut Context<Self>) {
         let Some(review) = self.export_dialog.as_ref().and_then(|d| d.minutes.as_ref()) else {
             return;
         };
         let l = language(cx);
+        if !self.minutes_current(&review.preview) {
+            self.status = l.text("minutes-outdated").into();
+            cx.notify();
+            return;
+        }
         let text = review.preview.text(l.is_french());
         #[cfg(any(windows, target_os = "macos"))]
         if !plain {
@@ -496,6 +715,15 @@ impl Reader {
         cx.notify();
     }
 
+    fn minutes_current(&self, minutes: &Minutes) -> bool {
+        self.notebook
+            .as_ref()
+            .is_some_and(|book| minutes.matches_transcript(book))
+            && self.local_path.as_ref().is_none_or(|path| {
+                Notebook::open_transcript(path).is_ok_and(|book| minutes.matches_transcript(&book))
+            })
+    }
+
     fn draft_reviewed_minutes_email(&mut self, cx: &mut Context<Self>) {
         let Some(review) = self.export_dialog.as_ref().and_then(|d| d.minutes.as_ref()) else {
             return;
@@ -504,29 +732,29 @@ impl Reader {
             return;
         }
         let locale = language(cx);
-        let text = review.preview.text(locale.is_french());
-        let subject: String = review
-            .preview
-            .title
-            .chars()
-            .take(200)
-            .map(|character| {
-                if character.is_control() {
-                    ' '
-                } else {
-                    character
-                }
-            })
-            .collect();
-        let base = format!("mailto:?subject={}", mailto_value(&subject));
-        let url = format!("{base}&body={}", mailto_value(&text));
-        if url.len() <= 8_192 {
-            cx.open_url(&url);
-        } else {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-            cx.open_url(&base);
-            self.status = locale.text("minutes-copied-for-long-email").into();
+        if !self.minutes_current(&review.preview) {
+            self.status = locale.text("minutes-outdated").into();
             cx.notify();
+            return;
+        }
+        let text = review.preview.text(locale.is_french());
+        match draft_email(&review.preview.title, &text, review.confirm_clipboard) {
+            DraftEmail::Open(url) => cx.open_url(&url),
+            DraftEmail::ConfirmClipboard => {
+                if let Some(review) = self.export_dialog.as_mut().and_then(|d| d.minutes.as_mut()) {
+                    review.confirm_clipboard = true;
+                    cx.notify();
+                }
+            }
+            DraftEmail::CopyAndOpen(base) => {
+                if let Some(review) = self.export_dialog.as_mut().and_then(|d| d.minutes.as_mut()) {
+                    review.confirm_clipboard = false;
+                }
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                cx.open_url(&base);
+                self.status = locale.text("minutes-copied-for-long-email").into();
+                cx.notify();
+            }
         }
     }
 
@@ -580,6 +808,21 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_email_requires_explicit_clipboard_choice() {
+        let body = "é".repeat(1500);
+        assert!(matches!(
+            draft_email("Test", &body, false),
+            DraftEmail::ConfirmClipboard
+        ));
+        assert!(
+            matches!(draft_email("Test",&body,true),DraftEmail::CopyAndOpen(url) if url=="mailto:?subject=Test")
+        );
+        assert!(
+            matches!(draft_email("Test","Friday",false),DraftEmail::Open(url) if url.ends_with("&body=Friday"))
+        );
+    }
 
     #[test]
     fn encodes_draft_content_as_a_single_mailto_value() {

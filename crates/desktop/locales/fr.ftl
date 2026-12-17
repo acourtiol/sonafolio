@@ -2002,7 +2002,7 @@ link-open-notebook-to-series = Associer « { $title } » à cette série
 notebook-linked-to-series = Le carnet a été associé à cette série.
 could-not-link-notebook-to-series = Impossible d’associer le carnet à cette série. { $error }
 
-draft-minutes-email = Préparer un e-mail
+draft-minutes-email = Ouvrir un brouillon de courriel
 minutes-copied-for-long-email = Compte rendu copié. Collez-le dans le brouillon de l’e-mail.
 
 choose-earlier-decision = Cette décision remplace une décision antérieure…
@@ -2143,3 +2143,14 @@ ask-source = Poser une question
 return-recap = Revenir à la synthèse
 checking-outline = Recherche du plan de la réunion précédente…
 meeting-series-title = Série de réunions
+minutes-draft-choice = Seules les lignes cochées seront incluses. Vérifiez les informations privées.
+all-notes-included = Toutes les notes privées sont incluses
+private-excluded = Notes privées exclues
+choose-marked-items = Choisir les éléments marqués
+marked-count = Éléments
+quotes-count = Citations
+lines-count = Lignes de synthèse
+minutes-markdown = Copier en Markdown
+minutes-outdated = La transcription a changé ou est indisponible. Rouvrez la réunion et vérifiez le compte rendu.
+clipboard-warning = Ce message est trop long pour un lien de courriel. La copie remplacera le contenu du presse-papiers. Collez le compte rendu dans le brouillon avant l’envoi.
+copy-open-email = Copier et ouvrir le brouillon

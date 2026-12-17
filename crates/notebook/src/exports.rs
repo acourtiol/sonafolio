@@ -634,6 +634,18 @@ fn write_reviewed_html(
             escape_html(&minutes.summary)
         )?;
     }
+    if let Some(recap) = &minutes.recap {
+        writeln!(
+            output,
+            "<section><h2>{}</h2><p>{}</p></section>",
+            if french {
+                "Extraits de synthèse"
+            } else {
+                "Recap excerpts"
+            },
+            escape_html(&recap.text)
+        )?;
+    }
     if !minutes.selected_notes.trim().is_empty() {
         writeln!(
             output,
@@ -1563,6 +1575,7 @@ mod tests {
             transcript_version: "v1".into(),
             title: "Compte rendu — réunion café".into(),
             summary: "Résumé partagé: the café is open.".into(),
+            recap: None,
             selected_notes: "Échéance confirmée".into(),
             transcript_quotes: vec![crate::minutes::TranscriptQuote {
                 id: "2:0".into(),
@@ -1646,6 +1659,7 @@ mod tests {
             transcript_version: "v1".into(),
             title: "Planning <script>alert('x')</script>".into(),
             summary: "Summary <img src=x onerror=alert(1)>".into(),
+            recap: None,
             selected_notes: "Selected note <strong>text</strong>".into(),
             transcript_quotes: vec![crate::minutes::TranscriptQuote {
                 id: "2:0".into(),

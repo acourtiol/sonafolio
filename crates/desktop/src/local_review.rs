@@ -132,6 +132,7 @@ mod tests {
             transcript_digest: String::new(),
             title: "Meeting".into(),
             summary: String::new(),
+            recap: None,
             selected_notes: String::new(),
             transcript_quotes: Vec::new(),
             items: Vec::new(),
