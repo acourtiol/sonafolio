@@ -70,7 +70,12 @@ def abi(header, functions):
 
 
 def resolved_pins():
-    release = json.loads(get(f"https://api.github.com/repos/{PUBLISHER}/releases/latest"))
+    releases = json.loads(get(f"https://api.github.com/repos/{PUBLISHER}/releases?per_page=5"))
+    candidates = [row for row in releases if not row["draft"] and not row["prerelease"]
+                  and re.fullmatch(r"v\d+\.\d+\.\d+", row["tag_name"])]
+    if not candidates:
+        return dict(version=BASE, runtimes=PINS["runtimes"])
+    release = max(candidates, key=lambda row: version(row["tag_name"][1:]))
     tag = release["tag_name"]
     baseline = dict(version=BASE, runtimes=PINS["runtimes"])
     if (
@@ -131,7 +136,7 @@ def stage(platform, output, runtime):
     )
     resolved = json.loads((output / "SPEAKERS.json").read_text())
     settings = {"SONAFOLIO_SHERPA_VERSION": resolved["version"]}
-    if platform == "windows-x64":
+    if platform.startswith("windows-"):
         for key, name in [
             ("SONAFOLIO_SHERPA_ORT_SHA256", "onnxruntime.dll"),
             ("SONAFOLIO_SHERPA_ORT_SHARED_SHA256", "onnxruntime_providers_shared.dll"),

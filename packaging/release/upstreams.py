@@ -95,7 +95,9 @@ def sources():
         ("FFmpeg macOS binaries", None, macos_ffmpeg),
         ("FFmpeg Windows binaries", media, lambda: build("BtbN/FFmpeg-Builds", r"autobuild-[\d-]+", r"ffmpeg-n[\w.\-]+-win64-lgpl-shared-[\d.]+.zip")),
         ("Sherpa ONNX", "v" + json.loads((ROOT / "build/SpeakerRuntime.json").read_text())["version"],
-         lambda: release("k2-fsa/sherpa-onnx")),
+         lambda: "v" + numeric_latest(
+             r["tag_name"][1:] for r in json_at("https://api.github.com/repos/k2-fsa/sherpa-onnx/releases?per_page=5")
+             if not r["draft"] and not r["prerelease"] and re.fullmatch(r"v\d+\.\d+\.\d+", r["tag_name"]))),
         ("FastFlowLM", "v" + pin("crates/speech/src/managed_runtime/fastflowlm.rs", r'VERSION: &str = "([\d.]+)"'),
          lambda: release("ROCm/FastFlowLM")),
         ("Unsloth Windows ROCm GGML", None,

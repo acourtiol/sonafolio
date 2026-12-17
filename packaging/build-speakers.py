@@ -63,6 +63,13 @@ RUNTIME_ARCHIVE_MEMBERS = {
         "sherpa-onnx-v2.0.3-osx-arm64-shared-no-tts-lib/lib/libsherpa-onnx-c-api.dylib",
     },
 }
+for arm, x64, old, new in (
+    ("linux-arm64", "linux-x64", "linux-x64-shared-no-tts-lib", "linux-aarch64-shared-cpu-lib"),
+    ("windows-arm64", "windows-x64", "win-x64-", "win-arm64-"),
+):
+    RUNTIME_ARCHIVE_MEMBERS[arm] = {
+        member.replace(old, new) for member in RUNTIME_ARCHIVE_MEMBERS[x64]
+    }
 
 
 def fail(message: str) -> NoReturn:
@@ -73,10 +80,14 @@ def inferred_platform() -> str:
     machine = platform.machine().lower()
     if sys.platform == "win32" and machine in ("amd64", "x86_64"):
         return "windows-x64"
+    if sys.platform == "win32" and machine in ("arm64", "aarch64"):
+        return "windows-arm64"
     if sys.platform == "darwin" and machine in ("arm64", "aarch64"):
         return "macos-arm64"
     if sys.platform.startswith("linux") and machine in ("amd64", "x86_64"):
         return "linux-x64"
+    if sys.platform.startswith("linux") and machine in ("arm64", "aarch64"):
+        return "linux-arm64"
     fail(f"unsupported host platform/architecture: {sys.platform}/{machine}")
 
 
