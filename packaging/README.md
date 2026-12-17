@@ -118,7 +118,7 @@ Compatible AMD XDNA2 devices use FastFlowLM. Setup downloads the portable runtim
 
 ## Media imports and local assistant
 
-Media import can download FFmpeg and ffprobe. Sonafolio uses builds from Martin Riedl
+Automatic device setup downloads FFmpeg and ffprobe when a media decoder is missing. Keep these binaries outside installers. Sonafolio uses builds from Martin Riedl
 on Apple silicon, BtbN on Windows and FFmpeg-Builds on Linux. Linux can also use
 the system's FFmpeg installation. Assistant settings download llama.cpp for Metal
 on Apple silicon or CPU, Vulkan, CUDA or ROCm on Windows and x86-64 Linux.

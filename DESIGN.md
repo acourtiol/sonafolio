@@ -16,7 +16,13 @@ The shared palette lives in `browser/chrome/companion-ui.json`. Desktop reads it
 | Action | #9C432E | #F5A27F |
 | Live capture | #D94E41 | #FF8175 |
 
-Use the folded-paper mark and bundled Instrument Serif for the wordmark and 24px document titles. Set controls and prose in Instrument Sans. Aim for 15px text on 24px lines, semibold section labels and 12–14px metadata. Keep navigation quiet, group related actions and separate sections with spacing or a single hairline. Avoid nested decorative panels, gradients, glow and decorative AI badges.
+Use the folded-paper mark and bundled Instrument Serif for the wordmark and 27px page titles. Set controls and prose in Instrument Sans. Aim for 15px text on 24px lines, semibold section labels and 12–14px metadata. Keep navigation quiet, group related actions and separate sections with spacing or a single hairline. Avoid nested decorative panels, gradients, glow and decorative AI badges.
+
+## Desktop controls
+
+Use GPUI Base buttons, switches, selects, radio groups and popovers. Standard actions and select triggers have a 36px minimum height. Compact actions use 30px. Center controls in their parent row, allow translated labels to wrap, and use at least 44px for preference navigation rows. Place the current value and a chevron on the trailing edge.
+
+Use 19–20px semibold section headings, 16px semibold group headings and 14px medium controls. Keep the 13px time and provider below the meeting title. Give each overlapping call its own recording target. Use a labeled overflow menu for less common actions. Keep privacy and retention consequences visible. Offer supplemental help on hover and through keyboard-accessible controls.
 
 ## Layout
 

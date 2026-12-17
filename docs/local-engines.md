@@ -48,7 +48,7 @@ The local assistant uses llama.cpp to prepare briefs, draft summaries, and answe
 
 ## Media import and slide text
 
-Sonafolio uses FFmpeg and ffprobe to import media such as MP3, M4A, and video files. The app can download both tools when an import needs them. On Linux it can also use an existing system installation. [FFmpeg](https://ffmpeg.org/)
+Sonafolio uses FFmpeg and ffprobe to import media such as MP3, M4A, and video files. Automatic setup downloads both tools from the publisher when a decoder is missing. On Linux it can also use an existing system installation. [FFmpeg](https://ffmpeg.org/)
 
 Slide recognition can use Windows OCR or Apple Vision. Microsoft documents package identity as a requirement for desktop apps using the Windows OCR API. If slide recognition is unavailable on your Windows installation, select Tesseract 5 in Sonafolio and install the English and French language data you need. [Windows OCR support](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr) · [Tesseract](https://github.com/tesseract-ocr/tesseract)
 

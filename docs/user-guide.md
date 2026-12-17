@@ -6,7 +6,7 @@ This guide covers the main ways to record, review, and share a meeting. For inst
 
 Choose **New recording** to create a private notepad, add a title, check the selected audio source, and start recording. Give Sonafolio access to your microphone or system audio when your operating system asks.
 
-The recommended setup selects transcription and assistant models for the computer. Choose **Advanced options** to review individual downloads, languages, and recording sources. The **Test microphone** check shows input levels and does not save audio.
+After setup, Sonafolio downloads recommended tools and models for this computer. This can take several gigabytes. Check progress and retry downloads in **Settings → Downloads**. Automatic mode also fills in missing recommendations after an upgrade when the app is idle. You can still open recording setup while downloads run. Choose **Advanced options** to review individual downloads, languages, and recording sources. The **Test microphone** check shows input levels and does not save audio.
 
 Choose **Transcription language** in recording setup or advanced onboarding. Use **Detect language** when the language is uncertain or the meeting switches languages. For a fixed language, Sonafolio selects a compatible model. Whisper Large-v3 and Turbo offer up to 100 languages. Parakeet detects speech automatically within its 25-language coverage.
 
@@ -14,7 +14,7 @@ Use **Output language** in the assistant panel to choose the language of a summa
 
 Recordings and transcripts are saved in your local library. A new library starts in the Sonafolio folder in your home directory. You can open a different library from the app. Disk encryption depends on your operating system and storage settings.
 
-Open **Settings → General → What affects my meetings?** to review your name, spelling choices, saved voices, audio retention and connections. Your name and voice samples are separate. Changing the global vocabulary affects all meetings on this computer.
+Open **Settings → General → Meeting preferences** to review your name, vocabulary and saved voices. Find audio retention under **Recording** and connected services under **Connections**. Your name and voice samples are separate. Changing the global vocabulary affects all meetings on this computer.
 
 ## Write and review notes
 
@@ -24,6 +24,8 @@ After saving, **Notes** shows your private notes alongside decisions, actions an
 
 | Desktop shortcut | Action |
 | --- | --- |
+| Ctrl+, | Open Settings |
+| Ctrl+N | Open recording setup |
 | Ctrl+Shift+T | Toggle the live transcript, or switch between saved notes and transcript |
 | Ctrl+Shift+P | Pause or resume capture |
 | Ctrl+Shift+L | Collapse or expand the sidebar on a wide window |
@@ -34,9 +36,13 @@ On macOS use Command in place of Ctrl. The sidebar also collapses when you selec
 
 Open **Settings → Connections** and choose **Connect Google Calendar**. Google sign-in opens in your browser. Agenda reads the next 14 days of events on calendars you own. It can use event titles and details to show upcoming meetings and prepare a brief on this computer.
 
-Select an event and choose **Prepare** to open its details. Choose **Prepare on this device** to create a brief with your local assistant. **Use in new recording** adds the event and brief to a new notebook. Disconnect Calendar from **Settings → Connections**. This clears the saved credential and unsaved Agenda data. [Calendar privacy details](https://sonafolio.acourtiol.com/privacy/#google-data)
+**Today** and **Agenda** start in **Calls**. Google Meet, Zoom and Teams links identify calls. Choose **All events** for other timed appointments. When calls overlap, choose **Record** beside the one you want. The general recording button starts a separate meeting when several calls are due.
 
-You can also choose **Use a calendar link** to subscribe with a private iCalendar address. Treat that link like a password. On **Today**, turn on **Remind me before meetings** to see a reminder in the ten minutes before a timed event while Sonafolio is open.
+Choose **••• → Hide event** or **Hide series** to silence reminders and remove an item from the list on this computer. Choose **Undo hide** immediately or **Hidden** to restore it when it appears in the calendar window. Disconnecting clears those choices. Your calendar stays unchanged.
+
+Select an event title to open its details. Choose **Prepare on this device** to create a brief with your local assistant. **Use in new recording** adds the event and brief to a new notebook. Disconnect Calendar from **Settings → Connections**. This clears the saved credential and unsaved Agenda data. [Calendar privacy details](https://sonafolio.acourtiol.com/privacy/#google-data)
+
+You can also choose **Use a calendar link** to subscribe with a private iCalendar address. Treat that link like a password. On **Today**, turn on **Remind me before meetings** to see a reminder in the ten minutes before a visible call while Sonafolio is open.
 
 ## Record
 
@@ -78,9 +84,13 @@ Use **Import transcript** for timed SRT and WebVTT, text, Markdown, or supported
 
 ## Teach Sonafolio a spelling
 
-Edit a transcript line and choose **Save and review spelling**. Review the proposed changes, then choose a collection for project-specific terms or this computer for words you use across libraries. Use **Prefer this spelling** for ambiguous acronyms. A replacement rule can change other occurrences of the same words. Choose **Save spellings** to confirm.
+Correct a word in a transcript line, notes or a summary review and choose **Save & remember**. Sonafolio saves the edit and looks for a single spelling change. Ambiguous words become spelling hints. Use the regular save action to keep an edit local to that document.
 
-You can revise or remove terms in the vocabulary editor. Compatible transcription engines receive preferred spellings. Summaries, recaps and automatic meeting prep receive a short list of approved spellings found in the selected evidence. These choices do not train a model or rewrite existing drafts. Regenerate a draft to use new feedback.
+For a saved summary or minutes preview, choose **Correct spelling**, enter the original and corrected words, and select **Correct & remember**. This creates a reviewed summary revision or changes the outgoing minutes preview and saves the spelling on this device. To change a direct quote, correct the source transcript. Check the preview before sharing.
+
+For more control, edit a transcript line and choose **Save and review spelling**. Review the proposed changes, then choose a collection for project-specific terms or this computer for words you use across libraries. Use **Prefer this spelling** for ambiguous acronyms. A replacement rule can change other occurrences of the same words. Choose **Save spellings** to confirm.
+
+In **Settings → General → Vocabulary**, use **Words** to add names or phrases. New words get a star. Click the star to change their priority. In **Corrections**, enter the recurring mistake on the left and the desired spelling on the right. Press Enter or click **Add**, then **Save**. Compatible transcription engines receive preferred spellings. Summaries, recaps and automatic meeting prep receive a short list of approved spellings found in the selected evidence. These choices do not train a model or rewrite existing drafts. Regenerate a draft to use new feedback.
 
 ## Prepare, summarize, and search
 
@@ -108,7 +118,7 @@ On Linux, save a full backup ZIP and transfer it with the Drive website in your 
 
 ## Meeting companion
 
-Starting a desktop recording opens **Meeting companion** by default. Keep browsing your notebooks or Agenda in the main window. Closing the companion leaves capture running. Reopen it from the recording bar or tray. Move the window beside your call and use **Hide content** when sharing your display. The companion stays above ordinary windows on Mac and Windows. On Mac, choose **Mini companion** from the menu bar before or during a recording to hide meeting content. Use **Show content** to return to the full companion. During recording, the mini view includes microphone, pause, and stop controls.
+Starting a desktop recording opens **Meeting companion** by default. Keep browsing your notebooks or Agenda in the main window. Closing the companion leaves capture running. Reopen it from the recording bar or tray. Move the window beside your call and use **Hide content** when sharing your display. The companion stays above ordinary windows on Mac and Windows. On Mac, click the Sonafolio status icon for recording controls or choose **Meeting companion** to bring it forward over a fullscreen call. Use **Show content** to return to your notes after hiding them. In **Notes**, select text and use the formatting toolbar for emphasis, headings, lists and checklists. On narrow windows, hover over a tab icon to see its name.
 
 Use **Notes**, **Prep**, **Transcript**, **Summary**, and **Ask** while the call is visible. The transcript and assistant run on your device. Summary catches up from captured speech and refreshes while you view it. Open a timestamp to see the source. Stop saves the meeting to your local library.
 
@@ -118,9 +128,9 @@ In Chrome, the Sonafolio side panel is the companion for Google Meet, Teams web,
 
 ## External tools
 
-In **Settings → External tools (MCP)**, choose a client and the collections it may read. Access to transcripts, generated summaries, and approved minutes is separate. A notebook in several collections requires access to each one. Changes apply to the next request.
+In **Settings → Connections → MCP server**, turn on **Install and enable** (or **Enable local access** if installed). This requests the server download when needed. Select the collections and types of content to share. For meetings without a collection, check **Include recordings outside collections**. A notebook in several collections requires access to each one. Changes apply to the next request.
 
-Choose **Install MCP server**, select a separate profile per client, then **Copy client configuration**. Merge the Sonafolio entry into your local MCP client's configuration, or enter its command and arguments in the client's stdio settings. Replace any previous standalone executable path. Older named profiles remain available to review and revoke existing grants. Profiles are selected by the launcher and do not authenticate the calling app.
+Open **Setup guide** and choose **Copy JSON**. Merge the Sonafolio entry into your local MCP client’s configuration. If it has separate fields for a local stdio server, use **Copy command** and **Copy arguments**. The arguments are a JSON array. For apps with one argument per line, enter each array item separately. Once installation finishes, restart the client and ask it to list your Sonafolio meetings. All apps using this configuration share the same permissions. If older connections have separate permissions, choose **Revoke older connections** and reconnect them with the shared configuration. Disabling MCP revokes access for all configurations in this library.
 
 Clients that only accept a remote URL cannot launch this local server. Use **Copy context for AI** in a notebook to share a selected excerpt with them.
 

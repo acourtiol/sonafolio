@@ -125,3 +125,7 @@ Tested the ad-hoc signed Sonafolio 1.0.0 build from commit `1dfc624` on Apple si
 - Permission prompts interrupted automation before it could mute the microphone. For unattended tests, use synthetic frames with no audio input. For live tests, have an operator present to stop recording immediately if automation loses control.
 
 Live native preview through saved slides, transcript navigation, and per-app approval, expiry and revocation in Zoom and Teams remain unverified.
+
+## Desktop interface dependencies
+
+GPUI Base supplies desktop controls and popovers. GPUI handles application menus on macOS, where AppKit hosts the status menu built with muda through tray-icon. Calendar descriptions use [linkify](https://github.com/robinst/linkify) by Robin Stocker (MIT or Apache-2.0) to identify URL candidates. The browser bridge validates the provider and meeting identity locally.

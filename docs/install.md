@@ -48,7 +48,7 @@ sudo dnf install ./sonafolio-VERSION-1.x86_64.rpm
 
 These are standalone packages. They are not signed as an APT or RPM repository. Ask your IT team to review them if your organization requires installation from an approved package repository.
 
-Automatic captures your microphone and the default audio monitor when PulseAudio or PipeWire-Pulse provides one. The Chrome companion can capture a selected meeting tab. Install FFmpeg from your distribution's software manager to import MP3, M4A, FLAC, or video files. Automatic inference uses compatible, qualified local engines and falls back to the CPU. The Downloads settings can check for newer installers. Download the matching DEB or RPM and install it with your package manager. Recording links are available on Windows and macOS. Native presentation capture is available on Windows and macOS.
+Automatic captures your microphone and the default audio monitor when PulseAudio or PipeWire-Pulse provides one. The Chrome companion can capture a selected meeting tab. Automatic setup downloads FFmpeg for media import if a system installation is unavailable. Automatic inference uses compatible, qualified local engines and falls back to the CPU. The Downloads settings can check for newer installers. Download the matching DEB or RPM and install it with your package manager. Recording links are available on Windows and macOS. Native presentation capture is available on Windows and macOS.
 
 Linux Calendar connections use Secret Service. Start and unlock a desktop keyring before connecting a Google account.
 
