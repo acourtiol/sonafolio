@@ -29,6 +29,11 @@ use tempfile::TempDir;
 use transcript_batch::PendingEdit;
 pub(super) use transcript_batch::TranscriptBatch;
 
+enum SpellingAction {
+    Review(Vec<SpellingCandidate>),
+    Remember(String, String),
+}
+
 pub(super) struct NotesEditor {
     input: Entity<MultilineTextInput>,
     original: String,
@@ -170,10 +175,7 @@ impl CorrectionEditor {
                         .child(locale.text("remove-this-manually-added-line"))
                         .child(self.input.read(cx).value().to_owned())
                         .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_2()
+                            crate::controls::action_row()
                                 .child(button(
                                     "confirm-remove-line",
                                     locale.text("remove-line").into(),
@@ -259,7 +261,12 @@ impl CorrectionEditor {
                     timestamp(row.start_ms)
                 ));
                 if turn.len() > 1 || matching.len() > 1 {
-                    let mut choices = div().flex().flex_wrap().gap_2();
+                    let mut choices = gpui_base::RadioGroup::new("scope-speaker-options")
+                        .aria_label(locale.text("scope-speaker"))
+                        .axis(gpui::Axis::Horizontal)
+                        .flex()
+                        .flex_wrap()
+                        .gap_2();
                     let this_line = locale.text("this-line").to_owned();
                     let this_turn =
                         locale.message("this-turn", &[("value1", (turn.len()).to_string())]);
@@ -381,10 +388,7 @@ impl CorrectionEditor {
             save_label
         };
         panel.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
+            crate::controls::action_row()
                 .child(button(
                     "transcript-text-save",
                     save_label.into(),
@@ -394,7 +398,8 @@ impl CorrectionEditor {
                 .when(
                     !staging && matches!(&self.target, EditTarget::Text(row) if row.insertion_id.is_none()),
                     |row| {
-                        row.child(button(
+                        row.child(crate::spelling::save_and_remember("transcript-remember",
+                            |r,c|r.save_correction_with_review(false,true,c),cx)).child(button(
                             "transcript-save-review-spelling",
                             locale.text("save-and-review-spelling")
                                 .into(),
@@ -541,7 +546,12 @@ impl Reader {
                 .child(button(
                     "notes-save",
                     locale.text("save-notes").into(),
-                    Reader::save_edited_notes,
+                    |r, c| r.save_edited_notes(false, c),
+                    cx,
+                ))
+                .child(crate::spelling::save_and_remember(
+                    "notes-remember",
+                    |r, c| r.save_edited_notes(true, c),
                     cx,
                 ))
                 .child(button(
@@ -958,14 +968,19 @@ impl Reader {
     }
 
     pub(super) fn save_correction(&mut self, cx: &mut Context<Self>) {
-        self.save_correction_with_review(false, cx);
+        self.save_correction_with_review(false, false, cx);
     }
 
     fn save_and_review_spelling(&mut self, cx: &mut Context<Self>) {
-        self.save_correction_with_review(true, cx);
+        self.save_correction_with_review(true, false, cx);
     }
 
-    fn save_correction_with_review(&mut self, review: bool, cx: &mut Context<Self>) {
+    fn save_correction_with_review(
+        &mut self,
+        review: bool,
+        remember: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(editor) = &self.correction_editor else {
             return;
         };
@@ -981,7 +996,15 @@ impl Reader {
                     cx.notify();
                     return;
                 }
-                let review = review.then(|| learning::extract(&row.text, text.trim()));
+                let review = if remember {
+                    Some(SpellingAction::Remember(
+                        row.text.clone(),
+                        text.trim().to_owned(),
+                    ))
+                } else {
+                    review
+                        .then(|| SpellingAction::Review(learning::extract(&row.text, text.trim())))
+                };
                 self.accept_transcript_edit(
                     version,
                     language(cx).text("transcript-text-saved"),
@@ -1071,7 +1094,7 @@ impl Reader {
         version: String,
         success: &'static str,
         edit: PendingEdit,
-        review: Option<Vec<SpellingCandidate>>,
+        review: Option<SpellingAction>,
         cx: &mut Context<Self>,
     ) {
         if self.loading {
@@ -1100,7 +1123,7 @@ impl Reader {
         version: String,
         success: &'static str,
         edit: impl FnOnce(&Path, &str) -> io::Result<TextChange> + Send + 'static,
-        review: Option<Vec<SpellingCandidate>>,
+        review: Option<SpellingAction>,
         cx: &mut Context<Self>,
     ) {
         if self.loading {
@@ -1126,13 +1149,21 @@ impl Reader {
                             format!("{} {error}", locale.text("could-not-refresh-summaries"))
                         });
                     }
-                    Ok::<_, io::Error>(change)
+                    let (review, learned) = match review {
+                        Some(SpellingAction::Remember(before, after)) if change.changed => (
+                            None,
+                            Some(crate::spelling::remember_edit(&before, &after, locale)),
+                        ),
+                        Some(SpellingAction::Review(candidates)) => (Some(candidates), None),
+                        _ => (None, None),
+                    };
+                    Ok::<_, io::Error>((change, review, learned))
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
                 match result {
-                    Ok(change) => {
+                    Ok((change, review, learned)) => {
                         if staged {
                             reader.install_batch_transcript(change.notebook, cx);
                         } else {
@@ -1162,6 +1193,11 @@ impl Reader {
                         if let Some(warning) = change.warning {
                             reader.status.push(' ');
                             reader.status.push_str(&warning);
+                        }
+                        if let Some(message) = learned {
+                            reader.status.push(' ');
+                            reader.status.push_str(&message);
+                            reader.refresh_vocabulary_projection(cx);
                         }
                         if let Some(candidates) = review
                             && change.changed
@@ -1331,7 +1367,7 @@ impl Reader {
         cx.notify();
     }
 
-    fn save_edited_notes(&mut self, cx: &mut Context<Self>) {
+    fn save_edited_notes(&mut self, remember: bool, cx: &mut Context<Self>) {
         if self.loading {
             return;
         }
@@ -1350,12 +1386,20 @@ impl Reader {
         .map(|()| (edited, formatting));
         match result {
             Ok((notes, formatting)) => {
+                let learned = remember.then(|| {
+                    crate::spelling::remember_edit(&editor.original, &notes, language(cx))
+                });
                 if let Some(book) = &mut self.notebook {
                     book.notes = notes;
                     book.notes_rich = Some(formatting);
                 }
                 self.notes_editor = None;
                 self.status = language(cx).text("notes-saved").into();
+                if let Some(outcome) = learned {
+                    self.status.push(' ');
+                    self.status.push_str(&outcome);
+                    self.refresh_vocabulary_projection(cx);
+                }
             }
             Err(error) => {
                 self.status = format!(
@@ -1380,15 +1424,21 @@ impl Reader {
 
 pub(super) fn note_formatting_toolbar(
     input: Entity<MultilineTextInput>,
-    cx: &mut Context<Reader>,
+    cx: &gpui::App,
 ) -> impl IntoElement {
     let locale = language(cx);
-    let mut toolbar = div().flex().flex_wrap().gap_1().items_center().child(
-        div()
-            .text_xs()
-            .text_color(colors(cx).muted)
-            .child(locale.text("format")),
-    );
+    let mut toolbar = div()
+        .id("note-formatting")
+        .role(gpui::Role::Group)
+        .aria_label(locale.text("format"))
+        .flex()
+        .flex_wrap()
+        .gap_1()
+        .items_center()
+        .flex_shrink_0()
+        .bg(colors(cx).surface)
+        .rounded_md()
+        .p_1();
     let controls = [
         (
             "note-bold",
@@ -1477,17 +1527,25 @@ fn note_toolbar_control(
     glyph: &'static str,
     input: Entity<MultilineTextInput>,
     action: NoteToolbarAction,
-    cx: &mut Context<Reader>,
+    cx: &gpui::App,
 ) -> gpui_base::Button {
     let focus = input.focus_handle(cx);
     let mouse_focus = focus.clone();
     let palette = colors(cx);
     gpui_base::Button::new(id)
-        .accessibility_label(accessible_label)
+        .accessibility_label(accessible_label.clone())
+        .tooltip(move |_, c| {
+            c.new(|_| crate::workspace::Tooltip(accessible_label.clone()))
+                .into()
+        })
         .line_height(gpui::relative(1.3))
         .cursor_pointer()
-        .px_2()
-        .py_1()
+        .size(gpui::px(30.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(id == "note-bold", |b| b.font_weight(gpui::FontWeight::BOLD))
+        .when(id == "note-italic", |b| b.italic())
         .rounded_md()
         .text_sm()
         .hover(move |style| style.bg(palette.selected))

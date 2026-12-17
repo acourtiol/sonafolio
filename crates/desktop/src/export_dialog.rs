@@ -128,7 +128,7 @@ impl ExportDialog {
                         cx,
                     )
                 }))
-                .child(button(
+                .child(crate::back_button(
                     "export-back",
                     locale.text("back").into(),
                     Reader::close_export,
@@ -186,10 +186,7 @@ impl ExportDialog {
                 .child(locale.text("a-full-notebook-backup-includes-private-notes")),
         );
         panel.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
+            crate::controls::action_row()
                 .child(button(
                     "export-save",
                     locale.text("choose-where-to-save").into(),
@@ -210,7 +207,7 @@ impl ExportDialog {
                         cx,
                     ))
                 })
-                .child(button(
+                .child(crate::back_button(
                     "export-back",
                     locale.text("back").into(),
                     Reader::close_export,
@@ -305,10 +302,7 @@ impl ExportDialog {
         }
 
         options = options.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
+            crate::controls::action_row()
                 .child(button(
                     "export-markers",
                     if self.options.include_markers {
@@ -427,17 +421,14 @@ impl NotebookShare {
                 )
             })
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
+                crate::controls::action_row()
                     .child(button(
                         "save-notebook-zip",
                         locale.text("save-notebook-zip").into(),
                         Reader::save_export,
                         cx,
                     ))
-                    .child(button(
+                    .child(crate::back_button(
                         "close-notebook-share",
                         locale.text("back").into(),
                         Reader::close_export,
@@ -481,10 +472,7 @@ impl Reader {
                 )
                 .child(editor.clone())
                 .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
+                    crate::controls::action_row()
                         .child(button(
                             "save-export-filename",
                             locale.text("save-filename-template").into(),

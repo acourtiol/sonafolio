@@ -17,6 +17,8 @@ pub(super) struct MinutesReview {
     advanced: bool,
     draft: Option<usize>,
     confirm_clipboard: bool,
+    correction: Option<crate::spelling::QuickCorrection>,
+    rules: Vec<sonafolio_notebook::vocabulary::Corrections>,
 }
 
 impl MinutesReview {
@@ -262,6 +264,27 @@ impl MinutesReview {
                 .child(div().child(self.preview.text(l.is_french()))),
         );
         if self.preview.has_content() {
+            if let Some(form) = &self.correction {
+                panel = panel
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(palette.muted)
+                            .child(l.text("quick-minutes")),
+                    )
+                    .child(form.render(
+                        Reader::correct_minutes,
+                        |r, c| r.toggle_minutes_correction(false, c),
+                        cx,
+                    ));
+            } else if self.writable {
+                panel = panel.child(button(
+                    "minutes-correct",
+                    l.text("quick-correct").into(),
+                    |r, c| r.toggle_minutes_correction(true, c),
+                    cx,
+                ));
+            }
             if self.confirm_clipboard {
                 panel = panel
                     .child(
@@ -305,10 +328,7 @@ impl MinutesReview {
                 ));
             }
             panel = panel.when(self.advanced, |s| s.child(formats)).child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
+                crate::controls::action_row()
                     .child(crate::workspace::primary(
                         "minutes-copy",
                         l.text("copy-for-email-or-google-docs").into(),
@@ -351,11 +371,7 @@ impl MinutesReview {
                 && let Some(folder) = shared
             {
                 panel = panel.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
+                    crate::controls::action_row()
                         .child(button(
                             "minutes-save-to-shared",
                             l.text("save-html-to-shared-folder").into(),
@@ -427,13 +443,44 @@ impl MinutesReview {
                     },
                 )
             });
-        panel.child(button(
+        panel.child(crate::back_button(
             "minutes-back",
             l.text("back").into(),
             Reader::close_export,
             cx,
         ))
     }
+}
+
+// Quotes and their speaker labels are validated against the source transcript.
+fn correct_preview(
+    minutes: &mut Minutes,
+    rule: &sonafolio_notebook::vocabulary::Corrections,
+) -> bool {
+    let mut changed = false;
+    let mut replace = |value: &mut String| {
+        let next = rule.apply(value);
+        if next != *value {
+            *value = next.into_owned();
+            changed = true;
+        }
+    };
+    replace(&mut minutes.title);
+    replace(&mut minutes.summary);
+    replace(&mut minutes.selected_notes);
+    if let Some(recap) = &mut minutes.recap {
+        replace(&mut recap.text);
+    }
+    for item in &mut minutes.items {
+        replace(&mut item.text);
+        if let Some(owner) = &mut item.owner {
+            replace(owner);
+        }
+    }
+    if changed {
+        minutes.revision = Uuid::new_v4();
+    }
+    changed
 }
 
 fn toggle(ids: &mut Vec<String>, id: &str) {
@@ -620,6 +667,8 @@ impl Reader {
                             dialog.minutes = Some(MinutesReview {
                                 draft,
                                 confirm_clipboard: false,
+                                correction: None,
+                                rules: Vec::new(),
                                 book: book.clone(),
                                 advanced: false,
                                 annotations,
@@ -643,6 +692,75 @@ impl Reader {
         .detach();
     }
 
+    fn toggle_minutes_correction(&mut self, open: bool, cx: &mut Context<Self>) {
+        if let Some(review) = self.export_dialog.as_mut().and_then(|d| d.minutes.as_mut()) {
+            review.correction = open.then(|| crate::spelling::QuickCorrection::new(cx));
+            cx.notify();
+        }
+    }
+
+    fn correct_minutes(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        let Some(review) = self.export_dialog.as_mut().and_then(|d| d.minutes.as_mut()) else {
+            return;
+        };
+        let Some(form) = &review.correction else {
+            return;
+        };
+        if !review.writable {
+            return;
+        }
+        let l = language(cx);
+        let (request, rule) = match form.rule(cx) {
+            Ok(pair) => pair,
+            Err(message) => {
+                self.status = message;
+                cx.notify();
+                return;
+            }
+        };
+        let mut next = review.preview.clone();
+        if !correct_preview(&mut next, &rule) {
+            self.status = l.text("quick-no-match").into();
+            cx.notify();
+            return;
+        }
+        match crate::spelling::remember_request(&request, l) {
+            Ok(message) => {
+                review.preview = next;
+                review.confirm_clipboard = false;
+                review.rules.push(rule);
+                review.correction = None;
+                self.status = message;
+                self.refresh_vocabulary_projection(cx);
+            }
+            Err(error) => self.status = l.message("quick-error", &[("error", error.to_string())]),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_minutes_projection(&mut self, book: &Notebook) {
+        if let Some(review) = self.export_dialog.as_mut().and_then(|d| d.minutes.as_mut())
+            && !review.rules.is_empty()
+            && review.book.id == book.id
+            && review.book.active_version == book.active_version
+        {
+            review.book = book.clone();
+            review.preview = Minutes::prepare(
+                book,
+                &review.annotations,
+                &review.summary,
+                &review.selection,
+            );
+            for rule in &review.rules {
+                correct_preview(&mut review.preview, rule);
+            }
+            review.confirm_clipboard = false;
+        }
+    }
+
     fn update_minutes(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Selection)) {
         if let Some(review) = self.export_dialog.as_mut().and_then(|d| d.minutes.as_mut()) {
             review.confirm_clipboard = false;
@@ -653,6 +771,10 @@ impl Reader {
                 &review.summary,
                 &review.selection,
             );
+            review.preview.title = review.book.title.clone();
+            for rule in &review.rules {
+                correct_preview(&mut review.preview, rule);
+            }
             self.status.clear();
             cx.notify();
         }
@@ -808,6 +930,42 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spelling_changes_the_outgoing_copy_and_preserves_quote_provenance() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path();
+        std::fs::write(
+            path.join("session.json"),
+            r#"{"schemaVersion":4,"id":"meeting","endedAtUtc":"2026-01-01T10:00:00Z"}"#,
+        )
+        .unwrap();
+        std::fs::write(path.join("transcript.jsonl"),r#"{"seq":1,"kind":"segment","source":"Local","startMs":5,"endMs":20,"text":"Polariss"}"#).unwrap();
+        let book = Notebook::open(path).unwrap();
+        let selection = Selection {
+            summary: true,
+            transcript_quotes: vec![quote_id(&book.transcript[0])],
+            ..Default::default()
+        };
+        let mut minutes = Minutes::prepare(
+            &book,
+            &NotebookAnnotations::default(),
+            "Polariss update",
+            &selection,
+        );
+        let old = minutes.revision;
+        let mut vocabulary = sonafolio_notebook::matters::MatterVocabulary::default();
+        vocabulary
+            .corrections
+            .insert("Polariss".into(), "Polaris".into());
+        let rule = sonafolio_notebook::vocabulary::Corrections::with_global(Some(&vocabulary), &[]);
+        assert!(correct_preview(&mut minutes, &rule));
+        assert_ne!(minutes.revision, old);
+        assert_eq!(minutes.summary, "Polaris update");
+        assert_eq!(minutes.transcript_quotes[0].text, "Polariss");
+        assert!(minutes.matches_transcript(&book));
+        assert!(!correct_preview(&mut minutes, &rule));
+    }
 
     #[test]
     fn long_email_requires_explicit_clipboard_choice() {

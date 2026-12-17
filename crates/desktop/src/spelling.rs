@@ -20,6 +20,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod quick;
+pub(super) use quick::{QuickCorrection, remember_edit, remember_request, save_and_remember};
+
 pub(super) struct SpellingReview {
     version: String,
     saved_line: TranscriptRow,
@@ -497,6 +500,7 @@ impl Reader {
                     reader.list =
                         ListState::new(next.transcript.len(), ListAlignment::Top, px(240.));
                 }
+                reader.refresh_minutes_projection(&next);
                 reader.notebook = Some(next);
                 reader.select(selection, cx);
                 cx.notify();

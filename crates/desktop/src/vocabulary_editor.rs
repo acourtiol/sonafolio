@@ -16,6 +16,8 @@ pub(super) struct VocabularyEditor {
     pub(super) scope: VocabularyScope,
     pub(super) baseline: MatterVocabulary,
     pub(super) vocabulary: MatterVocabulary,
+    corrections: bool,
+    hint: Option<&'static str>,
     term: Entity<TextEntry>,
     heard: Entity<TextEntry>,
     replace: Entity<TextEntry>,
@@ -31,6 +33,8 @@ impl VocabularyEditor {
             scope,
             baseline: vocabulary.clone(),
             vocabulary,
+            corrections: false,
+            hint: None,
             term: cx.new(|cx| TextEntry::localized(cx.focus_handle(), "name-or-expression")),
             heard: cx.new(|cx| TextEntry::localized(cx.focus_handle(), "as-transcribed")),
             replace: cx.new(|cx| TextEntry::localized(cx.focus_handle(), "replace-with")),
@@ -43,165 +47,290 @@ impl VocabularyEditor {
 
     pub(super) fn render(&self, cx: &mut Context<Reader>) -> impl IntoElement {
         let t = language(cx);
-        let (save_id, cancel_id, save_label, cancel_label, save, cancel, add_preferred) =
-            match self.scope {
-                VocabularyScope::Collection => (
-                    "save-collection-vocabulary",
-                    "cancel-collection-vocabulary",
-                    t.text("save-vocabulary"),
-                    t.text("cancel"),
-                    Reader::save_collection_vocabulary as fn(&mut Reader, &mut Context<Reader>),
-                    Reader::cancel_collection_vocabulary as fn(&mut Reader, &mut Context<Reader>),
-                    Reader::add_preferred_vocabulary_term as fn(&mut Reader, &mut Context<Reader>),
-                ),
-                VocabularyScope::Global => (
-                    "save-global-vocabulary",
-                    "cancel-global-vocabulary",
-                    t.text("save-changes"),
-                    t.text("cancel"),
-                    Reader::save_global_vocabulary as fn(&mut Reader, &mut Context<Reader>),
-                    Reader::cancel_global_vocabulary as fn(&mut Reader, &mut Context<Reader>),
-                    Reader::add_preferred_vocabulary_term as fn(&mut Reader, &mut Context<Reader>),
-                ),
-            };
-        let corrections_id = if self.scope == VocabularyScope::Collection {
-            "add-collection-correction"
-        } else {
-            "add-global-correction"
-        };
-        let remove_correction_id = if self.scope == VocabularyScope::Collection {
-            "remove-collection-correction"
-        } else {
-            "remove-global-correction"
-        };
+        let p = crate::appearance::colors(cx);
+        let collection = self.scope == VocabularyScope::Collection;
         let mut panel = div()
-            .id(match self.scope {
-                VocabularyScope::Collection => "edit-collection-vocabulary",
-                VocabularyScope::Global => "edit-global-vocabulary",
+            .id(if collection {
+                "edit-collection-vocabulary"
+            } else {
+                "edit-global-vocabulary"
             })
             .flex()
             .flex_col()
             .gap_3()
             .min_h_0()
             .flex_1()
-            .overflow_y_scroll()
+            .overflow_y_scroll();
+        let mut modes = gpui_base::RadioGroup::new("vocabulary-mode")
+            .aria_label(t.text("vocabulary"))
+            .axis(gpui::Axis::Horizontal)
+            .flex()
+            .items_center()
+            .gap_2();
+        for (index, key) in ["vocab-words", "vocab-corrections"].into_iter().enumerate() {
+            let corrections = index == 1;
+            modes = modes.child(crate::controls::radio(
+                ("vocabulary-mode-option", index),
+                t.text(key),
+                self.corrections == corrections,
+                move |r, c| {
+                    if let Some(editor) = r.vocabulary_editor_mut() {
+                        editor.corrections = corrections;
+                        editor.hint = None;
+                        c.notify();
+                    }
+                },
+                cx,
+            ));
+        }
+        let mut header = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(modes)
+            .child(crate::controls::help(
+                "vocabulary-help",
+                t.text(if collection {
+                    "names-and-expressions-help-transcription-recognize-the"
+                } else {
+                    "these-terms-and-spelling-corrections-apply-to"
+                }),
+                cx,
+            ));
+        if collection || self.is_dirty() {
+            header = header
+                .child(div().flex_1())
+                .when(self.is_dirty(), |row| {
+                    row.child(crate::workspace::primary(
+                        "vocabulary-save",
+                        t.text("save").into(),
+                        move |r, c| {
+                            if collection {
+                                r.save_collection_vocabulary(c)
+                            } else {
+                                r.save_global_vocabulary(c)
+                            }
+                        },
+                        cx,
+                    ))
+                })
+                .child(button(
+                    "vocabulary-cancel",
+                    t.text(if self.is_dirty() { "cancel" } else { "done" })
+                        .into(),
+                    move |r, c| {
+                        if collection {
+                            r.cancel_collection_vocabulary(c)
+                        } else {
+                            r.cancel_global_vocabulary(c)
+                        }
+                    },
+                    cx,
+                ));
+        }
+        panel = panel
+            .child(header)
             .child(
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(button(save_id, save_label.into(), save, cx))
-                    .child(button(cancel_id, cancel_label.into(), cancel, cx)),
-            )
-            .child(match self.scope {
-                VocabularyScope::Collection => {
-                    t.text("names-and-expressions-help-transcription-recognize-the")
+                    .text_sm()
+                    .text_color(p.muted)
+                    .child(t.text(if self.corrections {
+                        "vocab-correction-example"
+                    } else {
+                        "vocab-word-example"
+                    })),
+            );
+        let field =
+            |input: &Entity<TextEntry>| div().flex_1().min_w(gpui::px(135.)).child(input.clone());
+        let mut inputs = div()
+            .id("vocabulary-inputs")
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .on_key_down(cx.listener(|r, e: &gpui::KeyDownEvent, _, c| {
+                if e.keystroke.key == "enter" {
+                    r.add_vocabulary_entry(c);
+                    c.stop_propagation();
                 }
-                VocabularyScope::Global => t.text("these-terms-and-spelling-corrections-apply-to"),
-            });
-        panel = panel.child(self.term.clone()).child(
+            }));
+        inputs = if self.corrections {
+            inputs
+                .child(field(&self.heard))
+                .child("→")
+                .child(field(&self.replace))
+        } else {
+            inputs.child(field(&self.term))
+        };
+        panel = panel.child(
             div()
                 .flex()
-                .flex_wrap()
+                .items_center()
                 .gap_2()
+                .child(inputs.flex_1().min_w_0())
                 .child(button(
-                    match self.scope {
-                        VocabularyScope::Collection => "add-collection-term",
-                        VocabularyScope::Global => "add-global-term",
-                    },
-                    t.text("add-term").into(),
-                    move |reader, cx| reader.add_vocabulary_term(false, cx),
-                    cx,
-                ))
-                .child(button(
-                    match self.scope {
-                        VocabularyScope::Collection => "add-collection-preferred-term",
-                        VocabularyScope::Global => "add-global-preferred-term",
-                    },
-                    t.text("prefer-this-spelling").into(),
-                    add_preferred,
+                    "vocab-add",
+                    t.text("add").into(),
+                    Reader::add_vocabulary_entry,
                     cx,
                 )),
         );
-
-        for (preferred, title, items, button_id) in [
-            (
-                true,
-                t.text("preferred-spellings"),
-                &self.vocabulary.preferred_terms,
-                match self.scope {
-                    VocabularyScope::Collection => "remove-preferred-term",
-                    VocabularyScope::Global => "remove-global-preferred-term",
-                },
-            ),
-            (
-                false,
-                t.text("terms"),
-                &self.vocabulary.terms,
-                match self.scope {
-                    VocabularyScope::Collection => "remove-term",
-                    VocabularyScope::Global => "remove-global-term",
-                },
-            ),
-        ] {
-            if items.is_empty() {
-                continue;
-            }
-            let mut list = div().flex().flex_col().gap_2().child(title);
-            for (index, item) in items.iter().enumerate() {
-                list = list.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(item.clone())
-                        .child(button(
-                            (button_id, index),
-                            t.text("remove").into(),
-                            move |reader, cx| reader.remove_vocabulary_term(preferred, index, cx),
-                            cx,
-                        )),
-                );
-            }
-            panel = panel.child(list);
-        }
-        panel = panel
-            .child(
-                div()
-                    .id(match self.scope {
-                        VocabularyScope::Collection => "vocabulary-corrections",
-                        VocabularyScope::Global => "global-vocabulary-corrections",
-                    })
-                    .role(Role::Heading)
-                    .aria_level(3)
-                    .child(t.text("spelling-corrections")),
-            )
-            .child(self.heard.clone())
-            .child(self.replace.clone())
-            .child(button(
-                corrections_id,
-                t.text("add-correction").into(),
-                Reader::add_vocabulary_correction,
-                cx,
-            ));
-        for (index, (heard, replace)) in self.vocabulary.corrections.iter().enumerate() {
-            let key = heard.clone();
+        if let Some(hint) = self.hint {
             panel = panel.child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(format!("{heard} → {replace}"))
-                    .child(button(
-                        (remove_correction_id, index),
-                        t.text("remove").into(),
-                        move |reader, cx| reader.remove_vocabulary_correction(&key, cx),
-                        cx,
-                    )),
+                    .id("vocab-feedback")
+                    .role(Role::Status)
+                    .text_sm()
+                    .text_color(p.warning)
+                    .child(t.text(hint)),
             );
         }
-        panel
+        let row = || {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .py_1()
+                .border_b_1()
+                .border_color(p.border)
+                .text_sm()
+        };
+        let cell = |text: &str| div().flex_1().min_w_0().child(text.to_owned());
+        let mut list = div().flex().flex_col();
+        if self.corrections {
+            for (index, (heard, replace)) in self.vocabulary.corrections.iter().enumerate() {
+                let key = heard.clone();
+                list = list.child(
+                    row()
+                        .child(cell(heard))
+                        .child("→")
+                        .child(cell(replace))
+                        .child(
+                            crate::secondary_button(
+                                ("vocab-remove-correction", index),
+                                t.text("remove").into(),
+                                move |r, c| {
+                                    if let Some(editor) = r.vocabulary_editor_mut() {
+                                        editor.vocabulary.corrections.remove(&key);
+                                        editor.hint = None;
+                                        c.notify();
+                                    }
+                                },
+                                cx,
+                            )
+                            .accessibility_label(format!(
+                                "{} {heard} → {replace}",
+                                t.text("remove")
+                            )),
+                        ),
+                );
+            }
+        } else {
+            for (index, term) in self.vocabulary.terms.iter().enumerate() {
+                let preferred = self
+                    .vocabulary
+                    .preferred_terms
+                    .iter()
+                    .any(|entry| entry.eq_ignore_ascii_case(term));
+                let label = t.text(if preferred {
+                    "vocab-unstar"
+                } else {
+                    "vocab-star"
+                });
+                let star = crate::workspace::action(
+                    ("vocab-star", index),
+                    format!("{label} · {term}"),
+                    move |r, c| {
+                        if let Some(editor) = r.vocabulary_editor_mut() {
+                            set_preferred(&mut editor.vocabulary, index, !preferred);
+                            editor.hint = None;
+                            c.notify();
+                        }
+                    },
+                    cx,
+                )
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(gpui::px(30.))
+                .rounded_md()
+                .text_color(if preferred { p.accent } else { p.muted })
+                .hover(|s| s.bg(p.selected))
+                .focus_visible(|s| s.bg(p.selected))
+                .tooltip(move |_, c| c.new(|_| crate::workspace::Tooltip(label.into())).into())
+                .child(if preferred { "★" } else { "☆" });
+                list = list.child(
+                    row().child(star).child(cell(term)).child(
+                        crate::secondary_button(
+                            ("vocab-remove", index),
+                            t.text("remove").into(),
+                            move |r, c| {
+                                if let Some(editor) = r.vocabulary_editor_mut()
+                                    && index < editor.vocabulary.terms.len()
+                                {
+                                    set_preferred(&mut editor.vocabulary, index, false);
+                                    editor.vocabulary.terms.remove(index);
+                                    editor.hint = None;
+                                    c.notify();
+                                }
+                            },
+                            cx,
+                        )
+                        .accessibility_label(format!("{} {term}", t.text("remove"))),
+                    ),
+                );
+            }
+        }
+        panel.child(list)
     }
+}
+
+fn set_preferred(vocabulary: &mut MatterVocabulary, index: usize, preferred: bool) {
+    if let Some(term) = vocabulary.terms.get(index) {
+        vocabulary
+            .preferred_terms
+            .retain(|entry| !entry.eq_ignore_ascii_case(term));
+        if preferred {
+            vocabulary.preferred_terms.push(term.clone());
+        }
+    }
+}
+
+fn add_word(vocabulary: &mut MatterVocabulary, term: &str) -> Result<(), &'static str> {
+    let term = term.trim();
+    if term.is_empty() {
+        return Err("vocab-word-required");
+    }
+    if vocabulary
+        .terms
+        .iter()
+        .any(|existing| existing.to_lowercase() == term.to_lowercase())
+    {
+        return Err("vocab-duplicate");
+    }
+    vocabulary.terms.push(term.to_owned());
+    let index = vocabulary.terms.len() - 1;
+    set_preferred(vocabulary, index, true);
+    Ok(())
+}
+
+fn add_correction(
+    vocabulary: &mut MatterVocabulary,
+    heard: &str,
+    replace: &str,
+) -> Result<(), &'static str> {
+    let (heard, replace) = (heard.trim(), replace.trim());
+    if heard.is_empty() || replace.is_empty() || heard == replace {
+        return Err("vocab-correction-required");
+    }
+    vocabulary
+        .corrections
+        .retain(|term, _| term.to_lowercase() != heard.to_lowercase());
+    vocabulary
+        .corrections
+        .insert(heard.to_owned(), replace.to_owned());
+    Ok(())
 }
 
 impl Reader {
@@ -216,87 +345,29 @@ impl Reader {
         }
     }
 
-    fn add_vocabulary_term(&mut self, preferred: bool, cx: &mut Context<Self>) {
+    fn add_vocabulary_entry(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.vocabulary_editor_mut() else {
             return;
         };
-        let term = editor.term.read(cx).value().trim().to_owned();
-        if term.is_empty() {
-            return;
-        }
-        let list = if preferred {
-            &mut editor.vocabulary.preferred_terms
+        let result = if editor.corrections {
+            add_correction(
+                &mut editor.vocabulary,
+                editor.heard.read(cx).value(),
+                editor.replace.read(cx).value(),
+            )
         } else {
-            &mut editor.vocabulary.terms
+            add_word(&mut editor.vocabulary, editor.term.read(cx).value())
         };
-        if !list
-            .iter()
-            .any(|existing| existing.eq_ignore_ascii_case(&term))
-        {
-            list.push(term.clone());
-        }
-        if preferred
-            && !editor
-                .vocabulary
-                .terms
-                .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(&term))
-        {
-            editor.vocabulary.terms.push(term);
-        }
-        editor.term.update(cx, |input, cx| input.clear(cx));
-        cx.notify();
-    }
-
-    fn add_preferred_vocabulary_term(&mut self, cx: &mut Context<Self>) {
-        self.add_vocabulary_term(true, cx);
-    }
-
-    fn remove_vocabulary_term(&mut self, preferred: bool, index: usize, cx: &mut Context<Self>) {
-        let Some(editor) = self.vocabulary_editor_mut() else {
-            return;
-        };
-        let list = if preferred {
-            &mut editor.vocabulary.preferred_terms
-        } else {
-            &mut editor.vocabulary.terms
-        };
-        if index < list.len() {
-            let removed = list.remove(index);
-            if !preferred {
-                editor
-                    .vocabulary
-                    .preferred_terms
-                    .retain(|term| !term.eq_ignore_ascii_case(&removed));
+        editor.hint = result.err();
+        if result.is_ok() {
+            if editor.corrections {
+                editor.heard.update(cx, |field, c| field.clear(c));
+                editor.replace.update(cx, |field, c| field.clear(c));
+            } else {
+                editor.term.update(cx, |field, c| field.clear(c));
             }
-            cx.notify();
         }
-    }
-
-    fn add_vocabulary_correction(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.vocabulary_editor_mut() else {
-            return;
-        };
-        let heard = editor.heard.read(cx).value().trim().to_owned();
-        let replace = editor.replace.read(cx).value().trim().to_owned();
-        if heard.is_empty() || replace.is_empty() {
-            return;
-        }
-        editor
-            .vocabulary
-            .corrections
-            .retain(|term, _| term.to_lowercase() != heard.to_lowercase());
-        editor.vocabulary.corrections.insert(heard, replace);
-        editor.heard.update(cx, |input, cx| input.clear(cx));
-        editor.replace.update(cx, |input, cx| input.clear(cx));
         cx.notify();
-    }
-
-    fn remove_vocabulary_correction(&mut self, term: &str, cx: &mut Context<Self>) {
-        if let Some(editor) = self.vocabulary_editor_mut() {
-            editor.vocabulary.corrections.remove(term);
-            cx.notify();
-        }
     }
 
     pub(super) fn edit_global_vocabulary(&mut self, cx: &mut Context<Self>) {
@@ -357,8 +428,12 @@ impl Reader {
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
                 match result {
-                    Ok(_) => {
-                        reader.global_vocabulary_editor = None;
+                    Ok(saved) => {
+                        if let Some(editor) = reader.global_vocabulary_editor.as_mut() {
+                            editor.baseline = saved.clone();
+                            editor.vocabulary = saved;
+                            editor.hint = None;
+                        }
                         reader.global_vocabulary_message.clear();
                         reader.refresh_vocabulary_projection(cx);
                     }
@@ -388,8 +463,38 @@ impl Reader {
         if self.loading {
             return;
         }
-        self.global_vocabulary_editor = None;
+        if let Some(editor) = self.global_vocabulary_editor.as_mut() {
+            editor.vocabulary = editor.baseline.clone();
+            editor.hint = None;
+        }
         self.global_vocabulary_message.clear();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn one_word_with_optional_preference() {
+        let mut v = MatterVocabulary::default();
+        add_word(&mut v, "  Northstar ").unwrap();
+        assert!(add_word(&mut v, "NORTHSTAR").is_err());
+        assert_eq!(v.terms, ["Northstar"]);
+        assert_eq!(v.preferred_terms, v.terms);
+        set_preferred(&mut v, 0, false);
+        assert!(v.preferred_terms.is_empty());
+        assert_eq!(v.terms, ["Northstar"]);
+    }
+    #[test]
+    fn correction_preserves_casing_and_replaces_the_existing_rule() {
+        let mut v = MatterVocabulary::default();
+        assert!(add_correction(&mut v, "same", "same").is_err());
+        assert!(add_correction(&mut v, "", "text").is_err());
+        add_correction(&mut v, "gpui", "Gpui").unwrap();
+        add_correction(&mut v, " Gpui ", "GPUI").unwrap();
+        assert_eq!(v.corrections.len(), 1);
+        assert_eq!(v.corrections["Gpui"], "GPUI");
+        assert!(v.terms.is_empty());
     }
 }

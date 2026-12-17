@@ -28,6 +28,7 @@ pub(super) struct AssistantPanel {
     selected: usize,
     job: Option<Job>,
     review: Option<Review>,
+    correction: Option<crate::spelling::QuickCorrection>,
     generate_on_open: bool,
 }
 
@@ -119,6 +120,7 @@ impl AssistantPanel {
             selected: 0,
             job: None,
             review: None,
+            correction: None,
             generate_on_open: false,
         }
     }
@@ -144,6 +146,7 @@ impl AssistantPanel {
     }
 
     pub fn close_view(&mut self) {
+        self.correction = None;
         self.source = None;
         self.job = None;
         self.review = None;
@@ -222,14 +225,16 @@ impl AssistantPanel {
             return panel
                 .child(locale.text("save-the-changes-in-your-text-editor"))
                 .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
+                    crate::controls::action_row()
                         .child(button(
                             "summary-review-save",
                             locale.text("save-reviewed-revision").into(),
-                            Reader::save_summary_review,
+                            |r, c| r.save_summary_review(false, c),
+                            cx,
+                        ))
+                        .child(crate::spelling::save_and_remember(
+                            "summary-remember",
+                            |r, c| r.save_summary_review(true, c),
                             cx,
                         ))
                         .child(button(
@@ -246,7 +251,7 @@ impl AssistantPanel {
                         )),
                 );
         }
-        let mut actions = div().flex().flex_wrap().gap_2();
+        let mut actions = crate::controls::action_row();
         let mut preview = None;
         if let Some(job) = &self.job {
             let progress = job
@@ -273,7 +278,7 @@ impl AssistantPanel {
                 cx,
             ));
         } else {
-            actions = actions.child(button(
+            actions = actions.child(crate::back_button(
                 "summary-back",
                 source.origin.back_label(language(cx)).into(),
                 Reader::hide_summary,
@@ -340,6 +345,7 @@ impl AssistantPanel {
                 ),
                 move |reader, cx| {
                     if reader.assistant.selected != index {
+                        reader.assistant.correction = None;
                         reader.assistant.selected = index;
                         cx.notify();
                     }
@@ -354,14 +360,34 @@ impl AssistantPanel {
             cx,
         ));
         if writable && self.summaries.get(self.selected).is_some() {
-            versions = versions.child(button(
-                "summary-review",
-                language(cx).text("review-summary").into(),
-                Reader::review_summary,
+            versions = versions
+                .child(button(
+                    "summary-correct",
+                    language(cx).text("quick-correct").into(),
+                    |r, c| {
+                        r.assistant.correction = Some(crate::spelling::QuickCorrection::new(c));
+                        c.notify();
+                    },
+                    cx,
+                ))
+                .child(button(
+                    "summary-review",
+                    language(cx).text("review-summary").into(),
+                    Reader::review_summary,
+                    cx,
+                ));
+        }
+        panel = panel.child(versions);
+        if let Some(correction) = &self.correction {
+            panel = panel.child(correction.render(
+                Reader::correct_summary,
+                |r, c| {
+                    r.assistant.correction = None;
+                    c.notify();
+                },
                 cx,
             ));
         }
-        panel = panel.child(versions);
         if let Some(version) = self.summaries.get(self.selected) {
             if let Some(source) = &version.revised_from {
                 let label = language(cx)
@@ -710,6 +736,7 @@ impl Reader {
         };
         match TextDraft::new("meeting-summary.txt", &summary.content_markdown, None) {
             Ok(draft) => {
+                self.assistant.correction = None;
                 self.assistant.review = Some(Review {
                     source: summary.id.clone(),
                     draft: Arc::new(draft),
@@ -743,7 +770,71 @@ impl Reader {
         }
     }
 
-    fn save_summary_review(&mut self, cx: &mut Context<Self>) {
+    fn correct_summary(&mut self, cx: &mut Context<Self>) {
+        if self.loading || self.assistant.generating() {
+            return;
+        }
+        let (Some(source), Some(summary), Some(form)) = (
+            &self.assistant.source,
+            self.assistant.summaries.get(self.assistant.selected),
+            &self.assistant.correction,
+        ) else {
+            return;
+        };
+        if !source.writable {
+            return;
+        }
+        let locale = language(cx);
+        let (request, rule) = match form.rule(cx) {
+            Ok(pair) => pair,
+            Err(message) => {
+                self.status = message;
+                cx.notify();
+                return;
+            }
+        };
+        let edited = rule.apply(&summary.content_markdown);
+        if edited == summary.content_markdown {
+            self.status = locale.text("quick-no-match").into();
+            cx.notify();
+            return;
+        }
+        let edited = edited.into_owned();
+        let original = summary.content_markdown.clone();
+        let path = source.path.clone();
+        let id = summary.id.clone();
+        self.loading = true;
+        cx.notify();
+        cx.spawn(async move |reader, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let versions = SummaryStore::save_review(&path, &id, &original, &edited)?;
+                    let learned = crate::spelling::remember_request(&request, locale)
+                        .unwrap_or_else(|e| {
+                            locale.message("quick-error", &[("error", e.to_string())])
+                        });
+                    Ok::<_, SummaryError>((versions, learned))
+                })
+                .await;
+            _ = reader.update(cx, |r, c| {
+                r.loading = false;
+                match result {
+                    Ok((versions, message)) => {
+                        r.assistant.correction = None;
+                        r.assistant.selected = versions.len().saturating_sub(1);
+                        r.assistant.summaries = versions;
+                        r.status = format!("{} {message}", locale.text("reviewed-revision-saved"));
+                        r.refresh_vocabulary_projection(c);
+                    }
+                    Err(e) => r.status = assistant_error(&e, locale),
+                }
+                c.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_summary_review(&mut self, remember: bool, cx: &mut Context<Self>) {
         if self.loading {
             return;
         }
@@ -753,6 +844,7 @@ impl Reader {
         let path = source.path.clone();
         let draft = Arc::clone(&review.draft);
         let source = review.source.clone();
+        let locale = language(cx);
         self.loading = true;
         self.status.clear();
         cx.notify();
@@ -770,18 +862,27 @@ impl Reader {
                                 SummaryError::from(error)
                             }
                         })?;
-                    SummaryStore::save_review(&path, &source, &draft.original, &edited)
+                    let saved =
+                        SummaryStore::save_review(&path, &source, &draft.original, &edited)?;
+                    let outcome = remember
+                        .then(|| crate::spelling::remember_edit(&draft.original, &edited, locale));
+                    Ok::<_, SummaryError>((saved, outcome))
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
                 let locale = language(cx);
                 match result {
-                    Ok(summaries) => {
+                    Ok((summaries, outcome)) => {
                         reader.assistant.selected = summaries.len().saturating_sub(1);
                         reader.assistant.summaries = summaries;
                         reader.assistant.review = None;
                         reader.status = locale.text("reviewed-revision-saved").into();
+                        if let Some(message) = outcome {
+                            reader.status.push(' ');
+                            reader.status.push_str(&message);
+                            reader.refresh_vocabulary_projection(cx);
+                        }
                     }
                     Err(error) => {
                         reader.note_summary_error(&error);
