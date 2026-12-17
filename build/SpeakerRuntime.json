@@ -1,35 +1,35 @@
 {
-  "version": "2.0.3",
+  "version": "2.0.4",
   "runtimes": {
     "linux-x64": {
-      "filename": "sherpa-onnx-v2.0.3-linux-x64-shared-no-tts-lib.tar.bz2",
-      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-linux-x64-shared-no-tts-lib.tar.bz2",
-      "size": 9754798,
-      "sha256": "7e8dcc277dfab8efdb4a3461df46983fa565a95313732ecb4ae1682f0b3ff58d"
+      "filename": "sherpa-onnx-v2.0.4-linux-x64-shared-no-tts-lib.tar.bz2",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-x64-shared-no-tts-lib.tar.bz2",
+      "size": 10496079,
+      "sha256": "dcf27991f0c4becbc631087df6bb7459ebd9a87cbf7d92d5fbd4c77a7ba61293"
     },
     "linux-arm64": {
-      "filename": "sherpa-onnx-v2.0.3-linux-aarch64-shared-cpu-lib.tar.bz2",
-      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-linux-aarch64-shared-cpu-lib.tar.bz2",
-      "size": 12796603,
-      "sha256": "e67c22b1d06a20cd5e1577d14be2d80d9be7cf555dc0732b9af3dbc37843a5dc"
+      "filename": "sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu-lib.tar.bz2",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu-lib.tar.bz2",
+      "size": 13572156,
+      "sha256": "1d2aa0aa974438cca101bb7cbf54995bf305ac0f6992d058f2b3fe29b5c2008c"
     },
     "windows-x64": {
-      "filename": "sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-no-tts-lib.tar.bz2",
-      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-no-tts-lib.tar.bz2",
-      "size": 8307815,
-      "sha256": "06bfa330d96cba1963fc7f43df1049db785e0662724a15ff8eb8467d3086db16"
+      "filename": "sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-no-tts-lib.tar.bz2",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-no-tts-lib.tar.bz2",
+      "size": 8477986,
+      "sha256": "cb82aa455d4058ab68b64ba0db79f35aabc407c93b679608116555ea1b6a18ae"
     },
     "windows-arm64": {
-      "filename": "sherpa-onnx-v2.0.3-win-arm64-shared-MT-Release-no-tts-lib.tar.bz2",
-      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-arm64-shared-MT-Release-no-tts-lib.tar.bz2",
-      "size": 7910776,
-      "sha256": "a23808658d58808a2e47e8dbc82484b15c8b0833c524fcff9cc44546c1e52f1f"
+      "filename": "sherpa-onnx-v2.0.4-win-arm64-shared-MT-Release-no-tts-lib.tar.bz2",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-arm64-shared-MT-Release-no-tts-lib.tar.bz2",
+      "size": 8009854,
+      "sha256": "e8a8f3968e0dc932a952adb926025eaad4c750f1c92505ff34f0c87af3a92133"
     },
     "macos-arm64": {
-      "filename": "sherpa-onnx-v2.0.3-osx-arm64-shared-no-tts-lib.tar.bz2",
-      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-osx-arm64-shared-no-tts-lib.tar.bz2",
-      "size": 8763090,
-      "sha256": "fb8854a17d2abd0704217da577a555a6b4b949f509f54f6e5386ded7c74b8818"
+      "filename": "sherpa-onnx-v2.0.4-osx-arm64-shared-no-tts-lib.tar.bz2",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-osx-arm64-shared-no-tts-lib.tar.bz2",
+      "size": 9360453,
+      "sha256": "2862e2cbd00c5a94e1a939b48f56b9d15f3a7361535e63deb92937d1928539b5"
     }
   },
   "models": {
@@ -61,7 +61,7 @@
   "licenses": {
     "apache": {
       "filename": "Apache-2.0.txt",
-      "url": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v2.0.3/LICENSE",
+      "url": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v2.0.4/LICENSE",
       "size": 11358,
       "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
     },
@@ -74,26 +74,26 @@
   },
   "runtime_files": {
     "linux-x64": {
-      "sherpa-onnx-v2.0.3-linux-x64-shared-no-tts-lib/lib/libonnxruntime.so": "lib/libonnxruntime.so",
-      "sherpa-onnx-v2.0.3-linux-x64-shared-no-tts-lib/lib/libsherpa-onnx-c-api.so": "lib/libsherpa-onnx-c-api.so"
+      "sherpa-onnx-v2.0.4-linux-x64-shared-no-tts-lib/lib/libonnxruntime.so": "lib/libonnxruntime.so",
+      "sherpa-onnx-v2.0.4-linux-x64-shared-no-tts-lib/lib/libsherpa-onnx-c-api.so": "lib/libsherpa-onnx-c-api.so"
     },
     "linux-arm64": {
-      "sherpa-onnx-v2.0.3-linux-aarch64-shared-cpu-lib/lib/libonnxruntime.so": "lib/libonnxruntime.so",
-      "sherpa-onnx-v2.0.3-linux-aarch64-shared-cpu-lib/lib/libsherpa-onnx-c-api.so": "lib/libsherpa-onnx-c-api.so"
+      "sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu-lib/lib/libonnxruntime.so": "lib/libonnxruntime.so",
+      "sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu-lib/lib/libsherpa-onnx-c-api.so": "lib/libsherpa-onnx-c-api.so"
     },
     "windows-x64": {
-      "sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-no-tts-lib/lib/onnxruntime.dll": "lib/onnxruntime.dll",
-      "sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-no-tts-lib/lib/onnxruntime_providers_shared.dll": "lib/onnxruntime_providers_shared.dll",
-      "sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-no-tts-lib/lib/sherpa-onnx-c-api.dll": "lib/sherpa-onnx-c-api.dll"
+      "sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-no-tts-lib/lib/onnxruntime.dll": "lib/onnxruntime.dll",
+      "sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-no-tts-lib/lib/onnxruntime_providers_shared.dll": "lib/onnxruntime_providers_shared.dll",
+      "sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-no-tts-lib/lib/sherpa-onnx-c-api.dll": "lib/sherpa-onnx-c-api.dll"
     },
     "windows-arm64": {
-      "sherpa-onnx-v2.0.3-win-arm64-shared-MT-Release-no-tts-lib/lib/onnxruntime.dll": "lib/onnxruntime.dll",
-      "sherpa-onnx-v2.0.3-win-arm64-shared-MT-Release-no-tts-lib/lib/onnxruntime_providers_shared.dll": "lib/onnxruntime_providers_shared.dll",
-      "sherpa-onnx-v2.0.3-win-arm64-shared-MT-Release-no-tts-lib/lib/sherpa-onnx-c-api.dll": "lib/sherpa-onnx-c-api.dll"
+      "sherpa-onnx-v2.0.4-win-arm64-shared-MT-Release-no-tts-lib/lib/onnxruntime.dll": "lib/onnxruntime.dll",
+      "sherpa-onnx-v2.0.4-win-arm64-shared-MT-Release-no-tts-lib/lib/onnxruntime_providers_shared.dll": "lib/onnxruntime_providers_shared.dll",
+      "sherpa-onnx-v2.0.4-win-arm64-shared-MT-Release-no-tts-lib/lib/sherpa-onnx-c-api.dll": "lib/sherpa-onnx-c-api.dll"
     },
     "macos-arm64": {
-      "sherpa-onnx-v2.0.3-osx-arm64-shared-no-tts-lib/lib/libonnxruntime.dylib": "lib/libonnxruntime.dylib",
-      "sherpa-onnx-v2.0.3-osx-arm64-shared-no-tts-lib/lib/libsherpa-onnx-c-api.dylib": "lib/libsherpa-onnx-c-api.dylib"
+      "sherpa-onnx-v2.0.4-osx-arm64-shared-no-tts-lib/lib/libonnxruntime.dylib": "lib/libonnxruntime.dylib",
+      "sherpa-onnx-v2.0.4-osx-arm64-shared-no-tts-lib/lib/libsherpa-onnx-c-api.dylib": "lib/libsherpa-onnx-c-api.dylib"
     }
   }
 }

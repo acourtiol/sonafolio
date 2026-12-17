@@ -1,4 +1,4 @@
-//! Isolated CPU transcription mode using Sherpa-ONNX's pinned v2.0.3 C API.
+//! Isolated CPU transcription mode using Sherpa-ONNX's pinned v2.0.4 C API.
 
 use crate::native::{LoadedLibrary, SHERPA_VERSION, load_library, model_path};
 use libloading::Library;
@@ -48,7 +48,7 @@ struct OfflineWhisperModelConfig {
     enable_segment_timestamps: i32,
 }
 
-// The pinned v2.0.3 header has eleven remaining model-family fields after
+// The pinned v2.0.4 header has additional model-family fields after
 // model_type. They are unused by Parakeet, so retain that ABI tail as named
 // zero-filled storage while keeping every field we set strongly typed.
 #[repr(C)]
@@ -64,7 +64,7 @@ struct OfflineModelConfig {
     debug: i32,
     provider: *const c_char,
     model_type: *const c_char,
-    unused_model_families: [u64; 47],
+    unused_model_families: [u64; 49],
 }
 
 #[repr(C)]
@@ -463,7 +463,7 @@ fn recognizer_config(paths: &[CString; 4], threads: i32) -> OfflineRecognizerCon
             debug: 0,
             provider: c"cpu".as_ptr(),
             model_type: c"nemo_transducer".as_ptr(),
-            unused_model_families: [0; 47],
+            unused_model_families: [0; 49],
         },
         lm: OfflineLmConfig {
             model: std::ptr::null(),
@@ -488,8 +488,10 @@ fn recognizer_config(paths: &[CString; 4], threads: i32) -> OfflineRecognizerCon
     }
 }
 
-const _: [(); 504] = [(); size_of::<OfflineModelConfig>()];
-const _: [(); 624] = [(); size_of::<OfflineRecognizerConfig>()];
+const _: [(); 120] = [(); std::mem::offset_of!(OfflineModelConfig, model_type)];
+const _: [(); 528] = [(); std::mem::offset_of!(OfflineRecognizerConfig, lm)];
+const _: [(); 520] = [(); size_of::<OfflineModelConfig>()];
+const _: [(); 640] = [(); size_of::<OfflineRecognizerConfig>()];
 const _: [(); 24] = [(); size_of::<OfflineTransducerModelConfig>()];
 const _: [(); 48] = [(); size_of::<OfflineWhisperModelConfig>()];
 const _: [(); 16] = [(); size_of::<OfflineLmConfig>()];
