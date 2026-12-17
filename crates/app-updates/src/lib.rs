@@ -151,8 +151,7 @@ pub fn is_official_release_newer(release: &OfficialRelease, installed: &str) -> 
 
 /// Find the newest compatible stable release from the official repository.
 ///
-/// This deliberately returns a release page URL: installing remains an explicit action through
-/// the signed platform installer, while Velopack remains available to managed deployments.
+/// The page also serves as a fallback for installations without a signed update channel.
 pub fn latest_official_release() -> io::Result<Option<OfficialRelease>> {
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
@@ -206,6 +205,39 @@ pub fn latest_official_release() -> io::Result<Option<OfficialRelease>> {
     latest
         .map(Some)
         .ok_or_else(|| invalid("The official release feed exceeds its page limit."))
+}
+
+/// Only an installed official build with a pinned release key can self-update.
+pub fn self_update_supported() -> bool {
+    UPDATE_KEY.is_some_and(expects_release_key)
+        && installed_locator()
+            .ok()
+            .flatten()
+            .is_some_and(|locator| can_stage(&locator))
+}
+
+pub fn official_offer(
+    release: &OfficialRelease,
+    current: &str,
+    cancel: &AtomicBool,
+) -> io::Result<Check> {
+    if !self_update_supported() || !is_official_release_newer(release, current) {
+        return Err(invalid(
+            "This installation cannot upgrade to the selected release.",
+        ));
+    }
+    let source = format!("{OFFICIAL_RELEASE_ROOT}/download/v{}", release.version);
+    let result = check(&source, "", current, cancel)?;
+    if result
+        .offer
+        .as_ref()
+        .is_none_or(|offer| offer.version() != release.version.to_string())
+    {
+        return Err(invalid(
+            "The signed update feed does not match the official release.",
+        ));
+    }
+    Ok(result)
 }
 
 pub fn official_release_supported() -> bool {
@@ -603,7 +635,18 @@ fn can_stage(locator: &VelopackLocator) -> bool {
     let Ok(actual) = fs::canonicalize(current_exe) else {
         return false;
     };
-    let Ok(installed) = fs::canonicalize(locator.get_main_exe_path()) else {
+    // Velopack's macOS manifest is relative to the app root, but the
+    // locator's binary directory already includes Contents/MacOS.
+    let main = if cfg!(target_os = "macos")
+        && locator.get_manifest().main_exe == "Contents/MacOS/sonafolio-desktop"
+    {
+        locator
+            .get_root_dir()
+            .join("Contents/MacOS/sonafolio-desktop")
+    } else {
+        locator.get_main_exe_path()
+    };
+    let Ok(installed) = fs::canonicalize(main) else {
         return false;
     };
     actual == installed && locator.get_update_path().is_file()
@@ -771,7 +814,19 @@ fn http_client() -> io::Result<HttpClient> {
     HttpClient::builder()
         .https_only(true)
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() <= 3
+                && attempt.previous().first().is_some_and(|url| {
+                    url.as_str()
+                        .starts_with("https://github.com/acourtiol/sonafolio/releases/download/")
+                })
+                && runtimes::allowed_download_url(attempt.url())
+            {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
         .retry(reqwest::retry::never())
         .build()
         .map_err(|_| io::Error::other("Could not initialize the secure update client."))
@@ -968,7 +1023,7 @@ fn verify_package_manifest(path: &Path, offer: &Offer) -> io::Result<()> {
             != if cfg!(windows) {
                 "sonafolio-desktop.exe"
             } else {
-                "sonafolio-desktop"
+                "Contents/MacOS/sonafolio-desktop"
             }
         || !manifest.os.eq_ignore_ascii_case(expected_os)
         || !manifest
@@ -1153,6 +1208,19 @@ mod tests {
             NotesMarkdown: String::new(),
             NotesHtml: String::new(),
         }
+    }
+
+    #[test]
+    fn validate_packaged_feed_when_provided() {
+        let Ok(source) = std::env::var("SONAFOLIO_TEST_UPDATE_FEED") else {
+            return;
+        };
+        assert!(UPDATE_KEY.is_some());
+        let cancel = AtomicBool::new(false);
+        let offer = check(&source, "", "0.0.0", &cancel).unwrap().offer.unwrap();
+        let package = Path::new(&source).join(&offer.asset.FileName);
+        verify_file(&package, &offer.asset, &cancel).unwrap();
+        verify_package_manifest(&package, &offer).unwrap();
     }
 
     #[test]

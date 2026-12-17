@@ -1564,7 +1564,7 @@ fn archive_digest_matches(
     written == expected_size && actual == expected
 }
 
-fn allowed_download_url(url: &Url) -> bool {
+pub(super) fn allowed_download_url(url: &Url) -> bool {
     url.scheme() == "https"
         && url.username().is_empty()
         && url.password().is_none()
