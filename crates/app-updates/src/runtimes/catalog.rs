@@ -5,6 +5,7 @@ use serde::Serialize;
 use std::sync::Mutex;
 
 const FILE: &str = "runtime-catalog-v1.json";
+const LEGACY_KEY: Option<&str> = option_env!("SONAFOLIO_LEGACY_RUNTIME_PUBLIC_KEY");
 const KEY: Option<&str> = option_env!("SONAFOLIO_RUNTIME_PUBLIC_KEY");
 type Catalog = BTreeMap<String, Record>;
 
@@ -147,15 +148,10 @@ pub fn resolve(platform: RuntimePlatform) -> io::Result<String> {
     serde_json::to_string_pretty(&records).map_err(io::Error::other)
 }
 
-fn load(key: &str, cancel: &AtomicBool) -> io::Result<Catalog> {
-    let releases: Vec<Release> = get_json(
-        &format!("{RELEASE_API}/acourtiol/sonafolio/releases?per_page=30"),
-        API_MAX,
-        cancel,
-    )?;
-    let (revision, release) = releases
+fn select_catalog(releases: Vec<Release>, legacy: bool) -> Option<(u64, Release)> {
+    releases
         .into_iter()
-        .filter(|r| !r.draft && r.prerelease)
+        .filter(|r| !r.draft && r.prerelease == legacy)
         .filter_map(|r| {
             Some((
                 r.tag_name
@@ -166,7 +162,30 @@ fn load(key: &str, cancel: &AtomicBool) -> io::Result<Catalog> {
             ))
         })
         .max_by_key(|(n, _)| *n)
-        .ok_or_else(|| invalid("No published runtime catalog"))?;
+}
+
+// Only use the old channel if no stable catalog has been published.
+// A failed signature, malformed file or interrupted transfer must fail closed.
+fn load(key: &str, cancel: &AtomicBool) -> io::Result<Catalog> {
+    let list = |repo: &str| {
+        get_json(
+            &format!("{RELEASE_API}/acourtiol/{repo}/releases?per_page=30"),
+            API_MAX,
+            cancel,
+        )
+    };
+    let (repo, key, (revision, release)) =
+        if let Some(selected) = select_catalog(list(PACK_REPO)?, false) {
+            (PACK_REPO, key, selected)
+        } else {
+            let missing = || invalid("No published runtime catalog");
+            let legacy = LEGACY_KEY.filter(|k| !k.is_empty()).ok_or_else(missing)?;
+            (
+                "sonafolio",
+                legacy,
+                select_catalog(list("sonafolio")?, true).ok_or_else(missing)?,
+            )
+        };
     let read = |file: &str| -> io::Result<Vec<u8>> {
         let asset = release
             .assets
@@ -183,7 +202,7 @@ fn load(key: &str, cancel: &AtomicBool) -> io::Result<Catalog> {
             .ok_or_else(|| invalid("Missing catalog digest"))?;
         let tag = format!("runtime-catalog-v1-{revision}");
         let url = Url::parse(&format!(
-            "https://github.com/acourtiol/sonafolio/releases/download/{tag}/{file}"
+            "https://github.com/acourtiol/{repo}/releases/download/{tag}/{file}"
         ))
         .map_err(io::Error::other)?;
         let dest = tempfile::NamedTempFile::new()?.into_temp_path();
@@ -259,6 +278,30 @@ pub(crate) fn lookup(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stable_and_legacy_catalogs_never_mix() {
+        let releases = || {
+            [
+                (2, false, false),
+                (11, false, false),
+                (30, true, false),
+                (40, false, true),
+            ]
+            .into_iter()
+            .map(|(id, prerelease, draft)| Release {
+                id,
+                prerelease,
+                draft,
+                tag_name: format!("runtime-catalog-v1-{id}"),
+                assets: vec![],
+                body: None,
+            })
+            .collect()
+        };
+        assert_eq!(select_catalog(releases(), false).unwrap().0, 11);
+        assert_eq!(select_catalog(releases(), true).unwrap().0, 30);
+    }
+
     #[test]
     fn catalog_cannot_substitute_a_helper_or_move_it_to_another_platform() {
         let platform = RuntimePlatform::MacosAarch64;

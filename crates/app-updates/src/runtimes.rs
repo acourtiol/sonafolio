@@ -27,6 +27,7 @@ const ASSET_MAX: u64 = 2 * 1024 * 1024 * 1024;
 const EXTRACT_MAX: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 20_000;
 const LOCK_WAIT: Duration = Duration::from_secs(30);
+const PACK_REPO: &str = "sonafolio-runtimes";
 const RELEASE_API: &str = "https://api.github.com/repos";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -196,7 +197,7 @@ impl RuntimeUpdate {
             fs::remove_file(archive_path)?;
         }
         #[cfg(target_os = "macos")]
-        if self.platform == RuntimePlatform::MacosAarch64 && self.repo == "sonafolio" {
+        if self.platform == RuntimePlatform::MacosAarch64 && self.repo == PACK_REPO {
             verify_macos_code(&staging.join(&self.entry))?;
             if self.id == "speakers-pack" {
                 for library in ["libsherpa-onnx-c-api.dylib", "libonnxruntime.dylib"] {
@@ -285,8 +286,10 @@ impl GithubRuntimeProvider {
             );
         }
         let api = format!(
-            "{RELEASE_API}/{}/{}/releases?per_page=30",
-            spec.owner, spec.repo
+            "{RELEASE_API}/{}/{}/releases?per_page={}",
+            spec.owner,
+            spec.repo,
+            if spec.repo == PACK_REPO { 100 } else { 30 }
         );
         let mut releases: Vec<Release> = get_json(&api, API_MAX, cancelled)?;
         releases.sort_by_key(|r| std::cmp::Reverse(r.id));
@@ -298,14 +301,7 @@ impl GithubRuntimeProvider {
                     spec.assets,
                     AssetPattern::WhisperArchive(_) | AssetPattern::WhisperCuda
                 ) && Spec::whisper_revision(&release.tag_name).is_some());
-            let runtime_pack = matches!(
-                spec.assets,
-                AssetPattern::MacRuntime(_) | AssetPattern::SpeakerPack(_) | AssetPattern::Mcp(_)
-            );
-            if release.draft
-                || (runtime_pack && !release.prerelease)
-                || (release.prerelease && !nightly_build && !runtime_pack)
-            {
+            if release.draft || (release.prerelease && !nightly_build) {
                 continue;
             }
             let mut selected = Vec::new();
@@ -1270,7 +1266,7 @@ fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
         };
         return Some(Spec {
             owner: "acourtiol",
-            repo: "sonafolio",
+            repo: PACK_REPO,
             assets: if id == "mcp" {
                 AssetPattern::Mcp(platform)
             } else {
@@ -1295,7 +1291,7 @@ fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
         if !component.is_empty() {
             return Some(Spec {
                 owner: "acourtiol",
-                repo: "sonafolio",
+                repo: PACK_REPO,
                 assets: AssetPattern::MacRuntime(component),
                 entry: EntryPattern::Fixed(entry),
             });
@@ -1635,11 +1631,17 @@ fn validate_update(u: &RuntimeUpdate) -> io::Result<()> {
                         | AssetPattern::Mcp(_)
                         | AssetPattern::LlamaUnslothRocm(..)
                 ) || (a.url.host_str() == Some("github.com")
-                    && a.url.path()
+                    && (a.url.path()
                         == format!(
                             "/{}/{}/releases/download/{}/{}",
                             spec.owner, spec.repo, u.version, name
                         )
+                        || (spec.repo == PACK_REPO
+                            && a.url.path()
+                                == format!(
+                                    "/acourtiol/sonafolio/releases/download/{}/{}",
+                                    u.version, name
+                                )))
                     && a.url.query().is_none()
                     && a.url.fragment().is_none()))
                 && (!matches!(
@@ -2313,6 +2315,10 @@ mod tests {
             }],
             entry: "bin/whisper-cli".into(),
         };
+        assert!(validate_update(&update).is_ok());
+        update.assets[0].url.set_path(&format!(
+            "/acourtiol/{PACK_REPO}/releases/download/{version}/{name}"
+        ));
         assert!(validate_update(&update).is_ok());
         update.assets[0].url.set_path(&format!(
             "/other/sonafolio/releases/download/{version}/{name}"
