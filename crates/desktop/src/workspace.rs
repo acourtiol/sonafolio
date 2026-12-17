@@ -724,6 +724,25 @@ impl Reader {
                     }
                 }
                 rail = rail.child(recent);
+                if !compact && self.app_updates.new_version() {
+                    let label = l.text(if self.app_updates.staged() {
+                        "app-restart-ready"
+                    } else {
+                        "app-update-ready"
+                    });
+                    rail = rail.child(
+                        action("rail-app-update", label.into(), Reader::open_downloads, cx)
+                            .disabled(!can_navigate)
+                            .text_sm()
+                            .text_color(p.accent)
+                            .font_weight(FontWeight::MEDIUM)
+                            .px_2()
+                            .py_2()
+                            .rounded_md()
+                            .hover(|s| s.bg(p.selected))
+                            .child(label),
+                    );
+                }
             }
             let label = d.title(l);
             let is_record = d == Destination::Record;

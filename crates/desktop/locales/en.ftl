@@ -2168,3 +2168,5 @@ mcp-copy-args = Copy arguments
 mcp-command-copied = Command copied.
 mcp-args-copied = Arguments copied as a JSON array.
 mcp-install-requested = Installation requested. Follow progress in Downloads.
+app-restart-ready = Update ready to install
+app-update-ready = Update available

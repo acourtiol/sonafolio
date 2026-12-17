@@ -89,7 +89,10 @@ impl Reader {
                     self.navigate(Destination::Settings, c)
                 }
             }
-            Updates => self.check_official_release(c),
+            Updates => {
+                self.open_downloads(c);
+                self.check_official_release(c);
+            }
             Today => self.navigate(Destination::Today, c),
             Agenda => self.navigate(Destination::Agenda, c),
             Library => self.open_meetings(c),

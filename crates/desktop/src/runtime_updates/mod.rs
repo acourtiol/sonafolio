@@ -769,6 +769,7 @@ impl Reader {
                 cx.background_executor().timer(delay).await;
                 let Ok(next) = reader.update(cx, |reader, cx| {
                     reader.runtime_tick(cx);
+                    reader.app_update_tick(cx);
                     if reader
                         .runtime_updates
                         .job
@@ -931,6 +932,13 @@ impl Reader {
             });
         })
         .detach();
+    }
+
+    pub(super) fn app_update_idle(&self) -> bool {
+        self.runtime_idle()
+            && self.runtime_updates.job.is_none()
+            && !self.loading
+            && self.onboarding.is_none()
     }
 
     fn runtime_idle(&self) -> bool {

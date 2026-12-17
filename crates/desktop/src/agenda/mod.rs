@@ -74,6 +74,12 @@ pub(super) struct Agenda {
     upload: Option<(PathBuf, String)>,
 }
 
+impl Agenda {
+    pub(super) fn update_busy(&self) -> bool {
+        self.drive_op.is_some() || self.calendar_op.is_some() || self.prep_job.is_some()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filter {
     Calls,
