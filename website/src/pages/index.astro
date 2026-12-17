@@ -28,7 +28,7 @@ try {
             </div>
             <ul class="download-options" id="installers">
               {desktopRelease.installers.map((installer) => (
-                <li><a href={installer.url} data-format={installer.name.split(".").pop()}><span>{installer.platform}</span><small>{installer.name}</small></a></li>
+                <li><a href={installer.url} data-format={installer.format}><span>{installer.platform}</span><small>{installer.name}</small></a></li>
               ))}
             </ul>
             <p class="download-proof">Verify with <a href={desktopRelease.checksums}>SHA256SUMS</a> and its <a href={desktopRelease.signature}>Sigstore signature</a>.</p>
@@ -107,7 +107,10 @@ try {
     preferredInstaller(navigator).then(format => {
       if (!format) return;
       const link = list.querySelector<HTMLAnchorElement>(`[data-format="${format}"]`);
-      const linux = format === "linux";
+      const linux = format === "linux" || format === "linux-arm64";
+      const suffix = format === "linux-arm64" ? "-arm64" : "";
+      const packages = `[data-format="deb${suffix}"], [data-format="rpm${suffix}"]`;
+      if (linux && !list.querySelector(packages)) return;
       if (!linux && !link) return;
       const download = document.createElement("a");
       download.className = "button";
@@ -117,7 +120,7 @@ try {
       setup.before(download);
       if (linux) {
         for (const item of list.querySelectorAll("li")) {
-          if (item.querySelector('[data-format="deb"], [data-format="rpm"]')) item.classList.add("linux-option");
+          if (item.querySelector(packages)) item.classList.add("linux-option");
         }
       }
     });

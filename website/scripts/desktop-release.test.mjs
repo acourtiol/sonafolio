@@ -15,6 +15,9 @@ function release(version) {
     "SHA256SUMS",
     "SHA256SUMS.sigstore.json",
   ];
+  if (!version.startsWith("0.") && version !== "1.0.0") names.push(
+    `Sonafolio-${version}-windows-arm64.exe`, `sonafolio_${version}_arm64.deb`, `sonafolio-${version}-1.aarch64.rpm`,
+  );
   return {
     tag_name: tag,
     html_url: `https://github.com/${repo}/releases/tag/${tag}`,
@@ -86,4 +89,16 @@ test("matches the desktop release qualification fixture", async () => {
   const fixtures = JSON.parse(await readFile(new URL("../../packaging/release/desktop-release-fixtures.json", import.meta.url)));
   const result = await findDesktopRelease(repo, async () => Response.json(fixtures));
   assert.equal(result.version, "1.9.0");
+});
+
+test("require all seven installers starting with the ARM64 release", () => {
+  const full = release("1.1.2");
+  assert.equal(qualifyRelease(release("1.0.0")).installers.length, 4);
+  const result = qualifyRelease(full);
+  assert.equal(result.installers.length, 7);
+  for (const format of ["exe-arm64", "deb-arm64", "rpm-arm64"]) {
+    const asset = result.installers.find(item => item.format === format);
+    assert.ok(asset.url.endsWith(asset.name));
+    assert.equal(qualifyRelease({ ...full, assets: full.assets.filter(item => item.name !== asset.name) }), null);
+  }
 });

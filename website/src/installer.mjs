@@ -12,14 +12,17 @@ export async function preferredInstaller({ userAgentData: hints, userAgent = "",
     // Safari can report Intel even on Apple silicon. Always show the architecture.
     return maxTouchPoints > 1 || cpu?.architecture === "x86" ? null : "dmg";
   }
-  if (/arm|aarch/i.test(cpu?.architecture || platform + " " + userAgent) || cpu?.bitness === "32") return null;
-  if (/^Win/i.test(os) || /Windows NT/i.test(userAgent)) {
-    return cpu?.bitness === "64" || /Win64|WOW64|x86_64|amd64/i.test(userAgent) ? "exe" : null;
-  }
-  if (/Linux/i.test(os + " " + userAgent) && /x86_64|amd64/i.test(platform + " " + userAgent)) {
-    if (/Ubuntu|Debian/i.test(userAgent)) return "deb";
-    if (/Fedora/i.test(userAgent)) return "rpm";
-    return "linux";
+  if (cpu?.bitness === "32") return null;
+  const reported = platform + " " + userAgent;
+  const arm = cpu?.architecture ? cpu.architecture === "arm" && cpu.bitness === "64" : /arm64|aarch64/i.test(reported);
+  const x64 = cpu?.architecture ? cpu.architecture === "x86" && cpu.bitness === "64" : /Win64|WOW64|x86_64|amd64/i.test(reported);
+  if (!arm && !x64) return null;
+  const suffix = arm ? "-arm64" : "";
+  if (/^Win/i.test(os) || /Windows NT/i.test(userAgent)) return "exe" + suffix;
+  if (/Linux/i.test(os + " " + userAgent)) {
+    if (/Ubuntu|Debian/i.test(userAgent)) return "deb" + suffix;
+    if (/Fedora/i.test(userAgent)) return "rpm" + suffix;
+    return "linux" + suffix;
   }
   return null;
 }

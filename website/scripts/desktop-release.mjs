@@ -12,14 +12,22 @@ export function qualifyRelease(release) {
 
   if (release.html_url !== `https://github.com/acourtiol/sonafolio/releases/tag/${release.tag_name}`) return null;
   const version = release.tag_name.slice(1);
-  const required = [
-    `Sonafolio-${version}-windows-x64.exe`,
-    `Sonafolio-${version}-macos-arm64.dmg`,
-    `sonafolio_${version}_amd64.deb`,
-    `sonafolio-${version}-1.x86_64.rpm`,
-    "SHA256SUMS",
-    "SHA256SUMS.sigstore.json",
+  const [major, minor, patch] = version.split(".").map(Number);
+  const arm64 = major > 1 || (major === 1 && (minor > 1 || (minor === 1 && patch >= 2)));
+  const installers = [
+    { platform: "Windows 11 · x64", name: `Sonafolio-${version}-windows-x64.exe`, format: "exe" },
+    { platform: "macOS · Apple silicon", name: `Sonafolio-${version}-macos-arm64.dmg`, format: "dmg" },
+    { platform: "Ubuntu 24.04 · x64", name: `sonafolio_${version}_amd64.deb`, format: "deb" },
+    { platform: "Fedora 44 · x64", name: `sonafolio-${version}-1.x86_64.rpm`, format: "rpm" },
   ];
+  if (arm64) {
+    installers.splice(1, 0, { platform: "Windows 11 · ARM64", name: `Sonafolio-${version}-windows-arm64.exe`, format: "exe-arm64" });
+    installers.push(
+      { platform: "Ubuntu 24.04 · ARM64", name: `sonafolio_${version}_arm64.deb`, format: "deb-arm64" },
+      { platform: "Fedora 44 · ARM64", name: `sonafolio-${version}-1.aarch64.rpm`, format: "rpm-arm64" },
+    );
+  }
+  const required = [...installers.map(item => item.name), "SHA256SUMS", "SHA256SUMS.sigstore.json"];
   if (!Array.isArray(release.assets) || new Set(release.assets.map(asset => asset?.name)).size !== release.assets.length) return null;
   const assets = new Map(release.assets.filter((asset) => asset?.state === "uploaded").map((asset) => [asset.name, asset]));
   if (required.some((name) => {
@@ -38,12 +46,7 @@ export function qualifyRelease(release) {
     available: true,
     version,
     tag: release.tag_name,
-    installers: [
-      { platform: "Windows 11 · x64", name: required[0], url: links[required[0]] },
-      { platform: "macOS · Apple silicon", name: required[1], url: links[required[1]] },
-      { platform: "Ubuntu 24.04 · x64", name: required[2], url: links[required[2]] },
-      { platform: "Fedora 44 · x64", name: required[3], url: links[required[3]] },
-    ],
+    installers: installers.map(item => ({ ...item, url: links[item.name] })),
     checksums: links.SHA256SUMS,
     signature: links["SHA256SUMS.sigstore.json"],
   };

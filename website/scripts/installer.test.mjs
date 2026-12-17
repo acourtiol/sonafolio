@@ -8,7 +8,11 @@ for (const [userAgent, expected] of [
   ["X11; Ubuntu; Linux x86_64", "deb"],
   ["X11; Fedora; Linux x86_64", "rpm"],
   ["X11; Linux x86_64", "linux"],
-  ["X11; Linux aarch64", null],
+  ["X11; Linux aarch64", "linux-arm64"],
+  ["X11; Ubuntu; Linux aarch64", "deb-arm64"],
+  ["X11; Fedora; Linux arm64", "rpm-arm64"],
+  ["Windows NT 10.0; ARM64", "exe-arm64"],
+  ["X11; Linux armv7l", null],
   ["Linux x86_64; Android", null],
   ["Windows NT 6.1", null],
   ["iPhone", null],
@@ -17,7 +21,7 @@ for (const [userAgent, expected] of [
 
 test("prefer architecture hints and tolerate blocked APIs", async () => {
   const device = { userAgent: "Win64", userAgentData: { platform: "Windows", getHighEntropyValues: async () => ({architecture: "arm", bitness: "64"}) } };
-  assert.equal(await preferredInstaller(device), null);
+  assert.equal(await preferredInstaller(device), "exe-arm64");
   device.userAgentData.getHighEntropyValues = async () => { throw Error("blocked"); };
   assert.equal(await preferredInstaller(device), "exe");
   assert.equal(await preferredInstaller({platform: "MacIntel", maxTouchPoints: 5}), null);
