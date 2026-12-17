@@ -8,7 +8,7 @@ Open **Settings → Models & hardware** to change engines or manage downloads. U
 
 See the [automatic routing and qualification guide](runtime-routing-decisions.md) for device preference, workload requirements and diagnostic details.
 
-New installations check selected components automatically while idle. Existing update preferences remain in effect.
+New installations check selected components automatically while idle. Review the installed versions and download sizes in **Settings → Downloads**. Expand installed versions to roll back an update or move a managed runtime and its stored versions to Trash. The app preserves separate model downloads. Existing update preferences remain in effect.
 
 ## Recommended models
 

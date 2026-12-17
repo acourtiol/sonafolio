@@ -456,11 +456,18 @@ impl Reader {
         }
         if updates.installed_history_open {
             for (index, item) in updates.installed.iter().enumerate() {
-                let mut row = div().flex().flex_wrap().gap_2().items_center().child(
+                let mut row =
                     div()
-                        .text_sm()
-                        .child(format!("{} · {}", name(&item.id), item.version)),
-                );
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .items_center()
+                        .child(div().text_sm().child(format!(
+                            "{} · {} · {:.1} MB",
+                            name(&item.id),
+                            item.version,
+                            item.bytes as f64 / 1e6
+                        )));
                 if updates.job.is_none()
                     && self.runtime_idle()
                     && let Some((revision, version)) = &item.previous
@@ -475,6 +482,34 @@ impl Reader {
                         move |reader, cx| reader.restore_runtime(id.clone(), revision, cx),
                         cx,
                     ));
+                }
+                if updates.job.is_none() && self.runtime_idle() {
+                    let id = item.id.clone();
+                    let revision = item.revision;
+                    let confirming = updates.removing.as_ref() == Some(&id);
+                    row = row.child(button(
+                        ("remove-pack", index),
+                        locale
+                            .text(if confirming {
+                                "move-to-trash"
+                            } else {
+                                "remove"
+                            })
+                            .into(),
+                        move |reader, cx| reader.remove_pack(id.clone(), revision, cx),
+                        cx,
+                    ));
+                    if confirming {
+                        row = row.child(button(
+                            ("keep-pack", index),
+                            locale.text("cancel").into(),
+                            |reader, cx| {
+                                reader.runtime_updates.removing = None;
+                                cx.notify();
+                            },
+                            cx,
+                        ));
+                    }
                 }
                 section = section.child(row);
             }

@@ -763,6 +763,65 @@ pub fn prune_obsolete_versions(root: &Path, id: &str, minimum_age: Duration) -> 
     Ok(removed)
 }
 
+/// Only operate on a version store entirely owned by this component.
+/// Hold the same lock as activation, including while the OS accepts the move.
+pub fn retire(
+    root: &Path,
+    id: &str,
+    expected: u64,
+    trash: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let component = root.join(validate_id(id)?);
+    let versions = component.join("versions");
+    for dir in [&component, &versions] {
+        if !fs::symlink_metadata(dir)?.file_type().is_dir() {
+            return Err(invalid("Expected a managed runtime directory"));
+        }
+    }
+    let _guard = ComponentLock::acquire(&component, &AtomicBool::new(false))?;
+    let active = read_active(&component)?.ok_or_else(|| invalid("Runtime already removed"))?;
+    if active.revision != expected {
+        return Err(invalid("The runtime changed. Refresh the installed list."));
+    }
+    for entry in fs::read_dir(&versions)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || read_version_metadata(&entry.path()).is_err() {
+            return Err(invalid("Unexpected file in managed runtime store"));
+        }
+    }
+    fs::remove_file(component.join("active.json"))?;
+    if let Err(e) = trash(&versions) {
+        write_active(&component, &active)?;
+        return Err(e);
+    }
+    Ok(())
+}
+
+pub fn active_bytes(root: &Path, id: &str) -> io::Result<u64> {
+    let component = root.join(validate_id(id)?);
+    let Some(active) = read_active(&component)? else {
+        return Ok(0);
+    };
+    let base = component.join("versions").join(active.directory);
+    let mut total = 0u64;
+    let mut dirs = vec![base];
+    while let Some(dir) = dirs.pop() {
+        if !fs::symlink_metadata(&dir)?.file_type().is_dir() {
+            continue;
+        }
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let ty = entry.file_type()?;
+            if ty.is_file() {
+                total = total.saturating_add(entry.metadata()?.len())
+            } else if ty.is_dir() {
+                dirs.push(entry.path())
+            }
+        }
+    }
+    Ok(total)
+}
+
 /// Explicit rollback to an already installed immutable revision. The caller must health-check it.
 pub fn rollback<F>(root: &Path, id: &str, revision: u64, health: F) -> io::Result<PathBuf>
 where
@@ -1880,7 +1939,12 @@ fn read_active(component: &Path) -> io::Result<Option<ActiveRecord>> {
         Ok(b) => {
             let r: ActiveRecord = serde_json::from_slice(&b)
                 .map_err(|_| invalid("The active runtime record is damaged."))?;
-            if r.directory.contains('/') || r.directory.contains('\\') {
+            if !matches!(
+                Path::new(&r.directory).components().next(),
+                Some(Component::Normal(_))
+            ) || r.directory.contains('/')
+                || r.directory.contains('\\')
+            {
                 return Err(invalid("The active runtime record is invalid."));
             }
             validate_relative(&r.entry)?;
@@ -2292,6 +2356,14 @@ mod tests {
         )
         .unwrap();
         assert!(first.is_absolute());
+        assert!(active_bytes(temp.path(), "speakers").unwrap() > 0);
+        assert!(retire(temp.path(), "speakers", 2, |_| panic!("stale revision")).is_err());
+        assert!(
+            retire(temp.path(), "speakers", 1, |_| Err(io::Error::other(
+                "Trash unavailable"
+            )))
+            .is_err()
+        );
         assert_eq!(
             active_version(temp.path(), "speakers").unwrap(),
             Some((1, "1.0".into()))

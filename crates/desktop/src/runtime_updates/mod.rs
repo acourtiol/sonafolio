@@ -76,6 +76,7 @@ pub(super) struct Settings {
     last_model_check: u64,
     pending: bool,
     held_revisions: BTreeMap<String, u64>,
+    removed: BTreeSet<String>,
 }
 
 #[derive(Clone)]
@@ -133,6 +134,8 @@ pub(super) fn speaker_root() -> Option<PathBuf> {
 
 #[derive(Clone)]
 struct Installed {
+    revision: u64,
+    bytes: u64,
     id: String,
     version: String,
     previous: Option<(u64, String)>,
@@ -152,6 +155,7 @@ pub(super) struct Manager {
     errors: Vec<String>,
     installed: Vec<Installed>,
     pub installed_history_open: bool,
+    removing: Option<String>,
     scan_requested: bool,
     approved_offers: BTreeMap<String, u64>,
     requested_components: BTreeSet<String>,
@@ -212,6 +216,7 @@ impl Manager {
             errors: Vec::new(),
             installed: Vec::new(),
             installed_history_open: false,
+            removing: None,
             scan_requested,
             approved_offers: BTreeMap::new(),
             requested_components: BTreeSet::new(),
@@ -262,12 +267,25 @@ struct Inventory {
 }
 
 fn installed(root: &Path, id: &str) -> io::Result<Option<(u64, Installed)>> {
-    let Some((revision, version)) = runtimes::active_version(root, id)? else {
+    let Some((revision, mut version)) = runtimes::active_version(root, id)? else {
         return Ok(None);
     };
+    if id == "speakers"
+        && let Some(entry) = runtimes::latest_path(root, id)?
+        && let Some(base) = entry.parent().and_then(Path::parent)
+        && let Ok(data) = std::fs::read(base.join("manifest.json"))
+        && let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&data)
+        && let Some(sdk) = manifest["version"]
+            .as_str()
+            .filter(|s| s.len() < 32 && s.bytes().all(|c| c.is_ascii_digit() || c == b'.'))
+    {
+        version = format!("{sdk} · {version}");
+    }
     Ok(Some((
         revision,
         Installed {
+            revision,
+            bytes: runtimes::active_bytes(root, id).unwrap_or_default(),
             id: id.to_owned(),
             version,
             previous: runtimes::previous_revision(root, id)?,
@@ -519,6 +537,7 @@ impl Reader {
         if self.assistant.enabled && self.local_setup.should_upgrade_to_vulkan() {
             ids.push("assistant-vulkan");
         }
+        ids.retain(|id| !self.runtime_updates.settings.removed.contains(*id));
         ids
     }
 
@@ -697,6 +716,74 @@ impl Reader {
         }
     }
 
+    fn remove_pack(&mut self, id: String, revision: u64, cx: &mut Context<Self>) {
+        if !self.runtime_idle() || self.runtime_updates.job.is_some() {
+            return;
+        }
+        let Some(root) = cache_root() else { return };
+        if self.runtime_updates.removing.as_ref() != Some(&id) {
+            self.runtime_updates.removing = Some(id);
+            cx.notify();
+            return;
+        }
+        self.runtime_updates.removing = None;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.runtime_updates.job = Some(Job {
+            cancel: cancel.clone(),
+            installing: true,
+            checking_models: false,
+            transfer: None,
+        });
+        cx.spawn(async move |reader, cx| {
+            let component = id.clone();
+            let result = cx
+                .background_spawn(async move {
+                    runtimes::retire(&root, &component, revision, |path| {
+                        if cancel.load(Ordering::Acquire) {
+                            return Err(io::Error::from(io::ErrorKind::Interrupted));
+                        }
+                        #[cfg(target_os = "linux")]
+                        {
+                            let status = std::process::Command::new("/usr/bin/gio")
+                                .arg("trash")
+                                .arg("--")
+                                .arg(path)
+                                .status()?;
+                            if !status.success() {
+                                return Err(io::Error::other("Could not move runtime to Trash"));
+                            }
+                            Ok(())
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        crate::system_trash::move_to_trash(path)
+                    })
+                })
+                .await;
+            _ = reader.update(cx, |reader, cx| {
+                let updates = &mut reader.runtime_updates;
+                updates.job = None;
+                match result {
+                    Ok(()) => {
+                        updates.installed.retain(|i| i.id != id);
+                        updates.offers.retain(|o| o.id() != id);
+                        updates.settings.held_revisions.remove(&id);
+                        updates.approved_offers.remove(&id);
+                        updates.requested_components.remove(&id);
+                        updates.settings.removed.insert(id);
+                        reader.recording.engines.refresh(cx);
+                        reader.refresh_local_setup(cx);
+                        reader.scan_models(cx);
+                        reader.save_preferences();
+                    }
+                    Err(e) => updates.errors.push(format!("{id} · {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn restore_runtime(&mut self, id: String, revision: u64, cx: &mut Context<Self>) {
         if self.runtime_updates.job.is_some() || !self.runtime_idle() {
             return;
@@ -843,6 +930,12 @@ impl Reader {
         {
             ids.insert("speech-fastflowlm".into());
         }
+        ids.retain(|id| {
+            !self.runtime_updates.settings.removed.contains(id)
+                || self.runtime_updates.requested_components.contains(id)
+                || authorize_scan.as_ref().is_some_and(|s| s.contains(id))
+                || active_path(id).is_some()
+        });
         let held = self.runtime_updates.settings.held_revisions.clone();
         self.runtime_updates.scan_requested = false;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -930,7 +1023,7 @@ impl Reader {
         });
         self.download_started(crate::notifications::Download::Publisher, cx);
         cx.spawn(async move |reader, cx| {
-            let (result, previous, phase) = cx
+            let (result, previous, phase, entry) = cx
                 .background_spawn({
                     let offer = offer.clone();
                     let cancel = cancel.clone();
@@ -955,7 +1048,11 @@ impl Reader {
                         let previous = runtimes::previous_revision(&root, offer.id())
                             .ok()
                             .flatten();
-                        (result, previous, phase)
+                        let entry = installed(&root, offer.id())
+                            .ok()
+                            .flatten()
+                            .map(|(_, item)| item);
+                        (result, previous, phase, entry)
                     }
                 })
                 .await;
@@ -985,11 +1082,14 @@ impl Reader {
                             .installed
                             .retain(|installed| installed.id != offer.id());
                         updates.settings.held_revisions.remove(offer.id());
-                        updates.installed.push(Installed {
+                        updates.settings.removed.remove(offer.id());
+                        updates.installed.push(entry.unwrap_or_else(|| Installed {
+                            bytes: 0,
+                            revision: offer.revision(),
                             id: offer.id().into(),
                             version: offer.version().into(),
                             previous,
-                        });
+                        }));
                         updates.settings.pending = !updates.offers.is_empty();
                         reader.save_preferences();
                         reader.recording.engines.refresh(cx);
