@@ -589,7 +589,6 @@ fn prepare_question_context(
     follow_up: &FollowUpHints,
     recent_pair: bool,
     semantic_config: Option<&super::semantic_search::Configuration>,
-    remote: bool,
     cancelled: &std::sync::atomic::AtomicBool,
     locale: Language,
 ) -> io::Result<PreparedQuestionContext> {
@@ -600,60 +599,58 @@ fn prepare_question_context(
         let mut query = follow_up.query.clone();
         let mut searched = BTreeSet::new();
         searched.extend(books.iter().map(|book| book.id.clone()));
-        if !remote {
-            for (book, path) in books.iter().zip(&paths) {
-                if let Ok(annotations) = Notebook::read_annotations(path) {
-                    sources.extend(current_annotation_sources(book, &annotations));
-                } else {
-                    unavailable.push(book.id.clone());
-                }
+        for (book, path) in books.iter().zip(&paths) {
+            if let Ok(annotations) = Notebook::read_annotations(path) {
+                sources.extend(current_annotation_sources(book, &annotations));
+            } else {
+                unavailable.push(book.id.clone());
             }
-            for reference in &follow_up.references {
-                let mut matching = books.iter().filter(|book| {
-                    book.id == reference.session_id && book.active_version == reference.version_id
-                });
-                if let Some(book) = matching.next()
-                    && matching.next().is_none()
-                    && let Some(text) = resolve_followup_reference(book, reference, &sources, false)
-                {
-                    append_followup_query(&mut query, &text);
-                }
-            }
-            if let (Some(book), Some(path), Ok((library, listings))) =
-                (books.first(), paths.first(), scope.listings())
+        }
+        for reference in &follow_up.references {
+            let mut matching = books.iter().filter(|book| {
+                book.id == reference.session_id && book.active_version == reference.version_id
+            });
+            if let Some(book) = matching.next()
+                && matching.next().is_none()
+                && let Some(text) = resolve_followup_reference(book, reference, &sources)
             {
-                let scoped = listings
-                    .into_iter()
-                    .filter(|listing| listing.id == book.id && &listing.path == path)
-                    .collect::<Vec<_>>();
-                if let Ok(index) = LibraryIndex::open_read_only(&library) {
-                    let fresh = scoped.first().is_some_and(|listing| {
-                        index
-                            .source_state(listing)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|(version, _)| version == book.active_version)
-                    });
-                    if fresh {
-                        ranked = index
-                            .ranked(&query, &scoped, false, 80)
-                            .unwrap_or_default()
-                            .into_iter()
-                            .filter(|passage| passage.version_id == book.active_version)
-                            .collect();
-                    }
-                    if fresh
-                        && let Some(config) = semantic_config
-                        && let Ok(semantic) = super::semantic_search::ask_ranks(
-                            config, &library, &scoped, &query, cancelled,
-                        )
-                    {
-                        let semantic = semantic
-                            .into_iter()
-                            .filter(|passage| passage.version_id == book.active_version)
-                            .collect();
-                        ranked = super::semantic_search::fuse_ask(ranked, semantic, 80);
-                    }
+                append_followup_query(&mut query, &text);
+            }
+        }
+        if let (Some(book), Some(path), Ok((library, listings))) =
+            (books.first(), paths.first(), scope.listings())
+        {
+            let scoped = listings
+                .into_iter()
+                .filter(|listing| listing.id == book.id && &listing.path == path)
+                .collect::<Vec<_>>();
+            if let Ok(index) = LibraryIndex::open_read_only(&library) {
+                let fresh = scoped.first().is_some_and(|listing| {
+                    index
+                        .source_state(listing)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|(version, _)| version == book.active_version)
+                });
+                if fresh {
+                    ranked = index
+                        .ranked(&query, &scoped, false, 80)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|passage| passage.version_id == book.active_version)
+                        .collect();
+                }
+                if fresh
+                    && let Some(config) = semantic_config
+                    && let Ok(semantic) = super::semantic_search::ask_ranks(
+                        config, &library, &scoped, &query, cancelled,
+                    )
+                {
+                    let semantic = semantic
+                        .into_iter()
+                        .filter(|passage| passage.version_id == book.active_version)
+                        .collect();
+                    ranked = super::semantic_search::fuse_ask(ranked, semantic, 80);
                 }
             }
         }
@@ -710,23 +707,14 @@ fn prepare_question_context(
         {
             continue;
         }
-        let book = if remote {
-            Notebook::open_transcript(&listing.path)
-        } else {
-            Notebook::open(&listing.path)
-        };
-        let Ok(book) = book else {
+        let Ok(book) = Notebook::open(&listing.path) else {
             continue;
         };
-        let sources = if remote {
-            Vec::new()
-        } else {
-            let Ok(annotations) = Notebook::read_annotations(&listing.path) else {
-                continue;
-            };
-            current_annotation_sources(&book, &annotations)
+        let Ok(annotations) = Notebook::read_annotations(&listing.path) else {
+            continue;
         };
-        if let Some(text) = resolve_followup_reference(&book, reference, &sources, remote) {
+        let sources = current_annotation_sources(&book, &annotations);
+        if let Some(text) = resolve_followup_reference(&book, reference, &sources) {
             append_followup_query(&mut query, &text);
             searched.insert(listing.id.clone());
             pinned_followups.push(listing.clone());
@@ -748,7 +736,7 @@ fn prepare_question_context(
                 current_versions.insert(listing.id.clone(), version);
             }
         }
-        if let Ok(passages) = index.ranked(&query, &listings, remote, 80) {
+        if let Ok(passages) = index.ranked(&query, &listings, false, 80) {
             index_query_succeeded = true;
             for listing in &listings {
                 if current_versions.contains_key(&listing.id) {
@@ -763,8 +751,7 @@ fn prepare_question_context(
                 .collect();
         }
     }
-    if !remote
-        && let Some(config) = semantic_config
+    if let Some(config) = semantic_config
         && let Ok(semantic) =
             super::semantic_search::ask_ranks(config, &library, &listings, &query, cancelled)
     {
@@ -796,7 +783,7 @@ fn prepare_question_context(
                 "Question cancelled.",
             ));
         }
-        match score_cold_notebook(&listing, &query, remote, scope, cancelled) {
+        match score_cold_notebook(&listing, &query, scope, cancelled) {
             Ok(score) => {
                 searched.insert(listing.id.clone());
                 if score > 0.0 {
@@ -824,7 +811,7 @@ fn prepare_question_context(
         .map(|listing| listing.id.clone())
         .collect::<BTreeSet<_>>();
     let indexed_slots = 8usize.saturating_sub(selected.len());
-    let title_query = (!remote && !recent_pair && matches!(scope, ChatScope::Library { .. }))
+    let title_query = (!recent_pair && matches!(scope, ChatScope::Library { .. }))
         .then_some(follow_up.query.as_str());
     for listing in sonafolio_assistant::retrieval::ranked_notebooks(&listings, &ranked, title_query)
         .into_iter()
@@ -865,12 +852,7 @@ fn prepare_question_context(
                 "Question cancelled.",
             ));
         }
-        let opened = if remote {
-            Notebook::open_transcript(&listing.path)
-        } else {
-            Notebook::open(&listing.path)
-        };
-        match opened {
+        match Notebook::open(&listing.path) {
             Ok(book) if book.id == listing.id && scope.includes(&book) => {
                 paths.push(listing.path.clone());
                 books.push(book);
@@ -882,13 +864,11 @@ fn prepare_question_context(
     }
 
     let mut sources = Vec::new();
-    if !remote {
-        for (book, path) in books.iter().zip(paths) {
-            match Notebook::read_annotations(&path) {
-                Ok(annotations) => sources.extend(current_annotation_sources(book, &annotations)),
-                Err(_) => {
-                    unavailable.insert(book.id.clone());
-                }
+    for (book, path) in books.iter().zip(paths) {
+        match Notebook::read_annotations(&path) {
+            Ok(annotations) => sources.extend(current_annotation_sources(book, &annotations)),
+            Err(_) => {
+                unavailable.insert(book.id.clone());
             }
         }
     }
@@ -922,7 +902,6 @@ fn resolve_followup_reference(
     book: &Notebook,
     reference: &EvidenceReference,
     sources: &[EvidenceSource],
-    remote: bool,
 ) -> Option<String> {
     if book.id != reference.session_id || book.active_version != reference.version_id {
         return None;
@@ -930,9 +909,6 @@ fn resolve_followup_reference(
     if reference.source_kind.is_empty() {
         let index = resolve_evidence(book, reference)?;
         return Some(book.transcript[index].text.clone());
-    }
-    if remote {
-        return None;
     }
     let mut matching = sources.iter().filter(|source| {
         source.session_id == reference.session_id
@@ -969,15 +945,10 @@ fn truncate_query(text: &str, bytes: usize) -> &str {
 fn score_cold_notebook(
     listing: &NotebookListing,
     question: &str,
-    transcript_only: bool,
     scope: &ChatScope,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> io::Result<f64> {
-    let book = if transcript_only {
-        Notebook::open_transcript(&listing.path)?
-    } else {
-        Notebook::open(&listing.path)?
-    };
+    let book = Notebook::open(&listing.path)?;
     if book.id != listing.id
         || matches!(scope, ChatScope::Matter { id, .. } if !book.matter_ids.iter().any(|matter_id| matter_id == id))
     {
@@ -998,20 +969,18 @@ fn score_cold_notebook(
             question, &row.text,
         ));
     }
-    if !transcript_only {
-        let annotations = Notebook::read_annotations(&listing.path)?;
-        for source in current_annotation_sources(&book, &annotations) {
-            if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "Question cancelled.",
-                ));
-            }
-            best = best.max(sonafolio_assistant::evidence::lexical_relevance(
-                question,
-                &source.text,
+    let annotations = Notebook::read_annotations(&listing.path)?;
+    for source in current_annotation_sources(&book, &annotations) {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Question cancelled.",
             ));
         }
+        best = best.max(sonafolio_assistant::evidence::lexical_relevance(
+            question,
+            &source.text,
+        ));
     }
     Ok(best)
 }
@@ -1069,7 +1038,6 @@ impl ChatPanel {
         &self,
         assistant_enabled: bool,
         setup: &super::runtime_setup::LocalSetup,
-        remote: &super::remote_inference::Route,
         cx: &mut Context<Reader>,
     ) -> impl IntoElement {
         let heading = div().flex().flex_wrap().gap_3().items_center().child(
@@ -1214,18 +1182,11 @@ impl ChatPanel {
             if !assistant_enabled {
                 return panel.child(super::assistant::disabled_notice(cx));
             }
-            if (!remote.enabled && !setup.ready()) || setup.installing() {
+            if !setup.ready() || setup.installing() {
                 return panel.child(setup.render_assistant(
                     AssistantTask::Question,
                     false,
                     false,
-                    cx,
-                ));
-            }
-            if remote.enabled {
-                panel = panel.child(super::remote_inference::assistant_notice(
-                    remote,
-                    "your-question-conversation-history-and-relevant-transcript",
                     cx,
                 ));
             }
@@ -1589,7 +1550,7 @@ impl Reader {
                 || (self.assistant.enabled
                     && panel.can_ask()
                     && !self.local_setup.installing()
-                    && (self.remote_inference.assistant.enabled || self.local_setup.ready()))
+                    && self.local_setup.ready())
             {
                 window.focus(&input.focus_handle(cx), cx);
             }
@@ -1890,7 +1851,7 @@ impl Reader {
     }
 
     fn ask_transcript(&mut self, cx: &mut Context<Self>) {
-        let target = self.assistant_target(AssistantTask::Question, language(cx));
+        let assistant = self.local_assistant(AssistantTask::Question, language(cx));
         let Some(panel) = &mut self.chat else { return };
         if !panel.can_ask() || self.loading || self.local_setup.installing() {
             return;
@@ -1950,12 +1911,8 @@ impl Reader {
                                 locale,
                             );
                         }
-                        let remote = matches!(
-                            &target,
-                            Ok(super::remote_inference::AssistantTarget::Remote(_))
-                        );
-                        let target =
-                            target.map_err(|error| SummaryError::Invalid(error.to_owned()))?;
+                        let assistant =
+                            assistant.map_err(|error| SummaryError::Invalid(error.to_owned()))?;
                         let prior_log = ChatStore::load(&scope.folder())?;
                         let prior_thread = match thread_id.as_deref() {
                             Some(id) => prior_log.chats.iter().find(|thread| thread.id == id),
@@ -1977,28 +1934,9 @@ impl Reader {
                             &follow_up,
                             recent_pair,
                             semantic_config.as_ref(),
-                            remote,
                             &cancelled,
                             locale,
                         )?;
-                        let assistant = target.prepare(locale)?;
-                        let (answer_sources, answer_ranked) = if remote {
-                            // Remote inference receives only the explicitly scoped current
-                            // transcript projection; notes, actions, and OCR stay local.
-                            (
-                                Vec::new(),
-                                ranked
-                                    .iter()
-                                    .filter(|passage| {
-                                        passage.source
-                                            == sonafolio_library_index::PassageSource::Transcript
-                                    })
-                                    .cloned()
-                                    .collect::<Vec<_>>(),
-                            )
-                        } else {
-                            (sources, ranked)
-                        };
                         answer_with_retrieval_coverage(
                             QuestionRequest {
                                 scope_dir: &scope.folder(),
@@ -2010,8 +1948,8 @@ impl Reader {
                                 model_sha256: assistant.sha256,
                                 model_context: calibration::CONTEXT,
                             },
-                            &answer_sources,
-                            &answer_ranked,
+                            &sources,
+                            &ranked,
                             RetrievalCoverage {
                                 omitted_session_ids: &omitted_session_ids,
                                 searched_session_ids: &searched_session_ids,
@@ -2321,7 +2259,6 @@ mod evidence_scope_tests {
             &sonafolio_assistant::question::follow_up_hints(question, None),
             false,
             None,
-            false,
             &std::sync::atomic::AtomicBool::new(false),
             Language::ENGLISH,
         )
@@ -2364,7 +2301,6 @@ mod evidence_scope_tests {
             &follow_up,
             false,
             None,
-            false,
             &cancelled,
             Language::ENGLISH,
         )
@@ -2533,7 +2469,6 @@ mod evidence_scope_tests {
             },
             false,
             None,
-            false,
             &AtomicBool::new(false),
             Language::ENGLISH,
         )
@@ -2594,7 +2529,6 @@ mod evidence_scope_tests {
             },
             false,
             None,
-            false,
             &AtomicBool::new(false),
             Language::ENGLISH,
         )
@@ -2681,7 +2615,6 @@ mod evidence_scope_tests {
             &hints,
             false,
             None,
-            false,
             &AtomicBool::new(false),
             Language::ENGLISH,
         )
@@ -2708,7 +2641,6 @@ mod evidence_scope_tests {
             &hints,
             false,
             None,
-            false,
             &AtomicBool::new(false),
             Language::ENGLISH,
         )
@@ -2726,7 +2658,6 @@ mod evidence_scope_tests {
             &hints,
             false,
             None,
-            false,
             &AtomicBool::new(false),
             Language::ENGLISH,
         )

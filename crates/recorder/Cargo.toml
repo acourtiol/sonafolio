@@ -12,7 +12,6 @@ flacenc = { version = "=0.5.1", default-features = false }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 sonafolio-browser-bridge = { path = "../browser-bridge" }
 sonafolio-capture = { path = "../capture" }
-sonafolio-inference = { path = "../inference" }
 sonafolio-notebook = { path = "../notebook" }
 sonafolio-speakers = { path = "../speakers" }
 sonafolio-speech = { path = "../speech" }

@@ -105,18 +105,6 @@ impl Reader {
                         .into_any_element(),
                 );
             }
-            SummaryStatus::Missing if self.remote_inference.assistant.enabled => {
-                match self.remote_inference.assistant.endpoint() {
-                    Ok(endpoint) => (
-                        locale.message(
-                            "generate-summary-via",
-                            &[("value1", (endpoint.origin()).to_string())],
-                        ),
-                        true,
-                    ),
-                    Err(_) => (locale.text("set-up-summary").into(), false),
-                }
-            }
             SummaryStatus::Missing => (locale.text("generate-summary").into(), true),
         };
         let accessible = format!("{label} · {}", listing.title);

@@ -61,11 +61,6 @@ pub fn verify_model(
     expected_sha256: &str,
     cancelled: &AtomicBool,
 ) -> Result<(), SummaryError> {
-    if runtime.is_remote() {
-        return Err(SummaryError::Invalid(
-            "Model tests use a local engine.".into(),
-        ));
-    }
     let actual = sha256_file(model, cancelled, Instant::now(), runtime.job_timeout)?;
     if !expected_sha256.eq_ignore_ascii_case(&actual) {
         return Err(SummaryError::Invalid(
@@ -81,7 +76,7 @@ pub fn measure(
     task: Task,
     cancelled: &AtomicBool,
 ) -> Result<Measurement, SummaryError> {
-    if runtime.is_remote() || task == Task::Search {
+    if task == Task::Search {
         return Err(SummaryError::Invalid(
             "Model tests use a local engine.".into(),
         ));

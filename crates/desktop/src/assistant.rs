@@ -5,7 +5,6 @@ use super::{
     diagnostics::SummaryActivity,
     notebook_actions::TextDraft,
     preferences::Preferences,
-    remote_inference,
     runtime_setup::{AssistantTask, LocalSetup},
 };
 use crate::appearance::{Language as UiLanguage, language};
@@ -185,12 +184,7 @@ impl AssistantPanel {
         .searchable()
     }
 
-    pub fn render(
-        &self,
-        setup: &LocalSetup,
-        remote: &remote_inference::Route,
-        cx: &mut Context<Reader>,
-    ) -> impl IntoElement {
+    pub fn render(&self, setup: &LocalSetup, cx: &mut Context<Reader>) -> impl IntoElement {
         let mut panel = div()
             .id("summary-panel")
             .flex()
@@ -294,29 +288,20 @@ impl AssistantPanel {
             if writable && self.enabled {
                 actions = actions
                     .child(self.language_picker("summary-language", cx))
-                    .when(
-                        (setup.ready() || remote.enabled) && !setup.installing(),
-                        |actions| {
-                            actions.child(button(
-                                "summary-generate",
-                                language(cx).text("generate-summary").into(),
-                                Reader::generate_summary,
-                                cx,
-                            ))
-                        },
-                    );
+                    .when(setup.ready() && !setup.installing(), |actions| {
+                        actions.child(button(
+                            "summary-generate",
+                            language(cx).text("generate-summary").into(),
+                            Reader::generate_summary,
+                            cx,
+                        ))
+                    });
             }
         }
         panel = panel.child(actions);
         if writable {
             if !self.enabled {
                 panel = panel.child(disabled_notice(cx));
-            } else if remote.enabled {
-                panel = panel.child(remote_inference::assistant_notice(
-                    remote,
-                    "transcript-text-2",
-                    cx,
-                ));
             } else if !self.generating() {
                 panel =
                     panel.child(setup.render_assistant(AssistantTask::Summary, false, false, cx));
@@ -497,11 +482,6 @@ pub(super) fn assistant_error(error: &SummaryError, locale: UiLanguage) -> Strin
                     .text("assistant-error-the-local-model-could-not-finish-the")
                     .into()
             }
-            "The remote model could not finish the answer. The conversation was kept as it was." => {
-                locale
-                    .text("assistant-error-the-remote-model-could-not-finish-the")
-                    .into()
-            }
             "The model could not finish this summary. No revision was saved. Try another summary model." => {
                 locale
                     .text("assistant-error-the-model-could-not-finish-this-summary")
@@ -525,7 +505,6 @@ pub(super) fn assistant_error(error: &SummaryError, locale: UiLanguage) -> Strin
             _ => message.clone(),
         },
         SummaryError::Io(error) => error.to_string(),
-        SummaryError::Remote(error) => remote_inference::transport_error(error, locale),
     }
 }
 
@@ -557,6 +536,22 @@ pub(super) fn disabled_notice(cx: &mut Context<Reader>) -> impl IntoElement {
 }
 
 impl Reader {
+    pub(super) fn local_assistant(
+        &self,
+        task: AssistantTask,
+        locale: UiLanguage,
+    ) -> Result<super::runtime_setup::AssistantEngine, &'static str> {
+        if !self.assistant.enabled {
+            return Err(disabled_message(locale));
+        }
+        if self.assistant_testing() {
+            return Err(locale.text("wait-for-the-local-model-test-to"));
+        }
+        self.local_setup
+            .assistant(task)
+            .ok_or_else(|| locale.text("set-up-the-local-assistant-first"))
+    }
+
     pub(super) fn toggle_assistant(&mut self, cx: &mut Context<Self>) {
         let enabled = self.assistant.enabled;
         self.assistant.enabled = !enabled;
@@ -668,9 +663,7 @@ impl Reader {
     }
 
     pub(super) fn start_pending_summary(&mut self, cx: &mut Context<Self>) {
-        if self.assistant.generate_on_open
-            && (self.remote_inference.assistant.enabled || !self.local_setup.scanning())
-        {
+        if self.assistant.generate_on_open && !self.local_setup.scanning() {
             self.run_summary(true, cx);
         }
     }
@@ -828,8 +821,8 @@ impl Reader {
         else {
             return;
         };
-        let target = match self.assistant_target(AssistantTask::Summary, language(cx)) {
-            Ok(target) => target,
+        let assistant = match self.local_assistant(AssistantTask::Summary, language(cx)) {
+            Ok(assistant) => assistant,
             Err(message) => {
                 self.status = message.into();
                 cx.notify();
@@ -877,7 +870,6 @@ impl Reader {
                                 return Ok(SummaryOutcome::Existing(summaries));
                             }
                         }
-                        let assistant = target.prepare(locale)?;
                         let model_name = assistant
                             .model
                             .file_name()

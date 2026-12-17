@@ -45,7 +45,6 @@ mod recording_indicator;
 mod recording_indicator_native;
 mod recording_links;
 mod reminders;
-mod remote_inference;
 mod runtime_setup;
 mod runtime_updates;
 mod sample_notebook;
@@ -187,8 +186,6 @@ struct Reader {
     assistant: assistant::AssistantPanel,
     assistant_queue: assistant_queue::AssistantQueue,
     listing_summaries: summary_list::ListingSummaries,
-    remote_inference: remote_inference::Settings,
-    remote_editor: Option<remote_inference::Editor>,
     local_setup: runtime_setup::LocalSetup,
     chat: Option<chat::ChatPanel>,
     export_dialog: Option<export_dialog::ExportDialog>,
@@ -401,8 +398,6 @@ impl Reader {
             assistant_queue: Default::default(),
             listing_summaries: Default::default(),
             local_setup: runtime_setup::LocalSetup::from_preferences(&preferences),
-            remote_inference: preferences.remote_inference,
-            remote_editor: None,
             chat: None,
             export_dialog: None,
             collection_export: Default::default(),
@@ -1014,26 +1009,16 @@ impl Render for Reader {
         } else if self.recording.visible {
             body = body.child(self.recording.render(self, cx));
         } else if self.assistant.visible() {
-            body = body.child(self.assistant.render(
-                &self.local_setup,
-                &self.remote_inference.assistant,
-                cx,
-            ));
+            body = body.child(self.assistant.render(&self.local_setup, cx));
         } else if let Some(extras) = &self.notebook_extras {
             body = body.child(extras.render(
                 self.notebook.as_ref(),
                 &self.local_setup,
                 &self.assistant,
-                &self.remote_inference.assistant,
                 cx,
             ));
         } else if let Some(chat) = self.chat.as_ref().filter(|chat| chat.visible()) {
-            body = body.child(chat.render(
-                self.assistant.enabled,
-                &self.local_setup,
-                &self.remote_inference.assistant,
-                cx,
-            ));
+            body = body.child(chat.render(self.assistant.enabled, &self.local_setup, cx));
         } else if let Some(dialog) = &self.export_dialog {
             body = body.child(dialog.render(self.shared_folder.as_ref(), cx));
         } else if let Some(dialog) = &self.shared_publish {

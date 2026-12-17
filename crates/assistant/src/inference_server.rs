@@ -235,7 +235,6 @@ pub(super) fn run(
         observation.finish(attempt_started, &diagnostic);
     }
     Ok(InferenceOutput {
-        remote_model: None,
         transcript: sse.answer.trim().to_owned(),
         backend: observed_backend(runtime, &diagnostic),
         local_natural_stop: sse.natural_stop,
@@ -245,7 +244,10 @@ pub(super) fn run(
 fn chat_request(prompt: &super::Prompt<'_>) -> Value {
     let mut request = json!({
         "model": "local",
-        "messages": prompt.chat().messages(),
+        "messages": [
+            {"role": "system", "content": crate::writing::SYSTEM},
+            {"role": "user", "content": prompt.text}
+        ],
         "max_tokens": prompt.output_tokens,
         "stream": true,
         "reasoning_effort": "none"

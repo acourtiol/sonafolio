@@ -32,21 +32,15 @@ pub(super) struct PreviewMarkers<'a> {
 pub(super) struct InferenceOutput {
     pub transcript: String,
     pub backend: &'static str,
-    pub remote_model: Option<String>,
     /// The local server explicitly reported a natural end, independently of any text markers.
     pub local_natural_stop: bool,
 }
 
-impl InferenceOutput {
-    pub(super) fn model_file(&self, local_path: &Path) -> String {
-        self.remote_model.clone().unwrap_or_else(|| {
-            local_path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-        })
-    }
+pub(super) fn model_file(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub(super) enum Progress<'a> {
@@ -56,15 +50,6 @@ pub(super) enum Progress<'a> {
 
 pub(super) struct Job {
     pub(super) runtime: SummaryRuntime,
-}
-
-impl<'a> Prompt<'a> {
-    fn chat(self) -> sonafolio_inference::ChatPrompt<'a> {
-        sonafolio_inference::ChatPrompt {
-            system: Some(crate::writing::SYSTEM),
-            user: self.text,
-        }
-    }
 }
 
 impl Job {
@@ -119,42 +104,6 @@ pub(super) fn run_observed(
     mut on_preview: impl FnMut(&str),
     mut observation: Option<&mut Observation>,
 ) -> Result<InferenceOutput, SummaryError> {
-    if let Some(remote) = &runtime.remote {
-        crate::check(cancelled, started, runtime.job_timeout)?;
-        let timeout = runtime
-            .attempt_timeout
-            .min(runtime.job_timeout.saturating_sub(started.elapsed()));
-        let mut received = String::new();
-        let mut previous_preview = String::new();
-        let result = remote
-            .client
-            .chat_with_prompt(
-                prompt.chat(),
-                prompt.output_tokens,
-                prompt.temperature,
-                timeout,
-                cancelled,
-                |delta| {
-                    if let Some(markers) = &prompt.preview {
-                        received.push_str(delta);
-                        if let Some(text) = preview_text(&received, markers)
-                            && text != previous_preview
-                        {
-                            on_preview(text);
-                            previous_preview = text.to_owned();
-                        }
-                    }
-                },
-            )
-            .map_err(crate::remote_error)?;
-        crate::check(cancelled, started, runtime.job_timeout)?;
-        return Ok(InferenceOutput {
-            transcript: result.text,
-            backend: "remote",
-            remote_model: Some(result.model.unwrap_or_else(|| remote.model.clone())),
-            local_natural_stop: false,
-        });
-    }
     if runtime
         .executable
         .file_stem()
@@ -291,7 +240,6 @@ pub(super) fn run_observed(
     Ok(InferenceOutput {
         transcript: raw.trim().to_owned(),
         backend: observed_backend(runtime, &diagnostic),
-        remote_model: None,
         local_natural_stop: false,
     })
 }

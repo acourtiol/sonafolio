@@ -7,7 +7,6 @@
 use hound::{SampleFormat, WavSpec, WavWriter};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sonafolio_inference::{Client as RemoteClient, Endpoint};
 use sonafolio_notebook::{Notebook, stage_current_session_text, vocabulary};
 use sonafolio_speech::{
     Configuration, PARAKEET_MODEL_ID, Runtime, Segment, Transcriber, Transcript,
@@ -71,16 +70,6 @@ fn report_progress(mut report: impl FnMut(Progress)) -> impl FnMut(Update) {
     }
 }
 
-enum Mode<'a> {
-    Local(&'a Configuration),
-    Remote {
-        client: Box<RemoteClient>,
-        model: String,
-        origin: String,
-        requested_language: Option<&'a str>,
-    },
-}
-
 /// Progress is emitted once before each retained source is decoded and transcribed.
 /// `session_dir` must be a finalized session directory containing session.json.
 pub fn retranscribe(
@@ -91,7 +80,7 @@ pub fn retranscribe(
 ) -> io::Result<Retranscribed> {
     retranscribe_inner(
         session_dir,
-        Mode::Local(config),
+        config,
         cancelled,
         &mut |update| {
             if let Update::Source(source) = update {
@@ -110,7 +99,7 @@ pub fn retranscribe_with_progress(
 ) -> io::Result<Retranscribed> {
     retranscribe_inner(
         session_dir,
-        Mode::Local(config),
+        config,
         cancelled,
         &mut report_progress(progress),
         false,
@@ -139,7 +128,7 @@ pub fn retranscribe_automatically_with_progress(
     }
     let result = retranscribe_inner(
         session_dir,
-        Mode::Local(config),
+        config,
         cancelled,
         &mut report_progress(progress),
         true,
@@ -179,6 +168,8 @@ pub fn clear_automatic_refinement_pending(session_dir: &Path) -> io::Result<()> 
         Err(error) => Err(error),
     }
 }
+
+pub const DEFERRED_TRANSCRIPTION: &str = ".sonafolio-transcription-pending";
 
 fn automatic_refinement_safe(
     session_dir: &Path,
@@ -239,7 +230,9 @@ fn automatic_refinement_safe(
         }
         _ => chosen_model.as_deref() == Some(current_weights),
     };
-    if already_used {
+    let missing_transcript = session["segmentCount"].as_u64() == Some(0)
+        && session_dir.join(DEFERRED_TRANSCRIPTION).is_file();
+    if already_used && !missing_transcript {
         return Ok(false);
     }
 
@@ -259,83 +252,16 @@ fn automatic_refinement_safe(
     Ok(true)
 }
 
-/// Re-transcribes one finalized recording through an explicitly selected remote endpoint.
-/// Audio leaves this process only as short, locally voice-gated PCM WAV requests.
-pub fn retranscribe_remote(
-    session_dir: &Path,
-    endpoint: Endpoint,
-    requested_language: Option<&str>,
-    cancelled: &AtomicBool,
-    mut progress: impl FnMut(&str),
-) -> io::Result<Retranscribed> {
-    retranscribe_remote_inner(
-        session_dir,
-        endpoint,
-        requested_language,
-        cancelled,
-        &mut |update| {
-            if let Update::Source(source) = update {
-                progress(source);
-            }
-        },
-    )
-}
-
-pub fn retranscribe_remote_with_progress(
-    session_dir: &Path,
-    endpoint: Endpoint,
-    requested_language: Option<&str>,
-    cancelled: &AtomicBool,
-    progress: impl FnMut(Progress),
-) -> io::Result<Retranscribed> {
-    retranscribe_remote_inner(
-        session_dir,
-        endpoint,
-        requested_language,
-        cancelled,
-        &mut report_progress(progress),
-    )
-}
-
-fn retranscribe_remote_inner(
-    session_dir: &Path,
-    endpoint: Endpoint,
-    requested_language: Option<&str>,
-    cancelled: &AtomicBool,
-    progress: &mut impl FnMut(Update),
-) -> io::Result<Retranscribed> {
-    let model = endpoint.model().trim().to_owned();
-    let origin = endpoint.origin().to_owned();
-    let client = RemoteClient::new(endpoint).map_err(remote_error)?;
-    retranscribe_inner(
-        session_dir,
-        Mode::Remote {
-            client: Box::new(client),
-            model,
-            origin,
-            requested_language,
-        },
-        cancelled,
-        progress,
-        false,
-    )
-}
-
 fn retranscribe_inner(
     session_dir: &Path,
-    mode: Mode<'_>,
+    config: &Configuration,
     cancelled: &AtomicBool,
     progress: &mut impl FnMut(Update),
     automatic: bool,
 ) -> io::Result<Retranscribed> {
     let session_dir = session_dir.canonicalize()?;
     let session_path = session_dir.join("session.json");
-    let root_manifest_path = session_dir.join("manifest.json");
-    let (initial_bytes, root_manifest_before) = {
-        let _lock = sonafolio_notebook::lock_session(&session_dir)?;
-        sonafolio_notebook::recover_seal_updates(&session_dir)?;
-        (fs::read(&session_path)?, fs::read(&root_manifest_path).ok())
-    };
+    let initial_bytes = fs::read(&session_path)?;
     let session: Value = serde_json::from_slice(&initial_bytes).map_err(invalid_json)?;
     let session_id = string(&session, "id")?;
     if !portable_component(session_id) {
@@ -370,30 +296,12 @@ fn retranscribe_inner(
         return Err(invalid("No retained audio found for this session"));
     }
 
-    let remote = matches!(&mode, Mode::Remote { .. });
-    if remote {
-        validate_remote_audio_paths(&session_dir, &legs)?;
-    }
-
     check_cancelled(cancelled)?;
     let version_number = next_version_number(&session, &session_dir)?;
-    let (version_model, model_slug, remote_origin) = match &mode {
-        Mode::Local(config) => {
-            let slug = if matches!(config.runtime, Runtime::Parakeet { .. }) {
-                PARAKEET_MODEL_ID.to_owned()
-            } else {
-                model_slug(&config.model)
-            };
-            (String::new(), slug, None)
-        }
-        Mode::Remote { model, origin, .. } => {
-            let model = model.trim().to_owned();
-            if model.is_empty() {
-                return Err(invalid("Remote re-transcription requires a model name"));
-            }
-            let slug = safe_model_slug(&model);
-            (model, slug, Some(origin.clone()))
-        }
+    let model_slug = if matches!(config.runtime, Runtime::Parakeet { .. }) {
+        PARAKEET_MODEL_ID.to_owned()
+    } else {
+        model_slug(&config.model)
     };
     let version_id = format!("v{version_number}-{model_slug}-{}", local_date());
     if !portable_component(&version_id) {
@@ -433,21 +341,12 @@ fn retranscribe_inner(
         _ => Vec::new(),
     };
     let global = vocabulary::local_vocabulary();
-    let (prompt, local_config, vocabulary_applied) = match &mode {
-        Mode::Local(config) => {
-            let mut configured = (**config).clone();
-            crate::apply_vocabulary_prompt(&mut configured, &global, &collections);
-            let applied = config.prompt.is_none() && configured.prompt.is_some();
-            (None, Some(configured), applied)
-        }
-        Mode::Remote { .. } => {
-            let prompt =
-                sonafolio_notebook::matters::build_initial_prompt(Some(&global), &collections);
-            let applied = !prompt.is_empty();
-            (applied.then_some(prompt), None, applied)
-        }
-    };
+    let mut local_config = config.clone();
+    crate::apply_vocabulary_prompt(&mut local_config, &global, &collections);
+    let vocabulary_applied = config.prompt.is_none() && local_config.prompt.is_some();
     let corrections = vocabulary::Corrections::with_global(Some(&global), &collections);
+    let root_manifest_path = session_dir.join("manifest.json");
+    let root_manifest_before = fs::read(&root_manifest_path).ok();
     let mut published = false;
     let mut committed = false;
     let mut preserve_published = false;
@@ -463,10 +362,9 @@ fn retranscribe_inner(
         let mut total_duration = 0u64;
         for (source, audio_path) in legs {
             check_cancelled(cancelled)?;
-            let wav_path = if !remote
-                && audio_path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+            let wav_path = if audio_path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
             {
                 audio_path
             } else {
@@ -482,20 +380,14 @@ fn retranscribe_inner(
             prepared.push((source, wav_path, duration));
             total_duration = total_duration.saturating_add(duration);
         }
-        let reference = local_config
-            .as_ref()
-            .and_then(|_| Notebook::open_version(&session_dir, "v1").ok());
+        let reference = Notebook::open_version(&session_dir, "v1").ok();
         let mut done = 0u64;
         let mut lines = Vec::new();
         let mut detected_languages = Vec::new();
         let mut actual_model = String::new();
         let mut weights_file = Value::Null;
         let mut backend = String::new();
-        let mut transcriber = local_config.as_ref().map(Transcriber::new);
-        let remote_client = match &mode {
-            Mode::Remote { client, .. } => Some(client),
-            Mode::Local(_) => None,
-        };
+        let mut transcriber = Transcriber::new(&local_config);
         for (source, wav_path, duration) in prepared {
             check_cancelled(cancelled)?;
             progress(Update::Source(source));
@@ -519,109 +411,55 @@ fn retranscribe_inner(
                     }));
                 }
             };
-            match (&mode, &mut transcriber, &remote_client) {
-                (Mode::Local(config), Some(transcriber), _) => {
-                    let mut transcript = transcriber.transcribe_offline_file(
-                        &wav_path,
-                        cancelled,
-                        false,
-                        &mut |percent| report(duration.saturating_mul(u64::from(percent)) / 100),
-                    )?;
-                    if !matches!(config.runtime, Runtime::Parakeet { .. }) {
-                        repair_suspect_output(
-                            transcriber,
-                            &mut transcript,
-                            source,
-                            &wav_path,
-                            duration,
-                            reference.as_ref(),
-                            cancelled,
-                        )?;
-                    }
-                    if automatic
-                        && let Some(reference) = reference.as_ref()
-                        && let Some(audio) = AudioPresence::scan(&wav_path, cancelled)?
-                        && significant_missing_intervals(
-                            &transcript.segments,
-                            &reference.transcript,
-                            source,
-                            duration,
-                            &audio,
-                        )
-                    {
-                        return Err(invalid(&format!(
-                            "{source} audio is missing substantial previously transcribed speech; the original transcript was preserved."
-                        )));
-                    }
-                    if let Some(language) = transcript.language.as_ref()
-                        && !detected_languages.contains(language)
-                    {
-                        detected_languages.push(language.clone());
-                    }
-                    actual_model = transcript.model.clone();
-                    weights_file = Value::String(transcript.weights_file.clone());
-                    crate::record_backend(&mut backend, &transcript.backend);
-                    for segment in transcript.segments {
-                        push_line(
-                            &mut lines,
-                            source,
-                            segment.start_ms,
-                            segment.end_ms,
-                            &segment.text,
-                            transcript
-                                .language
-                                .as_deref()
-                                .filter(|language| *language != "mixed"),
-                        );
-                    }
-                }
-                (
-                    Mode::Remote {
-                        requested_language, ..
-                    },
-                    _,
-                    Some(client),
-                ) => {
-                    let samples = read_mono_16k(&wav_path, cancelled)?;
-                    for (start, end) in speech_slices(&samples, cancelled)? {
-                        check_cancelled(cancelled)?;
-                        let request = pcm_wav(&samples[start..end])?;
-                        let response = client
-                            .transcribe(
-                                &request,
-                                *requested_language,
-                                prompt.as_deref(),
-                                std::time::Duration::from_secs(300),
-                                cancelled,
-                            )
-                            .map_err(remote_error)?;
-                        if let Some(language) = response.language.as_deref()
-                            && !detected_languages.iter().any(|seen| seen == language)
-                        {
-                            detected_languages.push(language.to_owned());
-                        }
-                        if response
-                            .no_speech_probability
-                            .is_none_or(|probability| probability < 0.6)
-                        {
-                            let start_ms = start as u64 * 1000 / u64::from(SAMPLE_RATE);
-                            let end_ms = end as u64 * 1000 / u64::from(SAMPLE_RATE);
-                            push_line(
-                                &mut lines,
-                                source,
-                                start_ms,
-                                end_ms,
-                                &response.text,
-                                response.language.as_deref(),
-                            );
-                        }
-                        report(end as u64 * 1000 / u64::from(SAMPLE_RATE));
-                    }
-                    actual_model.clone_from(&version_model);
-                    weights_file = Value::String(version_model.clone());
-                    backend = "REMOTE".to_owned();
-                }
-                _ => return Err(invalid("Invalid re-transcription engine state")),
+            let mut transcript = transcriber.transcribe_offline_file(
+                &wav_path,
+                cancelled,
+                false,
+                &mut |percent| report(duration.saturating_mul(u64::from(percent)) / 100),
+            )?;
+            if !matches!(config.runtime, Runtime::Parakeet { .. }) {
+                repair_suspect_output(
+                    &mut transcriber,
+                    &mut transcript,
+                    source,
+                    &wav_path,
+                    duration,
+                    reference.as_ref(),
+                    cancelled,
+                )?;
+            }
+            if automatic
+                && let Some(reference) = reference.as_ref()
+                && let Some(audio) = AudioPresence::scan(&wav_path, cancelled)?
+                && significant_missing_intervals(
+                    &transcript.segments,
+                    &reference.transcript,
+                    source,
+                    duration,
+                    &audio,
+                )
+            {
+                return Err(invalid(&format!(
+                    "{source} audio is missing substantial previously transcribed speech; the original transcript was preserved."
+                )));
+            }
+            if let Some(language) = transcript.language.as_ref()
+                && !detected_languages.contains(language)
+            {
+                detected_languages.push(language.clone());
+            }
+            actual_model = transcript.model.clone();
+            weights_file = Value::String(transcript.weights_file.clone());
+            crate::record_backend(&mut backend, &transcript.backend);
+            for segment in transcript.segments {
+                push_line(
+                    &mut lines,
+                    source,
+                    segment.start_ms,
+                    segment.end_ms,
+                    &segment.text,
+                    transcript.language.as_deref().filter(|l| *l != "mixed"),
+                );
             }
             report(duration);
             done = done.saturating_add(duration);
@@ -631,6 +469,11 @@ fn retranscribe_inner(
             phase: ProgressPhase::Saving,
             percent: None,
         }));
+        if lines.is_empty() {
+            return Err(invalid(
+                "No speech was transcribed. The previous version was preserved.",
+            ));
+        }
         lines.sort_by(|a, b| {
             a["startMs"]
                 .as_u64()
@@ -669,12 +512,10 @@ fn retranscribe_inner(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let default_language = match &mode {
-            Mode::Local(config) if matches!(config.runtime, Runtime::Parakeet { .. }) => "",
-            Mode::Local(_) => string(&session, "language").unwrap_or(""),
-            Mode::Remote {
-                requested_language, ..
-            } => requested_language.unwrap_or(""),
+        let default_language = if matches!(config.runtime, Runtime::Parakeet { .. }) {
+            ""
+        } else {
+            string(&session, "language").unwrap_or("")
         };
         let language = if detected_languages.len() > 1 {
             "mixed".to_owned()
@@ -684,10 +525,10 @@ fn retranscribe_inner(
                 .cloned()
                 .unwrap_or_else(|| default_language.to_owned())
         };
-        let mut entry = json!({
+        let entry = json!({
             "id":version_id,
             "model":if actual_model.is_empty() {
-                match &mode { Mode::Local(config) => config.model.display().to_string(), Mode::Remote { .. } => version_model.clone() }
+                config.model.display().to_string()
             } else { actual_model },
             "weightsFile":weights_file,
             "backend":backend,
@@ -695,9 +536,6 @@ fn retranscribe_inner(
             "createdAtUtc":utc_now()?,
             "vocabularyApplied":vocabulary_applied,
         });
-        if let Some(origin) = remote_origin {
-            entry["remoteEndpoint"] = json!(origin);
-        }
         let mut updated_versions = previous_versions;
         updated_versions.push(entry);
         current["versions"] = json!(updated_versions);
@@ -764,7 +602,6 @@ fn retranscribe_inner(
         // Caller-visible lock lets Rust correction and activation writes serialize through the
         // same stable sibling lock. Byte snapshots also detect external .NET writers.
         let _lock = sonafolio_notebook::lock_session(&session_dir)?;
-        sonafolio_notebook::recover_seal_updates(&session_dir)?;
         if fs::read(&session_path)? != initial_bytes
             || fs::read(&meta_path).ok() != meta_before
             || fs::read(&root_manifest_path).ok() != root_manifest_before
@@ -774,9 +611,7 @@ fn retranscribe_inner(
                 "Session metadata changed during re-transcription; retry to avoid overwriting it",
             ));
         }
-        if automatic
-            && !matches!(&mode, Mode::Local(config) if automatic_refinement_safe(&session_dir, &session, config)?)
-        {
+        if automatic && !automatic_refinement_safe(&session_dir, &session, config)? {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "A user choice changed during automatic refinement; the active transcript was preserved",
@@ -803,22 +638,7 @@ fn retranscribe_inner(
             }
             Err(error) => return Err(error),
         };
-        let mut version_ids = vec!["v1".to_owned()];
-        version_ids.extend(
-            updated_versions
-                .iter()
-                .filter_map(|v| v.get("id")?.as_str().map(str::to_owned)),
-        );
         check_cancelled(cancelled)?;
-        sonafolio_notebook::prepare_seal_updates(
-            &session_dir,
-            &[sonafolio_notebook::SealUpdate::new(
-                &version_ids,
-                Path::new("session.json"),
-                Some(&initial_bytes),
-                &pending_session_bytes,
-            )],
-        )?;
         match atomic_write_bytes(&session_path, &pending_session_bytes) {
             Ok(()) => committed = true,
             Err(error) => match fs::read(&session_path) {
@@ -826,7 +646,6 @@ fn retranscribe_inner(
                 Ok(bytes) if bytes == initial_bytes => {
                     let _ = fs::remove_dir_all(&version_dir);
                     published = false;
-                    let _ = sonafolio_notebook::recover_seal_updates(&session_dir);
                     return Err(error);
                 }
                 _ => {
@@ -838,7 +657,18 @@ fn retranscribe_inner(
 
         // Session metadata is now committed. Refresh only hashes matching the exact pre-commit
         // bytes in other seals; a mismatching prior hash remains a tamper finding.
-        if let Err(error) = sonafolio_notebook::recover_seal_updates(&session_dir) {
+        let mut version_ids = vec!["v1".to_owned()];
+        version_ids.extend(
+            updated_versions
+                .iter()
+                .filter_map(|v| v.get("id")?.as_str().map(str::to_owned)),
+        );
+        if let Err(error) = sonafolio_notebook::refresh_seals(
+            &session_dir,
+            &version_ids,
+            Path::new("session.json"),
+            Some(&initial_bytes),
+        ) {
             warning = Some(format!(
                 "Prior integrity seals could not be refreshed: {error}"
             ));
@@ -887,23 +717,6 @@ fn retranscribe_inner(
             Err(error)
         }
     }
-}
-
-fn validate_remote_audio_paths(
-    session_dir: &Path,
-    legs: &[(&str, std::path::PathBuf)],
-) -> io::Result<()> {
-    // Validate every source before the first request. Remote mode never follows a linked
-    // retained-audio entry, even when its target happens to remain inside the session.
-    for (_, path) in legs {
-        let metadata = fs::symlink_metadata(path)?;
-        if !metadata.file_type().is_file() || path.canonicalize()?.parent() != Some(session_dir) {
-            return Err(invalid(
-                "Remote re-transcription requires regular retained audio files inside the session",
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn normalized_words(text: &str) -> String {
@@ -1301,96 +1114,6 @@ fn decode_audio(source: &Path, target: &Path, cancelled: &AtomicBool) -> io::Res
     output.finalize().map_err(io::Error::other)
 }
 
-fn read_mono_16k(path: &Path, cancelled: &AtomicBool) -> io::Result<Vec<i16>> {
-    let reader = hound::WavReader::open(path).map_err(io::Error::other)?;
-    if reader.spec().channels != 1
-        || reader.spec().sample_rate != SAMPLE_RATE
-        || reader.spec().sample_format != SampleFormat::Int
-        || reader.spec().bits_per_sample != 16
-    {
-        return Err(invalid(
-            "Audio normalization produced an unsupported WAV format",
-        ));
-    }
-    let mut samples = Vec::new();
-    for (index, sample) in reader.into_samples::<i16>().enumerate() {
-        if index % SAMPLE_RATE as usize == 0 {
-            check_cancelled(cancelled)?;
-        }
-        samples.push(sample.map_err(io::Error::other)?);
-    }
-    Ok(samples)
-}
-
-fn speech_slices(samples: &[i16], cancelled: &AtomicBool) -> io::Result<Vec<(usize, usize)>> {
-    const FRAME: usize = 320; // 20 ms at 16 kHz
-    const PAD: usize = 2_400;
-    const JOIN_GAP: usize = 4_000;
-    const MAX_SLICE: usize = 320_000; // cap each upload at 20 seconds
-    let mut voiced = Vec::<(usize, usize)>::new();
-    for (index, frame) in samples.chunks(FRAME).enumerate() {
-        if index % 1024 == 0 {
-            check_cancelled(cancelled)?;
-        }
-        let energy = frame
-            .iter()
-            .map(|sample| f64::from(*sample).powi(2))
-            .sum::<f64>()
-            / frame.len().max(1) as f64;
-        // -42 dBFS RMS floor. This is a local upload gate, not a transcript VAD claim.
-        if energy.sqrt() >= 260.0 {
-            let start = index * FRAME;
-            let end = (start + frame.len()).min(samples.len());
-            if let Some(last) = voiced.last_mut()
-                && start.saturating_sub(last.1) <= JOIN_GAP
-            {
-                last.1 = end;
-            } else {
-                voiced.push((start, end));
-            }
-        }
-    }
-    let mut slices = Vec::new();
-    for (start, end) in voiced {
-        let mut start = start.saturating_sub(PAD);
-        let end = (end + PAD).min(samples.len());
-        while start < end {
-            let next = (start + MAX_SLICE).min(end);
-            slices.push((start, next));
-            start = next;
-        }
-    }
-    Ok(slices)
-}
-
-fn pcm_wav(samples: &[i16]) -> io::Result<Vec<u8>> {
-    let data_len = samples
-        .len()
-        .checked_mul(2)
-        .and_then(|size| u32::try_from(size).ok())
-        .ok_or_else(|| invalid("Remote speech slice is too large"))?;
-    let riff_len = 36u32
-        .checked_add(data_len)
-        .ok_or_else(|| invalid("Remote speech slice is too large"))?;
-    let mut bytes = Vec::with_capacity(44 + data_len as usize);
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&riff_len.to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend_from_slice(&16u32.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-    bytes.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
-    bytes.extend_from_slice(&2u16.to_le_bytes());
-    bytes.extend_from_slice(&16u16.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&data_len.to_le_bytes());
-    for sample in samples {
-        bytes.extend_from_slice(&sample.to_le_bytes());
-    }
-    Ok(bytes)
-}
-
 fn push_line(
     lines: &mut Vec<Value>,
     source: &str,
@@ -1407,42 +1130,6 @@ fn push_line(
         "seq":0, "kind":"segment", "source":source,
         "startMs":start_ms, "endMs":end_ms, "text":text, "lang":language,
     }));
-}
-
-fn safe_model_slug(model: &str) -> String {
-    let slug = model
-        .trim()
-        .chars()
-        .take(80)
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-') {
-                character
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .trim_matches(['.', '-'])
-        .to_owned();
-    if slug.is_empty() {
-        "remote-model".to_owned()
-    } else {
-        slug
-    }
-}
-
-fn remote_error(error: sonafolio_inference::Error) -> io::Error {
-    match error {
-        sonafolio_inference::Error::Cancelled => io::Error::new(
-            io::ErrorKind::Interrupted,
-            "Remote re-transcription cancelled",
-        ),
-        sonafolio_inference::Error::Deadline { .. } => io::Error::new(
-            io::ErrorKind::TimedOut,
-            "Remote transcription request timed out",
-        ),
-        _ => io::Error::other("Remote transcription request failed"),
-    }
 }
 
 struct StreamingResampler {
@@ -1667,6 +1354,7 @@ fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::{process::Command, time::Duration};
 
     fn automatic_fixture(root: &Path) -> Configuration {
         fs::write(
@@ -1708,6 +1396,23 @@ mod tests {
     }
 
     #[test]
+    fn deferred_empty_recording_can_retry_the_same_model() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = automatic_fixture(root.path());
+        config.model = PathBuf::from("small.bin");
+        let path = root.path().join("session.json");
+        let mut session: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        session["segmentCount"] = 0.into();
+        fs::write(&path, session.to_string()).unwrap();
+        assert!(!automatic_refinement_needed(root.path(), &config).unwrap());
+        fs::write(root.path().join(DEFERRED_TRANSCRIPTION), b"").unwrap();
+        assert!(automatic_refinement_needed(root.path(), &config).unwrap());
+        session["segmentCount"] = 1.into();
+        fs::write(&path, session.to_string()).unwrap();
+        assert!(!automatic_refinement_needed(root.path(), &config).unwrap());
+    }
+
+    #[test]
     fn automatic_refinement_skips_the_same_model_and_preserves_edits() {
         let root = tempfile::tempdir().unwrap();
         let mut config = automatic_fixture(root.path());
@@ -1733,232 +1438,9 @@ mod tests {
         clear_automatic_refinement_pending(root.path()).unwrap();
         assert!(!automatic_refinement_pending(root.path()));
     }
-    use std::{
-        io::Read,
-        net::{TcpListener, TcpStream},
-        process::Command,
-        thread,
-        time::Duration,
-    };
-
-    #[test]
-    fn remote_speech_gate_skips_silence_and_bounds_each_upload() {
-        let not_cancelled = AtomicBool::new(false);
-        assert!(
-            speech_slices(&vec![0; SAMPLE_RATE as usize], &not_cancelled)
-                .unwrap()
-                .is_empty()
-        );
-        let mut samples = vec![0i16; SAMPLE_RATE as usize * 45];
-        samples[SAMPLE_RATE as usize..SAMPLE_RATE as usize * 44].fill(12_000);
-        let slices = speech_slices(&samples, &not_cancelled).unwrap();
-        assert!(!slices.is_empty());
-        assert!(
-            slices
-                .iter()
-                .all(|(start, end)| start < end && end - start <= 320_000)
-        );
-        assert!(
-            slices
-                .iter()
-                .all(|(start, end)| samples[*start..*end].iter().any(|sample| *sample != 0))
-        );
-    }
-
-    #[test]
-    fn remote_pcm_wav_is_mono_16k_and_contains_no_metadata() {
-        let samples = [1i16, -2, 300];
-        let wav = pcm_wav(&samples).unwrap();
-        assert_eq!(&wav[..4], b"RIFF");
-        assert_eq!(&wav[8..12], b"WAVE");
-        assert_eq!(
-            u32::from_le_bytes(wav[24..28].try_into().unwrap()),
-            SAMPLE_RATE
-        );
-        assert_eq!(u16::from_le_bytes(wav[22..24].try_into().unwrap()), 1);
-        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 6);
-        assert_eq!(&wav[44..], &[1, 0, 254, 255, 44, 1]);
-    }
 
     #[cfg(unix)]
-    #[test]
-    fn remote_preflight_rejects_audio_symlinks_before_any_request() {
-        use std::os::unix::fs::symlink;
-
-        let temp = tempfile::tempdir().unwrap();
-        let session = temp.path().join("session");
-        fs::create_dir(&session).unwrap();
-        let outside = temp.path().join("outside.wav");
-        fs::write(&outside, b"not audio").unwrap();
-        let linked = session.join("local.wav");
-        symlink(&outside, &linked).unwrap();
-        let result = validate_remote_audio_paths(&session, &[("Local", linked)]);
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
-    }
-
-    #[test]
-    fn remote_auto_detect_omits_the_saved_notebook_language() {
-        let temp = tempfile::tempdir().unwrap();
-        let session = temp.path();
-        write_remote_session(session, &["Local"]);
-        let descriptor = session.join("session.json");
-        let mut saved: Value = serde_json::from_slice(&fs::read(&descriptor).unwrap()).unwrap();
-        saved["language"] = json!("fr");
-        write_json(&descriptor, &saved).unwrap();
-        let (endpoint, requests, server) = local_remote_fixture(&[200]);
-        retranscribe_remote(session, endpoint, None, &AtomicBool::new(false), |_| {}).unwrap();
-        server.join().unwrap();
-        let requests = requests.join().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert!(!String::from_utf8_lossy(&requests[0]).contains("name=\"language\""));
-    }
-
-    #[test]
-    fn remote_two_track_run_publishes_origin_model_and_timestamps_atomically() {
-        let temp = tempfile::tempdir().unwrap();
-        let session = temp.path();
-        write_remote_session(session, &["Local", "Remote"]);
-        let descriptor = session.join("session.json");
-        let mut legacy: Value = serde_json::from_slice(&fs::read(&descriptor).unwrap()).unwrap();
-        legacy
-            .as_object_mut()
-            .unwrap()
-            .remove("retainedAudioSources");
-        let initial = json_bytes(&legacy).unwrap();
-        fs::write(&descriptor, &initial).unwrap();
-        let session_text = b"Planning\n\nMatter(s): Case\nParticipants: Morgan\nDate: 2026-01-01\nMedium: Other\nDescription: Final\nSummary: Confirmed.\n";
-        fs::write(session.join("session.txt"), session_text).unwrap();
-        let seal = seal_bytes("session.txt", session_text, "2026-01-01T00:01:00Z");
-        write_json(
-            &session.join("manifest.json"),
-            &json!({
-                "schemaVersion":1,"sessionId":"meeting","versionId":"v1","files":[seal]
-            }),
-        )
-        .unwrap();
-        let (endpoint, requests, server) = local_remote_fixture(&[200, 200]);
-        let origin = endpoint.origin().to_owned();
-
-        let mut updates = Vec::new();
-        let result = retranscribe_remote_with_progress(
-            session,
-            endpoint,
-            Some("en"),
-            &AtomicBool::new(false),
-            |update| {
-                if update.phase == ProgressPhase::Complete {
-                    let descriptor: Value =
-                        serde_json::from_slice(&fs::read(session.join("session.json")).unwrap())
-                            .unwrap();
-                    assert_ne!(descriptor["activeVersion"], "v1");
-                }
-                updates.push(update);
-            },
-        )
-        .unwrap();
-        assert_eq!(updates.first().unwrap().phase, ProgressPhase::Preparing);
-        assert_eq!(updates.last().unwrap().percent, Some(100));
-        assert!(updates.iter().any(|update| update.percent == Some(50)));
-        assert!(
-            updates
-                .iter()
-                .filter_map(|update| update.percent)
-                .is_sorted()
-        );
-        server.join().unwrap();
-        assert_ne!(fs::read(session.join("session.json")).unwrap(), initial);
-        assert_eq!(fs::read(session.join("session.txt")).unwrap(), session_text);
-        assert!(
-            sonafolio_notebook::verify_integrity(session, "meeting", "v1")
-                .unwrap()
-                .unwrap()
-                .changed
-                .is_empty()
-        );
-        let saved: Value =
-            serde_json::from_slice(&fs::read(session.join("session.json")).unwrap()).unwrap();
-        let version = saved["versions"].as_array().unwrap().last().unwrap();
-        assert_eq!(version["backend"], "REMOTE");
-        assert_eq!(version["model"], "server-model");
-        assert_eq!(version["weightsFile"], "server-model");
-        assert_eq!(version["remoteEndpoint"], origin);
-        assert_eq!(saved["activeVersion"], result.version);
-        let lines = fs::read_to_string(
-            session
-                .join("versions")
-                .join(&result.version)
-                .join("transcript.jsonl"),
-        )
-        .unwrap();
-        assert!(lines.contains("\"source\":\"Local\""));
-        assert!(lines.contains("\"source\":\"Remote\""));
-        for line in lines.lines() {
-            let segment: Value = serde_json::from_str(line).unwrap();
-            assert!(segment["startMs"].as_u64().unwrap() >= 800);
-            assert!(segment["endMs"].as_u64().unwrap() <= 2_200);
-        }
-        let requests = requests.join().unwrap();
-        assert_eq!(requests.len(), 2);
-        assert!(
-            requests
-                .iter()
-                .all(|body| body.windows(4).any(|window| window == b"RIFF"))
-        );
-        assert!(
-            requests
-                .iter()
-                .all(|body| !body.windows(9).any(|window| window == b"local.wav"))
-        );
-        assert!(
-            requests
-                .iter()
-                .all(|body| !body.windows(10).any(|window| window == b"remote.wav"))
-        );
-        let integrity = sonafolio_notebook::verify_integrity(session, "meeting", &result.version)
-            .unwrap()
-            .expect("published transcript seal");
-        assert!(integrity.changed.is_empty());
-        assert!(integrity.missing.is_empty());
-    }
-
-    #[test]
-    fn remote_failure_on_second_track_does_not_publish_partial_version() {
-        let temp = tempfile::tempdir().unwrap();
-        let session = temp.path();
-        write_remote_session(session, &["Local", "Remote"]);
-        let initial = fs::read(session.join("session.json")).unwrap();
-        let (endpoint, _requests, server) = local_remote_fixture(&[200, 400]);
-
-        let error = retranscribe_remote(session, endpoint, None, &AtomicBool::new(false), |_| {})
-            .unwrap_err();
-        server.join().unwrap();
-        assert_eq!(fs::read(session.join("session.json")).unwrap(), initial);
-        let entries = fs::read_dir(session.join("versions"))
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        assert!(
-            entries.is_empty(),
-            "staged remote version leaked after error"
-        );
-        assert_eq!(error.kind(), io::ErrorKind::Other);
-    }
-
-    #[test]
-    fn cancelled_remote_job_does_not_contact_endpoint_or_stage_a_version() {
-        let temp = tempfile::tempdir().unwrap();
-        let session = temp.path();
-        write_remote_session(session, &["Local"]);
-        let initial = fs::read(session.join("session.json")).unwrap();
-        let endpoint = Endpoint::new("http://127.0.0.1:1", "server-model", None).unwrap();
-        let error = retranscribe_remote(session, endpoint, None, &AtomicBool::new(true), |_| {})
-            .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
-        assert_eq!(fs::read(session.join("session.json")).unwrap(), initial);
-        assert!(!session.join("versions").exists());
-    }
-
-    fn write_remote_session(session: &Path, sources: &[&str]) {
+    fn write_session_with_audio(session: &Path, sources: &[&str], seconds: u32) {
         for source in sources {
             let path = session.join(format!("{}.wav", source.to_ascii_lowercase()));
             let mut writer = WavWriter::create(
@@ -1971,9 +1453,9 @@ mod tests {
                 },
             )
             .unwrap();
-            for frame in 0..SAMPLE_RATE * 3 {
-                let sample = if (SAMPLE_RATE..SAMPLE_RATE * 2).contains(&frame) {
-                    10_000i16
+            for frame in 0..SAMPLE_RATE * seconds {
+                let sample = if (SAMPLE_RATE..SAMPLE_RATE * (seconds - 1)).contains(&frame) {
+                    500i16
                 } else {
                     0i16
                 };
@@ -1991,77 +1473,6 @@ mod tests {
         }).to_string()).unwrap();
     }
 
-    fn local_remote_fixture(
-        statuses: &[u16],
-    ) -> (
-        Endpoint,
-        thread::JoinHandle<Vec<Vec<u8>>>,
-        thread::JoinHandle<()>,
-    ) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let endpoint = Endpoint::new(&format!("http://{address}"), "server-model", None).unwrap();
-        let statuses = statuses.to_vec();
-        let (send, receive) = std::sync::mpsc::channel();
-        let server = thread::spawn(move || {
-            for status in statuses {
-                let (stream, _) = listener.accept().unwrap();
-                let request = read_http_request(stream, status);
-                send.send(request).unwrap();
-            }
-        });
-        let requests = thread::spawn(move || receive.into_iter().collect());
-        (endpoint, requests, server)
-    }
-
-    fn read_http_request(mut stream: TcpStream, status: u16) -> Vec<u8> {
-        use std::io::Write as _;
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut bytes = Vec::new();
-        let mut buffer = [0u8; 8192];
-        let header_end = loop {
-            let count = stream.read(&mut buffer).unwrap();
-            assert_ne!(count, 0, "client closed before HTTP headers");
-            bytes.extend_from_slice(&buffer[..count]);
-            if let Some(position) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-                break position + 4;
-            }
-        };
-        let headers = String::from_utf8_lossy(&bytes[..header_end]);
-        let length = headers
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case("content-length")
-                    .then(|| value.trim().parse::<usize>().ok())
-                    .flatten()
-            })
-            .expect("multipart request has Content-Length");
-        while bytes.len() < header_end + length {
-            let count = stream.read(&mut buffer).unwrap();
-            assert_ne!(count, 0, "client closed during HTTP body");
-            bytes.extend_from_slice(&buffer[..count]);
-        }
-        let (code, phrase, response) = if status == 200 {
-            (
-                200,
-                "OK",
-                br#"{"text":"recognized words","language":"en"}"#.as_slice(),
-            )
-        } else {
-            (
-                400,
-                "Bad Request",
-                br#"{"error":"fixture failure"}"#.as_slice(),
-            )
-        };
-        stream.write_all(format!("HTTP/1.1 {code} {phrase}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", response.len()).as_bytes()).unwrap();
-        stream.write_all(response).unwrap();
-        bytes[header_end..header_end + length].to_vec()
-    }
-
     fn config() -> Configuration {
         Configuration {
             executable: Path::new("missing-whisper").to_owned(),
@@ -2072,6 +1483,68 @@ mod tests {
             fallbacks: Vec::new(),
             timeout: Duration::from_secs(1),
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn local_retranscription_preserves_prior_version_metadata_and_both_tracks() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let session = temp.path();
+        write_session_with_audio(session, &["Local", "Remote"], 3);
+        let descriptor_path = session.join("session.json");
+        let mut descriptor: Value =
+            serde_json::from_slice(&fs::read(&descriptor_path).unwrap()).unwrap();
+        let historical = json!({
+            "id": "v2-server-model",
+            "model": "server-model",
+            "backend": "REMOTE",
+            "remoteEndpoint": "https://example.invalid"
+        });
+        descriptor["versions"] = json!([historical]);
+        write_json(&descriptor_path, &descriptor).unwrap();
+        let executable = session.join("whisper-fixture");
+        fs::write(
+            &executable,
+            r#"#!/bin/sh
+while [ "$1" != "-of" ]; do shift; done
+printf '%s' '{"transcription":[{"text":"Recorded words","offsets":{"from":1000,"to":2000}}]}' > "$2.json"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut updates = Vec::new();
+        let result = retranscribe_with_progress(
+            session,
+            &Configuration {
+                executable,
+                ..config()
+            },
+            &AtomicBool::new(false),
+            |update| updates.push(update),
+        )
+        .unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(descriptor_path).unwrap()).unwrap();
+        assert_eq!(saved["versions"][0], historical);
+        assert!(saved["versions"][1].get("remoteEndpoint").is_none());
+        assert_eq!(saved["activeVersion"], result.version);
+        let lines = fs::read_to_string(
+            session
+                .join("versions")
+                .join(&result.version)
+                .join("transcript.jsonl"),
+        )
+        .unwrap();
+        assert!(lines.contains("\"source\":\"Local\""));
+        assert!(lines.contains("\"source\":\"Remote\""));
+        assert_eq!(updates.first().unwrap().phase, ProgressPhase::Preparing);
+        assert_eq!(updates.last().unwrap().percent, Some(100));
+        let seal = sonafolio_notebook::verify_integrity(session, "meeting", &result.version)
+            .unwrap()
+            .unwrap();
+        assert!(seal.changed.is_empty());
+        assert!(seal.missing.is_empty());
     }
 
     #[test]
@@ -2173,17 +1646,26 @@ mod tests {
 
         let temp = tempfile::tempdir().unwrap();
         let session = temp.path();
-        write_remote_session(session, &["Local"]);
+        write_session_with_audio(session, &["Local"], 1);
         fs::write(
             session.join("session.json"),
             r#"{"schemaVersion":4,"id":"meeting","endedAtUtc":"2026-01-01T00:02:00Z","retainedAudioSources":["Local"],"activeVersion":"v1","weightsFile":"small.bin","versions":[]}"#,
         )
         .unwrap();
-        fs::write(
+        let mut writer = WavWriter::create(
             session.join("local.wav"),
-            pcm_wav(&vec![500; SAMPLE_RATE as usize * 100]).unwrap(),
+            WavSpec {
+                channels: 1,
+                sample_rate: SAMPLE_RATE,
+                bits_per_sample: 16,
+                sample_format: SampleFormat::Int,
+            },
         )
         .unwrap();
+        for _ in 0..SAMPLE_RATE * 100 {
+            writer.write_sample(500i16).unwrap();
+        }
+        writer.finalize().unwrap();
         let reference = (0..20)
             .map(|index| {
                 json!({
@@ -2243,14 +1725,9 @@ mod tests {
 
         let temp = tempfile::tempdir().unwrap();
         let session = temp.path();
-        write_remote_session(session, &["Local"]);
+        write_session_with_audio(session, &["Local"], 27);
         let descriptor = session.join("session.json");
         let initial = fs::read(&descriptor).unwrap();
-        fs::write(
-            session.join("local.wav"),
-            pcm_wav(&vec![500; SAMPLE_RATE as usize * 27]).unwrap(),
-        )
-        .unwrap();
         let output = json!({
             "transcription": (0..8).map(|index| json!({
                 "text":"Phantom words from nowhere",

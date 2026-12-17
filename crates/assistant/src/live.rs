@@ -37,7 +37,7 @@ pub fn generate(
     cancel: Arc<AtomicBool>,
 ) -> Result<Output, SummaryError> {
     let started = Instant::now();
-    if runtime.is_remote() || !runtime.has_local_executable() || !request.model.is_file() {
+    if !runtime.has_local_executable() || !request.model.is_file() {
         return Err(SummaryError::Invalid(
             "Choose an installed local assistant.".into(),
         ));

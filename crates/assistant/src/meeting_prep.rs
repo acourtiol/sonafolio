@@ -165,11 +165,6 @@ pub fn generate(
     runtime: &SummaryRuntime,
     cancel: Arc<AtomicBool>,
 ) -> Result<Brief, SummaryError> {
-    if runtime.is_remote() {
-        return Err(SummaryError::Invalid(
-            "Meeting preparation requires an on-device model.".into(),
-        ));
-    }
     if !runtime.has_local_executable() || !request.model.is_file() {
         return Err(SummaryError::Invalid(
             "Set up the local assistant first.".into(),
@@ -229,7 +224,7 @@ pub fn generate(
     )?;
     check(&cancel, started, runtime.job_timeout)?;
     Ok(Brief {
-        model: output.model_file(request.model),
+        model: inference::model_file(request.model),
         text: output.transcript,
         sources,
         created_at: timestamp_now(),

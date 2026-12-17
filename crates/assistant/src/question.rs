@@ -170,7 +170,7 @@ pub fn answer_with_retrieval_coverage(
             "Enter a question that fits the assistant's context.".into(),
         ));
     }
-    if !runtime.is_remote() && (!runtime.has_local_executable() || !request.model_path.is_file()) {
+    if !runtime.has_local_executable() || !request.model_path.is_file() {
         return Err(SummaryError::Invalid(
             "Choose a local assistant engine and model first.".into(),
         ));
@@ -204,7 +204,6 @@ pub fn answer_with_retrieval_coverage(
         request.notebooks,
         sources,
         coverage.prepared_query,
-        !runtime.is_remote(),
     );
     // Most supported tokenizers produce fewer tokens than UTF-8 bytes. Leave room
     // for the chat template, special tokens, and the complete generated answer.
@@ -225,14 +224,10 @@ pub fn answer_with_retrieval_coverage(
         )
         .len()
     });
-    let focus_parts = if runtime.is_remote() {
-        Vec::new()
-    } else {
-        parts
-            .iter()
-            .map(|&part| (part, parts::requested_source(part)))
-            .collect()
-    };
+    let focus_parts: Vec<_> = parts
+        .iter()
+        .map(|&part| (part, parts::requested_source(part)))
+        .collect();
     let citation_reminder = if !focus_parts.is_empty()
         && question_language(question).is_some_and(|(cue, _)| cue.starts_with("Répondez"))
     {
@@ -264,9 +259,7 @@ pub fn answer_with_retrieval_coverage(
         };
         return Err(SummaryError::Invalid(message.into()));
     }
-    if !runtime.is_remote()
-        && let Some(expected) = request.model_sha256
-    {
+    if let Some(expected) = request.model_sha256 {
         progress(QuestionProgress::Phase(QuestionPhase::CheckingModel));
         let actual = sha256_file(request.model_path, cancelled, started, runtime.job_timeout)?;
         if !actual.eq_ignore_ascii_case(expected) {
@@ -282,7 +275,7 @@ pub fn answer_with_retrieval_coverage(
     let mut completed = None;
     let mut retry_hint: Option<String> = None;
     let mut job = inference::Job::new(runtime);
-    for attempt in 0..if runtime.is_remote() { 1 } else { 2 } {
+    for attempt in 0..2 {
         let focus = focused.as_ref().filter(|_| attempt == 0);
         let evidence = focus.unwrap_or(&broad);
         let prompt_question = parts::prompt_question(question, &parts, Some(evidence));
@@ -348,7 +341,6 @@ pub fn answer_with_retrieval_coverage(
         ) {
             let complete = checked.warnings == 0 && checked.missing == 0;
             if attempt == 0
-                && !runtime.is_remote()
                 && parts.is_empty()
                 && sources.is_empty()
                 && let Some(citation) =
@@ -376,12 +368,10 @@ pub fn answer_with_retrieval_coverage(
         }
     }
     let Some((_, answer, result, evidence)) = completed else {
-        let message = if runtime.is_remote() {
-            "The remote model could not finish the answer. The conversation was kept as it was."
-        } else {
+        return Err(SummaryError::Generation(
             "The local model could not finish the answer. The conversation was kept as it was."
-        };
-        return Err(SummaryError::Generation(message.into()));
+                .into(),
+        ));
     };
     let excerpt_mode = evidence.included_line_count < evidence.total_lines
         || !request.unavailable_session_ids.is_empty()
@@ -428,7 +418,7 @@ pub fn answer_with_retrieval_coverage(
         question: question.to_owned(),
         answer_markdown: answer.text,
         lines: answer.lines,
-        model: result.model_file(request.model_path),
+        model: inference::model_file(request.model_path),
         backend: result.backend.into(),
         prompt_version: PROMPT_VERSION.into(),
         excerpt_mode,
@@ -692,7 +682,7 @@ fn history_for(thread: Option<&ChatThread>, budget: usize) -> (String, Option<Re
 /// Previous model output is never a retrieval source.
 #[cfg(test)]
 fn retrieval_query(question: &str, thread: Option<&ChatThread>, notebooks: &[Notebook]) -> String {
-    retrieval_query_with_sources(question, thread, notebooks, &[], None, true)
+    retrieval_query_with_sources(question, thread, notebooks, &[], None)
 }
 
 fn retrieval_query_with_sources(
@@ -701,7 +691,6 @@ fn retrieval_query_with_sources(
     notebooks: &[Notebook],
     sources: &[EvidenceSource],
     prepared_query: Option<&str>,
-    allow_private_sources: bool,
 ) -> String {
     let hints = follow_up_hints(question, thread);
     let mut query = prepared_query.unwrap_or(&hints.query).to_owned();
@@ -716,7 +705,7 @@ fn retrieval_query_with_sources(
             {
                 append_retrieval_hint(&mut query, &book.transcript[index].text);
             }
-        } else if allow_private_sources {
+        } else {
             let mut matching = sources.iter().filter(|source| {
                 source.session_id == reference.session_id
                     && source.version_id == reference.version_id

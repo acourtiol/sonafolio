@@ -229,7 +229,6 @@ impl Reader {
                 return;
             }
             SummaryError::Deadline => Failure::Deadline,
-            SummaryError::Remote(_) => Failure::RemoteService,
             SummaryError::Startup(_) | SummaryError::Generation(_) => Failure::Model,
             SummaryError::Invalid(_) => Failure::InvalidInput,
         };

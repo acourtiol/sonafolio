@@ -1,5 +1,5 @@
 //! Bounded summary generation and the compatible per-session summary sidecar.
-//! The application supplies either local runtime paths or an opted-in remote endpoint.
+//! The application supplies local runtime and model paths.
 pub mod calibration;
 pub mod chat_store;
 pub mod embeddings;
@@ -15,6 +15,7 @@ mod writing;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::VecDeque,
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -65,8 +66,7 @@ pub struct SummaryRuntime {
     pub gpu_layers: Option<u32>,
     pub attempt_timeout: Duration,
     pub job_timeout: Duration,
-    remote: Option<RemoteRuntime>,
-    startup_fallbacks: std::collections::VecDeque<LocalFallback>,
+    startup_fallbacks: VecDeque<LocalFallback>,
     expected_backend: Option<&'static str>,
     preferred_cuda: bool,
 }
@@ -78,12 +78,6 @@ struct LocalFallback {
     expected_backend: Option<&'static str>,
 }
 
-#[derive(Clone)]
-struct RemoteRuntime {
-    model: String,
-    client: Arc<sonafolio_inference::Client>,
-}
-
 impl SummaryRuntime {
     pub fn new(executable: impl Into<PathBuf>) -> Self {
         Self {
@@ -91,7 +85,6 @@ impl SummaryRuntime {
             gpu_layers: None,
             attempt_timeout: Duration::from_secs(600),
             job_timeout: Duration::from_secs(1800),
-            remote: None,
             startup_fallbacks: Default::default(),
             expected_backend: None,
             preferred_cuda: false,
@@ -112,9 +105,7 @@ impl SummaryRuntime {
 
     /// Append an alternate engine using the same model and job deadline.
     pub fn with_startup_fallback(mut self, alternate: Self) -> Self {
-        if !self.is_remote()
-            && !alternate.is_remote()
-            && (self.executable != alternate.executable || self.gpu_layers != alternate.gpu_layers)
+        if (self.executable != alternate.executable || self.gpu_layers != alternate.gpu_layers)
             && !self.startup_fallbacks.iter().any(|entry| {
                 entry.executable == alternate.executable && entry.gpu_layers == alternate.gpu_layers
             })
@@ -126,22 +117,6 @@ impl SummaryRuntime {
             });
         }
         self
-    }
-
-    pub fn remote(endpoint: sonafolio_inference::Endpoint) -> Result<Self, SummaryError> {
-        let model = endpoint.model().to_owned();
-        let client = sonafolio_inference::Client::new(endpoint).map_err(remote_error)?;
-        Ok(Self {
-            remote: Some(RemoteRuntime {
-                model,
-                client: Arc::new(client),
-            }),
-            ..Self::new(PathBuf::new())
-        })
-    }
-
-    fn is_remote(&self) -> bool {
-        self.remote.is_some()
     }
 
     fn has_local_executable(&self) -> bool {
@@ -201,7 +176,6 @@ pub enum SummaryError {
     Invalid(String),
     Startup(String),
     Generation(String),
-    Remote(sonafolio_inference::Error),
 }
 impl std::fmt::Display for SummaryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -210,7 +184,6 @@ impl std::fmt::Display for SummaryError {
             Self::Cancelled => write!(f, "Summary generation was cancelled."),
             Self::Deadline => write!(f, "Summary generation exceeded its time limit."),
             Self::Invalid(s) | Self::Startup(s) | Self::Generation(s) => write!(f, "{s}"),
-            Self::Remote(error) => std::fmt::Display::fmt(error, f),
         }
     }
 }
@@ -218,14 +191,6 @@ impl std::error::Error for SummaryError {}
 impl From<io::Error> for SummaryError {
     fn from(e: io::Error) -> Self {
         Self::Io(e)
-    }
-}
-
-fn remote_error(error: sonafolio_inference::Error) -> SummaryError {
-    match error {
-        sonafolio_inference::Error::Cancelled => SummaryError::Cancelled,
-        sonafolio_inference::Error::Deadline { .. } => SummaryError::Deadline,
-        error => SummaryError::Remote(error),
     }
 }
 
@@ -424,23 +389,17 @@ impl SummaryGenerator {
                 "A session and transcript version are required.".into(),
             ));
         }
-        if !runtime.is_remote()
-            && (request.model_name.trim().is_empty()
-                || !request.model_path.is_file()
-                || !runtime.has_local_executable())
+        if request.model_name.trim().is_empty()
+            || !request.model_path.is_file()
+            || !runtime.has_local_executable()
         {
             return Err(SummaryError::Invalid(
                 "Choose an installed local summary model and runtime.".into(),
             ));
         }
         let started = Instant::now();
-        let actual_sha256 = if runtime.is_remote() {
-            String::new()
-        } else {
-            sha256_file(request.model_path, &cancel, started, runtime.job_timeout)?
-        };
-        if !runtime.is_remote()
-            && !request.model_sha256.trim().is_empty()
+        let actual_sha256 = sha256_file(request.model_path, &cancel, started, runtime.job_timeout)?;
+        if !request.model_sha256.trim().is_empty()
             && !request.model_sha256.eq_ignore_ascii_case(&actual_sha256)
         {
             return Err(SummaryError::Invalid("The selected model file changed after it was verified. Recheck the model before generating a summary.".into()));
@@ -490,9 +449,9 @@ impl SummaryGenerator {
             progress: &mut progress,
             incomplete_message: INCOMPLETE_SUMMARY,
         };
-        // Standalone notebooks and remote jobs use the same chronological path without a cache.
+        // Standalone notebooks use the same chronological path without a cache.
         let needs_working_notes = records.iter().map(|s| s.len() + 1).sum::<usize>() > final_budget;
-        let catalog_root = (!runtime.is_remote() && needs_working_notes)
+        let catalog_root = needs_working_notes
             .then(|| sonafolio_notebook::vocabulary::session_library(request.session_dir))
             .flatten();
         let catalog = catalog_root
@@ -556,7 +515,7 @@ impl SummaryGenerator {
         let prompt = final_prefix + &records.join("\n");
         let result = run_complete(&mut generation, &prompt, context, output_tokens, true)?;
         check(cancel.as_ref(), started, runtime.job_timeout)?;
-        let model_file = result.model_file(request.model_path);
+        let model_file = inference::model_file(request.model_path);
         let (version, _) = SummaryStore::append_version(request.session_dir, |versions| {
             check(&cancel, started, runtime.job_timeout)?;
             Ok(SummaryVersion {
@@ -714,11 +673,7 @@ where
     F: FnMut(SummaryProgress<'_>),
 {
     let original = p.to_owned();
-    let attempts = if generation.job.runtime.is_remote() {
-        1
-    } else {
-        2
-    };
+    let attempts = 2;
     for attempt in 0..attempts {
         check(
             generation.cancel.as_ref(),

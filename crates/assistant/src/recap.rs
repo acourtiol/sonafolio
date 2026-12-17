@@ -84,11 +84,6 @@ pub fn generate_automatic_and_append(
     cancel: Arc<AtomicBool>,
     mut progress: impl FnMut(SummaryPhase),
 ) -> Result<NotebookDraft, SummaryError> {
-    if runtime.is_remote() {
-        return Err(SummaryError::Invalid(
-            "Automatic recaps run on this device.".into(),
-        ));
-    }
     generate_and_append_inner(request, runtime, cancel, &mut progress, true)
 }
 
@@ -112,7 +107,7 @@ fn generate_and_append_inner(
 ) -> Result<NotebookDraft, SummaryError> {
     let started = Instant::now();
     check(&cancel, started, runtime.job_timeout)?;
-    if !runtime.is_remote() && (!request.model_path.is_file() || !runtime.has_local_executable()) {
+    if !request.model_path.is_file() || !runtime.has_local_executable() {
         return Err(SummaryError::Invalid(
             "Choose a local assistant engine and model first.".into(),
         ));
@@ -124,11 +119,6 @@ fn generate_and_append_inner(
     let output_tokens = (context / 4).min(1600);
     progress(SummaryPhase::ReadingTranscript);
     let annotations = Notebook::read_annotations(request.session_dir)?;
-    let previous_structure = if runtime.is_remote() {
-        &[]
-    } else {
-        request.previous_structure
-    };
     let evidence = prepare(
         book,
         &annotations,
@@ -136,11 +126,9 @@ fn generate_and_append_inner(
         context,
         output_tokens,
         request.template,
-        previous_structure,
+        request.previous_structure,
     )?;
-    if !runtime.is_remote()
-        && let Some(expected) = request.model_sha256
-    {
+    if let Some(expected) = request.model_sha256 {
         let actual = sha256_file(request.model_path, &cancel, started, runtime.job_timeout)?;
         if !actual.eq_ignore_ascii_case(expected) {
             return Err(SummaryError::Invalid(
@@ -194,7 +182,7 @@ fn generate_and_append_inner(
                 .chain_update(evidence.prompt)
                 .finalize(),
         ),
-        model: result.model_file(request.model_path),
+        model: inference::model_file(request.model_path),
         backend: result.backend.into(),
         text: result.transcript,
         included: evidence.included,

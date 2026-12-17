@@ -240,7 +240,6 @@ struct DraftView<'a> {
     book: Option<&'a Notebook>,
     setup: &'a LocalSetup,
     assistant: &'a AssistantPanel,
-    remote: &'a super::remote_inference::Route,
 }
 
 struct DraftJob {
@@ -254,7 +253,6 @@ impl NotebookExtras {
         book: Option<&Notebook>,
         setup: &LocalSetup,
         assistant: &AssistantPanel,
-        remote: &super::remote_inference::Route,
         cx: &mut Context<Reader>,
     ) -> impl IntoElement {
         let locale = language(cx);
@@ -307,7 +305,6 @@ impl NotebookExtras {
                     book,
                     setup,
                     assistant,
-                    remote,
                 },
                 cx,
             )),
@@ -572,7 +569,6 @@ impl NotebookExtras {
             book,
             setup,
             assistant,
-            remote,
         } = view;
         let locale = language(cx);
         let mut panel = div().flex().flex_col().gap_2();
@@ -601,16 +597,9 @@ impl NotebookExtras {
                 ));
         } else if !assistant.enabled {
             panel = panel.child(super::assistant::disabled_notice(cx));
-        } else if (!remote.enabled && !setup.ready()) || setup.installing() {
+        } else if !setup.ready() || setup.installing() {
             panel = panel.child(setup.render_assistant(AssistantTask::Summary, false, false, cx));
         } else {
-            if remote.enabled {
-                panel = panel.child(super::remote_inference::assistant_notice(
-                    remote,
-                    "transcript-excerpts-notes-moments-and-saved-slide",
-                    cx,
-                ));
-            }
             panel = panel.child(
                 div()
                     .flex()
@@ -1145,8 +1134,8 @@ impl Reader {
         let (Some(path), Some(book)) = (self.local_path.as_ref(), self.notebook.as_ref()) else {
             return;
         };
-        let target = match self.assistant_target(AssistantTask::Summary, language(cx)) {
-            Ok(target) => target,
+        let assistant = match self.local_assistant(AssistantTask::Summary, language(cx)) {
+            Ok(assistant) => assistant,
             Err(message) => {
                 self.status = message.into();
                 cx.notify();
@@ -1192,13 +1181,10 @@ impl Reader {
                             .into();
                     },
                     move |cancelled| {
-                        let local =
-                            matches!(&target, crate::remote_inference::AssistantTarget::Local(_));
-                        let assistant = target.prepare(locale)?;
                         let previous_structure = path
                             .parent()
                             .filter(|parent| {
-                                local && parent.file_name().is_some_and(|name| name == "sessions")
+                                parent.file_name().is_some_and(|name| name == "sessions")
                             })
                             .and_then(Path::parent)
                             .and_then(|root| {

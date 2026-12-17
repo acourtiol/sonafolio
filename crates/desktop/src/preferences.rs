@@ -1,6 +1,6 @@
 use super::{
     Reader, appearance::AppearanceSettings, meeting_advisories, recording::AudioPreference,
-    recording_indicator::IndicatorSettings, remote_inference, sharing::SharedFolder,
+    recording_indicator::IndicatorSettings, sharing::SharedFolder,
 };
 use serde::{Deserialize, Serialize};
 use sonafolio_notebook::{
@@ -58,7 +58,6 @@ pub(super) struct Preferences {
     pub ffmpeg: Option<PathBuf>,
     pub summary: RuntimeFiles,
     pub assistant_enabled: Option<bool>,
-    pub remote_inference: remote_inference::Settings,
     pub assistant_compute: Option<Compute>,
     pub assistant_model: Option<AssistantModel>,
     pub assistant_priority: Priority,
@@ -165,7 +164,6 @@ impl Reader {
             export_filename_template: Some(self.export_filename_template.clone()),
             automatic_speakers: Some(self.speakers.automatic),
             slide_ocr: self.slide_recognition.settings.clone(),
-            remote_inference: self.remote_inference.clone(),
             shared_folder: self.shared_folder.clone(),
             ..Preferences::default()
         };
@@ -194,6 +192,27 @@ mod tests {
         let encoded = serde_json::to_string(&disabled).unwrap();
         let decoded: Preferences = serde_json::from_str(&encoded).unwrap();
         assert!(!AssistantPanel::from_preferences(&decoded).enabled);
+    }
+
+    #[test]
+    fn retired_remote_connections_are_ignored_when_loading_preferences() {
+        let preferences: Preferences = serde_json::from_str(
+            r#"{
+                "assistantEnabled": true,
+                "remoteInference": {
+                    "assistant": {"enabled": true, "address": "https://assistant.example"},
+                    "transcription": {"enabled": true, "address": "https://speech.example"}
+                }
+            }"#,
+        )
+        .unwrap();
+        assert!(AssistantPanel::from_preferences(&preferences).enabled);
+        assert!(
+            serde_json::to_value(preferences)
+                .unwrap()
+                .get("remoteInference")
+                .is_none()
+        );
     }
 
     #[test]

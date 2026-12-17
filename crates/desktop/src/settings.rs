@@ -103,7 +103,6 @@ impl Reader {
         self.stop_microphone_test(cx);
         self.export_filename_editor = None;
         self.local_identity_editor = None;
-        self.remote_editor = None;
         self.cancel_speech_calibration(cx);
         self.cancel_assistant_calibration(cx);
         self.settings_open = false;
@@ -610,7 +609,6 @@ impl Reader {
                                         self.render_recording_link_settings(cx),
                                         |panel, links| panel.child(links),
                                     )
-                                    .child(self.render_remote_settings(cx))
                                     .child(group().child(self.render_mcp_settings(cx))),
                             )
                         }),

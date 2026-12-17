@@ -6,7 +6,6 @@ members = [
     "crates/capture",
     "crates/desktop",
     "crates/google",
-    "crates/inference",
     "crates/languages",
     "crates/library-index",
     "crates/library-sync",

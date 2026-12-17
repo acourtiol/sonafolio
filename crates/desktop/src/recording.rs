@@ -9,9 +9,7 @@ use super::{
     open_folder,
     preferences::{Preferences, RuntimeFiles},
     recording_indicator::microphone_button,
-    remote_inference::{self, Work},
     runtime_setup::AssistantTask,
-    settings::option,
     speech_engines::{Engine, SpeechEngines, describe_backend},
     text_entry::{TextEntry, multiline::MultilineTextInput},
     timestamp,
@@ -37,7 +35,7 @@ use sonafolio_recorder::{
 };
 use sonafolio_speech::{
     Configuration, Runtime,
-    catalog::{Family, LanguagePreference, ModelChoice, model_family},
+    catalog::{Family, ModelChoice, model_family},
     has_coreml_encoder,
     managed_runtime::Compute,
     supports_mlx,
@@ -198,14 +196,8 @@ pub(super) struct RecordingPanel {
     split_channels: bool,
     audio_retention: AudioRetention,
     job_cancel: Option<Arc<AtomicBool>>,
-    remote_transcription: Option<RemoteTranscriptionChoice>,
     automatic_refinement: Option<PathBuf>,
     pub(crate) automatic_recaps: std::collections::BTreeSet<(PathBuf, String)>,
-}
-
-struct RemoteTranscriptionChoice {
-    model: Entity<TextEntry>,
-    language: LanguagePreference,
 }
 
 struct RecordingDraft {
@@ -237,15 +229,6 @@ mod quick_start_tests {
         assert!(quick_scope_allowed(RemoteTarget::Browser, false));
         assert!(quick_scope_allowed(RemoteTarget::None, false));
     }
-}
-
-enum TranscriptionTarget {
-    Local(Configuration),
-    Remote {
-        route: remote_inference::Route,
-        model: String,
-        language: LanguagePreference,
-    },
 }
 
 #[derive(Default)]
@@ -1129,7 +1112,6 @@ impl RecordingPanel {
     pub fn render(&self, reader: &Reader, cx: &mut Context<Reader>) -> impl IntoElement {
         let setup = &reader.local_setup;
         let meeting_mute = &reader.meeting_mute;
-        let remote = &reader.remote_inference.transcription;
         let locale = language(cx);
         let heading = match &self.setup {
             AudioSetup::Record => locale.text("record-a-meeting"),
@@ -1642,10 +1624,6 @@ impl RecordingPanel {
                     locale.text("importing-audio-and-preparing-the-notebook"),
                     Some(locale.text("cancel-import")),
                 ),
-                AudioSetup::Retranscribe(_) if self.remote_transcription.is_some() => (
-                    locale.text("sending-speech-for-transcription"),
-                    Some(locale.text("cancel-transcription")),
-                ),
                 AudioSetup::Retranscribe(_) => (
                     locale.text("transcribing-retained-audio"),
                     Some(locale.text("cancel-transcription")),
@@ -1806,12 +1784,6 @@ impl RecordingPanel {
                 .child(reader.render_microphone_test(cx));
         } else {
             panel = panel.child(locale.text("the-new-transcript-will-appear-alongside-your"));
-            if remote.enabled {
-                panel = panel.child(self.render_transcription_target(remote, cx));
-                if self.remote_transcription.is_some() {
-                    return panel.child(self.render_audio_setup_actions(cx));
-                }
-            }
         }
         if is_recording {
             panel = panel.child(
@@ -2005,9 +1977,6 @@ impl RecordingPanel {
                     let label = match &self.setup {
                         AudioSetup::Record => locale.text("start-recording"),
                         AudioSetup::Import => locale.text("import-recording"),
-                        AudioSetup::Retranscribe(_) if self.remote_transcription.is_some() => {
-                            locale.text("send-audio-and-create-version")
-                        }
                         AudioSetup::Retranscribe(_) => locale.text("create-transcript-version"),
                     };
                     actions.child(crate::workspace::primary(
@@ -2023,101 +1992,6 @@ impl RecordingPanel {
                 locale.text("back").into(),
                 Reader::hide_recording_setup,
                 cx,
-            ))
-    }
-
-    fn render_transcription_target(
-        &self,
-        route: &remote_inference::Route,
-        cx: &mut Context<Reader>,
-    ) -> impl IntoElement {
-        let locale = language(cx);
-        let remote = self.remote_transcription.as_ref();
-        let mut section = div()
-            .id("where-to-transcribe")
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().child(locale.text("transcribe-on")))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(option(
-                        ("transcription-target", 0),
-                        locale.text("this-computer"),
-                        remote.is_none(),
-                        |reader, cx| reader.choose_retranscription_target(false, cx),
-                        cx,
-                    ))
-                    .child(option(
-                        ("transcription-target", 1),
-                        locale.text("remote-server"),
-                        remote.is_some(),
-                        |reader, cx| reader.choose_retranscription_target(true, cx),
-                        cx,
-                    )),
-            );
-        let Some(remote) = remote else {
-            return section;
-        };
-        match route.endpoint() {
-            Ok(endpoint) => {
-                let destination = locale.message(
-                    "speech-from-this-recording-will-be-sent",
-                    &[("value1", (endpoint.origin()).to_string())],
-                );
-                section = section
-                    .child(
-                        div()
-                            .id("remote-transcription-notice")
-                            .role(Role::Status)
-                            .aria_label(destination.clone())
-                            .child(destination),
-                    )
-                    .when(endpoint.is_plain_http(), |section| {
-                        section.child(remote_inference::plain_http_notice(locale))
-                    })
-                    .when(!endpoint.model().is_empty(), |section| {
-                        section.child(div().text_sm().child(locale.message(
-                            "default-model",
-                            &[("value1", (endpoint.model()).to_string())],
-                        )))
-                    })
-                    .when(endpoint.model().is_empty(), |section| {
-                        section.child(
-                            div()
-                                .text_sm()
-                                .child(locale.text("enter-the-server-s-model-for-this")),
-                        )
-                    });
-            }
-            Err(_) => {
-                section = section
-                    .child(locale.text("update-the-remote-transcription-connection-in-settings"));
-            }
-        }
-        let label = locale.text("transcription-language");
-        section
-            .child(remote.model.clone())
-            .child(crate::controls::field(
-                label,
-                crate::controls::select(
-                    "remote-transcription-language",
-                    label,
-                    Some(remote.language),
-                    super::model_guide::speech_language_options(locale),
-                    None,
-                    |reader, choice, cx| {
-                        if let Some(remote) = &mut reader.recording.remote_transcription {
-                            remote.language = choice;
-                            cx.notify();
-                        }
-                    },
-                    cx,
-                )
-                .searchable(),
             ))
     }
 }
@@ -2636,38 +2510,6 @@ impl Reader {
         }
     }
 
-    fn choose_retranscription_target(&mut self, remote: bool, cx: &mut Context<Self>) {
-        if !self.recording.is_configuring()
-            || !matches!(self.recording.setup, AudioSetup::Retranscribe(_))
-        {
-            return;
-        }
-        self.recording.remote_transcription =
-            if remote && self.remote_inference.transcription.enabled {
-                let language = self
-                    .recording
-                    .model_guide
-                    .language_code()
-                    .as_deref()
-                    .and_then(sonafolio_languages::Language::from_code_or_name)
-                    .map_or(LanguagePreference::Detect, LanguagePreference::Fixed);
-                Some(RemoteTranscriptionChoice {
-                    model: cx.new(|cx| {
-                        TextEntry::localized(cx.focus_handle(), "override-server-model-optional")
-                    }),
-                    language,
-                })
-            } else {
-                None
-            };
-        self.status.clear();
-        cx.notify();
-    }
-
-    pub(super) fn clear_remote_transcription_choice(&mut self) {
-        self.recording.remote_transcription = None;
-    }
-
     fn show_audio_setup(&mut self, setup: AudioSetup, cx: &mut Context<Self>) {
         if self.loading || self.recording.busy_with_audio() {
             return;
@@ -2750,7 +2592,6 @@ impl Reader {
                 self.choose_meeting_audio(self.recording.default_meeting_audio, cx);
             }
         }
-        self.recording.remote_transcription = None;
         if !matches!(&self.recording.setup, AudioSetup::Retranscribe(_)) {
             self.scan_recording_collections(cx);
         }
@@ -2811,7 +2652,6 @@ impl Reader {
             return;
         }
         self.remember_recording_draft();
-        self.recording.remote_transcription = None;
         self.recording_links.cancel_automatic_start();
         self.stop_microphone_test(cx);
         self.recording.playback_scan = None;
@@ -3267,18 +3107,6 @@ impl Reader {
             cx.notify();
             return;
         }
-        if let AudioSetup::Retranscribe(path) = &self.recording.setup
-            && let Some(remote) = &self.recording.remote_transcription
-            && self.remote_inference.transcription.enabled
-        {
-            let target = TranscriptionTarget::Remote {
-                route: self.remote_inference.transcription.clone(),
-                model: remote.model.read(cx).value().trim().to_owned(),
-                language: remote.language,
-            };
-            self.start_retranscription(path.clone(), target, cx);
-            return;
-        }
         if audio_only
             && (!matches!(self.recording.setup, AudioSetup::Record)
                 || self.recording.audio_retention == AudioRetention::TranscriptOnly)
@@ -3313,7 +3141,7 @@ impl Reader {
         }
         if let AudioSetup::Retranscribe(path) = &self.recording.setup {
             if let Some(speech) = speech {
-                self.start_retranscription(path.clone(), TranscriptionTarget::Local(speech), cx);
+                self.start_retranscription(path.clone(), speech, cx);
             } else {
                 self.status = language(cx)
                     .text("choose-a-transcription-engine-and-model-to")
@@ -3606,7 +3434,7 @@ impl Reader {
     fn start_retranscription(
         &mut self,
         path: PathBuf,
-        target: TranscriptionTarget,
+        speech: Configuration,
         cx: &mut Context<Self>,
     ) {
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -3619,28 +3447,7 @@ impl Reader {
         cx.spawn(async move |reader, cx| {
             let result = cx
                 .background_spawn(async move {
-                    use sonafolio_recorder::retranscribe::{retranscribe, retranscribe_remote};
-                    let result = match target {
-                        TranscriptionTarget::Local(speech) => {
-                            retranscribe(&path, &speech, &cancelled, |_| {})
-                        }
-                        TranscriptionTarget::Remote {
-                            route,
-                            model,
-                            language,
-                        } => {
-                            let endpoint = route
-                                .resolve(Work::Transcription, Some(&model), locale)
-                                .map_err(std::io::Error::other)?;
-                            retranscribe_remote(
-                                &path,
-                                endpoint,
-                                language.code(),
-                                &cancelled,
-                                |_| {},
-                            )
-                        }
-                    }?;
+                    let result = sonafolio_recorder::retranscribe::retranscribe(&path, &speech, &cancelled, |_| {})?;
                     let notebook = Notebook::open_version(&path, &result.version)?;
                     Ok::<_, std::io::Error>((notebook, result.warning))
                 })
@@ -3651,7 +3458,6 @@ impl Reader {
                 match result {
                     Ok((notebook, warning)) => {
                         reader.recording.visible = false;
-                        reader.recording.remote_transcription = None;
                         reader.show_notebook(notebook);
                         reader.status = warning.map_or_else(
                             || language(cx).text("new-transcript-version-saved").into(),
@@ -3669,15 +3475,8 @@ impl Reader {
                     }
                     Err(error) => {
                         reader.note_io_error(crate::diagnostics::Operation::Retranscribe, &error);
-                        let detail = error
-                            .get_ref()
-                            .and_then(|source| source.downcast_ref::<sonafolio_inference::Error>())
-                            .map_or_else(
-                                || error.to_string(),
-                                |error| remote_inference::transport_error(error, locale),
-                            );
                         reader.status = format!(
-                            "{} {detail}",
+                            "{} {error}",
                             locale.text("could-not-create-a-transcript-version")
                         );
                     }
