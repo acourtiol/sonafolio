@@ -4,6 +4,8 @@ This page records synthetic browser results and the checks that still need a rea
 
 ## In-call companion
 
+Chrome 151 on macOS passed the silent side-panel fixture and the slide fixture. Each synthetic Meet, Teams Web and Zoom Web call produced two changed slides and a manual pin. The native peer was a fixture. The compiled macOS app was separately tested for origin filtering and message framing.
+
 Chrome 158 on Linux passed the silent side-panel fixture. It opened from the toolbar, used the first-time trust action, started selected-tab PCM, acknowledged a private note, and navigated from a recap citation to the transcript. Closing and reopening the panel preserved the stream and note. Pause and Stop released the offscreen document. Resume reconnected the original tab. A separate Zoom Web App route fixture checked navigation revocation.
 
 The production native host also cold-launched the desktop app under Xvfb and received its trust-required response. The local recap and question smoke ran on CPU with llama.cpp and a Qwen3 4B model using synthetic meeting text. Real calls, physical headset routing, native overlay behavior and hour-long contention on pilot hardware remain separate qualification checks.

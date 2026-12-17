@@ -2,7 +2,7 @@
 // Requires Node 22+, Python 3 and agent-browser. No real meeting or user profile is opened.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, mkdir, readFile, writeFile, copyFile, chmod, rename, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, cp, readFile, writeFile, copyFile, chmod, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,8 @@ import assert from "node:assert/strict";
 // Synthetic oscillators may be audible on the host despite a requested null device.
 // Never start an audio/browser process without an explicit operator gesture.
 const companionSilent = process.argv.includes("--companion-silent");
-if (!companionSilent && !process.argv.includes("--allow-audio")) {
+const slidesSilent = process.argv.includes("--slides-silent");
+if (!slidesSilent && !companionSilent && !process.argv.includes("--allow-audio")) {
   console.error("Not started. This test generates synthetic meeting tones that may be audible. Run silent unit tests instead, or explicitly pass --allow-audio when playback is authorized.");
   process.exit(2);
 }
@@ -23,7 +24,7 @@ if (privatePulse && !process.env.PULSE_SERVER?.startsWith("unix:")) {
 
 const run = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
-const extension = resolve(here, "..");
+let extension = resolve(here, "..");
 const id = "dpcehelioamjefefinbbbmmglebpobae";
 const root = await mkdtemp(join(tmpdir(), "sonafolio-browser-smoke-"));
 const profile = join(root, "profile");
@@ -116,7 +117,7 @@ async function callPage(url) {
   await cdp.call("Fetch.enable", { patterns: [{ urlPattern: "http*://*/*" }] }, sessionId);
   await cdp.call("Page.navigate", { url }, sessionId);
   await waitFor(sessionId, "Boolean(document.getElementById('stage'))", "synthetic call");
-  if (!companionSilent) await click(sessionId, "#tone");
+  if (!companionSilent && !slidesSilent) await click(sessionId, "#tone");
   return { targetId, sessionId };
 }
 
@@ -333,6 +334,10 @@ async function selectCrop(sessionId) {
   await cdp.call("Input.dispatchMouseEvent", { type: "mousePressed", ...start, button: "left", clickCount: 1 }, sessionId);
   await cdp.call("Input.dispatchMouseEvent", { type: "mouseMoved", ...end, button: "left", buttons: 1 }, sessionId);
   await cdp.call("Input.dispatchMouseEvent", { type: "mouseReleased", ...end, button: "left", clickCount: 1 }, sessionId);
+  if (slidesSilent) {
+    await activatePanelControl({ sessionId }, "#confirm-crop");
+    return;
+  }
   await waitFor(sessionId, "!document.getElementById('confirm').disabled", "crop confirmation");
   await click(sessionId, "#confirm");
 }
@@ -367,6 +372,36 @@ async function exercise(name, url, mode, termination, legacyPackets = false) {
   await control(name, false, legacyPackets);
   const source = await callPage(url);
   const unrelated = audio ? await callPage("https://meet.google.com/zzz-yyyy-xxx?hz=880") : null;
+  if (slidesSilent) {
+    const panel = await openMeetingPanel(source.targetId);
+    const sid = panel.sessionId;
+    await waitFor(sid, "!document.getElementById('trust').hidden || !document.getElementById('start-form').hidden", "trust or ready");
+    if (await evaluate(sid, "!document.getElementById('trust').hidden")) await activatePanelControl(panel, "#trust");
+    await waitFor(sid, "!document.getElementById('start-form').hidden", "ready");
+    await evaluate(sid, "document.getElementById('mode').value='slides';document.getElementById('mode').dispatchEvent(new Event('change'))");
+    await activatePanelControl(panel, "#start");
+    await waitFor(sid, "!document.getElementById('slides').hidden", "presentation controls");
+    await evaluate(sid, "document.getElementById('slides').open=true");
+    await activatePanelControl(panel, "#preview-button");
+    await waitFor(sid, "!document.getElementById('preview').hidden", "preview");
+    assert.ok(!(await runEvents()).some(e => e.fixtureFile));
+    await selectCrop(sid);
+    await waitFor(sid, "!document.getElementById('auto').disabled", "crop approved");
+    if (!(await evaluate(sid, "document.getElementById('auto').checked"))) await activatePanelControl(panel, "#auto");
+    await sleep(3200);
+    await activatePanelControl(panel, "#pin");
+    await sleep(500);
+    await evaluate(source.sessionId, "changeSlide('#2060ff')");
+    await sleep(3200);
+    const frames = (await runEvents()).filter(e => e.fixtureFile);
+    assert.ok(frames.filter(e => e.kind === 'slide').length >= 2, JSON.stringify(frames));
+    assert.ok(frames.some(e => e.kind === 'pinned'));
+    measurements.push({ name, frames: frames.length });
+    await activatePanelControl(panel, "#stop");
+    await sleep(800);
+    await cdp.call("Target.closeTarget", { targetId: source.targetId });
+    return;
+  }
   const capture = await companion(source.targetId);
   await evaluate(capture.sessionId, "document.getElementById('code').value='ABCD1234'");
   await evaluate(capture.sessionId, `(() => {
@@ -466,20 +501,38 @@ async function exercise(name, url, mode, termination, legacyPackets = false) {
   if (unrelated) await cdp.call("Target.closeTarget", { targetId: unrelated.targetId });
 }
 
+const windows = process.platform === "win32";
+const hostName = windows ? "ai.sonafolio.fixture_" + process.pid : "ai.sonafolio.meeting";
+const registryKey = "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\" + hostName;
+let registered = false;
 try {
-  assert.equal(process.platform, "linux", "This isolated native-peer harness runs on Linux/WSL without Windows registry changes.");
+  if (windows) {
+    assert.equal(process.env.GITHUB_ACTIONS, "true", "Registry fixture requires a disposable runner");
+    const isolated = join(root, "extension");
+    await cp(extension, isolated, { recursive: true });
+    extension = isolated;
+    for (const file of ["capture.js", "native-channel.js"]) {
+      const path = join(extension, file);
+      await writeFile(path, (await readFile(path, "utf8")).replaceAll("ai.sonafolio.meeting", hostName));
+    }
+  }
   await mkdir(join(profile, "NativeMessagingHosts"), { recursive: true });
-  const fixture = join(profile, "native-fixture.py");
-  await copyFile(join(here, "native-fixture.py"), fixture); await chmod(fixture, 0o700);
+  const fixture = join(profile, windows ? "native-fixture.exe" : "native-fixture.py");
+  await copyFile(windows ? resolve("dist/native-fixture.exe") : join(here, "native-fixture.py"), fixture);
+  await chmod(fixture, 0o700);
   await control("setup");
   await writeFile(hostManifest, JSON.stringify({
-    name: "ai.sonafolio.meeting", description: "Isolated Sonafolio synthetic test peer", path: fixture,
+    name: hostName, description: "Isolated Sonafolio synthetic test peer", path: fixture,
     type: "stdio", allowed_origins: [`chrome-extension://${id}/`]
   }));
+  if (windows) {
+    await run("reg.exe", ["add", registryKey, "/ve", "/t", "REG_SZ", "/d", hostManifest, "/f"]);
+    registered = true;
+  }
   const chromeArgs = ["--enable-unsafe-extension-debugging", "--disable-background-networking", "--disable-component-update",
     "--host-resolver-rules=MAP * ~NOTFOUND", "--disable-background-timer-throttling", "--disable-renderer-backgrounding"];
   if (!privatePulse) chromeArgs.push("--alsa-output-device=null");
-  await ab(...(companionSilent ? ["--headed"] : []), "--profile", profile, "--extension", extension, "--args", chromeArgs.join(","), "open", "about:blank");
+  await ab(...(companionSilent || slidesSilent ? ["--headed"] : []), "--profile", profile, "--extension", extension, "--args", chromeArgs.join(","), "open", "about:blank");
   const url = await ab("get", "cdp-url");
   cdp = new Protocol(url); await cdp.ready;
   const fixtureHtml = companionSilent
@@ -495,7 +548,11 @@ try {
   });
   const info = await cdp.call("Browser.getVersion");
   assert.ok((await cdp.call("Extensions.getExtensions")).extensions.some(extension => extension.id === id));
-  if (companionSilent) { await exerciseCompanion(); } else {
+  if (companionSilent) { await exerciseCompanion(); } else if (slidesSilent) {
+    await exercise("meet-slides", "https://meet.google.com/abc-defg-hij", "slides", "navigation");
+    await exercise("teams-slides", "https://teams.microsoft.com/v2/", "slides", "leave");
+    await exercise("zoom-slides", "https://app.zoom.us/wc/123456789/join", "slides", "stop");
+  } else {
   await exercise("meet-slides", "https://meet.google.com/abc-defg-hij", "slides", "navigation");
   await exercise("teams-audio", "https://teams.microsoft.com/v2/", "slides-audio", "leave");
   await exercise("meet-paused", "https://meet.google.com/abc-defg-hij", "slides-audio", "pause");
@@ -510,6 +567,7 @@ try {
   process.exitCode = 1;
 } finally {
   cdp?.socket.close();
+  if (registered) await run("reg.exe", ["delete", registryKey, "/f"]);
   await ab("close").catch(() => {});
   if (!process.argv.includes("--keep") && process.exitCode !== 1) await rm(root, { recursive: true, force: true });
 }

@@ -7,7 +7,7 @@ import struct
 import sys
 import time
 
-root = pathlib.Path(__file__).parent
+root = pathlib.Path(sys.executable if getattr(sys, "frozen", False) else __file__).parent
 expected_origin = "chrome-extension://dpcehelioamjefefinbbbmmglebpobae/"
 if len(sys.argv) < 2 or sys.argv[1] != expected_origin:
     sys.exit(2)

@@ -89,13 +89,38 @@ jobs:
           WAIT_FOR_PULSE
           xvfb-run -a node browser/chrome/tests/smoke.mjs --companion-silent --private-pulse
 
+  presentation-smoke:
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.qualify_browser)
+    strategy:
+      matrix:
+        os: [macos-15, windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - if: runner.os == 'Windows'
+        run: |
+          python -m pip install pyinstaller
+          python -m PyInstaller --onefile browser/chrome/tests/native-fixture.py
+      - run: npm install --global agent-browser@0.45.0
+      - run: agent-browser install
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a node browser/chrome/tests/smoke.mjs --slides-silent
+      - if: runner.os != 'Linux'
+        run: node browser/chrome/tests/smoke.mjs --slides-silent
+
   submit:
     name: Verify Store access or submit release
     if: >-
       !cancelled() && needs.package.result == 'success' &&
-      ((github.event_name == 'push' && github.ref_type == 'tag' && needs.companion-smoke.result == 'success') ||
+      ((github.event_name == 'push' && github.ref_type == 'tag' && needs.companion-smoke.result == 'success' && needs.presentation-smoke.result == 'success') ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.check_store_access))
-    needs: [package, companion-smoke]
+    needs: [package, companion-smoke, presentation-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 12
     environment: chrome-web-store
