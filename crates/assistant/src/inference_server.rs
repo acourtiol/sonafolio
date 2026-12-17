@@ -96,6 +96,9 @@ pub(super) fn run(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(File::create(&stderr_path)?));
+    if runtime.expected_backend == Some("hexagon") {
+        server_command.args(["--device", "HTP0"]);
+    }
     if let Some(layers) = runtime.gpu_layers {
         server_command.arg("-ngl").arg(layers.to_string());
     }

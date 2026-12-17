@@ -134,7 +134,7 @@ pub(super) fn verify(
                     .map_err(|error| error.error)?;
             }
         }
-        "speech-cpu" | "speech-metal" | "speech-coreml" | "speech-opencl" => {
+        "speech-cpu" | "speech-metal" | "speech-coreml" | "speech-opencl" | "speech-hexagon" => {
             use sonafolio_speech::Runtime;
             #[cfg(target_os = "macos")]
             sonafolio_app_updates::runtimes::verify_macos_code(path)?;
@@ -296,6 +296,7 @@ pub(super) fn verify(
                     "assistant-metal" => "metal",
                     "assistant-vulkan" => "vulkan",
                     "assistant-opencl" => "opencl",
+                    "assistant-hexagon" => "hexagon",
                     "assistant-cuda" => "cuda",
                     id if id == "assistant-rocm" || id.starts_with("assistant-rocm-") => "rocm",
                     _ => return Err(failure("Unknown assistant backend")),
@@ -303,6 +304,11 @@ pub(super) fn verify(
                 if !has_backend(&devices, backend) {
                     return Err(failure("The updated assistant cannot use the selected GPU"));
                 }
+            }
+            if component == "assistant-hexagon" && model.is_none() {
+                return Err(failure(
+                    "Install a local assistant model to qualify Hexagon.",
+                ));
             }
             if component == "assistant-opencl" && model.is_none() {
                 return Err(failure(
@@ -316,6 +322,9 @@ pub(super) fn verify(
             }
             if let Some((model, expected_hash)) = model {
                 let mut runtime = SummaryRuntime::new(path);
+                if component == "assistant-hexagon" {
+                    runtime = runtime.expecting_backend("hexagon");
+                }
                 runtime.gpu_layers = (component == "assistant-cpu").then_some(0);
                 runtime.attempt_timeout = Duration::from_secs(90);
                 runtime.job_timeout = Duration::from_secs(180);
@@ -324,6 +333,9 @@ pub(super) fn verify(
                 let measured =
                     calibration::measure(&runtime, model, calibration::Task::Question, cancel)
                         .map_err(io::Error::other)?;
+                if component == "assistant-hexagon" && measured.backend != "hexagon" {
+                    return Err(failure("The assistant test did not use Hexagon."));
+                }
                 if component == "assistant-opencl" && measured.backend != "opencl" {
                     return Err(failure("The assistant test did not use OpenCL."));
                 }
@@ -392,6 +404,7 @@ fn has_backend(output: &str, backend: &str) -> bool {
         "rocm" => &["rocm", "hip"],
         "vulkan" => &["vulkan"],
         "opencl" => &["opencl", "gpuopencl"],
+        "hexagon" => &["htp"],
         "cuda" => &["cuda"],
         _ => return false,
     };
@@ -528,6 +541,7 @@ mod tests {
             ("rocm", "ROCm0: Radeon"),
             ("vulkan", " Vulkan0: Radeon"),
             ("opencl", " OpenCL: Qualcomm Adreno"),
+            ("hexagon", " HTP0: Snapdragon"),
         ] {
             assert!(super::has_backend(line, backend));
         }

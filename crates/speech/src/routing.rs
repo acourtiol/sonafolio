@@ -11,7 +11,7 @@ pub enum Device {
 /// several devices, so their provider label alone gives no device preference.
 pub fn reported_device(backend: &str) -> Option<Device> {
     match backend {
-        "npu" | "openvino-npu" | "fastflowlm-npu" => Some(Device::Npu),
+        "npu" | "hexagon" | "openvino-npu" | "fastflowlm-npu" => Some(Device::Npu),
         "opencl" | "vulkan" | "cuda" | "rocm" | "metal" | "mlx" | "openvino-gpu" => {
             Some(Device::Gpu)
         }

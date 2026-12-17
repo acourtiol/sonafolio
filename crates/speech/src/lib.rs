@@ -920,6 +920,8 @@ fn initialized_ggml_backend(log: &str) -> Option<&'static str> {
                 .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
             {
                 Some("metal")
+            } else if name.starts_with("htp0") || name.starts_with("hexagon") {
+                Some("hexagon")
             } else {
                 ["vulkan", "cuda", "rocm", "metal", "opencl", "sycl", "cpu"]
                     .into_iter()
@@ -1125,6 +1127,19 @@ mod accelerator_tests {
                 "whisper_init_state: Core ML model loaded"
             ),
             "coreml"
+        );
+    }
+
+    #[test]
+    fn hexagon_requires_an_initialized_backend() {
+        let runtime = Runtime::WhisperCpp { cpu_only: false };
+        assert_eq!(
+            observed_backend(&runtime, "whisper_backend_init_gpu: using HTP0 backend"),
+            "hexagon"
+        );
+        assert_eq!(
+            observed_backend(&runtime, "ggml-hex: Hexagon backend (experimental)"),
+            "unknown"
         );
     }
 

@@ -37,6 +37,58 @@ pub(crate) fn active_path(id: &str) -> Option<PathBuf> {
 }
 
 mod health;
+
+// Only operator-provided Windows ARM64 runtimes can carry trusted Hexagon DSP
+// libraries. Never search PATH or treat these files as downloadable packages.
+pub(super) fn qualified_hexagon(
+    model: Option<&(PathBuf, &'static str)>,
+    speech: bool,
+) -> Option<PathBuf> {
+    if !cfg!(all(windows, target_arch = "aarch64")) {
+        return None;
+    }
+    let (key, component, name) = if speech {
+        (
+            "SONAFOLIO_HEXAGON_WHISPER",
+            "speech-hexagon",
+            "whisper-cli.exe",
+        )
+    } else {
+        (
+            "SONAFOLIO_HEXAGON_SERVER",
+            "assistant-hexagon",
+            "llama-server.exe",
+        )
+    };
+    let path = PathBuf::from(std::env::var_os(key)?);
+    if !path.is_absolute() || !path.is_file() || path.file_name()? != name {
+        return None;
+    }
+    // Setup can rescan many times during a download. Retain successful probes
+    // for this process only, and recheck when the executable or model changes.
+    type Probe = (PathBuf, std::time::SystemTime, Option<&'static str>);
+    static VERIFIED: std::sync::Mutex<Vec<Probe>> = std::sync::Mutex::new(Vec::new());
+    let probe = (
+        path.clone(),
+        path.metadata().ok()?.modified().ok()?,
+        model.map(|(_, digest)| *digest),
+    );
+    let mut verified = VERIFIED.lock().ok()?;
+    if verified.contains(&probe) {
+        return Some(path);
+    }
+    health::verify(
+        component,
+        &path,
+        model,
+        None,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .ok()?;
+    verified.push(probe);
+    Some(path)
+}
+
 mod models;
 pub(super) mod view;
 

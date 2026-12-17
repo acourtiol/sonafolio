@@ -176,6 +176,9 @@ impl Session {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        if expected_backend == Compute::Hexagon {
+            command.args(["--device", "HTP0"]);
+        }
         isolate_runtime_environment(&mut command);
         crate::inference::prepare_command(&mut command);
         let mut child = server::ChildGuard::spawn(command)?;
@@ -524,6 +527,7 @@ fn parse_gpu_device(line: &[u8]) -> Option<&str> {
 fn gpu_device_matches(device: &str, backend: Compute) -> bool {
     let device = device.to_ascii_lowercase();
     match backend {
+        Compute::Hexagon => device.starts_with("htp0"),
         Compute::Metal => device.starts_with("metal") || device.starts_with("mtl"),
         Compute::Cuda => device.starts_with("cuda"),
         Compute::Vulkan => device.starts_with("vulkan"),

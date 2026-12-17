@@ -29,8 +29,22 @@ With **Detect language**, Whisper.cpp re-detects the language in bounded windows
 | Computer | Engines Sonafolio can set up |
 | --- | --- |
 | Windows 11 x64 | Whisper.cpp on CPU, Vulkan, NVIDIA CUDA, or ROCm. OpenVINO for compatible Intel GPUs and NPUs. FastFlowLM for supported AMD XDNA2 NPUs. |
+| Windows 11 ARM64 preview | Native CPU engines and Adreno OpenCL packages for speech and the assistant. Experimental Hexagon support requires a separately installed runtime. |
 | Apple silicon, macOS 15 or later | Whisper.cpp with Metal, Core ML, or CPU. The Core ML helper uses a matching downloaded encoder and enables Metal for decoding. |
 | Ubuntu, Fedora, and compatible x86-64 Linux | Whisper.cpp on CPU, Vulkan, NVIDIA CUDA, or ROCm. OpenVINO for compatible Intel GPUs and NPUs. FastFlowLM for supported AMD XDNA2 NPUs. |
+
+### Snapdragon preview
+
+The Windows ARM64 preview can download the Adreno engines from the signed catalog. Sonafolio checks the GPU driver and runs a local sample before activating each package. Physical Snapdragon performance and compatibility remain unverified.
+
+For experimental Hexagon inference, install a trusted Windows ARM64 runtime with signed HTP libraries and a compatible driver. See the [llama.cpp Windows prerequisites](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/snapdragon/windows.md). Keep Windows signature enforcement enabled. Set either environment variable before launching Sonafolio, using the absolute path to the executable you trust.
+
+- SONAFOLIO_HEXAGON_SERVER selects a compatible llama-server.exe with an HTP0 device. Sonafolio verifies a local assistant model and tests inference with that device.
+- SONAFOLIO_HEXAGON_WHISPER selects a compatible whisper-cli.exe that uses Hexagon by default. It must transcribe the bundled sample and report HTP0 or Hexagon as the initialized backend.
+
+Install the relevant models first. In Automatic mode, successful checks make the NPU eligible ahead of the GPU and CPU. Failed checks leave the other engines available. Restart after changing drivers or libraries. Unset the variables to disable the local integrations. Sonafolio does not distribute Hexagon binaries.
+
+### Other accelerators
 
 Automatic setup considers CUDA on GPUs with at least 4 GiB of memory and a driver that supports CUDA 12.4 on Windows or CUDA 12.8 on Linux. Sonafolio downloads the matching runtime with Whisper. Automatic setup starts with Vulkan on compatible Radeon GPUs. Managed ROCm Whisper packages require a matching kernel architecture. The current pins cover `gfx1200`, `gfx1201`, `gfx1150`, `gfx1151` and `gfx1103`. GPU routes in virtual machines and WSL need a working guest driver and a successful workload test. [NVIDIA driver compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/) · [Unsloth releases](https://github.com/unslothai/whisper.cpp/releases)
 

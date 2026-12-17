@@ -311,6 +311,9 @@ fn observed_backend(runtime: &SummaryRuntime, diagnostic: &str) -> &'static str 
         if line.contains("rocm") || line.contains("hip") {
             return "rocm";
         }
+        if line.contains("using device htp0") {
+            return "hexagon";
+        }
         if line.contains("opencl") {
             return "opencl";
         }
@@ -384,6 +387,19 @@ fn attach_job(child: &Child) -> Option<std::os::windows::io::OwnedHandle> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapdragon_device_selection_requires_actual_offload() {
+        let runtime = SummaryRuntime::new("llama-server.exe");
+        for (device, backend) in [("HTP0:0", "hexagon"), ("OpenCL", "opencl")] {
+            let log = format!("load_model: using device {device} (Qualcomm)");
+            assert_eq!(observed_backend(&runtime, &log), backend);
+            assert_eq!(
+                observed_backend(&runtime, &format!("{log}\noffloaded 0/24 layers")),
+                "cpu"
+            );
+        }
+    }
 
     fn synthetic_prompt(model: &Path) -> Prompt<'_> {
         Prompt {

@@ -233,7 +233,7 @@ impl Inventory {
         let available_ram = system.available_memory();
         // Vulkan is the default GPU candidate on AMD. ROCm remains available and
         // measured benchmarks can promote it when it performs better.
-        let acceleration = [
+        let mut acceleration: Vec<_> = [
             Compute::Metal,
             Compute::OpenCl,
             Compute::Cuda,
@@ -304,6 +304,15 @@ impl Inventory {
                 Some((model, path))
             })
             .collect();
+        if let Some((model, path)) = models.iter().min_by_key(|(model, _)| model.bytes())
+            && let Some(server) = crate::runtime_updates::qualified_hexagon(
+                Some(&(path.clone(), model.sha256())),
+                false,
+            )
+        {
+            assistant_engines.push((Compute::Hexagon, server));
+            acceleration.insert(0, (Compute::Hexagon, available_ram));
+        }
         let benchmarks = calibration::Benchmarks::scan(
             &mut system,
             device,
@@ -409,6 +418,14 @@ impl LocalSetup {
             && let Some(model) = self.model_order().into_iter().next()
         {
             resources.push(Resource::Model(model));
+        }
+        if self.compute == Compute::Automatic
+            && self.installed_engine(Compute::Hexagon).is_some()
+            && self.installed_engine(Compute::Cpu).is_none()
+            && let Some(cpu) =
+                runtime_tools::available(Tool::Assistant).find(|p| p.backend == Compute::Cpu)
+        {
+            resources.push(Resource::Package(cpu));
         }
         if self.engine().is_none()
             && let Some(package) = self.recommended_engine()
@@ -743,9 +760,12 @@ impl LocalSetup {
             Some((Compute::Automatic, path))
         } else if self.compute != Compute::Automatic {
             self.installed_engine(self.compute).or_else(|| {
-                (self.compute == Compute::Rocm)
-                    .then(|| self.automatic_engines().next())
-                    .flatten()
+                (matches!(
+                    self.compute,
+                    Compute::Rocm | Compute::Hexagon | Compute::OpenCl
+                ))
+                .then(|| self.automatic_engines().next())
+                .flatten()
             })
         } else {
             self.automatic_engines().next()
@@ -1202,7 +1222,9 @@ impl LocalSetup {
                 self.inventory
                     .acceleration
                     .iter()
-                    .filter_map(|(backend, _)| (*backend == Compute::OpenCl).then_some(*backend)),
+                    .filter_map(|(backend, _)| {
+                        matches!(backend, Compute::OpenCl | Compute::Hexagon).then_some(*backend)
+                    }),
             )
             .chain(cfg!(all(target_os = "macos", target_arch = "aarch64")).then_some(Compute::Cpu))
         {
@@ -1545,6 +1567,7 @@ fn backend_label(backend: Compute, locale: Language) -> &'static str {
         Compute::Cpu => locale.text("processor-cpu"),
         Compute::Vulkan => locale.text("vulkan-most-gpus"),
         Compute::OpenCl => "Adreno GPU (OpenCL)",
+        Compute::Hexagon => "Hexagon NPU",
         Compute::Rocm => "ROCm (AMD)",
         Compute::Cuda => "CUDA (NVIDIA)",
         Compute::Metal => "Metal (Apple Silicon)",
@@ -1582,6 +1605,9 @@ fn runtime_component_id(package: &runtime_tools::Package) -> Option<String> {
 }
 
 fn assistant_component_id(backend: Compute) -> Option<String> {
+    if backend == Compute::Hexagon {
+        return None;
+    }
     if cfg!(windows) && backend == Compute::Rocm {
         return crate::speech_engines::detected_rocm_architecture()
             .map(|arch| format!("assistant-rocm-{arch}"));

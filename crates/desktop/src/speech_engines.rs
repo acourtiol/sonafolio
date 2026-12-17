@@ -51,6 +51,7 @@ mod linux_hardware;
 #[derive(Default, Debug)]
 struct Graphics {
     available: Option<u64>,
+    hexagon: bool,
     adreno: Option<u64>,
     amd: Option<u64>,
     intel: Option<u64>,
@@ -133,7 +134,7 @@ impl SpeechEngines {
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         let _ = amd_probe;
         #[cfg(not(all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
-        let _ = (cx, request, hardware_request);
+        let _ = request;
         let managed = runtime_root();
         let mut installed = Vec::new();
         for backend in BUNDLED {
@@ -151,6 +152,33 @@ impl SpeechEngines {
             }
         }
         self.installed = installed;
+        if cfg!(all(windows, target_arch = "aarch64"))
+            && std::env::var_os("SONAFOLIO_HEXAGON_WHISPER").is_some()
+        {
+            cx.spawn(async move |reader, cx| {
+                let Some(path) = cx
+                    .background_spawn(async {
+                        crate::runtime_updates::qualified_hexagon(None, true)
+                    })
+                    .await
+                else {
+                    return;
+                };
+                _ = reader.update(cx, |reader, cx| {
+                    let engines = &mut reader.recording.engines;
+                    if engines.hardware_probe_request == hardware_request {
+                        engines.graphics.hexagon = true;
+                        engines.installed.push(Engine {
+                            path,
+                            backend: Compute::Hexagon,
+                        });
+                        reader.scan_models(cx);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         #[cfg(all(windows, target_arch = "x86_64"))]
         if cuda_probe_pending {
             cx.spawn(async move |reader, cx| {
@@ -755,6 +783,7 @@ impl SpeechEngines {
             Compute::Rocm,
             Compute::Vulkan,
             Compute::OpenCl,
+            Compute::Hexagon,
             Compute::Metal,
             Compute::CoreMl,
             Compute::FastFlowLmNpu,
@@ -909,6 +938,7 @@ fn backend_label(backend: Compute, locale: Language) -> &'static str {
         Compute::Rocm => "ROCm (AMD)",
         Compute::Vulkan => "Vulkan",
         Compute::OpenCl => "Adreno GPU (OpenCL)",
+        Compute::Hexagon => "Hexagon NPU",
         Compute::Metal => "Metal",
         Compute::CoreMl => locale.text("core-ml-encoder-metal-enabled-decoder"),
 
@@ -938,6 +968,7 @@ pub(super) fn describe_backend(backend: &str, locale: Language) -> Option<String
         "cpu" => "CPU",
         "vulkan" => "Vulkan",
         "opencl" => "Adreno GPU (OpenCL)",
+        "hexagon" => "Hexagon NPU",
         "metal" => "Metal",
         "cuda" => "CUDA",
         "rocm" => "ROCm",
@@ -970,7 +1001,7 @@ fn runtime_update_id(backend: Compute, graphics: &Graphics) -> Option<String> {
             let architecture = rocm_architecture(graphics)?;
             format!("speech-rocm-{architecture}")
         }
-        Compute::Automatic => return None,
+        Compute::Automatic | Compute::Hexagon => return None,
     };
     Some(id)
 }
@@ -1211,6 +1242,9 @@ fn automatic_order(
         return vec![Compute::Metal, Compute::CoreMl];
     }
     let mut order = Vec::new();
+    if graphics.hexagon {
+        order.push(Compute::Hexagon);
+    }
     if openvino_npu {
         order.push(Compute::OpenVinoNpu);
     }
@@ -1258,6 +1292,7 @@ pub(super) fn graphics_memory(available_ram: u64, backend: Compute) -> Option<u6
         Compute::Metal | Compute::CoreMl => apple_graphics_memory(available_ram),
         Compute::Cuda => graphics().nvidia,
         Compute::OpenCl => graphics().adreno,
+        Compute::Hexagon => None,
         Compute::Rocm => rocm_memory_budget(&graphics()),
         Compute::Automatic if sonafolio_speech::supports_mlx() => {
             apple_graphics_memory(available_ram)
@@ -1677,6 +1712,24 @@ mod tests {
             .unwrap();
         assert_eq!(resolved.backend, Compute::Cpu);
         assert_eq!(resolved.path, cpu);
+    }
+
+    #[test]
+    fn snapdragon_selects_qualified_npu_then_adreno() {
+        let mut hw = Graphics {
+            adreno: Some(4 * GIB),
+            available: Some(4 * GIB),
+            ..Default::default()
+        };
+        assert_eq!(
+            automatic_order(&hw, false, false, false, false),
+            [Compute::OpenCl]
+        );
+        hw.hexagon = true;
+        assert_eq!(
+            automatic_order(&hw, false, false, false, false),
+            [Compute::Hexagon, Compute::OpenCl]
+        );
     }
 
     #[test]
