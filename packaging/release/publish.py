@@ -19,6 +19,10 @@ def checked_files(directory, release_version):
     sums = directory / "SHA256SUMS"
     expected = {"SHA256SUMS", "SHA256SUMS.sigstore.json"}
     remaining = set(installer_inputs(release_version).values())
+    if any(p.suffix == ".nupkg" or p.name.startswith("releases.") for p in files):
+        for channel in ("win-x64", "osx-arm64"):
+            remaining.update([f"SonafolioDesktop-{release_version}-{channel}-full.nupkg",
+                              f"releases.{channel}.json", f"releases.{channel}.json.sig"])
     for line in sums.read_text(encoding="ascii").splitlines():
         digest, name = line.split("  ")
         if name not in remaining:
@@ -29,7 +33,7 @@ def checked_files(directory, release_version):
                 raise ValueError(f"Checksum verification failed for {name}")
         expected.add(name)
     if remaining or {p.name for p in files} != expected:
-        raise ValueError("Expected four installers, checksums and the Sigstore bundle")
+        raise ValueError("Incomplete or unexpected release files")
     return files
 
 

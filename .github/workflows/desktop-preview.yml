@@ -21,6 +21,7 @@ permissions:
 
 # Keep the debug test build within the standard hosted runners' disk budget.
 env:
+  SONAFOLIO_UPDATE_PUBLIC_KEY: ${{ vars.SONAFOLIO_RUNTIME_PUBLIC_KEY }}
   SONAFOLIO_RUNTIME_PUBLIC_KEY: ${{ vars.SONAFOLIO_RUNTIME_PUBLIC_KEY }}
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
@@ -171,6 +172,8 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          & target/release/sonafolio-desktop.exe --verify-update-key $env:SONAFOLIO_UPDATE_PUBLIC_KEY
+          if ($LASTEXITCODE -ne 0) { throw "Incorrect update key" }
           ./packaging/windows/package-preview.ps1 -ReleaseDirectory target/release -OutputZip target/Sonafolio-Preview-windows-x64.zip -VpkOutputDirectory target/Sonafolio-Velopack-windows-x64
           New-Item -ItemType Directory -Force target/installers | Out-Null
           Copy-Item -LiteralPath 'target/Sonafolio-Velopack-windows-x64/SonafolioDesktop-win-x64-Setup.exe' -Destination 'target/installers/Sonafolio-Windows-Setup.exe'
@@ -186,7 +189,9 @@ jobs:
           sh packaging/macos/package-velopack.sh "target/Sonafolio.app" target/Sonafolio-Velopack-osx-arm64
           test ! -e "target/Sonafolio.app/Contents/MacOS/sonafolio-mcp"
           ditto -c -k --sequesterRsrc --keepParent "target/Sonafolio.app" target/Sonafolio-Preview-macos-arm64.zip
-          sh packaging/macos/package-dmg.sh target/Sonafolio.app target/installers/Sonafolio-macOS-Apple-Silicon.dmg
+          python3 packaging/macos/prepare-update.py target/Sonafolio-Velopack-osx-arm64 target/update-macos
+          target/update-macos/Sonafolio.app/Contents/MacOS/sonafolio-desktop --verify-update-key "$SONAFOLIO_UPDATE_PUBLIC_KEY"
+          sh packaging/macos/package-dmg.sh target/update-macos/Sonafolio.app target/installers/Sonafolio-macOS-Apple-Silicon.dmg
       - if: runner.os == 'Linux'
         name: Build Linux binaries for Ubuntu 24.04 and later
         run: bash packaging/linux/build-release.sh
@@ -239,6 +244,10 @@ jobs:
         with:
           pattern: installers-*
           path: collected
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sonafolio-preview-*
+          path: previews
       - name: Collect the four installers and generate checksums
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then
@@ -249,6 +258,10 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: 'v3.1.6'
+      - name: Verify update packages and sign platform feeds
+        env:
+          CATALOG_SIGNING_KEY: ${{ secrets.SONAFOLIO_RUNTIME_SIGNING_KEY }}
+        run: python3 packaging/release/update_feeds.py previews dist
       - name: Sign the installer checksums with the workflow identity
         working-directory: dist
         run: |
