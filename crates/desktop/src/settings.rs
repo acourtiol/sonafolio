@@ -651,9 +651,6 @@ impl Reader {
                 .when_some(self.render_login_item(cx), |panel, login| {
                     panel.child(group().child(login))
                 })
-                .when_some(self.render_app_updates(cx), |panel, updates| {
-                    panel.child(group().child(updates))
-                })
                 .child(group().items_start().child(button(
                     "general-device-setup",
                     locale.text("reopen-onboarding").into(),
@@ -802,7 +799,11 @@ impl Reader {
                             ))
                         }),
                 ),
-            Section::Downloads => body.child(self.render_downloads(cx)),
+            Section::Downloads => body
+                .when_some(self.render_app_updates(cx), |panel, updates| {
+                    panel.child(group().child(updates))
+                })
+                .child(self.render_downloads(cx)),
         };
         page.child(
             div()
