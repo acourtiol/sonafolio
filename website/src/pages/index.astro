@@ -17,16 +17,18 @@ try {
       <div class="hero-copy">
         <h1 id="home-title">A notebook for your meetings</h1>
         <p>Record a meeting, review the transcript, and keep decisions and notes linked to the moment they happened.</p>
-        <a class="button" href="/docs/install/">Set up recording</a>
+        <div class="install-actions">
+          <a class="button" href="/docs/install/">Set up recording</a>
+        </div>
         {desktopRelease.available ? (
           <section class="download-panel" aria-labelledby="download-title">
             <div class="download-heading">
               <h2 id="download-title">Install Sonafolio</h2>
               <span>Version {desktopRelease.version}</span>
             </div>
-            <ul class="download-options">
+            <ul class="download-options" id="installers">
               {desktopRelease.installers.map((installer) => (
-                <li><a href={installer.url}><span>{installer.platform}</span><small>{installer.name}</small></a></li>
+                <li><a href={installer.url} data-format={installer.name.split(".").pop()}><span>{installer.platform}</span><small>{installer.name}</small></a></li>
               ))}
             </ul>
             <p class="download-proof">Verify with <a href={desktopRelease.checksums}>SHA256SUMS</a> and its <a href={desktopRelease.signature}>Sigstore signature</a>.</p>
@@ -95,3 +97,29 @@ try {
     </section>
   </main>
 </SiteLayout>
+
+<script>
+  import { preferredInstaller } from "../installer.mjs";
+
+  const setup = document.querySelector(".install-actions a");
+  const list = document.querySelector("#installers");
+  if (setup && list) {
+    preferredInstaller(navigator).then(format => {
+      if (!format) return;
+      const link = list.querySelector<HTMLAnchorElement>(`[data-format="${format}"]`);
+      const linux = format === "linux";
+      if (!linux && !link) return;
+      const download = document.createElement("a");
+      download.className = "button";
+      download.href = link?.href ?? "#installers";
+      download.textContent = linux ? "Choose Linux download" : "Download for " + link?.querySelector("span")?.textContent;
+      setup.classList.remove("button");
+      setup.before(download);
+      if (linux) {
+        for (const item of list.querySelectorAll("li")) {
+          if (item.querySelector('[data-format="deb"], [data-format="rpm"]')) item.classList.add("linux-option");
+        }
+      }
+    });
+  }
+</script>

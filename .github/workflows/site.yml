@@ -40,7 +40,7 @@ jobs:
         run: node scripts/desktop-release.mjs
       - name: Test release discovery
         working-directory: website
-        run: node --test scripts/desktop-release.test.mjs
+        run: node --test scripts/*.test.mjs
       - name: Build Astro site
         working-directory: website
         run: |

@@ -300,3 +300,6 @@ figcaption {
   from { opacity: 0; transform: translateY(12px); }
   to { opacity: 1; transform: none; }
 }
+
+.install-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1rem; }
+.download-options .linux-option { order: -1; }
