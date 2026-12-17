@@ -6,3 +6,6 @@ website/dist/
 website/node_modules/
 .zensical/
 !crates/**/src/bin/
+
+# Python packaging helpers
+__pycache__/
