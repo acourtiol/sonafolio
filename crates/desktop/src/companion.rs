@@ -651,6 +651,9 @@ impl Reader {
     }
 
     fn companion_caption_status(&self) -> (&'static str, bool) {
+        if self.recording.deferred && self.recording.active.is_some() {
+            return ("capture-deferred", false);
+        }
         let Some(snapshot) = self
             .recording
             .active

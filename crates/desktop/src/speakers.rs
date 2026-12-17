@@ -713,6 +713,14 @@ impl Reader {
         .detach();
     }
 
+    pub(super) fn awaiting_speakers(&self, path: &Path, version: &str) -> bool {
+        self.speakers
+            .pending
+            .iter()
+            .chain(self.speakers.running.iter().map(|run| &run.request))
+            .any(|job| job.notebook.path == path && job.notebook.version == version)
+    }
+
     pub(super) fn speaker_detection_running(&self) -> bool {
         self.speakers.running.is_some()
     }

@@ -28,6 +28,7 @@ use sonafolio_notebook::{
     MomentKind, Notebook,
     matters::{self, MatterIndexEntry},
 };
+use sonafolio_recorder::retranscribe::{Progress as TranscriptProgress, ProgressPhase};
 use sonafolio_recorder::{
     AudioRetention, CaptionSnapshot, CaptionSource, CaptionStatus, ImportOptions,
     MicrophoneInventory, Phase, Recording, RecordingOptions, RemoteAudio, RemoteChange,
@@ -41,9 +42,10 @@ use sonafolio_speech::{
     supports_mlx,
 };
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -184,6 +186,8 @@ pub(super) struct RecordingPanel {
     pub(super) engines: SpeechEngines,
     mlx: bool,
     pub(super) active: Option<Recording>,
+    pub(super) deferred: bool,
+    transcription_cancelled: bool,
     pub(super) teams_slides: crate::teams_slides::TeamsSlidesPanel,
     pub(super) speaker_cues: crate::live_speakers::SpeakerCuePanel,
     microphone_change: Option<Task<()>>,
@@ -196,8 +200,79 @@ pub(super) struct RecordingPanel {
     split_channels: bool,
     audio_retention: AudioRetention,
     job_cancel: Option<Arc<AtomicBool>>,
-    automatic_refinement: Option<PathBuf>,
+    transcript_progress: Option<TranscriptActivity>,
+    pub(super) refine_after_recording: bool,
+    automatic_refinement: BTreeMap<PathBuf, RefinementJob>,
     pub(crate) automatic_recaps: std::collections::BTreeSet<(PathBuf, String)>,
+}
+
+type TranscriptActivity = Arc<Mutex<Option<TranscriptProgress>>>;
+
+struct RefinementJob {
+    activity: TranscriptActivity,
+    handle: super::assistant_queue::JobHandle,
+}
+
+fn update_transcript_activity(activity: &TranscriptActivity, progress: TranscriptProgress) {
+    *activity.lock().unwrap_or_else(|error| error.into_inner()) = Some(progress);
+}
+
+fn transcript_activity(activity: &TranscriptActivity) -> Option<TranscriptProgress> {
+    *activity.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn render_transcript_progress(
+    activity: &TranscriptActivity,
+    pending: &'static str,
+    cx: &Context<Reader>,
+) -> gpui::Div {
+    let locale = language(cx);
+    let progress = transcript_activity(activity);
+    let message = match progress.map(|progress| progress.phase) {
+        None => pending,
+        Some(ProgressPhase::Preparing) => locale.text("preparing-retained-audio"),
+        Some(ProgressPhase::Transcribing) => locale.text("transcribing-retained-audio"),
+        Some(ProgressPhase::Saving) => locale.text("saving-transcript-version"),
+        Some(ProgressPhase::Complete) => locale.text("new-transcript-version-saved"),
+    };
+    let percent = progress.and_then(|progress| progress.percent);
+    let palette = colors(cx);
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .id("audio-job-progress")
+                .role(Role::Status)
+                .child(message),
+        )
+        .when_some(percent, |view, percent| {
+            view.child(
+                div()
+                    .id("transcript-progress-percent")
+                    .role(Role::Meter)
+                    .aria_label(format!("{message} {percent}%"))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_2()
+                            .rounded_full()
+                            .bg(palette.selected)
+                            .child(
+                                div()
+                                    .w(gpui::relative(f32::from(percent) / 100.))
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(palette.accent),
+                            ),
+                    )
+                    .child(format!("{percent}%")),
+            )
+        })
 }
 
 struct RecordingDraft {
@@ -346,6 +421,7 @@ impl RecordingPanel {
             live_captions: preferences.live_captions.unwrap_or(true),
             live_speaker_labels: preferences.live_speaker_labels,
             audio_retention: preferences.audio_retention,
+            refine_after_recording: preferences.refine_after_recording.unwrap_or(true),
             default_meeting_audio: if migrated_microphone {
                 AudioPreference::Automatic
             } else {
@@ -383,6 +459,7 @@ impl RecordingPanel {
         preferences.accepted_system_audio = self.accepted_system_audio;
         preferences.prefer_browser_audio = self.default_meeting_audio == AudioPreference::Browser;
         preferences.audio_retention = self.audio_retention;
+        preferences.refine_after_recording = Some(self.refine_after_recording);
         let active = RuntimeFiles {
             executable: self.executable.clone(),
             model: self.model.clone(),
@@ -696,10 +773,16 @@ impl RecordingPanel {
         &self,
         locale: Language,
     ) -> Result<Option<Configuration>, String> {
+        self.configuration_for(locale, self.needs_live_transcription())
+    }
+    fn configuration_for(
+        &self,
+        locale: Language,
+        live: bool,
+    ) -> Result<Option<Configuration>, String> {
         if self.model_guide.choice == ModelChoice::AudioOnly {
             return Ok(None);
         }
-        let live = self.needs_live_transcription();
         if let Some((mut configuration, engine)) = self.model_guide.calibrated_configuration(live)
             && self.configuration_available(&configuration, engine.as_ref())
         {
@@ -1630,12 +1713,15 @@ impl RecordingPanel {
                 ),
             };
             return panel
-                .child(
+                .child(if let Some(activity) = &self.transcript_progress {
+                    render_transcript_progress(activity, message, cx).into_any_element()
+                } else {
                     div()
                         .id("audio-job-progress")
                         .role(Role::Status)
-                        .child(message),
-                )
+                        .child(message)
+                        .into_any_element()
+                })
                 .when_some(cancel, |panel, label| {
                     panel.child(button(
                         "audio-job-cancel",
@@ -1734,6 +1820,15 @@ impl RecordingPanel {
                         )),
                 )
                 .child(self.render_retention_summary(is_import, cx))
+                .when(is_recording, |panel| {
+                    panel.child(div().text_sm().child(locale.text(
+                        if self.needs_live_transcription() {
+                            "live-needed"
+                        } else {
+                            "later-audio"
+                        },
+                    )))
+                })
         });
         if (is_recording || is_import) && !self.collection_choices.is_empty() {
             panel = panel.child(self.render_collection_picker(cx));
@@ -1963,7 +2058,7 @@ impl RecordingPanel {
                             .child(crate::workspace::primary(
                                 "capture-audio-only-once",
                                 locale.text("record-audio-now").into(),
-                                Reader::start_audio_only_once,
+                                Reader::start_recording,
                                 cx,
                             ))
                             .child(button(
@@ -2040,6 +2135,16 @@ fn audio_meter(
         .child(div().text_sm().child(label))
         .child(waveform)
         .into_any_element()
+}
+
+fn caption_warning(snapshot: &CaptionSnapshot) -> &'static str {
+    if snapshot.dropped_windows > 0 {
+        "live-captions-fell-behind"
+    } else if snapshot.captions.is_empty() && snapshot.last_error.is_some() {
+        "captions-unavailable"
+    } else {
+        "caption-gaps"
+    }
 }
 
 fn render_captions(
@@ -2441,9 +2546,11 @@ impl Reader {
                 AudioPreference::Automatic | AudioPreference::System
             ) || self.recording.accepted_system_audio)
             && self.recording.last_recording_audio == Some(preference)
-            && !self.local_setup.installing()
-            && !self.recording.downloading_tools()
-            && self.recording.speech_configuration(language(cx)).is_ok();
+            && (self.recording.audio_retention != AudioRetention::TranscriptOnly
+                || matches!(
+                    self.recording.speech_configuration(language(cx)),
+                    Ok(Some(_))
+                ));
         if ready && self.recording.is_configuring() {
             self.recording.quick_start = true;
             self.start_recording(cx);
@@ -3076,10 +3183,6 @@ impl Reader {
         self.start_recording_with_audio_only(false, cx);
     }
 
-    pub(super) fn start_audio_only_once(&mut self, cx: &mut Context<Self>) {
-        self.start_recording_with_audio_only(true, cx);
-    }
-
     fn start_recording_with_audio_only(&mut self, audio_only: bool, cx: &mut Context<Self>) {
         self.start_recording_session(audio_only, RecordingOrigin::Desktop, cx);
     }
@@ -3119,6 +3222,12 @@ impl Reader {
             self.recording.speech_configuration(language(cx))
         } {
             Ok(speech) => speech,
+            Err(_)
+                if matches!(self.recording.setup, AudioSetup::Record)
+                    && self.recording.audio_retention != AudioRetention::TranscriptOnly =>
+            {
+                None
+            }
             Err(error) => {
                 self.status = if self.recording.audio_retention == AudioRetention::TranscriptOnly {
                     language(cx).message(
@@ -3174,6 +3283,10 @@ impl Reader {
             self.start_import(library, path, decoder, speech, cx);
             return;
         }
+        let deferred = !audio_only
+            && speech.is_none()
+            && self.recording.model_guide.choice != ModelChoice::AudioOnly;
+        let requested = deferred || speech.is_some();
         let calendar_series_id = self.recording.pending_calendar_series_id.take();
         let mut options = RecordingOptions {
             library,
@@ -3204,6 +3317,8 @@ impl Reader {
             self.assistant.visible() || self.chat_visible() || self.notebook_extras.is_some();
         self.recording.starting = true;
         self.assistant_queue.interrupt_for_recording();
+        self.pause_slide_recognition_for_recording();
+        self.stop_related_search(cx);
         self.cancel_assistant_calibration(cx);
         self.pause_runtime_install();
         self.cancel_speech_calibration(cx);
@@ -3268,7 +3383,12 @@ impl Reader {
                         } else if reader.recording_indicator.enabled {
                             reader.open_recording_companion(cx);
                         }
-                        reader.monitor_recording(cx);
+                        reader.recording.deferred = deferred;
+                        reader.recording.transcription_cancelled = false;
+                        if deferred {
+                            reader.status = language(cx).text("capture-deferred").into();
+                        }
+                        reader.monitor_recording(requested, cx);
                     }
                     Err(error) => {
                         if origin == RecordingOrigin::Chrome {
@@ -3296,6 +3416,7 @@ impl Reader {
                             format!("{} {error}", language(cx).text("could-not-start-recording"))
                         };
                         reader.continue_speaker_detection(cx);
+                        reader.advance_slide_recognition(cx);
                     }
                 }
                 cx.notify();
@@ -3304,7 +3425,7 @@ impl Reader {
         .detach();
     }
 
-    fn monitor_recording(&mut self, cx: &mut Context<Self>) {
+    fn monitor_recording(&mut self, requested: bool, cx: &mut Context<Self>) {
         cx.spawn(async move |reader, cx| {
             let mut last_request = None;
             loop {
@@ -3339,7 +3460,7 @@ impl Reader {
                     None => return,
                 }
             }
-            let Ok(Some(active)) = reader.update(cx, |reader, cx| {
+            let Ok(Some((active, cancelled))) = reader.update(cx, |reader, cx| {
                 reader.end_meeting_watch(cx);
                 reader.meeting_mute.reset();
                 reader.recording.stopping = true;
@@ -3361,23 +3482,43 @@ impl Reader {
                 }
                 cx.notify();
                 reader.remember_companion_note_receipt();
-                reader.recording.active.take()
+                reader
+                    .recording
+                    .active
+                    .take()
+                    .map(|active| (active, reader.recording.transcription_cancelled))
             }) else {
                 return;
             };
             let result = cx
                 .background_spawn(async move {
                     let finished = active.finish()?;
-                    let notice = finished.speech_failure;
+                    let mut notice = finished.speech_failure;
                     let notebook = Notebook::open(&finished.path)?;
-                    Ok::<_, std::io::Error>((finished.path, notebook, notice))
+                    let empty = requested
+                        && !notebook
+                            .transcript
+                            .iter()
+                            .any(|r| !r.marker && !r.text.trim().is_empty());
+                    let queued = queue_missing_transcript(
+                        &finished.path,
+                        empty,
+                        cancelled,
+                        !notebook.audio.is_empty(),
+                    )
+                    .unwrap_or_else(|err| {
+                        notice = Some(err.to_string());
+                        false
+                    });
+                    Ok::<_, std::io::Error>((finished.path, notebook, notice, empty, queued))
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.recording.stopping = false;
                 let keep_workspace = std::mem::take(&mut reader.recording.keep_workspace);
                 match result {
-                    Ok((path, notebook, notice)) => {
+                    Ok((path, notebook, notice, empty, queued)) => {
+                        reader.recording.deferred = false;
                         reader.mark_companion_saved(&notebook.id, &notebook.notes);
                         reader.refresh_drive_backup_jobs(cx);
                         reader.finish_capture_notes(
@@ -3385,9 +3526,15 @@ impl Reader {
                             notebook.notes_rich.as_ref(),
                             cx,
                         );
-                        reader.diagnostics.recording_ended(Some(notice.is_some()));
+                        reader
+                            .diagnostics
+                            .recording_ended(Some(empty || notice.is_some()));
                         reader.recording.visible = false;
-                        if !reader.queue_automatic_refinement(&path, &notebook, cx) {
+                        if !queued
+                            && (!requested
+                                || cancelled
+                                || !reader.queue_automatic_refinement(&path, &notebook, cx))
+                        {
                             reader.queue_new_slide_recognition(&path, &notebook, cx);
                             reader.queue_recording_speakers(&path, &notebook, cx);
                             reader.queue_automatic_recap(&path, &notebook, cx);
@@ -3404,8 +3551,17 @@ impl Reader {
                             reader.recording.saved_recording = None;
                             reader.show(Ok(OpenedFolder::Notebook(path, Box::new(notebook))), cx);
                         }
-                        reader.status =
-                            notice.unwrap_or_else(|| language(cx).text("recording-saved").into());
+                        reader.status = notice.unwrap_or_else(|| {
+                            language(cx)
+                                .text(if queued {
+                                    "capture-queued"
+                                } else if empty {
+                                    "capture-empty"
+                                } else {
+                                    "recording-saved"
+                                })
+                                .into()
+                        });
                     }
                     Err(error)
                         if error.get_ref().is_some_and(|cause| {
@@ -3425,6 +3581,9 @@ impl Reader {
                         reader.continue_speaker_detection(cx);
                     }
                 }
+                // A new recording can interrupt a pending job from an earlier meeting.
+                reader.resume_deferred(cx);
+                reader.advance_slide_recognition(cx);
                 cx.notify();
             });
         })
@@ -3438,6 +3597,9 @@ impl Reader {
         cx: &mut Context<Self>,
     ) {
         let cancelled = Arc::new(AtomicBool::new(false));
+        let activity = TranscriptActivity::default();
+        self.recording.transcript_progress = Some(activity.clone());
+        self.watch_transcript_activity(activity.clone(), cx);
         self.recording.job_cancel = Some(Arc::clone(&cancelled));
         self.recording.starting = true;
         self.preempt_speaker_detection();
@@ -3447,14 +3609,21 @@ impl Reader {
         cx.spawn(async move |reader, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let result = sonafolio_recorder::retranscribe::retranscribe(&path, &speech, &cancelled, |_| {})?;
+                    let result = sonafolio_recorder::retranscribe::retranscribe_with_progress(
+                        &path,
+                        &speech,
+                        &cancelled,
+                        |event| update_transcript_activity(&activity, event),
+                    )?;
                     let notebook = Notebook::open_version(&path, &result.version)?;
+                    let _ = std::fs::remove_file(path.join(DEFERRED));
                     Ok::<_, std::io::Error>((notebook, result.warning))
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.recording.starting = false;
                 reader.recording.job_cancel = None;
+                reader.recording.transcript_progress = None;
                 match result {
                     Ok((notebook, warning)) => {
                         reader.recording.visible = false;
@@ -3488,13 +3657,83 @@ impl Reader {
         .detach();
     }
 
+    fn watch_transcript_activity(&self, activity: TranscriptActivity, cx: &mut Context<Self>) {
+        cx.spawn(async move |reader, cx| {
+            let mut last = None;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                let progress = transcript_activity(&activity);
+                let watching = reader.update(cx, |reader, cx| {
+                    let panel = &reader.recording;
+                    let watching = panel
+                        .transcript_progress
+                        .as_ref()
+                        .is_some_and(|job| Arc::ptr_eq(job, &activity))
+                        || panel
+                            .automatic_refinement
+                            .values()
+                            .any(|job| Arc::ptr_eq(&job.activity, &activity));
+                    if watching && last != progress {
+                        cx.notify();
+                    }
+                    watching
+                });
+                if !matches!(watching, Ok(true)) {
+                    break;
+                }
+                last = progress;
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn render_automatic_refinement(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let path = self.local_path.clone()?;
+        let job = self.recording.automatic_refinement.get(&path)?;
+        let locale = language(cx);
+        Some(
+            render_transcript_progress(
+                &job.activity,
+                locale.text("waiting-to-refine-transcript"),
+                cx,
+            )
+            .child(button(
+                "cancel-transcript-refinement",
+                locale.text("cancel-transcription").into(),
+                move |reader, cx| {
+                    if let Some(job) = reader.recording.automatic_refinement.get(&path) {
+                        let _ = std::fs::remove_file(path.join(DEFERRED));
+                        job.handle.cancel();
+                        cx.notify();
+                    }
+                },
+                cx,
+            )),
+        )
+    }
+
+    pub(super) fn set_refine_after_recording(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.recording.refine_after_recording = enabled;
+        if !enabled {
+            for (path, job) in &self.recording.automatic_refinement {
+                if !path.join(DEFERRED).is_file() {
+                    job.handle.cancel();
+                }
+            }
+        }
+        self.save_preferences();
+        cx.notify();
+    }
+
     fn queue_automatic_refinement(
         &mut self,
         path: &Path,
         notebook: &Notebook,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.recording.audio_retention == AudioRetention::TranscriptOnly {
+        if !self.recording.refine_after_recording || notebook.audio.is_empty() {
             return false;
         }
         let Some(config) = self.recording.refinement_speech_configuration() else {
@@ -3511,6 +3750,61 @@ impl Reader {
         true
     }
 
+    // A separate queue from optional quality refinement. Only process unedited v1
+    // sessions under the current library and never switch a later manual version.
+    pub(super) fn resume_deferred(&mut self, cx: &mut Context<Self>) {
+        if self.recording.active.is_some() || self.recording.starting {
+            return;
+        }
+        let Some(root) = self.recording.library.clone() else {
+            return;
+        };
+        let Ok(Some(config)) = self.recording.configuration_for(language(cx), false) else {
+            return;
+        };
+        cx.spawn(async move |reader, cx| {
+            let sessions = root.join("sessions");
+            let ready = cx
+                .background_spawn(async move {
+                    std::fs::read_dir(sessions)
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                        .map(|entry| entry.path())
+                        .filter(|path| path.join(DEFERRED).is_file())
+                        .filter_map(|path| {
+                            if !sonafolio_recorder::retranscribe::automatic_refinement_needed(
+                                &path, &config,
+                            )
+                            .ok()?
+                            {
+                                return None;
+                            }
+                            let book = Notebook::open(&path).ok()?;
+                            if book.transcript.iter().any(|r| !r.marker) {
+                                return None;
+                            }
+                            Some((path, book, config.clone()))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            _ = reader.update(cx, |reader, cx| {
+                if reader.recording.library.as_ref() != Some(&root)
+                    || reader.recording.active.is_some()
+                    || reader.recording.starting
+                {
+                    return;
+                }
+                for (path, book, config) in ready {
+                    reader.start_automatic_refinement(path, book, config, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn resume_automatic_refinement(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.local_path.clone() else {
             return;
@@ -3518,7 +3812,11 @@ impl Reader {
         if !sonafolio_recorder::retranscribe::automatic_refinement_pending(&path) {
             return;
         }
-        if self.recording.automatic_refinement.as_deref() == Some(path.as_path()) {
+        if self.recording.automatic_refinement.contains_key(&path) {
+            return;
+        }
+        if !self.recording.refine_after_recording {
+            let _ = sonafolio_recorder::retranscribe::clear_automatic_refinement_pending(&path);
             return;
         }
         if !self.recording.model_guide.scan_ready() {
@@ -3547,15 +3845,21 @@ impl Reader {
         config: Configuration,
         cx: &mut Context<Self>,
     ) {
-        if self.recording.automatic_refinement.as_deref() == Some(path.as_path()) {
+        if self.recording.automatic_refinement.contains_key(&path) {
             return;
         }
-        self.recording.automatic_refinement = Some(path.clone());
         let (handle, ticket) = self.assistant_queue.request_front();
-        let _handle = handle;
+        let activity = TranscriptActivity::default();
+        self.recording.automatic_refinement.insert(
+            path.clone(),
+            RefinementJob {
+                handle,
+                activity: activity.clone(),
+            },
+        );
+        self.watch_transcript_activity(activity.clone(), cx);
         let locale = language(cx);
         cx.spawn(async move |reader, cx| {
-            let _keep_alive = _handle;
             let work_path = path.clone();
             let result = ticket
                 .run(
@@ -3563,24 +3867,44 @@ impl Reader {
                     cx,
                     |_| {},
                     move |cancelled| {
-                        sonafolio_recorder::retranscribe::retranscribe_automatically(
-                            &work_path, &config, &cancelled,
+                        sonafolio_recorder::retranscribe::retranscribe_automatically_with_progress(
+                            &work_path,
+                            &config,
+                            &cancelled,
+                            |event| {
+                                update_transcript_activity(&activity, event);
+                            },
                         )
                         .map_err(Into::into)
                     },
                 )
                 .await;
             _ = reader.update(cx, move |reader, cx| {
-                if reader.recording.automatic_refinement.as_deref() == Some(path.as_path()) {
-                    reader.recording.automatic_refinement = None;
-                }
+                let interrupted_for_recording = reader
+                    .recording
+                    .automatic_refinement
+                    .remove(&path)
+                    .is_some_and(|job| job.handle.interrupted_by_recording());
                 let (notebook, clear_pending, error) = match result {
                     Ok(Some(result)) => {
                         let notebook = Notebook::open_version(&path, &result.version).ok();
                         (notebook, true, None)
                     }
                     Ok(None) => (None, true, None),
-                    Err(sonafolio_assistant::SummaryError::Cancelled) => (None, false, None),
+                    Err(sonafolio_assistant::SummaryError::Cancelled) => (
+                        None,
+                        !interrupted_for_recording || !reader.recording.refine_after_recording,
+                        None,
+                    ),
+                    Err(sonafolio_assistant::SummaryError::Io(error))
+                        if error.kind() == std::io::ErrorKind::Interrupted =>
+                    {
+                        (
+                            None,
+                            !interrupted_for_recording || !reader.recording.refine_after_recording,
+                            None,
+                        )
+                    }
                     Err(sonafolio_assistant::SummaryError::Io(error))
                         if error.kind() == std::io::ErrorKind::WouldBlock =>
                     {
@@ -3588,14 +3912,20 @@ impl Reader {
                     }
                     Err(error) => (None, false, Some(error.to_string())),
                 };
+                if notebook.is_some() {
+                    let _ = std::fs::remove_file(path.join(DEFERRED));
+                }
                 if clear_pending {
                     let _ =
                         sonafolio_recorder::retranscribe::clear_automatic_refinement_pending(&path);
                 }
                 let selected = notebook.as_ref().unwrap_or(&original);
                 reader.queue_new_slide_recognition(&path, selected, cx);
-                reader.queue_recording_speakers(&path, selected, cx);
-                reader.queue_automatic_recap(&path, selected, cx);
+                // Speaker assignments would make an interrupted v1 ineligible for retry.
+                if !path.join(DEFERRED).is_file() {
+                    reader.queue_recording_speakers(&path, selected, cx);
+                    reader.queue_automatic_recap(&path, selected, cx);
+                }
                 if let Some(notebook) = notebook
                     && reader.local_path.as_deref() == Some(path.as_path())
                     && !reader.editing_notebook()
@@ -4014,6 +4344,7 @@ impl Reader {
 
     fn cancel_recording_transcription(&mut self, cx: &mut Context<Self>) {
         if let Some(recording) = &self.recording.active {
+            self.recording.transcription_cancelled = true;
             recording.cancel_transcription();
             self.status = language(cx).text("finishing-with-the-saved-audio").into();
             cx.notify();
@@ -4082,4 +4413,53 @@ impl Reader {
         }
         true
     }
+}
+
+use sonafolio_recorder::retranscribe::DEFERRED_TRANSCRIPTION as DEFERRED;
+
+fn queue_missing_transcript(
+    path: &Path,
+    missing: bool,
+    cancelled: bool,
+    retained: bool,
+) -> std::io::Result<bool> {
+    if !missing || cancelled || !retained {
+        return Ok(false);
+    }
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path.join(DEFERRED))?
+        .sync_all()?;
+    Ok(true)
+}
+
+#[test]
+fn queue_only_missing_requested_transcripts_with_retained_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    assert!(!queue_missing_transcript(path, false, false, true).unwrap());
+    assert!(!queue_missing_transcript(path, true, true, true).unwrap());
+    assert!(!queue_missing_transcript(path, true, false, false).unwrap());
+    assert!(!path.join(DEFERRED).exists());
+    assert!(queue_missing_transcript(path, true, false, true).unwrap());
+    assert!(path.join(DEFERRED).is_file());
+    assert!(queue_missing_transcript(&path.join("absent"), true, false, true).is_err());
+}
+
+#[test]
+fn live_caption_warning_distinguishes_unavailable_input_from_lost_windows() {
+    let mut snapshot = CaptionSnapshot {
+        status: CaptionStatus::Degraded,
+        captions: Vec::new(),
+        dropped_windows: 0,
+        pending_windows: 0,
+        last_error: Some("offline".into()),
+    };
+    assert_eq!(caption_warning(&snapshot), "captions-unavailable");
+    snapshot.dropped_windows = 1;
+    assert_eq!(caption_warning(&snapshot), "live-captions-fell-behind");
+    snapshot.dropped_windows = 0;
+    snapshot.last_error = None;
+    assert_eq!(caption_warning(&snapshot), "caption-gaps");
 }

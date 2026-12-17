@@ -69,6 +69,7 @@ pub(super) struct Preferences {
     pub transcript_timestamps: TimestampStyle,
     pub export_filename_template: Option<String>,
     pub audio_retention: AudioRetention,
+    pub refine_after_recording: Option<bool>,
     pub slide_ocr: sonafolio_slide_ocr::Settings,
 }
 
@@ -178,6 +179,15 @@ impl Reader {
 mod tests {
     use super::*;
     use crate::{assistant::AssistantPanel, recording::RecordingPanel};
+
+    #[test]
+    fn refinement_defaults_on_but_respects_a_saved_opt_out() {
+        let legacy: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(RecordingPanel::from_preferences(&legacy).refine_after_recording);
+        let explicit: Preferences =
+            serde_json::from_str(r#"{"refineAfterRecording":false}"#).unwrap();
+        assert!(!RecordingPanel::from_preferences(&explicit).refine_after_recording);
+    }
 
     #[test]
     fn assistant_defaults_on_and_preserves_an_explicit_off_setting() {

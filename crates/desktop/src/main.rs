@@ -1030,6 +1030,7 @@ impl Render for Reader {
         } else if let Some(book) = &self.notebook {
             let entity = cx.entity();
             body = body.child(self.notebook_header(book, narrow, cx));
+            body = body.children(self.render_automatic_refinement(cx));
             let alongside = width >= px(1190.) && !self.editing_notebook();
             let editing = self.editing_notebook();
             let tab = self.notebook_tab;

@@ -537,6 +537,21 @@ impl Reader {
                         )),
                 )
                 .child(group().child(self.render_audio_retention(cx)))
+                .child(
+                    group()
+                        .child(crate::controls::switch(
+                            "refine-after-recording",
+                            locale.text("refine-after-recording"),
+                            self.recording.refine_after_recording,
+                            Reader::set_refine_after_recording,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(locale.text("refine-after-recording-help")),
+                        ),
+                )
                 .when_some(self.render_capture_privacy(cx), |panel, privacy| {
                     panel.child(group().child(privacy))
                 })

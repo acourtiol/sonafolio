@@ -18,6 +18,7 @@ struct ActiveBatch {
     path: PathBuf,
     cancelled: Arc<AtomicBool>,
     ids: Vec<String>,
+    paused_for_recording: bool,
 }
 
 pub(super) struct SlideRecognition {
@@ -79,6 +80,11 @@ impl SlideRecognition {
         }
     }
 
+    pub(super) fn awaiting_text(&self, path: &Path) -> bool {
+        self.active.as_ref().is_some_and(|job| job.path == path)
+            || self.pending.iter().any(|job| job.path == path)
+    }
+
     pub(super) fn models_busy(&self) -> bool {
         self.model_download.is_some() || self.checking.is_some() || self.active.is_some()
     }
@@ -97,6 +103,7 @@ struct Outcome {
     blank: usize,
     limited_language_support: bool,
     read_text: bool,
+    remaining: Vec<Slide>,
 }
 
 fn recognize_batch(
@@ -112,12 +119,15 @@ fn recognize_batch(
         Err(error) => {
             return Outcome {
                 last_error: Some(error),
+                remaining: batch.slides,
                 ..result
             };
         }
     };
-    for slide in batch.slides {
+    let mut slides = batch.slides.into_iter();
+    for slide in slides.by_ref() {
         if cancelled.load(Ordering::Relaxed) {
+            result.remaining.push(slide);
             break;
         }
         let recognized = runtime
@@ -129,7 +139,7 @@ fn recognize_batch(
                     return Ok((None, true));
                 }
                 if cancelled.load(Ordering::Relaxed) {
-                    return Ok((None, false));
+                    return Err(io::Error::from(io::ErrorKind::Interrupted));
                 }
                 let saved = Notebook::save_slide_text(&batch.path, &slide, &text, batch.replace)?;
                 result.read_text = true;
@@ -138,10 +148,14 @@ fn recognize_batch(
         match recognized {
             Ok((Some(text), _)) => result.saved.push((slide, text)),
             Ok((None, blank)) => result.blank += usize::from(blank),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => break,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                result.remaining.push(slide);
+                break;
+            }
             Err(error) => result.last_error = Some(error),
         }
     }
+    result.remaining.extend(slides);
     result
 }
 
@@ -156,8 +170,17 @@ impl Reader {
         self.advance_slide_recognition(cx);
     }
 
-    fn advance_slide_recognition(&mut self, cx: &mut Context<Self>) {
-        if self.slide_recognition.active.is_some() {
+    pub(super) fn pause_slide_recognition_for_recording(&mut self) {
+        if let Some(active) = &mut self.slide_recognition.active
+            && !active.cancelled.load(Ordering::Relaxed)
+        {
+            active.paused_for_recording = true;
+            active.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn advance_slide_recognition(&mut self, cx: &mut Context<Self>) {
+        if self.slide_recognition.active.is_some() || self.recording.live_recording() {
             return;
         }
         let Some(batch) = self.slide_recognition.pending.pop_front() else {
@@ -173,6 +196,7 @@ impl Reader {
             path: path.clone(),
             cancelled: Arc::clone(&cancelled),
             ids: batch.slides.iter().map(|slide| slide.id.clone()).collect(),
+            paused_for_recording: false,
         });
         cx.notify();
         cx.spawn(async move |reader, cx| {
@@ -183,7 +207,18 @@ impl Reader {
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
-                reader.slide_recognition.active = None;
+                let paused = reader
+                    .slide_recognition
+                    .active
+                    .take()
+                    .is_some_and(|active| active.paused_for_recording);
+                if paused && !result.remaining.is_empty() {
+                    reader.slide_recognition.pending.push_front(Batch {
+                        path: path.clone(),
+                        slides: result.remaining,
+                        replace: manual,
+                    });
+                }
                 if reader.local_path.as_ref() == Some(&path) {
                     let locale = language(cx);
                     if let Some(book) = &mut reader.notebook {
@@ -195,7 +230,9 @@ impl Reader {
                             }
                         }
                     }
-                    let message = if cancelled.load(Ordering::Relaxed) {
+                    let message = if paused {
+                        None
+                    } else if cancelled.load(Ordering::Relaxed) {
                         Some(locale.text("text-recognition-stopped").to_owned())
                     } else if let Some(error) = &result.last_error {
                         Some(locale.message(
@@ -238,7 +275,8 @@ impl Reader {
                 "cancel-slide-text",
                 locale.text("stop-text-recognition").into(),
                 |reader, cx| {
-                    if let Some(active) = &reader.slide_recognition.active {
+                    if let Some(active) = &mut reader.slide_recognition.active {
+                        active.paused_for_recording = false;
                         active.cancelled.store(true, Ordering::Relaxed);
                         reader
                             .slide_recognition
@@ -744,6 +782,8 @@ mod presentation_queue_tests {
             .iter()
             .flat_map(|batch| batch.slides.iter())
             .collect();
+        assert!(recognition.awaiting_text(path));
+        assert!(!recognition.awaiting_text(Path::new("other-session")));
         assert_eq!(queued.len(), 99);
         assert_eq!(queued.last().unwrap().id, "99");
         assert!(queued.iter().all(|frame| frame.id != "22"));

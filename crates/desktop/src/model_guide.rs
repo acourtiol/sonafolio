@@ -292,20 +292,28 @@ impl ModelGuide {
             .then(|| (target.configuration.clone(), target.engine.clone()))
     }
 
-    /// Returns the measured final-recording target when it differs from the live target.
+    /// Returns a qualified final target ranked for detail independently of the live preset.
     pub fn refinement_configuration(&self) -> Option<(Configuration, Option<Engine>)> {
-        if self.choice != ModelChoice::Automatic {
-            return None;
-        }
-        let (live, _) = self.automatic_configuration(true)?;
-        let (final_target, engine) = self.automatic_configuration(false)?;
-        distinct_configuration(&live, &final_target).then_some((final_target, engine))
-    }
-
-    pub fn automatic_configuration(&self, live: bool) -> Option<(Configuration, Option<Engine>)> {
-        (self.choice == ModelChoice::Automatic)
-            .then(|| self.calibrated_configuration(live))
-            .flatten()
+        let scan = self.scan.as_ref()?;
+        let live = self.measured_choice(true)?;
+        let preferences = ModelPreferences {
+            priority: Priority::Detail,
+            ..self.model_preferences()
+        };
+        let final_target = scan
+            .benchmarks
+            .best(None, preferences, scan.hardware, false)?;
+        let rank = |family| recommendation_rank(family, preferences, false, scan.hardware);
+        (live.is_current(self.language, &scan.benchmarks.device)
+            && final_target.is_current(self.language, &scan.benchmarks.device)
+            && rank(final_target.model.family) < rank(live.model.family)
+            && distinct_configuration(&live.configuration, &final_target.configuration))
+        .then(|| {
+            (
+                final_target.configuration.clone(),
+                final_target.engine.clone(),
+            )
+        })
     }
 
     fn automatic_candidate(&self, live: bool, include_downloads: bool) -> Option<ModelCandidate> {
@@ -1326,7 +1334,7 @@ impl Reader {
                         if let Some(choice) = select {
                             reader.set_model_choice(choice, cx);
                         }
-                        reader.scan_models(cx);
+                        reader.refresh_models_for_recording(cx);
                         reader.rescan_after_speech_model_download();
                         (Outcome::Ready, None)
                     }
@@ -1486,6 +1494,7 @@ impl Reader {
                     reader.start_prepared_recording_link(cx);
                     reader.continue_onboarding_setup(cx);
                     reader.resume_automatic_refinement(cx);
+                    reader.resume_deferred(cx);
                     cx.notify();
                 }
             });
