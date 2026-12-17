@@ -103,3 +103,13 @@ The desktop uses GPUI Base 1.0.0 with GPUI and gpui_platform 0.3.0. Base still n
 | Whisper | 1.9.6 source and b5907 Windows | Current qualified builds at review time. |
 
 On Apple silicon, the desktop build, workspace tests, Clippy, Chrome tests and site builds were checked locally. Archive checks covered macOS llama.cpp, Windows FFmpeg and Windows and Linux FastFlowLM. The Windows OpenVINO package was assembled locally. These checks do not exercise accelerator hardware, microphone or system capture, or signing. Before release, run the Linux companion harness, test real calls on each platform and check a previously installed runtime with networking disabled.
+
+## Qualify capture permissions on macOS 27.3
+
+Use a fresh macOS account and the packaged app in Applications. Record the OS build, signing identity, app version and results. Use a test meeting with synthetic slides. Repeat on the previous macOS version to cover the older Accessibility controls.
+
+1. Open Recording & presentations. Check that viewing the page does not trigger a system prompt. Leave native screen access disabled. From the Chrome Web Store companion, capture a tab and pin a slide. Confirm the selected tab is the only image saved.
+2. Open the native window picker and deny access. Verify the app offers recovery and keeps the audio session usable. Follow the screen recording link, reveal Sonafolio in Finder and add it if missing. Save the session before any required relaunch. Reopen the picker and check that the new status appears.
+3. In separate Zoom and Teams meetings, confirm a cropped preview. Change slides twice and pin one unchanged frame. Verify timestamps, recognized text and transcript navigation. Check that the crop excludes the gallery and that a new meeting requires confirmation again.
+4. Leave Full Disk Access off. With speaker cues and mute reminders disabled, verify that slide capture never needs app control. Enable Teams cues, then follow [Apple’s scoped access guidance](https://support.apple.com/en-us/149699) to choose Teams only. Check both denial and temporary approval using Ask First. Repeat for mute reminders with one meeting app running.
+5. Revoke Teams access or let it expire. Verify that cues stop without stale names or a false mute warning, that no global permission is shown as granted, and that slide capture remains independent. Reapprove access and retry. Repeat microphone denial and recovery separately.
