@@ -88,7 +88,7 @@ pub struct MultilineTextInput {
     content: String,
     max_utf16: Option<usize>,
     preferred_height: Option<Pixels>,
-    viewport_height_fraction: Option<f32>,
+    fill_editor: bool,
     limit_hit: bool,
     history: super::history::History,
     placeholder: String,
@@ -179,7 +179,7 @@ impl MultilineTextInput {
             content,
             max_utf16: None,
             preferred_height: None,
-            viewport_height_fraction: None,
+            fill_editor: false,
             limit_hit: false,
             history: Default::default(),
             placeholder: placeholder.into(),
@@ -205,20 +205,13 @@ impl MultilineTextInput {
     }
 
     fn content_height(&self, window: &Window) -> Pixels {
-        if let Some(fraction) = self.viewport_height_fraction {
-            return (window.viewport_size().height * fraction).max(px(120.));
-        }
         self.preferred_height.map_or(px(216.), |h| {
             h.min(window.viewport_size().height * 0.26).max(px(36.))
         })
     }
 
-    pub(crate) fn set_viewport_height_fraction(
-        &mut self,
-        fraction: Option<f32>,
-        cx: &mut Context<Self>,
-    ) {
-        self.viewport_height_fraction = fraction;
+    pub(crate) fn set_fill_editor(&mut self, fill: bool, cx: &mut Context<Self>) {
+        self.fill_editor = fill;
         cx.notify();
     }
 
@@ -1278,7 +1271,11 @@ impl Element for MultilineElement {
     ) -> (LayoutId, ()) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = self.input.read(cx).content_height(window).into();
+        style.size.height = if self.input.read(cx).fill_editor {
+            relative(1.).into()
+        } else {
+            self.input.read(cx).content_height(window).into()
+        };
         (window.request_layout(style, [], cx), ())
     }
     fn prepaint(
@@ -1601,6 +1598,7 @@ impl Element for MultilineElement {
 impl Render for MultilineTextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let height = self.content_height(window);
+        let accent = colors(cx).accent;
         let focus = self.focus_handle.clone();
         div()
             .id("multiline-text-input")
@@ -1649,16 +1647,21 @@ impl Render for MultilineTextInput {
             .on_scroll(cx.listener(Self::scroll))
             .flex_1()
             .min_w_0()
-            .h(height + px(14.))
+            .when_else(
+                self.fill_editor,
+                |d| d.min_h(px(136.)).text_size(px(15.)).line_height(px(24.)),
+                |d| d.h(height + px(14.)),
+            )
             .px_3()
             .py_2()
             .bg(colors(cx).background)
             .border_1()
             .border_color(colors(cx).border)
+            .focus_visible(|s| s.border_color(accent))
             .rounded_md()
             .child(
                 div()
-                    .h(height)
+                    .when_else(self.fill_editor, |d| d.h_full(), |d| d.h(height))
                     .w_full()
                     .child(MultilineElement { input: cx.entity() }),
             )

@@ -165,7 +165,7 @@ impl CapturePad {
     }
     pub(super) fn set_recording_layout(&self, live: bool, cx: &mut Context<Reader>) {
         self.input.update(cx, |input, cx| {
-            input.set_viewport_height_fraction(live.then_some(0.56), cx);
+            input.set_fill_editor(live, cx);
         });
     }
 
@@ -177,6 +177,8 @@ impl CapturePad {
     ) -> impl IntoElement {
         let l = language(cx);
         div()
+            .flex_grow(1.)
+            .flex_shrink_0()
             .flex()
             .flex_col()
             .gap_2()

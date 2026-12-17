@@ -126,6 +126,9 @@ struct Reader {
     library_options: bool,
     today: bool,
     nav_menu_open: bool,
+    live_options: bool,
+    live_text: bool,
+    live_scroll: gpui::ScrollHandle,
     library_scroll: gpui::ScrollHandle,
     settings_section: settings::Section,
     capture_advanced: bool,
@@ -325,6 +328,9 @@ impl Reader {
             library_options: false,
             today: true,
             nav_menu_open: false,
+            live_options: false,
+            live_text: false,
+            live_scroll: Default::default(),
             library_scroll: gpui::ScrollHandle::new(),
             settings_section: settings::Section::General,
             capture_advanced: false,
@@ -1011,7 +1017,7 @@ impl Render for Reader {
                 body.child(self.render_settings(width >= px(1100.), cx))
             };
         } else if self.recording.visible {
-            body = body.child(self.recording.render(self, cx));
+            body = body.child(self.recording.render(self, width >= px(1010.), cx));
         } else if self.assistant.visible() {
             body = body.child(self.assistant.render(&self.local_setup, cx));
         } else if let Some(extras) = &self.notebook_extras {

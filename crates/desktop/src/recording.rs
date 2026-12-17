@@ -30,9 +30,9 @@ use sonafolio_notebook::{
 };
 use sonafolio_recorder::retranscribe::{Progress as TranscriptProgress, ProgressPhase};
 use sonafolio_recorder::{
-    AudioRetention, CaptionSnapshot, CaptionSource, CaptionStatus, ImportOptions,
-    MicrophoneInventory, Phase, Recording, RecordingOptions, RemoteAudio, RemoteChange,
-    RemoteTarget, import_media_with_options, microphones,
+    AudioRetention, CaptionSnapshot, CaptionStatus, ImportOptions, MicrophoneInventory, Phase,
+    Recording, RecordingOptions, RemoteAudio, RemoteChange, RemoteTarget,
+    import_media_with_options, microphones,
 };
 use sonafolio_speech::{
     Configuration, Runtime,
@@ -1192,7 +1192,12 @@ impl RecordingPanel {
         panel
     }
 
-    pub fn render(&self, reader: &Reader, cx: &mut Context<Reader>) -> impl IntoElement {
+    pub fn render(
+        &self,
+        reader: &Reader,
+        wide: bool,
+        cx: &mut Context<Reader>,
+    ) -> impl IntoElement {
         let setup = &reader.local_setup;
         let meeting_mute = &reader.meeting_mute;
         let locale = language(cx);
@@ -1222,6 +1227,12 @@ impl RecordingPanel {
         }
         if let Some(recording) = &self.active {
             let progress = recording.progress();
+            let captions = recording.captions();
+            let label_status = self.speaker_cues.live_label_status(&progress).or_else(|| {
+                progress
+                    .live_speakers_enabled
+                    .then_some("live-labels-provisional")
+            });
             let transcript_only = recording.audio_retention() == AudioRetention::TranscriptOnly;
             let phase = if self.stopping
                 && matches!(progress.phase, Phase::Recording | Phase::Paused)
@@ -1255,7 +1266,7 @@ impl RecordingPanel {
                         .min_w_0()
                         .flex_1()
                         .truncate()
-                        .text_size(gpui::px(30.))
+                        .text_size(gpui::px(24.))
                         .line_height(gpui::px(34.)),
                 )
                 .child(button(
@@ -1272,24 +1283,23 @@ impl RecordingPanel {
             let mut console = div()
                 .flex_shrink_0()
                 .flex()
-                .flex_col()
+                .flex_wrap()
+                .justify_between()
+                .items_center()
                 .gap_2()
-                .p_3()
-                .rounded_lg()
-                .border_1()
-                .border_color(palette.border)
-                .bg(palette.surface)
-                .child(top);
+                .pt_2()
+                .border_t_1()
+                .border_color(palette.border);
             let clock = div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .text_sm()
                 .child(div().size(gpui::px(9.)).rounded_full().bg(
-                    if progress.phase == Phase::Paused {
+                    if progress.phase != Phase::Recording || self.stopping {
                         palette.muted
                     } else {
-                        palette.accent
+                        palette.recording
                     },
                 ))
                 .child(
@@ -1410,12 +1420,51 @@ impl RecordingPanel {
                         locale.message("on-resume", &[("source", (source).to_string())]),
                     ));
                 }
-                if !self.stopping {
+                console = console.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            button(
+                                "recording-tools",
+                                locale
+                                    .text(if reader.live_options {
+                                        "hide-recording-options"
+                                    } else {
+                                        "recording-options"
+                                    })
+                                    .into(),
+                                |r, c| {
+                                    r.live_options = !r.live_options;
+                                    c.notify()
+                                },
+                                cx,
+                            )
+                            .aria_expanded(reader.live_options),
+                        )
+                        .when(captions.is_some(), |bar| {
+                            bar.child(
+                                button(
+                                    "live-transcript-toggle",
+                                    locale.text("workspace-transcript").into(),
+                                    |r, c| {
+                                        r.live_text = !r.live_text;
+                                        c.notify()
+                                    },
+                                    cx,
+                                )
+                                .aria_expanded(reader.live_text),
+                            )
+                        }),
+                );
+                if reader.live_options && !self.stopping {
                     panel = panel.child(self.render_live_audio_switch(cx));
                 }
             }
             if !self.stopping
                 && progress.phase == Phase::Recording
+                && reader.live_options
                 && let Some(code) = recording.pairing_code()
             {
                 panel = panel.child(
@@ -1522,23 +1571,6 @@ impl RecordingPanel {
                     );
                 }
             }
-            if !self.stopping && matches!(progress.phase, Phase::Recording | Phase::Paused) {
-                panel = if let Some(pad) = self
-                    .notepad
-                    .as_ref()
-                    .filter(|_| !reader.companion.edits_notes)
-                {
-                    panel.child(pad.render(note_actions, marker_editor, cx))
-                } else {
-                    panel.children(note_actions).children(marker_editor)
-                };
-            }
-            if !self.stopping
-                && progress.phase == Phase::Recording
-                && sonafolio_recorder::supports_presentations()
-            {
-                panel = panel.child(self.teams_slides.render(cx));
-            }
             if let Some(notice) = progress.notice {
                 panel = panel.child(div().id("capture-notice").role(Role::Status).child(notice));
             }
@@ -1607,8 +1639,8 @@ impl RecordingPanel {
                     );
                 }
             }
-            if let Some(name) = progress.speaker_hint.filter(|_| !self.stopping) {
-                let cue = crate::speakers::meeting_speaker_cue(&name, locale);
+            if let Some(name) = progress.speaker_hint.as_ref().filter(|_| !self.stopping) {
+                let cue = crate::speakers::meeting_speaker_cue(name, locale);
                 panel = panel.child(
                     div()
                         .id("capture-speaker-hint")
@@ -1679,8 +1711,89 @@ impl RecordingPanel {
                     cx,
                 ));
             }
-            if let Some(captions) = recording.captions() {
-                panel = panel.child(render_captions(captions, progress.phase, cx));
+            if !self.stopping && matches!(progress.phase, Phase::Recording | Phase::Paused) {
+                panel = if let Some(pad) = self
+                    .notepad
+                    .as_ref()
+                    .filter(|_| !reader.companion.edits_notes)
+                {
+                    panel.child(pad.render(note_actions, marker_editor, cx))
+                } else {
+                    panel.children(note_actions).children(marker_editor)
+                };
+            }
+            if !self.stopping
+                && progress.phase == Phase::Recording
+                && sonafolio_recorder::supports_presentations()
+            {
+                panel = panel.child(self.teams_slides.render(cx));
+            }
+            if let Some(snapshot) = captions
+                .as_ref()
+                .filter(|s| matches!(s.status, CaptionStatus::Degraded))
+            {
+                let warning = locale.text(caption_warning(snapshot));
+                console = console.child(
+                    div()
+                        .id("live-caption-warning")
+                        .role(Role::Status)
+                        .aria_label(warning)
+                        .text_sm()
+                        .text_color(palette.warning)
+                        .child(warning),
+                );
+            }
+            let mut work = div().flex().flex_1().min_h_0().gap_4();
+            if reader.live_text
+                && let Some(captions) = captions
+            {
+                let scroll = &reader.live_scroll;
+                let following = scroll.max_offset().y + scroll.offset().y <= gpui::px(36.);
+                if following {
+                    scroll.scroll_to_bottom();
+                }
+                let drawer = div()
+                    .id("live-drawer")
+                    .track_scroll(scroll)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .when_some(label_status, |d, key| {
+                        d.child(div().text_sm().child(locale.text(key)))
+                    })
+                    .child(render_captions(
+                        captions,
+                        progress.phase,
+                        &progress.live_speaker_spans,
+                        progress
+                            .live_speakers_enabled
+                            .then(|| reader.local_identity.name.trim()),
+                        cx,
+                    ));
+                let drawer = div()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .when(wide, |d| d.w(gpui::px(320.)).flex_shrink_0())
+                    .when(!wide, |d| d.flex_1())
+                    .child(drawer)
+                    .when(!following, |d| {
+                        d.child(button(
+                            "jump-to-live",
+                            locale.text("companion-live").into(),
+                            |r, c| {
+                                r.live_scroll.scroll_to_bottom();
+                                c.notify()
+                            },
+                            cx,
+                        ))
+                    });
+                work = work
+                    .when(!wide, |d| d.flex_col())
+                    .child(panel.min_w_0())
+                    .child(drawer);
+            } else {
+                work = work.justify_center().child(panel.max_w(gpui::px(720.)));
             }
             return div()
                 .id("live-recorder")
@@ -1689,8 +1802,9 @@ impl RecordingPanel {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(console)
-                .child(panel);
+                .child(top)
+                .child(work)
+                .child(console);
         }
         if self.stopping {
             return panel.child(
@@ -2150,6 +2264,8 @@ fn caption_warning(snapshot: &CaptionSnapshot) -> &'static str {
 fn render_captions(
     snapshot: CaptionSnapshot,
     phase: Phase,
+    spans: &[sonafolio_recorder::LiveSpeakerSpan],
+    mic_name: Option<&str>,
     cx: &Context<Reader>,
 ) -> impl IntoElement {
     let locale = language(cx);
@@ -2175,10 +2291,8 @@ fn render_captions(
         CaptionStatus::Paused if phase == Phase::Paused => Some(locale.text("captions-paused")),
         CaptionStatus::Paused => None,
         CaptionStatus::Stopped => Some(locale.text("saving-the-transcript")),
-        CaptionStatus::Degraded if snapshot.dropped_windows > 0 => {
-            Some(locale.text("live-captions-fell-behind"))
-        }
-        CaptionStatus::Degraded => Some(locale.text("caption-gaps")),
+        // Keep the warning in the transport strip even when this pane is closed.
+        CaptionStatus::Degraded => None,
         CaptionStatus::Listening if snapshot.pending_windows > 0 => {
             Some(locale.text("transcribing-live-audio"))
         }
@@ -2196,16 +2310,13 @@ fn render_captions(
                 .child(status),
         );
     }
-    for caption in crate::companion::transcript::paragraphs(&snapshot.captions, &[], None)
+    for caption in crate::companion::transcript::paragraphs(&snapshot.captions, spans, mic_name)
         .into_iter()
         .rev()
-        .take(8)
+        .take(80)
         .rev()
     {
-        let source = match caption.source {
-            CaptionSource::Microphone => locale.text("companion-mic-label"),
-            CaptionSource::Meeting => locale.text("meeting-audio"),
-        };
+        let source = caption.label(locale);
         panel = panel.child(
             div()
                 .flex()
@@ -3356,6 +3467,9 @@ impl Reader {
                         reader.diagnostics.recording_changed(&progress);
                         reader.recording.reported_remote = Some(progress.remote);
                         reader.start_live_speaker_labels(&active);
+                        reader.live_options = false;
+                        reader.live_text = false;
+                        reader.live_scroll = Default::default();
                         reader.recording.active = Some(active);
                         if let Some(pad) = &reader.recording.notepad {
                             pad.set_recording_layout(true, cx);
