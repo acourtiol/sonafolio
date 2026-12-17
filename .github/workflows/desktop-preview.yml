@@ -144,7 +144,7 @@ jobs:
       - run: cargo +stable test --locked --workspace
       - run: python -c "import shutil; shutil.rmtree('target/debug')"
       - if: runner.os != 'Linux'
-        run: cargo +stable build --locked --release -p sonafolio-desktop -p sonafolio-speakers -p sonafolio-mcp
+        run: cargo +stable build --locked --release -p sonafolio-desktop -p sonafolio-speakers
         env:
           SONAFOLIO_GOOGLE_CLIENT_ID: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID || '' }}
           SONAFOLIO_GOOGLE_CLIENT_SECRET: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET || '' }}
@@ -183,7 +183,7 @@ jobs:
         run: |
           sh packaging/macos/bundle.sh target/release/sonafolio-desktop "target/Sonafolio.app"
           sh packaging/macos/package-velopack.sh "target/Sonafolio.app" target/Sonafolio-Velopack-osx-arm64
-          "target/Sonafolio.app/Contents/MacOS/sonafolio-mcp" --help
+          test ! -e "target/Sonafolio.app/Contents/MacOS/sonafolio-mcp"
           ditto -c -k --sequesterRsrc --keepParent "target/Sonafolio.app" target/Sonafolio-Preview-macos-arm64.zip
           sh packaging/macos/package-dmg.sh target/Sonafolio.app target/installers/Sonafolio-macOS-Apple-Silicon.dmg
       - if: runner.os == 'Linux'
@@ -276,8 +276,13 @@ jobs:
               ["sonafolio-speech-cpu-macos-arm64.tar.gz",
                "sonafolio-speech-metal-macos-arm64.tar.gz",
                "sonafolio-speech-coreml-macos-arm64.tar.gz"])
+            and provisionable("^runtime-mcp-v1-[0-9]+$";
+              ["sonafolio-mcp-v1-linux-x64.tar.gz", "sonafolio-mcp-v1-windows-x64.tar.gz",
+               "sonafolio-mcp-v1-linux-arm64.tar.gz", "sonafolio-mcp-v1-windows-arm64.tar.gz",
+               "sonafolio-mcp-v1-macos-arm64.tar.gz"])
             and provisionable("^runtime-speakers-v1-[0-9]+$";
               ["sonafolio-speakers-v1-linux-x64.tar.gz",
+               "sonafolio-speakers-v1-linux-arm64.tar.gz", "sonafolio-speakers-v1-windows-arm64.tar.gz",
                "sonafolio-speakers-v1-windows-x64.tar.gz",
                "sonafolio-speakers-v1-macos-arm64.tar.gz"])'
 

@@ -20,15 +20,25 @@ const MAX_MATTER_ID_BYTES: usize = 256;
 pub enum Client {
     #[default]
     Custom,
+    Second,
+    Third,
     Claude,
     Gemini,
 }
 
 impl Client {
-    pub const ALL: [Self; 3] = [Self::Custom, Self::Claude, Self::Gemini];
+    pub const ALL: [Self; 5] = [
+        Self::Custom,
+        Self::Second,
+        Self::Third,
+        Self::Claude,
+        Self::Gemini,
+    ];
     pub fn id(self) -> &'static str {
         match self {
             Self::Custom => "custom",
+            Self::Second => "profile-2",
+            Self::Third => "profile-3",
             Self::Claude => "claude-desktop",
             Self::Gemini => "gemini-cli",
         }
@@ -36,9 +46,16 @@ impl Client {
     pub fn parse(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|client| client.id() == id)
     }
+    /// Keep old profiles available for revocation without reusing their grants.
+    pub fn visible(self, root: Option<&Path>) -> bool {
+        !matches!(self, Self::Claude | Self::Gemini)
+            || root.is_some_and(|root| root.join("mcp").join(self.file()).is_file())
+    }
     fn file(self) -> &'static str {
         match self {
             Self::Custom => "consent.json",
+            Self::Second => "consent-2.json",
+            Self::Third => "consent-3.json",
             Self::Claude => "consent-claude.json",
             Self::Gemini => "consent-gemini.json",
         }
@@ -230,6 +247,28 @@ fn validate_consent(consent: &Consent) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn generic_profiles_never_inherit_legacy_or_other_client_grants() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert!(!Client::Claude.visible(Some(root)));
+        let enabled = Consent {
+            enabled: true,
+            allowed_matter_ids: vec!["Matter-A".into()],
+            ..Consent::default()
+        };
+        enabled.save_for(root, Client::Claude).unwrap();
+        assert!(Client::Claude.visible(Some(root)));
+        assert!(!Client::Gemini.visible(Some(root)));
+        for profile in [Client::Custom, Client::Second, Client::Third] {
+            assert!(profile.visible(Some(root)));
+            assert_eq!(Client::parse(profile.id()), Some(profile));
+            assert!(!Consent::for_client(root, profile).enabled);
+            enabled.save_for(root, profile).unwrap();
+            assert!(Consent::for_client(root, profile).enabled);
+        }
+    }
 
     #[test]
     fn absent_corrupt_and_newer_consent_are_disabled() {

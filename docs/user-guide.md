@@ -120,9 +120,9 @@ In Chrome, the Sonafolio side panel is the companion for Google Meet, Teams web,
 
 In **Settings → External tools (MCP)**, choose a client and the collections it may read. Access to transcripts, generated summaries, and approved minutes is separate. A notebook in several collections requires access to each one. Changes apply to the next request.
 
-- For Claude Desktop, open the bundled extension from that screen.
-- For Gemini CLI, merge the copied server entry into the `mcpServers` object in `~/.gemini/settings.json`. [Gemini CLI configuration](https://geminicli.com/docs/tools/mcp-server/)
-- For another local client, choose **Copy client configuration**. Use **Copy context for AI** in a notebook to share a selected excerpt with a client that cannot run a local server.
+Choose **Install MCP server**, select a separate profile per client, then **Copy client configuration**. Merge the Sonafolio entry into your local MCP client's configuration, or enter its command and arguments in the client's stdio settings. Replace any previous standalone executable path. Older named profiles remain available to review and revoke existing grants. Profiles are selected by the launcher and do not authenticate the calling app.
+
+Clients that only accept a remote URL cannot launch this local server. Use **Copy context for AI** in a notebook to share a selected excerpt with them.
 
 The local server uses standard input and output. A connected AI client may send information you approve to its own provider. Check the client's data practices before connecting. The app records a local access log with the time, client profile, tool name, outcome, and counts.
 

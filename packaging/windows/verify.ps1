@@ -18,7 +18,7 @@ if ($process.ExitCode -ne 0) {
 }
 
 $current = Join-Path $root 'current'
-foreach ($name in @('sonafolio-desktop.exe', 'sonafolio-mcp.exe')) {
+foreach ($name in @('sonafolio-desktop.exe')) {
     $expected = (Get-FileHash -LiteralPath (Join-Path $ReleaseDirectory $name) -Algorithm SHA256).Hash
     $installed = (Get-FileHash -LiteralPath (Join-Path $current $name) -Algorithm SHA256).Hash
     if ($expected -ne $installed) { throw "Installed $name differs from the release build." }
@@ -26,7 +26,7 @@ foreach ($name in @('sonafolio-desktop.exe', 'sonafolio-mcp.exe')) {
 if (Test-Path -LiteralPath (Join-Path $current 'sonafolio-speaker-helper.exe')) {
     throw 'The speaker inference helper must be provisioned separately.'
 }
-foreach ($name in @('browser','runtimes','models','sonafolio-browser-host.exe')) {
+foreach ($name in @('browser','runtimes','models','sonafolio-browser-host.exe','sonafolio-mcp.exe','sonafolio-claude.mcpb')) {
     if (Test-Path -LiteralPath (Join-Path $current $name)) { throw "Unexpected optional component: $name" }
 }
 $checker = Join-Path $PSScriptRoot '..\release\chrome_store.py'

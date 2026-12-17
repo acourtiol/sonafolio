@@ -9,7 +9,7 @@ use std::{
     process::ExitCode,
 };
 
-const HELP: &str = "sonafolio-mcp [--client custom|claude-desktop|gemini-cli] [--storage-root FOLDER] [--embedding-server EXE --embedding-weights MODEL --embedding-model ID --cache-directory FOLDER]";
+const HELP: &str = "sonafolio-mcp [--client custom|profile-2|profile-3] [--storage-root FOLDER] [--embedding-server EXE --embedding-weights MODEL --embedding-model ID --cache-directory FOLDER]";
 
 fn main() -> ExitCode {
     match run() {

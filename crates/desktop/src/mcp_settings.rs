@@ -84,7 +84,12 @@ impl Reader {
             );
         let mut clients = div().flex().flex_wrap().gap_2();
         for (index, client) in Client::ALL.into_iter().enumerate() {
+            if !client.visible(settings.root.as_deref()) {
+                continue;
+            }
             let label = match client {
+                Client::Second => locale.text("mcp-profile-two"),
+                Client::Third => locale.text("mcp-profile-three"),
                 Client::Custom => locale.text("other-existing-client"),
                 Client::Claude => "Claude Desktop",
                 Client::Gemini => "Gemini CLI",
@@ -260,13 +265,11 @@ impl Reader {
             |reader, cx| reader.change_mcp(|c| c.reviewed_minutes = !c.reviewed_minutes, cx),
             cx,
         ));
-        if settings.client == Client::Claude
-            && let Some(package) = installed_claude_extension()
-        {
+        if crate::runtime_updates::active_path("mcp").is_none() {
             choices = choices.child(button(
-                "mcp-claude-extension",
-                locale.text("open-claude-desktop-extension").into(),
-                move |_, cx| cx.open_with_system(&package),
+                "mcp-install",
+                locale.text("install-mcp").into(),
+                |reader, cx| reader.request_runtime_component("mcp", cx),
                 cx,
             ));
         }
@@ -356,14 +359,9 @@ impl Reader {
             return;
         };
         let locale = language(cx);
-        let name = if cfg!(windows) {
-            "sonafolio-mcp.exe"
-        } else {
-            "sonafolio-mcp"
-        };
         let executable = std::env::current_exe()
             .ok()
-            .map(|app| app.with_file_name(name));
+            .filter(|_| crate::runtime_updates::active_path("mcp").is_some());
         let Some(executable) = executable.filter(|path| path.is_file()) else {
             self.mcp_settings.notice = Some(
                 locale
@@ -374,6 +372,7 @@ impl Reader {
             return;
         };
         let mut args = vec![
+            "--mcp".to_owned(),
             "--client".to_owned(),
             self.mcp_settings.client.id().to_owned(),
             "--storage-root".to_owned(),
@@ -430,15 +429,4 @@ fn mcp_notice(text: String) -> impl IntoElement {
         .aria_label(text.clone())
         .text_sm()
         .child(text)
-}
-
-fn installed_claude_extension() -> Option<PathBuf> {
-    let binary = std::env::current_exe().ok()?;
-    let directory = binary.parent()?;
-    let package = if cfg!(target_os = "macos") {
-        directory.parent()?.join("Resources/sonafolio-claude.mcpb")
-    } else {
-        directory.join("sonafolio-claude.mcpb")
-    };
-    package.is_file().then_some(package)
 }

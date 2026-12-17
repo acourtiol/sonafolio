@@ -47,15 +47,6 @@ cp -- "$script_dir/../../assets/Sonafolio.icns" "$resources/"
 cp -- "$script_dir/../../assets/fonts/LICENSE-DejaVu.txt" "$resources/"
 cp -- "$script_dir"/../../assets/brand/OFL-*.txt "$resources/"
 install -m 755 "$binary" "$app/Contents/MacOS/sonafolio-desktop"
-mcp_source=$(dirname -- "$binary")/sonafolio-mcp
-if [ ! -x "$mcp_source" ]; then
-    printf '%s\n' "Missing Sonafolio MCP executable: $mcp_source" >&2
-    exit 1
-fi
-install -m 755 "$mcp_source" "$app/Contents/MacOS/sonafolio-mcp"
-sign_code "$app/Contents/MacOS/sonafolio-mcp"
-python3 "$script_dir/../build-mcpb.py" --binary "$app/Contents/MacOS/sonafolio-mcp" \
-    --platform darwin --version "$release_version" --output "$resources/sonafolio-claude.mcpb"
 plutil -lint "$app/Contents/Info.plist"
 sign_code "$app"
 codesign --verify --deep --strict "$app"

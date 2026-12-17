@@ -22,6 +22,11 @@ pub(super) fn verify(
     #[cfg(not(all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
     let _ = legacy_root;
     match id {
+        "mcp" => {
+            if !run(Command::new(path).arg("--help"), cancel)?.contains("sonafolio-mcp") {
+                return Err(failure("Incomplete MCP package"));
+            }
+        }
         "speakers" => {
             let root = path
                 .parent()

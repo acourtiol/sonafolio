@@ -43,7 +43,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "import shutil; shutil.rmtree('target/debug')"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable build --locked --release -p sonafolio-desktop -p sonafolio-mcp
+          cargo +stable build --locked --release -p sonafolio-desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet tool restore --tool-manifest .config/dotnet-tools.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

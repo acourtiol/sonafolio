@@ -29,7 +29,7 @@ Optional ROCm inference uses the matched Unsloth release for the detected GPU. R
 Build the application bundle and launch it so macOS can display the microphone and system-audio permission prompts. The development bundle uses an ad-hoc signature.
 
 ```sh
-cargo build --locked --release -p sonafolio-desktop -p sonafolio-mcp
+cargo build --locked --release -p sonafolio-desktop
 sh packaging/macos/bundle.sh target/release/sonafolio-desktop "target/Sonafolio.app"
 open "target/Sonafolio.app"
 ```

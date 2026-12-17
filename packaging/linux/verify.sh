@@ -23,7 +23,7 @@ docker run --rm "${verify_env[@]}" --volume "$checker:/tmp/verify-chrome-host.py
   fi
   command -v curl
   test -s /etc/ssl/certs/ca-certificates.crt
-  test -x /opt/sonafolio/bin/sonafolio-mcp
+  test ! -e /opt/sonafolio/bin/sonafolio-mcp
   python3 /tmp/verify-chrome-host.py check-host /opt/sonafolio/bin/sonafolio-desktop
   test ! -e /opt/sonafolio/bin/browser
   test ! -e /opt/sonafolio/bin/sonafolio-browser-host
@@ -47,7 +47,7 @@ docker run --rm "${verify_env[@]}" --volume "$checker:/tmp/verify-chrome-host.py
   fi
   command -v curl
   test -s /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem
-  test -x /opt/sonafolio/bin/sonafolio-mcp
+  test ! -e /opt/sonafolio/bin/sonafolio-mcp
   python3 /tmp/verify-chrome-host.py check-host /opt/sonafolio/bin/sonafolio-desktop
   test ! -e /opt/sonafolio/bin/browser
   test ! -e /opt/sonafolio/bin/sonafolio-browser-host

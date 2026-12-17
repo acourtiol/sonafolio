@@ -238,6 +238,7 @@ fn now() -> u64 {
 }
 const DAY: u64 = 24 * 60 * 60;
 const COMPONENTS: &[&str] = &[
+    "mcp",
     "speakers",
     "speech-openvino",
     "speech-fastflowlm",
