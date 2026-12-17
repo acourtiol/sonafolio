@@ -642,6 +642,9 @@ impl Reader {
                     cx,
                 ))),
             Section::Capture => body
+                .when_some(crate::permissions::panel(cx, false), |body, p| {
+                    body.child(group().child(p))
+                })
                 .child(
                     group()
                         .child(

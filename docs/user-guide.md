@@ -52,6 +52,8 @@ If you requested transcription and the model is unavailable, Sonafolio can start
 
 Choose **Capture shared presentation** and select the Zoom or Teams window that shows the shared content. On Linux, choose the window in the system picker when recording starts. In the preview, draw a rectangle around the presentation and confirm it. Use the pin control to keep a particular frame. If the window changes size, confirm the area again. Stop presentation capture when the presenter finishes sharing so you don’t capture the returning gallery view.
 
+On macOS open **Settings → Recording & presentations** to check screen recording, microphone and optional Accessibility access. Use **Show Sonafolio in Finder** and the **+** button in System Settings if the app is missing. Return to Sonafolio and reopen the picker. On macOS 27.3 or later, optional Teams speaker cues and mute reminders use per-app access. In **Privacy & Security → System & App Protection Override**, add Sonafolio with **+**, choose **Choose Apps**, select just the meeting app and choose **Ask First**. Approve the request when using the feature. Temporary access can expire. Slides alone require neither this override nor Full Disk Access.
+
 On Linux the system picker requires an XDG ScreenCast portal with window support, Python GI, GStreamer and PipeWire.
 
 Sonafolio saves changed frames with the recording. Open **Presentations** to browse the captured images, read recognized text, and jump to the corresponding transcript.

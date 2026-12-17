@@ -36,6 +36,7 @@ mod notebook_actions;
 mod notebook_extras;
 mod notifications;
 mod onboarding;
+mod permissions;
 mod playback;
 mod power_bridge;
 mod preferences;
@@ -282,6 +283,13 @@ fn is_local_recording_library(path: &Path) -> bool {
 
 impl Reader {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        #[cfg(target_os = "macos")]
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                cx.notify();
+            }
+        })
+        .detach();
         let (preferences, status) = match preferences::Preferences::load() {
             Ok(preferences) => (preferences, String::new()),
             Err(error) => (

@@ -33,6 +33,8 @@
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Sonafolio previews the meeting window you select and saves shared slides after you confirm the crop.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Sonafolio records your microphone when you start a local recording.</string>
     <key>NSAudioCaptureUsageDescription</key>

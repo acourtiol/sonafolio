@@ -267,6 +267,7 @@ impl TeamsSlidesPanel {
             }
         }
         if let Some(notice) = &self.notice {
+            panel = panel.children(crate::permissions::panel(cx, true));
             panel = panel.child(
                 div()
                     .id("teams-user-notice")

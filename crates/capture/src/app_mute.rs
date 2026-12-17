@@ -21,14 +21,39 @@ pub struct MeetingAppMute {
 pub enum MeetingMuteAccess {
     Available,
     PermissionRequired,
+    /// Only a read against the specific meeting app can establish access.
+    PerApplication,
     Unsupported,
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn uses_per_app_permissions(major: isize, minor: isize) -> bool {
+    (major, minor) >= (27, 3)
+}
+
+#[test]
+fn scoped_access_starts_in_27_3() {
+    assert!(!uses_per_app_permissions(27, 2));
+    assert!(uses_per_app_permissions(27, 3));
+    assert!(uses_per_app_permissions(28, 0));
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn per_app_permissions() -> bool {
+    static SCOPED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let v = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+        uses_per_app_permissions(v.majorVersion, v.minorVersion)
+    });
+    *SCOPED
 }
 
 pub fn meeting_mute_access() -> MeetingMuteAccess {
     #[cfg(windows)]
     return MeetingMuteAccess::Available;
     #[cfg(target_os = "macos")]
-    return if macos::trusted() {
+    return if per_app_permissions() {
+        MeetingMuteAccess::PerApplication
+    } else if macos::trusted() {
         MeetingMuteAccess::Available
     } else {
         MeetingMuteAccess::PermissionRequired
@@ -40,7 +65,7 @@ pub fn meeting_mute_access() -> MeetingMuteAccess {
 /// Request access after the user selects the Accessibility control in Settings.
 pub fn request_meeting_mute_access() -> MeetingMuteAccess {
     #[cfg(target_os = "macos")]
-    if macos::request_access() {
+    if !per_app_permissions() && macos::request_access() {
         return MeetingMuteAccess::Available;
     }
     meeting_mute_access()

@@ -61,7 +61,7 @@ pub(in crate::teams) fn speaker_name(target: &TeamsWindow) -> io::Result<Option<
     ) {
         return Ok(None);
     }
-    if unsafe { AXIsProcessTrusted() } == 0 {
+    if !crate::app_mute::per_app_permissions() && unsafe { AXIsProcessTrusted() } == 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "Enable Accessibility access for Sonafolio in System Settings, then retry speaker hints.",
@@ -358,6 +358,11 @@ fn copy_attribute(element: AXUIElementRef, name: &str) -> io::Result<Option<CFRe
     let value = take_cf(raw.cast_mut());
     match status {
         AX_SUCCESS => Ok(value),
+        // kAXErrorAPIDisabled can be specific to the selected application.
+        -25211 => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Teams access denied",
+        )),
         AX_ATTRIBUTE_UNSUPPORTED | AX_NO_VALUE => Ok(None),
         AX_INVALID_ELEMENT => Err(io::Error::new(
             io::ErrorKind::NotFound,

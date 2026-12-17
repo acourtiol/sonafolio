@@ -176,7 +176,10 @@ impl Reader {
                         reader.refresh_meeting_mute_access(meeting_mute_access(), cx);
                     }
                     (reader.meeting_mute.enabled
-                        && reader.meeting_mute.access == MeetingMuteAccess::Available
+                        && matches!(
+                            reader.meeting_mute.access,
+                            MeetingMuteAccess::Available | MeetingMuteAccess::PerApplication
+                        )
                         && reader.recording.microphone_for_meeting_reminder().is_some())
                     .then_some(reader.meeting_mute.revision)
                 }) else {
@@ -277,6 +280,11 @@ impl Reader {
                     },
                     cx,
                 )));
+        }
+        if self.meeting_mute.enabled
+            && self.meeting_mute.access == MeetingMuteAccess::PerApplication
+        {
+            settings = settings.child(div().text_sm().child(locale.text("mac-scoped-help")));
         }
         Some(settings.into_any_element())
     }

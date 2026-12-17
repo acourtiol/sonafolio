@@ -26,5 +26,5 @@ objc2-core-audio = { version = "0.3.2", default-features = false, features = ["A
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["CoreAudioBaseTypes", "std"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFArray", "CFDictionary", "CFNumber", "CFString", "std"] }
 objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["CGGeometry", "CGImage", "CGColorSpace", "CGBitmapContext", "CGContext"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSEnumerator", "NSString", "NSUUID", "NSValue", "std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSEnumerator", "NSProcessInfo", "NSString", "NSUUID", "NSValue", "std"] }
 objc2-screen-capture-kit = { version = "=0.3.2", default-features = false, features = ["SCShareableContent", "SCScreenshotManager", "SCStream", "block2", "objc2-core-foundation", "objc2-core-graphics", "libc", "std"] }

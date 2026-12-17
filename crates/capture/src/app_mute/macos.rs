@@ -68,12 +68,12 @@ pub(super) fn request_access() -> bool {
     let options: CFRetained<CFDictionary<CFString, CFBoolean>> =
         CFDictionary::from_slices(&[key], &[value]);
     // Apple documents this option as the user-facing trust prompt. This function is called only
-    // by the explicit Settings action; `trusted` and `read` never request access.
+    // by the explicit Settings action; `trusted` never requests access.
     unsafe { AXIsProcessTrustedWithOptions(CFRetained::as_ptr(&options).as_ptr().cast()) != 0 }
 }
 
 pub(super) fn read() -> Option<MeetingAppMute> {
-    if !trusted() {
+    if !super::per_app_permissions() && !trusted() {
         return None;
     }
     autoreleasepool(|_| read_trusted())
@@ -82,7 +82,8 @@ pub(super) fn read() -> Option<MeetingAppMute> {
 fn read_trusted() -> Option<MeetingAppMute> {
     let deadline = Instant::now().checked_add(SCAN_BUDGET)?;
     let apps = running_meeting_apps()?;
-    if apps.is_empty() {
+    // Do not prompt for several possible targets when the meeting is ambiguous.
+    if apps.is_empty() || (super::per_app_permissions() && apps.len() != 1) {
         return None;
     }
 

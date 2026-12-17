@@ -38,6 +38,9 @@ touch "$work/attached"
 test "$(readlink "$work/mount/Applications")" = /Applications
 test -x "$work/mount/Sonafolio.app/Contents/MacOS/sonafolio-desktop"
 codesign --verify --deep --strict "$work/mount/Sonafolio.app"
+for key in NSScreenCaptureUsageDescription NSMicrophoneUsageDescription NSAudioCaptureUsageDescription; do
+    plutil -extract "$key" raw "$work/mount/Sonafolio.app/Contents/Info.plist" >/dev/null
+done
 test ! -e "$work/mount/Sonafolio.app/Contents/MacOS/sonafolio-speaker-helper"
 python3 "$script_dir/../release/chrome_store.py" check-host "$work/mount/Sonafolio.app/Contents/MacOS/sonafolio-browser-host"
 if [ "${SONAFOLIO_VERIFY_GOOGLE_OAUTH:-false}" = true ]; then

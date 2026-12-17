@@ -78,7 +78,11 @@ impl SpeakerCuePanel {
         }
         let problem = problem.map(|problem| match problem {
             NativeCueProblem::AccessibilityPermission => {
-                locale.text("allow-sonafolio-in-system-accessibility-settings-to")
+                locale.text(if crate::permissions::scoped() {
+                    "mac-scoped-help"
+                } else {
+                    "allow-sonafolio-in-system-accessibility-settings-to"
+                })
             }
             NativeCueProblem::WindowUnavailable => {
                 locale.text("speaker-cues-are-unavailable-from-this-teams")
