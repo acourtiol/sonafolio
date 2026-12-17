@@ -415,6 +415,9 @@ fn legacy_revision(platform: RuntimePlatform, id: &str) -> Option<u64> {
             .map_or(pack, |root| runtime_tools::installed_pin(root, pack))
     });
     if id == "media-ffmpeg" {
+        if installed.is_some_and(|p| p.id == "ffmpeg-lgpl-9.1-20261216") {
+            return Some(890_731_434);
+        }
         if installed.is_some_and(|p| p.id == "ffmpeg-lgpl-9.1-20261203") {
             return Some(827_170_404);
         }

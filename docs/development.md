@@ -96,7 +96,7 @@ The desktop uses GPUI Base 1.0.0 with GPUI and gpui_platform 0.3.0. Base still n
 | Component | Selected version | Compatibility note |
 | --- | --- | --- |
 | llama.cpp | b13368 | Binaries corresponding to [v1.2.0](https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0). The publisher audit also reports newer nightly builds. |
-| FFmpeg Windows | 9.1-53-gc00b149001 | LGPL shared build. Older installs keep their previous asset revisions. |
+| FFmpeg Windows | 9.1-54-gc04ebf51dc | LGPL shared build. Older installs keep their previous asset revisions. |
 | FastFlowLM | 1.0.16 | Retain verified 1.0.14 installs and the existing model revision. |
 | OpenVINO GenAI | 2026.5.1.0 | CPython 3.15.3 with standard cp315 wheels on Windows and Linux x64. |
 | Sherpa ONNX | 2.0.4 | The offline model includes w2v-BERT and Kaldi fields. Verify the C layout before changing this pin. |

@@ -114,6 +114,15 @@ pub(super) const PACKAGES: &[Package] = &[
         ..LLAMA_METAL
     },
     Package {
+        id: "ffmpeg-lgpl-9.1-20261216",
+        version: "9.1-53-gc00b149001",
+        assets: &[PackageAsset {
+            sha256: "fece908bfa11802a2feaceb4604111f794d55c3635fe80cfac0fee4c1565ca94",
+            ..FFMPEG_ASSET
+        }],
+        ..FFMPEG
+    },
+    Package {
         id: "ffmpeg-lgpl-9.1-20261203",
         version: "9.1-7-gb19b76de55",
         assets: &[PackageAsset {

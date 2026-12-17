@@ -112,7 +112,7 @@ pub fn github_revision_for_version(
 /// Minimum revision of the LGPL FFmpeg package already shipped by Windows builds.
 pub fn github_packaged_baseline(id: &str, platform: RuntimePlatform) -> Option<u64> {
     match (id, platform) {
-        ("media-ffmpeg", RuntimePlatform::WindowsX86_64) => Some(890_731_434),
+        ("media-ffmpeg", RuntimePlatform::WindowsX86_64) => Some(895_798_005),
         _ => None,
     }
 }
@@ -2519,7 +2519,7 @@ mod tests {
         assert!(!spec.matches_asset("ffmpeg-n9.1-7-gb19b76de55-win64-gpl-shared-9.1.zip"));
         assert_eq!(
             github_packaged_baseline("media-ffmpeg", platform),
-            Some(890_731_434)
+            Some(895_798_005)
         );
     }
 

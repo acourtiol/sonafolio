@@ -20,7 +20,7 @@ use std::{
 };
 
 const LLAMA_VERSION: &str = "b13368";
-const FFMPEG_VERSION: &str = "9.1-53-gc00b149001";
+const FFMPEG_VERSION: &str = "9.1-54-gc04ebf51dc";
 const MAX_EXPANDED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_MEMBERS: usize = 100_000;
 const MANIFEST: &str = "sonafolio-package.json";
@@ -113,10 +113,10 @@ const MAC_ASSET: PackageAsset = PackageAsset {
     format: ArchiveFormat::TarGz,
 };
 const FFMPEG_ASSET: PackageAsset = PackageAsset {
-    filename: "ffmpeg-n9.1-53-gc00b149001-win64-lgpl-shared-9.1.zip",
-    bytes: 82_626_659,
-    sha256: "fece908bfa11802a2feaceb4604111f794d55c3635fe80cfac0fee4c1565ca94",
-    url: "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-16-13-58/ffmpeg-n9.1-53-gc00b149001-win64-lgpl-shared-9.1.zip",
+    filename: "ffmpeg-n9.1-54-gc04ebf51dc-win64-lgpl-shared-9.1.zip",
+    bytes: 82_626_672,
+    sha256: "fa251a7ea45e3055748c08bd35d783633b1b95eaffc27956e8e59b236b3311c5",
+    url: "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-17-12-44/ffmpeg-n9.1-54-gc04ebf51dc-win64-lgpl-shared-9.1.zip",
     format: ArchiveFormat::Zip,
 };
 
@@ -315,7 +315,7 @@ const LLAMA_METAL: Package = Package {
     layout: Layout::LlamaMac,
 };
 const FFMPEG: Package = Package {
-    id: "ffmpeg-lgpl-9.1-20261216",
+    id: "ffmpeg-lgpl-9.1-20261217",
     tool: Tool::Media,
     backend: Compute::Cpu,
     version: FFMPEG_VERSION,
@@ -902,7 +902,7 @@ fn zip_output(package: &Package, components: &[String]) -> Option<String> {
         }
         Layout::FfmpegWindows => {
             let root = components.first().is_some_and(|component| {
-                component == "ffmpeg-n9.1-53-gc00b149001-win64-lgpl-shared-9.1"
+                component == "ffmpeg-n9.1-54-gc04ebf51dc-win64-lgpl-shared-9.1"
             });
             let license = components.len() == 2 && leaf.eq_ignore_ascii_case("license.txt");
             let binary = components.len() == 3
@@ -1606,23 +1606,23 @@ mod tests {
 
         let media_zip = zip_bytes(&[
             (
-                "ffmpeg-n9.1-53-gc00b149001-win64-lgpl-shared-9.1/LICENSE.txt",
+                "ffmpeg-n9.1-54-gc04ebf51dc-win64-lgpl-shared-9.1/LICENSE.txt",
                 b"LGPL",
             ),
             (
-                "ffmpeg-n9.1-53-gc00b149001-win64-lgpl-shared-9.1/bin/ffmpeg.exe",
+                "ffmpeg-n9.1-54-gc04ebf51dc-win64-lgpl-shared-9.1/bin/ffmpeg.exe",
                 b"ffmpeg",
             ),
             (
-                "ffmpeg-n9.1-53-gc00b149001-win64-lgpl-shared-9.1/bin/ffprobe.exe",
+                "ffmpeg-n9.1-54-gc04ebf51dc-win64-lgpl-shared-9.1/bin/ffprobe.exe",
                 b"ffprobe",
             ),
             (
-                "ffmpeg-n9.1-53-gc00b149001-win64-lgpl-shared-9.1/bin/avcodec-63.dll",
+                "ffmpeg-n9.1-54-gc04ebf51dc-win64-lgpl-shared-9.1/bin/avcodec-63.dll",
                 b"codec",
             ),
             (
-                "ffmpeg-n9.1-53-gc00b149001-win64-lgpl-shared-9.1/bin/ffplay.exe",
+                "ffmpeg-n9.1-54-gc04ebf51dc-win64-lgpl-shared-9.1/bin/ffplay.exe",
                 b"skip",
             ),
         ]);
