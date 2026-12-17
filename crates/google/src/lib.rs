@@ -547,7 +547,7 @@ impl GoogleClient {
                     ("orderBy", "startTime"),
                     ("showDeleted", "false"),
                     ("maxResults", "2500"),
-                    ("fields", "nextPageToken,items(id,summary,start,end,status,transparency,description,hangoutLink,attendees(displayName,email,responseStatus,self),recurringEventId,originalStartTime)"),
+                    ("fields", "nextPageToken,items(id,summary,start,end,status,transparency,description,hangoutLink,location,conferenceData(entryPoints(entryPointType,uri)),attendees(displayName,email,responseStatus,self),recurringEventId,originalStartTime)"),
                 ]);
             if let Some(token) = page_token.as_ref() {
                 request = request.query(&[("pageToken", token)]);
@@ -1797,7 +1797,27 @@ fn parse_calendar_event(value: &Value) -> Result<Option<CalendarEvent>> {
             value.get("description").and_then(Value::as_str),
             MAX_DESCRIPTION_BYTES,
         ),
-        join_url: bounded_optional(value.get("hangoutLink").and_then(Value::as_str), 4096),
+        join_url: bounded_optional(
+            value
+                .get("hangoutLink")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    value
+                        .pointer("/conferenceData/entryPoints")?
+                        .as_array()?
+                        .iter()
+                        .find(|p| p["entryPointType"] == "video")?
+                        .get("uri")?
+                        .as_str()
+                })
+                .or_else(|| {
+                    value
+                        .get("location")?
+                        .as_str()
+                        .filter(|s| s.contains("https://"))
+                }),
+            4096,
+        ),
         attendees,
         recurring_event_id: bounded_optional(
             value.get("recurringEventId").and_then(Value::as_str),

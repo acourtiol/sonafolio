@@ -862,3 +862,25 @@ fn calendar_cache_limits_account_for_age_and_revalidation_directives() {
     headers.append(reqwest::header::CACHE_CONTROL, "no-store".parse().unwrap());
     assert_eq!(calendar_freshness(&headers), Some(Duration::ZERO));
 }
+
+#[test]
+fn conference_video_and_location_survive_calendar_parsing() {
+    let mut event = serde_json::json!({"id":"event","start":{"dateTime":"2026-12-03T10:00:00Z"},"end":{"dateTime":"2026-12-03T11:00:00Z"},"location":"https://zoom.us/j/123456789"});
+    assert_eq!(
+        parse_calendar_event(&event)
+            .unwrap()
+            .unwrap()
+            .join_url
+            .as_deref(),
+        Some("https://zoom.us/j/123456789")
+    );
+    event["conferenceData"] = serde_json::json!({"entryPoints":[{"entryPointType":"phone","uri":"tel:1234"},{"entryPointType":"video","uri":"https://teams.microsoft.com/meet/123"}]});
+    assert_eq!(
+        parse_calendar_event(&event)
+            .unwrap()
+            .unwrap()
+            .join_url
+            .as_deref(),
+        Some("https://teams.microsoft.com/meet/123")
+    );
+}

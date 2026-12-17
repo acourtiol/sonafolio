@@ -488,8 +488,11 @@ pub fn window(
                         all_day,
                         time_zone: at.timezone().name().into(),
                         description: field("DESCRIPTION").chars().take(4000).collect(),
-                        join_url: (!field("URL").is_empty() && field("URL").len() <= 4096)
-                            .then(|| field("URL").to_owned()),
+                        join_url: ["CONFERENCE", "X-GOOGLE-CONFERENCE", "URL", "LOCATION"]
+                            .into_iter()
+                            .map(field)
+                            .find(|s| s.contains("https://") && s.len() <= 4096)
+                            .map(|s| s.to_owned()),
                         attendees,
                         series_id,
                     },
