@@ -117,7 +117,7 @@ def resolve(output):
     sources = [
         "Cargo.toml", "Cargo.lock", "build/SpeakerRuntime.json", "build/ModelCatalog.json",
         "crates/speakers/Cargo.toml",
-        "packaging/build-speakers.py", ".github/workflows/speaker-runtime-packs.yml",
+        "packaging/build-speakers.py",
         "packaging/speakers/runtime-pack.py", "assets/sample/pilot.flac",
         *(str(path.relative_to(ROOT)) for path in sorted((ROOT / "crates/speakers").rglob("*.rs"))),
     ]

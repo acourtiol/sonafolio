@@ -45,10 +45,10 @@ publisher binaries. The portable ZIP needs that runtime on the host.
 Sonafolio reads release metadata from each publisher and verifies the download against its recorded digest before extraction. It sends no meeting content to runtime or model publishers. Before activating a CUDA, ROCm or Vulkan speech update on Windows or Linux, the app checks that the staged build can transcribe a sample on the requested backend. If the check fails, the current engine stays active. The [runtime publisher workflow](../.github/workflows/dependency-audit.yml) audits versions and exercises Linux downloads on a standard runner.
 
 Desktop installers leave speaker inference out of the application bundle. The
-[speaker runtime workflow](../.github/workflows/speaker-runtime-packs.yml)
+[speaker runtime workflow](https://github.com/acourtiol/sonafolio-runtimes/actions/workflows/speaker-runtime-packs.yml)
 checks the latest stable Sherpa-ONNX release daily. It compares the C API
 declarations used by Sonafolio, builds a matched helper for each platform and
-runs the speaker fixture before publishing a `runtime-speakers-v1-*` prerelease.
+runs the speaker fixture before publishing a `runtime-speakers-v1-*` release.
 Sonafolio downloads the matching helper and native libraries from that channel
 and downloads the speaker models directly from their publisher. Models keep
 their existing pins so saved voice profiles keep the same embedding identity.
@@ -64,9 +64,9 @@ diarization probe allows up to twice the CPU runtime on the same short clip.
 Core ML controls which compute units run its operations. The two workloads
 qualify separately and fall back to CPU when no accelerated route passes.
 
-The [macOS runtime workflow](../.github/workflows/macos-runtime-packs.yml)
+The [macOS runtime workflow](https://github.com/acourtiol/sonafolio-runtimes/actions/workflows/macos-runtime-packs.yml)
 builds the missing compatible runtime packages from publisher sources and
-publishes them under the independent `runtime-macos-v1-*` prerelease channel.
+publishes them under the independent `runtime-macos-v1-*` stable channel.
 It signs the checksums in GitHub Actions. Sonafolio verifies the release
 artifact digests and the local Mach-O signatures. A Developer ID distribution
 requires runtime packs signed by the same team. The default ad-hoc app uses
@@ -171,7 +171,9 @@ Dependabot checks Cargo and GitHub Actions weekly. The **Runtime publisher versi
 
 ## Publishing the runtime catalog
 
-Use a dedicated Ed25519 signing key. Keep the private PEM in the GitHub Actions secret `SONAFOLIO_RUNTIME_SIGNING_KEY` and the matching raw public key as 64 hex characters in the repository variable `SONAFOLIO_RUNTIME_PUBLIC_KEY`. The app pins that public key at compile time. Local builds without it use the existing upstream providers. Production release verification requires a valid signed catalog.
+Desktop releases use vX.Y.Z in this repository. Chrome tags use chrome-vX.Y.Z and the Web Store handles distribution. [Sonafolio runtimes](https://github.com/acourtiol/sonafolio-runtimes) publishes stable helper releases and makes only the signed catalog Latest. Its workflows build reviewed source commits pinned in the workflow files. Keep the legacy runtime prereleases in the app repository available for 1.0 clients.
+
+Use a dedicated Ed25519 signing key in the runtime repository. Keep the private PEM in the GitHub Actions secret `SONAFOLIO_RUNTIME_SIGNING_KEY` and the matching raw public key as 64 hex characters in the repository variable `SONAFOLIO_RUNTIME_PUBLIC_KEY`. Copy only its public value to the app repository variable `SONAFOLIO_STABLE_RUNTIME_PUBLIC_KEY`. The app pins that public key at compile time. The app repository's original key pair remains dedicated to desktop updates and verifying legacy catalogs. The client can read a legacy catalog only when the stable listing has no published catalog. Invalid signatures fail closed. Local builds without it use the existing upstream providers. Production release verification requires a valid signed catalog.
 
 1. Publish the macOS speech, speaker and MCP packs from the default branch. Each workflow tests the helper or executable before publishing the platform archives.
 2. Run **Runtime catalog**. It also runs daily and after successful pack workflows. Each platform uses the desktop resolver. The publish job preserves older signed entries during upstream outages and rejects incomplete baseline coverage. It mirrors eligible ggml-org CPU, Metal and Vulkan archives and keeps the original URLs for provenance. Other upstream archives are pinned by size and SHA-256. Model downloads continue to use the model catalog.

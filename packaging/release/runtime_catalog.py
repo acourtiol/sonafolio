@@ -9,6 +9,7 @@ import sys
 import tempfile
 from urllib.parse import urlsplit
 
+REPOSITORY = "acourtiol/sonafolio-runtimes"
 FILE = "runtime-catalog-v1.json"
 TARGETS = ["LinuxX86_64", "LinuxAarch64", "WindowsX86_64", "WindowsAarch64", "MacosAarch64"]
 
@@ -55,7 +56,7 @@ def previous():
     tags = subprocess.check_output(["gh", "release", "list", "--limit", "100", "--json",
                                     "tagName,isPrerelease,isDraft"])
     rev = max((int(t["tagName"].split("-")[-1]) for t in json.loads(tags)
-               if t["isPrerelease"] and not t["isDraft"]
+               if not t["isPrerelease"] and not t["isDraft"]
                and re.fullmatch("runtime-catalog-v1-[0-9]+", t["tagName"])), default=0)
     if not rev:
         return {}
@@ -88,10 +89,11 @@ def mirror(records, directory, tag):
                 if path.stat().st_size != asset["bytes"] or hashlib.file_digest(stream, "sha256").hexdigest() != asset["sha256"]:
                     raise ValueError(f"Digest mismatch for {name}")
             asset["upstream_url"] = url
-            asset["url"] = f"https://github.com/acourtiol/sonafolio/releases/download/{tag}/{name}"
+            asset["url"] = f"https://github.com/{REPOSITORY}/releases/download/{tag}/{name}"
 
 
 def main():
+    os.environ["GH_REPO"] = REPOSITORY
     private = os.environ.pop("CATALOG_SIGNING_KEY", None)
     old = previous()
     if sys.argv[1] == "verify":
@@ -116,7 +118,7 @@ def main():
         (folder / FILE).write_bytes(data)
         (folder / (FILE + ".sig")).write_bytes(signature(data, private=private))
         subprocess.run(["gh", "release", "create", tag, "--target", os.environ["GITHUB_SHA"],
-                        "--prerelease", "--title", tag, "--notes", "Signed Sonafolio runtime catalog",
+                        "--latest", "--title", tag, "--notes", "Signed Sonafolio runtime catalog",
                         *sorted(folder.iterdir())], check=True)
 
 
