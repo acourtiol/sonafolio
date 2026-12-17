@@ -103,6 +103,9 @@ actions!(
         SaveDetails,
         SubmitQuestion,
         SaveCollection,
+        ToggleTranscript,
+        ToggleRail,
+        PauseCapture,
         OpenTranscriptFind,
         NextTranscriptMatch,
         CloseTranscriptFind,
@@ -125,7 +128,12 @@ struct Reader {
     transcript_options: bool,
     library_options: bool,
     today: bool,
+    overview_scroll: gpui::ScrollHandle,
+    original_scroll: gpui::ScrollHandle,
     nav_menu_open: bool,
+    rail_collapsed: bool,
+    exports_open: bool,
+    recap_open: bool,
     live_options: bool,
     live_text: bool,
     live_scroll: gpui::ScrollHandle,
@@ -158,6 +166,7 @@ struct Reader {
     quit_after_saving: bool,
     notebook: Option<Notebook>,
     playback: Option<playback::Playback>,
+    playback_outputs: Option<Vec<(String, rodio::cpal::DeviceId)>>,
     playback_clock: Option<gpui::Task<()>>,
     playback_settings: playback::PlaybackSettings,
     playback_seek: gpui::Entity<text_entry::TextEntry>,
@@ -327,7 +336,12 @@ impl Reader {
             transcript_options: false,
             library_options: false,
             today: true,
+            overview_scroll: Default::default(),
+            original_scroll: Default::default(),
             nav_menu_open: false,
+            rail_collapsed: false,
+            exports_open: false,
+            recap_open: false,
             live_options: false,
             live_text: false,
             live_scroll: Default::default(),
@@ -371,6 +385,7 @@ impl Reader {
             quit_after_saving: false,
             notebook: None,
             playback: None,
+            playback_outputs: None,
             playback_clock: None,
             playback_settings: playback::PlaybackSettings::default(),
             playback_seek,
@@ -651,6 +666,10 @@ impl Reader {
             .as_ref()
             .is_none_or(|old| old.id != notebook.id)
         {
+            self.overview_scroll = Default::default();
+            self.original_scroll = Default::default();
+            self.exports_open = false;
+            self.recap_open = false;
             self.notebook_tab = workspace::NotebookTab::Notes;
             self.transcript_options = false;
         }
@@ -664,6 +683,7 @@ impl Reader {
         self.spelling_review = None;
         self.details_editor = None;
         self.playback = None;
+        self.playback_outputs = None;
         self.playback_settings = playback::PlaybackSettings::default();
         self.follow_playback = false;
         self.transcript_tools = Default::default();
@@ -906,6 +926,13 @@ impl Reader {
                         let Some(playback) = &mut reader.playback else {
                             return false;
                         };
+                        if playback.output_lost() {
+                            playback.pause();
+                            playback.stop_speaker_sample();
+                            reader.status = language(cx).text("playback-device-lost").into();
+                            cx.notify();
+                            return false;
+                        }
                         let follow = playback.is_playing();
                         if playback.finished() {
                             playback.pause();
@@ -962,7 +989,7 @@ impl Render for Reader {
         );
         let width = window.viewport_size().width;
         let narrow = width < px(660.);
-        let compact = width < px(1010.);
+        let compact = width < px(1010.) || self.rail_collapsed;
         let mut heading = div().flex().flex_wrap().gap_2().items_center();
         if !self.recording.visible && self.onboarding.is_none() && self.trash_target.is_none() {
             if self.recording.live_recording() {
@@ -1058,7 +1085,7 @@ impl Render for Reader {
             } else {
                 match tab {
                     workspace::NotebookTab::Notes => {
-                        body = body.child(self.notebook_overview(book, cx));
+                        body = body.child(self.notebook_overview(book, width >= px(1010.), cx));
                     }
                     workspace::NotebookTab::Presentations => {
                         let gallery = self.presentation_gallery(book, width >= px(980.), cx);
@@ -1452,6 +1479,32 @@ impl Render for Reader {
             .id("reader")
             .track_focus(&self.focus)
             .key_context(context)
+            .on_action(cx.listener(|r, _: &ToggleRail, _, c| {
+                r.rail_collapsed = !r.rail_collapsed;
+                c.notify()
+            }))
+            .on_action(cx.listener(|r, _: &PauseCapture, _, c| {
+                if r.recording.has_recording_controls() {
+                    r.pause_or_resume(c)
+                }
+            }))
+            .on_action(cx.listener(move |r, _: &ToggleTranscript, _, c| {
+                if r.recording.visible && r.recording.live_recording() {
+                    r.live_text = !r.live_text;
+                    c.notify();
+                } else if navigating
+                    && r.notebook.is_some()
+                    && r.tools.is_none()
+                    && !r.editing_notebook()
+                {
+                    let tab = if r.notebook_tab == workspace::NotebookTab::Transcript {
+                        workspace::NotebookTab::Notes
+                    } else {
+                        workspace::NotebookTab::Transcript
+                    };
+                    r.select_notebook_tab(tab, c);
+                }
+            }))
             .on_action(cx.listener(|reader, _: &Open, _, cx| reader.open(cx)))
             .on_action(
                 cx.listener(|reader, _: &OpenTranscriptFind, _, cx| {
@@ -1760,6 +1813,33 @@ fn main() {
             cx.on_action(|_: &HideSonafolio, cx| cx.defer(|cx| cx.hide()));
         }
         cx.bind_keys([
+            KeyBinding::new(
+                if cfg!(target_os = "macos") {
+                    "cmd-shift-t"
+                } else {
+                    "ctrl-shift-t"
+                },
+                ToggleTranscript,
+                Some("Notebook"),
+            ),
+            KeyBinding::new(
+                if cfg!(target_os = "macos") {
+                    "cmd-shift-p"
+                } else {
+                    "ctrl-shift-p"
+                },
+                PauseCapture,
+                Some("RecordingControls"),
+            ),
+            KeyBinding::new(
+                if cfg!(target_os = "macos") {
+                    "cmd-shift-l"
+                } else {
+                    "ctrl-shift-l"
+                },
+                ToggleRail,
+                Some("Notebook"),
+            ),
             KeyBinding::new("tab", Tab, Some("Notebook")),
             KeyBinding::new("shift-tab", BackTab, Some("Notebook")),
             KeyBinding::new("space", PlayPause, Some("TranscriptReview")),

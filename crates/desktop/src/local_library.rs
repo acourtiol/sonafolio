@@ -127,7 +127,7 @@ impl LocalLibrary {
         &self.root
     }
 
-    fn visible(&self) -> impl Iterator<Item = (usize, &NotebookListing)> {
+    pub(super) fn visible(&self) -> impl Iterator<Item = (usize, &NotebookListing)> {
         self.sessions.iter().enumerate().filter(|(index, item)| {
             (self.view.archived_visible || !item.archived)
                 && match &self.view.collection {
@@ -905,7 +905,12 @@ impl Reader {
         .detach();
     }
 
-    fn open_local_session(&mut self, index: usize, review_minutes: bool, cx: &mut Context<Self>) {
+    pub(super) fn open_local_session(
+        &mut self,
+        index: usize,
+        review_minutes: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.loading {
             return;
         }

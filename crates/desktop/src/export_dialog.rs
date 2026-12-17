@@ -6,7 +6,7 @@ use gpui::{Context, Entity, Role, div, prelude::*};
 use sonafolio_notebook::Notebook;
 use sonafolio_notebook::exports::{
     ExcerptRange, ExportKind, ExportOptions, NotebookShareOptions, PaperSize, TimestampStyle,
-    elapsed_stamp, export_session, parse_elapsed, share_notebook,
+    elapsed_stamp, export_audio_track, export_session, parse_elapsed, share_notebook,
 };
 use std::{
     io,
@@ -23,7 +23,37 @@ pub(super) struct ExportDialog {
     options: ExportOptions,
     excerpt: Option<(Entity<TextEntry>, Entity<TextEntry>)>,
     notebook_share: Option<NotebookShare>,
+    audio_tracks: Option<Vec<AudioTrack>>,
     cancelled: Option<Arc<AtomicBool>>,
+}
+
+#[derive(Clone, Copy)]
+struct AudioTrack {
+    filename: &'static str,
+    label: &'static str,
+    extension: &'static str,
+}
+
+impl AudioTrack {
+    fn from_path(path: &std::path::Path) -> Option<Self> {
+        let filename = match path.file_name()?.to_str()? {
+            "local.flac" => "local.flac",
+            "local.wav" => "local.wav",
+            "remote.flac" => "remote.flac",
+            "remote.wav" => "remote.wav",
+            _ => return None,
+        };
+        let (source, extension) = filename.split_once('.')?;
+        Some(Self {
+            filename,
+            label: if source == "local" {
+                "microphone-track"
+            } else {
+                "meeting-audio"
+            },
+            extension,
+        })
+    }
 }
 
 struct NotebookShare {
@@ -46,7 +76,9 @@ impl ExportDialog {
         let title = if self.minutes.is_some() || self.loading_minutes {
             locale.text("review-meeting-minutes")
         } else if self.notebook_share.is_some() {
-            locale.text("share-notebook")
+            locale.text("main-share-notebook")
+        } else if self.audio_tracks.is_some() {
+            locale.text("export-audio")
         } else {
             locale.text("export-transcript")
         };
@@ -82,6 +114,26 @@ impl ExportDialog {
         }
         if let Some(share) = &self.notebook_share {
             return panel.child(share.render(cx));
+        }
+        if let Some(tracks) = &self.audio_tracks {
+            if tracks.is_empty() {
+                panel = panel.child(locale.text("no-audio-was-retained"));
+            }
+            return panel
+                .children(tracks.iter().copied().enumerate().map(|(index, track)| {
+                    button(
+                        ("export-track", index),
+                        format!("{} · .{}", locale.text(track.label), track.extension),
+                        move |reader, cx| reader.save_export_with_track(Some(track), cx),
+                        cx,
+                    )
+                }))
+                .child(button(
+                    "export-back",
+                    locale.text("back").into(),
+                    Reader::close_export,
+                    cx,
+                ));
         }
         panel = panel.child(button(
             "review-minutes",
@@ -566,18 +618,58 @@ impl Reader {
         }
     }
 
+    pub(super) fn show_transcript_export(&mut self, cx: &mut Context<Self>) {
+        self.show_export_for(cx, |dialog, _| {
+            if matches!(
+                dialog.options.kind,
+                ExportKind::SessionArchive | ExportKind::Html
+            ) {
+                dialog.options.kind = ExportKind::default();
+            }
+        });
+    }
+
+    pub(super) fn show_audio_export(&mut self, cx: &mut Context<Self>) {
+        self.show_export_for(cx, |dialog, book| {
+            dialog.audio_tracks = Some(
+                book.audio
+                    .iter()
+                    .filter_map(|path| AudioTrack::from_path(path))
+                    .collect(),
+            );
+        });
+    }
+
+    pub(super) fn show_archive_export(&mut self, cx: &mut Context<Self>) {
+        self.show_export_for(cx, |dialog, _| {
+            dialog.options.kind = ExportKind::SessionArchive;
+        });
+    }
+
     pub(super) fn show_export(&mut self, cx: &mut Context<Self>) {
-        if self.loading || self.editing_notebook() || self.notebook.is_none() {
+        self.show_export_for(cx, |_, _| {});
+    }
+
+    fn show_export_for(
+        &mut self,
+        cx: &mut Context<Self>,
+        configure: impl FnOnce(&mut ExportDialog, &Notebook),
+    ) {
+        if self.loading || self.editing_notebook() {
             return;
         }
-        self.export_dialog = Some(ExportDialog {
+        let Some(book) = &self.notebook else { return };
+        let mut dialog = ExportDialog {
             loading_minutes: false,
             minutes: None,
             options: self.export_options,
             excerpt: None,
             notebook_share: None,
+            audio_tracks: None,
             cancelled: None,
-        });
+        };
+        configure(&mut dialog, book);
+        self.export_dialog = Some(dialog);
         self.playback = None;
         self.status.clear();
         cx.notify();
@@ -603,6 +695,7 @@ impl Reader {
                         .is_some_and(|text| !text.trim().is_empty())
                 }),
             }),
+            audio_tracks: None,
             cancelled: None,
         });
         self.playback = None;
@@ -703,6 +796,10 @@ impl Reader {
     }
 
     fn save_export(&mut self, cx: &mut Context<Self>) {
+        self.save_export_with_track(None, cx);
+    }
+
+    fn save_export_with_track(&mut self, track: Option<AudioTrack>, cx: &mut Context<Self>) {
         let library = self.notebook_library_path();
         let (Some(dialog), Some(book)) = (&mut self.export_dialog, &self.notebook) else {
             return;
@@ -738,7 +835,9 @@ impl Reader {
             }
             _ => None,
         };
-        let filename = if minutes.is_some() {
+        let filename = if let Some(track) = track {
+            export_filename(&book.title, locale.text(track.label), "", track.extension)
+        } else if minutes.is_some() {
             export_filename(
                 &book.title,
                 locale.text("minutes"),
@@ -788,7 +887,14 @@ impl Reader {
             let result = match picked.await {
                 Ok(Ok(Some(path))) => {
                     cx.background_spawn(async move {
-                        if let Some(minutes) = minutes {
+                        if let Some(track) = track {
+                            export_audio_track(&session, track.filename, &path, &cancelled)?;
+                        } else if let Some(minutes) = minutes {
+                            if !minutes.matches_transcript(
+                                &sonafolio_notebook::Notebook::open_transcript(&session)?,
+                            ) {
+                                return Err(io::Error::other(locale.text("minutes-outdated")));
+                            }
                             sonafolio_notebook::exports::export_minutes(
                                 &session,
                                 &minutes,
@@ -831,7 +937,7 @@ impl Reader {
                             },
                             path.display()
                         );
-                        if share.is_none() {
+                        if share.is_none() && track.is_none() {
                             reader.export_options = options;
                             reader.save_preferences();
                         }

@@ -8,6 +8,10 @@ use super::{
 };
 use crate::appearance::{colors, language};
 use gpui::{Context, Entity, Role, div, prelude::*, px};
+use rodio::cpal::{
+    DeviceId,
+    traits::{DeviceTrait, HostTrait},
+};
 use rodio::{
     Decoder, Player, Source,
     stream::{DeviceSinkBuilder, MixerDeviceSink},
@@ -16,6 +20,10 @@ use std::{
     fs::File,
     io,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -81,6 +89,8 @@ pub(super) struct Playback {
     tracks: Vec<Track>,
     files: Vec<PathBuf>,
     _stream: MixerDeviceSink,
+    disconnected: Arc<AtomicBool>,
+    output: Option<DeviceId>,
     sample: Option<SpeakerSample>,
     position: Duration,
     started_at: Option<Instant>,
@@ -110,7 +120,42 @@ impl Playback {
         play: bool,
         settings: PlaybackSettings,
     ) -> io::Result<Self> {
-        let mut stream = DeviceSinkBuilder::open_default_sink().map_err(io::Error::other)?;
+        Self::open_on(files, fallback_duration, at, play, settings, None)
+    }
+
+    fn open_on(
+        files: &[PathBuf],
+        fallback_duration: Duration,
+        at: Duration,
+        play: bool,
+        settings: PlaybackSettings,
+        output: Option<DeviceId>,
+    ) -> io::Result<Self> {
+        // Bluetooth outputs can reject Rodio's fixed 50 ms buffer. Negotiate the
+        // native buffer first and never silently replay private audio on another device.
+        let disconnected = Arc::new(AtomicBool::new(false));
+        let flag = disconnected.clone();
+        let builder = match &output {
+            None => DeviceSinkBuilder::from_default_device(),
+            Some(id) => DeviceSinkBuilder::from_device(
+                rodio::cpal::default_host()
+                    .device_by_id(id)
+                    .ok_or_else(|| io::Error::other("Output disconnected"))?,
+            ),
+        };
+        let mut stream = builder
+            .and_then(|builder| {
+                builder
+                    .with_buffer_size(rodio::cpal::BufferSize::Default)
+                    .with_error_callback(move |_| flag.store(true, Ordering::Release))
+                    .open_sink_or_fallback()
+            })
+            .map_err(|error| {
+                io::Error::other(
+                    std::error::Error::source(&error)
+                        .map_or_else(|| error.to_string(), ToString::to_string),
+                )
+            })?;
         stream.log_on_drop(false);
         let (tracks, duration) = build_tracks(files, &stream, at, fallback_duration, settings)?;
         let position = at.min(duration);
@@ -124,6 +169,8 @@ impl Playback {
             tracks,
             files: files.to_vec(),
             _stream: stream,
+            disconnected,
+            output,
             sample: None,
             position,
             started_at: playing.then(Instant::now),
@@ -150,7 +197,22 @@ impl Playback {
         self.is_playing() && self.position() >= self.duration
     }
 
+    pub fn output_lost(&self) -> bool {
+        self.disconnected.load(Ordering::Acquire)
+    }
+
     pub fn toggle(&mut self, settings: PlaybackSettings) -> io::Result<()> {
+        if self.output_lost() {
+            *self = Self::open_on(
+                &self.files,
+                self.duration,
+                self.position(),
+                true,
+                settings,
+                self.output.clone(),
+            )?;
+            return Ok(());
+        }
         self.stop_speaker_sample();
         if self.is_playing() {
             self.pause();
@@ -633,9 +695,93 @@ impl Reader {
     }
 }
 
+impl Reader {
+    pub(super) fn choose_playback_output(&mut self, cx: &mut Context<Self>) {
+        if self.playback_outputs.take().is_none() {
+            match rodio::cpal::default_host().output_devices() {
+                Ok(devices) => {
+                    self.playback_outputs = Some(
+                        devices
+                            .filter_map(|device| {
+                                Some((
+                                    device.description().ok()?.name().to_owned(),
+                                    device.id().ok()?,
+                                ))
+                            })
+                            .collect(),
+                    )
+                }
+                Err(err) => self.status = err.to_string(),
+            }
+        }
+        cx.notify();
+    }
+    pub(super) fn select_playback_output(
+        &mut self,
+        output: Option<DeviceId>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(book) = self.notebook.as_ref() else {
+            return;
+        };
+        if book.audio.is_empty() {
+            return;
+        }
+        let at = self.playback.as_ref().map_or_else(
+            || Duration::from_millis(book.transcript.get(self.selected).map_or(0, |r| r.start_ms)),
+            Playback::position,
+        );
+        let playing = self.playback.as_ref().is_some_and(Playback::is_playing);
+        match Playback::open_on(
+            &book.audio,
+            Duration::from_millis(book.duration_ms),
+            at,
+            playing,
+            self.playback_settings,
+            output,
+        ) {
+            Ok(playback) => {
+                self.playback = Some(playback);
+                self.playback_outputs = None;
+                self.status.clear();
+                if playing {
+                    self.start_playback_clock(cx);
+                }
+            }
+            Err(error) => {
+                self.status = language(cx).message(
+                    "could-not-play-the-retained-audio",
+                    &[("error", error.to_string())],
+                )
+            }
+        }
+        cx.notify();
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a real output device and SONAFOLIO_PLAYBACK_FIXTURE directory"]
+    fn open_retained_tracks_without_playing_private_audio() {
+        let root = PathBuf::from(std::env::var_os("SONAFOLIO_PLAYBACK_FIXTURE").unwrap());
+        let files = [root.join("local.flac"), root.join("remote.flac")];
+        let mut output = Playback::open(
+            &files,
+            Duration::ZERO,
+            Duration::ZERO,
+            false,
+            PlaybackSettings::default(),
+        )
+        .unwrap();
+        assert_eq!(output.tracks.len(), 2);
+        assert!(output.duration() > Duration::ZERO);
+        output
+            .seek(output.duration() / 2, PlaybackSettings::default())
+            .unwrap();
+        assert!(!output.is_playing() && !output.output_lost());
+    }
 
     #[test]
     fn speaker_sample_seeks_and_stops_at_the_requested_boundaries() {

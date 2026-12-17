@@ -128,11 +128,10 @@ impl Reader {
             .flex()
             .flex_col()
             .gap_3()
-            .p_4()
-            .rounded_lg()
-            .border_1()
+            .max_w(gpui::px(720.))
+            .py_4()
+            .border_t_1()
             .border_color(p.border)
-            .bg(p.surface)
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
             .child(div().text_sm().text_color(p.muted).child(description));
         if grant.is_some() {

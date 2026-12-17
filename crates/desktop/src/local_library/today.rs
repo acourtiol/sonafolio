@@ -1,7 +1,7 @@
 use super::*;
 use crate::workspace::{self, DISPLAY, action, glyph, icon};
 use chrono::{Datelike, NaiveDate};
-use gpui::{FontWeight, rgb};
+use gpui::FontWeight;
 
 pub(super) fn day_label(day: Option<NaiveDate>, today: NaiveDate, l: Language) -> String {
     match day {
@@ -56,9 +56,9 @@ impl Reader {
         let l = language(cx);
         let p = colors(cx);
         let day = Local::now().date_naive();
-        let ink = rgb(0x202d45);
-        let cream = rgb(0xfff7e9);
-        let peach = rgb(0xffb594);
+        let ink = p.on_accent;
+        let cream = p.text;
+        let peach = p.accent;
         let live = self.recording.live_recording();
         let busy = self.recording.busy_with_audio();
         let due = (!busy)
@@ -98,7 +98,7 @@ impl Reader {
                 .bg(peach)
                 .text_color(ink)
                 .font_weight(FontWeight::SEMIBOLD)
-                .hover(|s| s.bg(rgb(0xffccb4)))
+                .hover(|s| s.bg(p.accent_hover))
                 .focus_visible(|s| s.border_2().border_color(cream))
                 .child(glyph(icon!("record"), 17., ink))
                 .child(
@@ -121,7 +121,7 @@ impl Reader {
                     .rounded_md()
                     .text_sm()
                     .text_color(cream)
-                    .hover(|s| s.bg(rgb(0x35435b)))
+                    .hover(|s| s.bg(p.selected))
                     .focus_visible(|s| s.border_1().border_color(cream))
                     .child(l.text("record-another-meeting")),
                 );
@@ -149,13 +149,13 @@ impl Reader {
             div()
                 .w_full()
                 .flex_shrink_0()
-                .rounded_lg()
-                .bg(ink)
+                .border_b_1()
+                .border_color(p.border)
                 .text_color(cream)
                 .flex()
                 .items_center()
                 .gap_3()
-                .p(px(if narrow { 16. } else { 24. }))
+                .py_4()
                 .child(
                     div()
                         .flex_1()
@@ -167,8 +167,8 @@ impl Reader {
                         .child(
                             div()
                                 .font_family(DISPLAY)
-                                .text_size(px(if narrow { 28. } else { 36. }))
-                                .line_height(px(if narrow { 33. } else { 41. }))
+                                .text_size(px(if narrow { 22. } else { 24. }))
+                                .line_height(px(if narrow { 28. } else { 32. }))
                                 .child(if live {
                                     l.text("meeting-in-progress").to_owned()
                                 } else {

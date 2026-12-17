@@ -7,7 +7,7 @@ use super::{
 };
 use gpui::{
     App, Context, Div, ElementId, FontWeight, Image, ImageFormat, IntoElement, Role, Stateful, div,
-    img, prelude::*, px, relative, rgb, svg,
+    img, prelude::*, px, relative, svg,
 };
 use sonafolio_notebook::Notebook;
 use std::{
@@ -108,8 +108,6 @@ impl gpui::Render for Tooltip {
 
 pub(super) const DISPLAY: &str = "Instrument Serif";
 pub(super) const BODY: &str = "Instrument Sans";
-const INK: u32 = 0x202d45;
-const APRICOT: u32 = 0xf5a27f;
 
 pub(super) fn register_fonts(cx: &App) {
     if let Err(error) = cx.text_system().add_fonts(vec![
@@ -265,8 +263,8 @@ pub(super) fn heading(id: &'static str, text: impl Into<String>) -> Stateful<Div
         .aria_level(2)
         .aria_label(text.clone())
         .font_family(DISPLAY)
-        .text_size(px(40.))
-        .line_height(px(45.))
+        .text_size(px(24.))
+        .line_height(px(32.))
         .child(text)
 }
 
@@ -370,10 +368,11 @@ impl Destination {
 }
 
 impl Reader {
-    fn select_notebook_tab(&mut self, tab: NotebookTab, cx: &mut Context<Self>) {
+    pub(super) fn select_notebook_tab(&mut self, tab: NotebookTab, cx: &mut Context<Self>) {
         if self.notebook_tab == NotebookTab::People && tab != NotebookTab::People {
             self.leave_people();
         }
+        self.exports_open = false;
         self.notebook_tab = tab;
         if tab == NotebookTab::People {
             self.enter_people(cx);
@@ -451,7 +450,8 @@ impl Reader {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let l = language(cx);
-        let bright = rgb(0xfff7e9);
+        let p = colors(cx);
+        let bright = p.text;
         let can_navigate = self.workspace_navigation_available(navigating);
         let header = div()
             .flex()
@@ -485,11 +485,11 @@ impl Reader {
                         .px_2()
                         .py_1()
                         .rounded_md()
-                        .bg(rgb(APRICOT))
-                        .text_color(rgb(INK))
+                        .bg(p.accent)
+                        .text_color(p.on_accent)
                         .text_sm()
                         .focus_visible(|s| s.border_1().border_color(bright))
-                        .child(glyph(Destination::Record.icon(), 15., rgb(INK)))
+                        .child(glyph(Destination::Record.icon(), 15., p.on_accent))
                         .child(label),
                     )
                 },
@@ -509,7 +509,7 @@ impl Reader {
                     .py_1()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(0x687991))
+                    .border_color(p.border)
                     .focus_visible(|s| s.border_color(bright))
                     .text_sm()
                     .child(if self.nav_menu_open {
@@ -524,7 +524,7 @@ impl Reader {
             .flex()
             .flex_col()
             .gap_2()
-            .bg(rgb(INK))
+            .bg(p.sidebar)
             .text_color(bright)
             .px_3()
             .py_2()
@@ -562,11 +562,11 @@ impl Reader {
                     .px_3()
                     .py_2()
                     .rounded_md()
-                    .bg(rgb(if self.destination() == d {
-                        0x455973
+                    .bg(if self.destination() == d {
+                        p.selected
                     } else {
-                        0x2d3b52
-                    }))
+                        p.sidebar
+                    })
                     .focus_visible(|s| s.border_1().border_color(bright))
                     .text_sm()
                     .child(glyph(d.icon(), 16., bright))
@@ -585,21 +585,24 @@ impl Reader {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let l = language(cx);
-        let bright = rgb(0xfff7e9);
-        let quiet = rgb(0xc3cedc);
-        let selected = rgb(0x35435b);
+        let p = colors(cx);
+        let bright = p.text;
+        let quiet = p.muted;
+        let selected = p.selected;
         let can_navigate = self.workspace_navigation_available(navigating);
         let active = self.destination();
         let mut rail = div()
+            .border_r_1()
+            .border_color(p.border)
             .flex()
             .flex_col()
             .h_full()
             .flex_shrink_0()
-            .w(px(if compact { 62. } else { 184. }))
+            .w(px(if compact { 62. } else { 232. }))
             .px(px(if compact { 8. } else { 13. }))
             .pt_5()
             .pb_4()
-            .bg(rgb(INK))
+            .bg(p.sidebar)
             .text_color(bright)
             .child(
                 div()
@@ -608,7 +611,32 @@ impl Reader {
                     .gap_2()
                     .px_1()
                     .mb_6()
-                    .child(mark(31.))
+                    .child(
+                        action(
+                            "toggle-rail",
+                            l.text("navigation-menu").into(),
+                            |r, c| {
+                                r.rail_collapsed = !r.rail_collapsed;
+                                c.notify()
+                            },
+                            cx,
+                        )
+                        .tooltip(move |_, c| {
+                            c.new(|_| {
+                                Tooltip(format!(
+                                    "{}  {}",
+                                    l.text("navigation-menu"),
+                                    if cfg!(target_os = "macos") {
+                                        "⇧⌘L"
+                                    } else {
+                                        "Ctrl+Shift+L"
+                                    }
+                                ))
+                            })
+                            .into()
+                        })
+                        .child(mark(28.)),
+                    )
                     .when(!compact, |s| {
                         s.child(
                             div()
@@ -629,7 +657,50 @@ impl Reader {
         .enumerate()
         {
             if d == Destination::Settings {
-                rail = rail.child(div().flex_1().min_h(px(10.)));
+                let mut recent = div()
+                    .id("rail-recent")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .pt_4();
+                if !compact
+                    && navigating
+                    && self.tools.is_none()
+                    && !self.loading
+                    && let Some(library) = &self.local_library
+                {
+                    for (i, (idx, item)) in library.visible().take(5).enumerate() {
+                        if i == 0 {
+                            recent = recent.child(
+                                div()
+                                    .px_2()
+                                    .pb_1()
+                                    .text_xs()
+                                    .text_color(p.muted)
+                                    .child(l.text("recent-meetings")),
+                            );
+                        }
+                        let title = item.title.clone();
+                        recent = recent.child(
+                            action(
+                                ("recent", idx),
+                                title.clone(),
+                                move |r, c| r.open_local_session(idx, false, c),
+                                cx,
+                            )
+                            .w_full()
+                            .text_sm()
+                            .text_color(p.muted)
+                            .px_2()
+                            .py_2()
+                            .rounded_md()
+                            .hover(|s| s.bg(p.selected))
+                            .focus_visible(|s| s.border_1().border_color(p.accent))
+                            .child(div().truncate().child(title)),
+                        );
+                    }
+                }
+                rail = rail.child(recent);
             }
             let label = d.title(l);
             let is_record = d == Destination::Record;
@@ -647,7 +718,7 @@ impl Reader {
                     d.icon(),
                     18.,
                     if is_record && available {
-                        rgb(INK)
+                        p.on_accent
                     } else if current {
                         bright
                     } else {
@@ -673,21 +744,21 @@ impl Reader {
                     .mb(px(if is_record { 18. } else { 3. }))
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .bg(rgb(if is_record {
-                        APRICOT
+                    .bg(if is_record {
+                        p.accent
                     } else if current {
-                        0x35435b
+                        p.selected
                     } else {
-                        INK
-                    }))
+                        p.sidebar
+                    })
                     .text_color(if is_record {
-                        rgb(INK)
+                        p.on_accent
                     } else if current {
                         bright
                     } else {
                         quiet
                     })
-                    .hover(move |s| s.bg(if is_record { rgb(0xffb795) } else { selected }))
+                    .hover(move |s| s.bg(if is_record { p.accent_hover } else { selected }))
                     .focus_visible(|s| s.border_2().border_color(bright))
                     .child(content),
                 );
@@ -698,7 +769,7 @@ impl Reader {
                         .px_2()
                         .mb_1()
                         .text_sm()
-                        .text_color(rgb(0x9caabd))
+                        .text_color(p.muted)
                         .child(content),
                 );
             }
@@ -750,6 +821,12 @@ impl Reader {
         if book.recovered {
             meta.push(l.text("recovered-recording").into());
         }
+        let recover = self.local_path.is_some()
+            && !book.audio.is_empty()
+            && !book
+                .transcript
+                .iter()
+                .any(|r| !r.marker && !r.text.trim().is_empty());
         let mut tabs = div()
             .id("notebook-tabs")
             .role(Role::TabList)
@@ -775,6 +852,21 @@ impl Reader {
                 move |reader, cx| reader.select_notebook_tab(tab, cx),
                 cx,
             )
+            .when(tab == NotebookTab::Transcript, |s| {
+                s.tooltip(move |_, c| {
+                    c.new(|_| {
+                        Tooltip(format!(
+                            "{label}  {}",
+                            if cfg!(target_os = "macos") {
+                                "⇧⌘T"
+                            } else {
+                                "Ctrl+Shift+T"
+                            }
+                        ))
+                    })
+                    .into()
+                })
+            })
             .role(Role::Tab)
             .aria_selected(selected)
             .track_focus(&self.notebook_tab_focus[i])
@@ -810,6 +902,19 @@ impl Reader {
             .border_color(if selected { p.accent } else { p.background })
             .hover(|s| s.bg(p.surface))
             .focus_visible(|s| s.border_color(p.text))
+            .when(!narrow, |s| {
+                s.child(glyph(
+                    match tab {
+                        NotebookTab::Notes => icon!("notes"),
+                        NotebookTab::Transcript => icon!("transcript"),
+                        NotebookTab::Presentations => icon!("slides"),
+                        NotebookTab::People => icon!("people"),
+                        NotebookTab::Details => icon!("details"),
+                    },
+                    16.,
+                    if selected { p.accent } else { p.muted },
+                ))
+            })
             .child(label);
             if tab == NotebookTab::Presentations && !book.slides.is_empty() {
                 item = item.child(
@@ -838,20 +943,121 @@ impl Reader {
                             .min_w_0()
                             .flex_1()
                             .truncate()
-                            .when(narrow, |s| s.text_size(px(27.)).line_height(px(32.))),
+                            .when(narrow, |s| s.text_size(px(22.)).line_height(px(32.))),
                     )
                     .when(
                         !self.editing_notebook()
                             && (!narrow || self.notebook_tab == NotebookTab::Notes),
                         |s| {
+                            if recover {
+                                return s.child(primary(
+                                    "recover-audio",
+                                    l.text("listen-to-the-recording").into(),
+                                    Self::toggle_playback,
+                                    cx,
+                                ));
+                            }
                             s.child(primary(
                                 "share-minutes",
-                                l.text("share-minutes").into(),
-                                Self::share_minutes,
+                                l.text("share-export-menu").into(),
+                                |r, c| {
+                                    if r.local_path.is_some() || r.snapshot.is_some() {
+                                        r.exports_open = !r.exports_open;
+                                        c.notify()
+                                    } else {
+                                        r.share_minutes(c)
+                                    }
+                                },
                                 cx,
                             ))
                         },
                     ),
+            )
+            .when(
+                !self.editing_notebook()
+                    && (self.exports_open || recover)
+                    && (self.local_path.is_some() || self.snapshot.is_some()),
+                |s| {
+                    s.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(crate::button(
+                                "notebook-share-notes",
+                                l.text("share-minutes").into(),
+                                Self::share_minutes,
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(p.muted)
+                                    .child(l.text("file-exports-label")),
+                            )
+                            .child(crate::button(
+                                "notebook-export-transcript",
+                                l.text("export-transcript").into(),
+                                Self::show_transcript_export,
+                                cx,
+                            ))
+                            .when_else(
+                                book.audio.is_empty(),
+                                |s| {
+                                    s.child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(p.muted)
+                                            .child(l.text("no-audio-was-retained")),
+                                    )
+                                },
+                                |s| {
+                                    s.child(crate::button(
+                                        "notebook-export-audio",
+                                        l.text("export-audio").into(),
+                                        Self::show_audio_export,
+                                        cx,
+                                    ))
+                                    .child(crate::button(
+                                        "playback-outputs",
+                                        l.text("playback-outputs").into(),
+                                        Self::choose_playback_output,
+                                        cx,
+                                    ))
+                                },
+                            )
+                            .child(crate::button(
+                                "notebook-export-archive",
+                                l.text("full-archive-warning").into(),
+                                Self::show_archive_export,
+                                cx,
+                            )),
+                    )
+                },
+            )
+            .when_some(
+                self.playback_outputs
+                    .as_ref()
+                    .filter(|_| !book.audio.is_empty()),
+                |s, outputs| {
+                    let mut options = div().flex().flex_wrap().gap_2().child(crate::button(
+                        "default-playback-output",
+                        l.text("system-default").into(),
+                        |r, c| r.select_playback_output(None, c),
+                        cx,
+                    ));
+                    for (idx, (name, id)) in outputs.iter().enumerate() {
+                        let id = id.clone();
+                        options = options.child(crate::button(
+                            ("playback-output", idx),
+                            name.clone(),
+                            move |r, c| r.select_playback_output(Some(id.clone()), c),
+                            cx,
+                        ));
+                    }
+                    s.child(options)
+                },
             )
             .when(
                 !meta.is_empty() && (!narrow || self.notebook_tab == NotebookTab::Notes),
@@ -889,11 +1095,9 @@ impl Reader {
             .flex()
             .flex_col()
             .gap_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(p.border)
-            .bg(p.surface)
-            .p_5()
+            .max_w(px(720.))
+            .line_height(px(24.))
+            .text_size(px(15.))
             .child(
                 div()
                     .flex()
@@ -932,6 +1136,7 @@ impl Reader {
     pub(super) fn notebook_overview(
         &self,
         book: &Notebook,
+        wide: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let l = language(cx);
@@ -940,6 +1145,7 @@ impl Reader {
         let title_suggestion = self.render_title_suggestion(cx);
         let mut overview = div()
             .id("notebook-overview")
+            .track_scroll(&self.overview_scroll)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -966,8 +1172,7 @@ impl Reader {
             .children(self.overview_highlights(cx))
             .when(self.shared_revision.is_some(), |panel| {
                 panel.child(crate::sharing::render_revision_feedback(self, cx))
-            })
-            .child(note);
+            });
         let mut follow = div().w_full().flex().flex_wrap().gap_2();
         follow = follow.child(super::button(
             "open-questions",
@@ -1103,15 +1308,80 @@ impl Reader {
             } else {
                 l.text("listen-to-the-recording")
             };
-            overview = overview.child(labeled_media_action(
-                "overview-listen",
-                audio,
-                MediaIcon::playback(playing),
-                Self::toggle_playback,
-                cx,
-            ));
+            overview = overview.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(labeled_media_action(
+                        "overview-listen",
+                        audio,
+                        MediaIcon::playback(playing),
+                        Self::toggle_playback,
+                        cx,
+                    ))
+                    .child(crate::secondary_button(
+                        "overview-output",
+                        l.text("playback-outputs").into(),
+                        Self::choose_playback_output,
+                        cx,
+                    )),
+            );
         }
-        overview
+        let notes = div()
+            .id("original-notes")
+            .track_scroll(&self.original_scroll)
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pt_2()
+            .child(note);
+        let mut layout = div().flex().flex_1().min_h_0().gap_4();
+        if wide {
+            layout = layout
+                .child(notes)
+                .child(div().w(px(1.)).bg(p.border))
+                .child(overview.min_w_0());
+        } else {
+            layout = layout.flex_col().child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        super::button(
+                            "show-original",
+                            l.text("private-notes").into(),
+                            |r, c| {
+                                r.recap_open = false;
+                                c.notify()
+                            },
+                            cx,
+                        )
+                        .aria_selected(!self.recap_open)
+                        .when(!self.recap_open, |s| s.bg(p.selected)),
+                    )
+                    .child(
+                        super::button(
+                            "show-recap",
+                            l.text("companion-summary").into(),
+                            |r, c| {
+                                r.recap_open = true;
+                                c.notify()
+                            },
+                            cx,
+                        )
+                        .aria_selected(self.recap_open)
+                        .when(self.recap_open, |s| s.bg(p.selected)),
+                    ),
+            );
+            layout = if self.recap_open {
+                layout.child(overview)
+            } else {
+                layout.child(notes)
+            };
+        }
+        layout
     }
     pub(super) fn focus_transcript_row(&mut self, index: usize, cx: &mut Context<Self>) {
         self.select_notebook_tab(NotebookTab::Transcript, cx);
