@@ -1493,9 +1493,12 @@ mod tests {
             return;
         };
         let root = tempfile::tempdir().unwrap();
+        let package = available(Tool::Assistant)
+            .find(|p| p.backend == Compute::Cpu)
+            .unwrap();
         let installed = install(
             root.path(),
-            &LLAMA_LINUX_CPU,
+            package,
             Some(Path::new(&archive)),
             &AtomicBool::new(false),
             &AtomicU64::new(0),
@@ -1517,7 +1520,7 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        assert!(installed_executable(root.path(), &LLAMA_LINUX_CPU).is_some());
+        assert!(installed_executable(root.path(), package).is_some());
     }
 
     fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {

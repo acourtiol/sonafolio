@@ -1347,8 +1347,10 @@ fn windows_graphics() -> Graphics {
         }
     }
     hardware.adapters.sort_unstable();
-    let fingerprint = hardware.adapters.join("|");
-    hardware.amd_architectures = cached_amd_gfx_architectures(&fingerprint);
+    #[cfg(target_arch = "x86_64")]
+    {
+        hardware.amd_architectures = cached_amd_gfx_architectures(&hardware.adapters.join("|"));
+    }
     hardware
 }
 
