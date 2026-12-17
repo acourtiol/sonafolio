@@ -6,8 +6,15 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Bounds, Entity, IntoElement, Render, TitlebarOptions, WeakEntity, Window,
-    WindowBounds, WindowOptions, div, point, prelude::*, px, size,
+    WindowBounds, WindowKind, WindowOptions, div, point, prelude::*, px, size,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompanionMode {
+    Expanded,
+    RecordingStart,
+    Compact,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -34,6 +41,7 @@ impl Tab {
 pub(super) struct CompanionWindow {
     reader: WeakEntity<Reader>,
     tab: Tab,
+    tab_focus: [gpui::FocusHandle; 5],
     capture_options: bool,
     hidden: bool,
     expanded_size: Option<gpui::Size<gpui::Pixels>>,
@@ -44,8 +52,6 @@ pub(super) struct CompanionWindow {
     follow: bool,
     scroll_to_citation: bool,
     timestamp: Option<u64>,
-    #[cfg(any(windows, target_os = "macos"))]
-    pinned: bool,
     question: Entity<TextEntry>,
 }
 
@@ -183,14 +189,19 @@ impl Reader {
     }
 
     pub(crate) fn open_companion(&mut self, cx: &mut Context<Self>) {
-        self.defer_companion_open(false, cx);
+        self.defer_companion_open(CompanionMode::Expanded, cx);
     }
 
     pub(crate) fn open_recording_companion(&mut self, cx: &mut Context<Self>) {
-        self.defer_companion_open(true, cx);
+        self.defer_companion_open(CompanionMode::RecordingStart, cx);
+    }
+
+    pub(crate) fn open_compact_companion(&mut self, cx: &mut Context<Self>) {
+        self.defer_companion_open(CompanionMode::Compact, cx);
     }
 
     pub(crate) fn close_companion(&mut self, cx: &mut Context<Self>) {
+        self.companion.window_request = self.companion.window_request.wrapping_add(1);
         let handle = self.companion.window.take();
         self.companion.edits_notes = false;
         self.companion.desktop_summary = false;
@@ -202,19 +213,27 @@ impl Reader {
         cx.notify();
     }
 
-    fn defer_companion_open(&mut self, recording_started: bool, cx: &mut Context<Self>) {
+    fn defer_companion_open(&mut self, mode: CompanionMode, cx: &mut Context<Self>) {
+        self.companion.window_request = self.companion.window_request.wrapping_add(1);
+        let request = self.companion.window_request;
         let reader = cx.weak_entity();
         cx.defer(move |app| {
-            if let Some(entity) = reader.upgrade() {
-                Self::open_companion_window(entity, recording_started, app);
+            if let Some(entity) = reader.upgrade()
+                && entity.read(app).companion.window_request == request
+            {
+                Self::open_companion_window(entity, mode, app);
             }
         });
     }
 
-    fn open_companion_window(entity: Entity<Self>, recording_started: bool, cx: &mut App) {
+    fn open_companion_window(entity: Entity<Self>, mode: CompanionMode, cx: &mut App) {
         let app_state = entity.read(cx);
-        if app_state.chrome_owns_recording()
-            || (recording_started && !app_state.recording.has_recording_controls())
+        let request = app_state.companion.window_request;
+        let recording_started = mode == CompanionMode::RecordingStart;
+        let compact = mode == CompanionMode::Compact;
+        let recording_controls = app_state.recording.has_recording_controls();
+        if (!compact && app_state.chrome_owns_recording())
+            || (recording_started && !recording_controls)
         {
             return;
         }
@@ -240,37 +259,42 @@ impl Reader {
         let exclude = (app_state.exclude_app_windows_from_capture
             || app_state.recording_indicator.exclude_from_capture)
             && crate::window_privacy::available();
-        let saved_position = app_state
-            .recording_indicator
-            .position
-            .and_then(|position| position.origin());
+        let position = app_state.recording_indicator.position;
         if let Some(handle) = existing
             && handle
                 .update(cx, |view, window, cx| {
                     if recording_started {
                         if view.hidden {
                             view.tab = initial_tab;
-                            cx.notify();
                         } else {
                             view.select(initial_tab, cx);
                         }
                     } else {
-                        window.activate_window();
+                        view.set_hidden(compact, window, cx);
                     }
+                    raise_companion(window, !recording_started);
+                    cx.notify();
                 })
                 .is_ok()
         {
             return;
         }
         let reader = entity.downgrade();
-        let preferred = size(px(420.), px(570.));
-        let bounds = saved_position
-            .and_then(|origin| {
-                cx.displays()
-                    .into_iter()
-                    .find(|display| display.visible_bounds().contains(&origin))
+        let preferred = size(px(420.), px(if compact { 190. } else { 570. }));
+        let saved_origin = position.and_then(|position| position.origin());
+        let display = position
+            .and_then(|position| position.display())
+            .and_then(|id| cx.displays().into_iter().find(|display| display.id() == id))
+            .or_else(|| {
+                saved_origin.and_then(|origin| {
+                    cx.displays()
+                        .into_iter()
+                        .find(|display| display.visible_bounds().contains(&origin))
+                })
             })
-            .or_else(|| cx.primary_display())
+            .or_else(|| cx.primary_display());
+        let bounds = display
+            .as_ref()
             .map(|display| {
                 let area = display.visible_bounds();
                 let size = size(
@@ -278,7 +302,7 @@ impl Reader {
                     preferred.height.min(area.size.height),
                 );
                 Bounds::new(
-                    saved_position
+                    saved_origin
                         .filter(|origin| area.contains(origin))
                         .map_or_else(
                             || {
@@ -304,28 +328,34 @@ impl Reader {
                 )
             })
             .unwrap_or_else(|| Bounds::centered(None, preferred, cx));
-        let title = language(cx).text("companion-title");
+        let title = language(cx).text(if compact {
+            "tray-mini-companion"
+        } else {
+            "companion-title"
+        });
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                focus: !recording_started,
+                display_id: display.map(|display| display.id()),
+                focus: mode == CompanionMode::Expanded,
+                kind: WindowKind::Floating,
                 titlebar: Some(TitlebarOptions {
                     title: Some(title.into()),
                     ..Default::default()
                 }),
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 if let Err(error) = crate::window_privacy::apply(window, exclude) {
                     tracing_unavailable(&reader, cx, error);
                 }
+                raise_companion(window, !recording_started);
                 window.on_window_should_close(cx, {
                     let reader = reader.clone();
                     move |window, cx| {
                         let id = window.window_handle().window_id();
-                        let position = crate::recording_indicator::IndicatorPosition::from_origin(
-                            window.window_bounds().get_bounds().origin,
-                        );
+                        let position =
+                            crate::recording_indicator::IndicatorPosition::from_window(window, cx);
                         let reader = reader.clone();
                         cx.defer(move |app| {
                             let _ = reader.update(app, |r, cx| {
@@ -348,37 +378,59 @@ impl Reader {
                     if let Some(entity) = reader.upgrade() {
                         cx.observe(&entity, |_, _, cx| cx.notify()).detach();
                     }
-                    Self::new_companion_window(reader, initial_tab, cx)
+                    Self::new_companion_window(reader, initial_tab, compact, cx)
                 })
             },
         );
-        entity.update(cx, |reader, cx| {
-            match opened {
-                Ok(handle) => {
-                    reader.companion.window = Some(handle);
-                    if initial_tab == Tab::Notes && reader.companion_note_input().is_none() {
-                        reader.prepare_companion_notes(cx);
+        cx.spawn(async move |cx| {
+            let opened = opened.await;
+            cx.update(|cx| {
+                entity.update(cx, |reader, cx| {
+                    if reader.companion.window_request != request
+                        || (!compact && reader.chrome_owns_recording())
+                        || (recording_started && !reader.recording.has_recording_controls())
+                    {
+                        if let Ok(handle) = opened {
+                            cx.defer(move |app| {
+                                let _ = handle.update(app, |_, window, _| window.remove_window());
+                            });
+                        }
+                        return;
                     }
-                    reader.companion.edits_notes = initial_tab == Tab::Notes;
-                    reader.companion.desktop_summary = initial_tab == Tab::Summary;
-                }
-                Err(error) => {
-                    reader.companion.window = None;
-                    reader.companion.edits_notes = false;
-                    reader.companion.desktop_summary = false;
-                    reader.status = language(cx).message(
-                        "could-not-open-the-floating-recording-controls",
-                        &[("error", error.to_string())],
-                    );
-                }
-            }
-            cx.notify();
-        });
+                    match opened {
+                        Ok(handle) => {
+                            reader.companion.window = Some(handle);
+                            if !compact
+                                && initial_tab == Tab::Notes
+                                && reader.companion_note_input().is_none()
+                            {
+                                reader.prepare_companion_notes(cx);
+                            }
+                            reader.companion.edits_notes = !compact && initial_tab == Tab::Notes;
+                            reader.companion.desktop_summary =
+                                !compact && initial_tab == Tab::Summary;
+                        }
+                        Err(error) => {
+                            reader.companion.window = None;
+                            reader.companion.edits_notes = false;
+                            reader.companion.desktop_summary = false;
+                            reader.status = language(cx).message(
+                                "could-not-open-the-floating-recording-controls",
+                                &[("error", error.to_string())],
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
     }
 
     fn new_companion_window(
         reader: WeakEntity<Self>,
         tab: Tab,
+        compact: bool,
         cx: &mut Context<CompanionWindow>,
     ) -> CompanionWindow {
         let question =
@@ -386,9 +438,10 @@ impl Reader {
         CompanionWindow {
             reader,
             tab,
+            tab_focus: std::array::from_fn(|_| cx.focus_handle()),
             capture_options: false,
-            hidden: false,
-            expanded_size: None,
+            hidden: compact,
+            expanded_size: compact.then_some(size(px(420.), px(570.))),
             #[cfg(target_os = "macos")]
             compact_material: false,
             rows: 80,
@@ -396,8 +449,6 @@ impl Reader {
             follow: true,
             scroll_to_citation: false,
             timestamp: None,
-            #[cfg(any(windows, target_os = "macos"))]
-            pinned: false,
             question,
         }
     }
@@ -414,6 +465,31 @@ fn tracing_unavailable(reader: &WeakEntity<Reader>, cx: &mut App, error: std::io
 }
 
 impl CompanionWindow {
+    fn set_hidden(&mut self, hidden: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if hidden == self.hidden {
+            return;
+        }
+        self.capture_options = false;
+        if hidden {
+            self.hidden = true;
+            self.collapse(window);
+            let _ = self.reader.update(cx, |reader, cx| {
+                reader.companion.desktop_summary = false;
+                reader.companion.edits_notes = false;
+                cx.notify();
+            });
+        } else {
+            self.restore_expanded_size(window);
+            self.select(self.tab, cx);
+        }
+        window.set_window_title(language(cx).text(if hidden && cfg!(target_os = "macos") {
+            "tray-mini-companion"
+        } else {
+            "companion-title"
+        }));
+        cx.notify();
+    }
+
     fn restore_expanded_size(&mut self, window: &mut Window) {
         if let Some(size) = self.expanded_size.take() {
             window.resize(size);
@@ -431,7 +507,7 @@ impl CompanionWindow {
         }
         let expanded = window.viewport_size();
         self.expanded_size = Some(expanded);
-        window.resize(size(expanded.width, expanded.height.min(px(296.))));
+        window.resize(size(px(420.), px(190.)));
         #[cfg(target_os = "macos")]
         {
             self.compact_material = super::material::compact(window);
@@ -487,6 +563,24 @@ impl CompanionWindow {
             .focus_visible(|style| style.border_2().border_color(p.text))
     }
 
+    fn microphone_control(
+        progress: &sonafolio_recorder::Progress,
+        locale: Language,
+        cx: &mut Context<Self>,
+    ) -> gpui_base::Button {
+        let label =
+            crate::recording_indicator::microphone_button(progress.microphone_muted, locale);
+        MediaIcon::microphone(progress.microphone_muted)
+            .render(
+                Self::action_button("companion-mute", label, cx, |view, _, cx| {
+                    let _ = view.reader.update(cx, Reader::toggle_recording_microphone);
+                }),
+                label.into(),
+                cx,
+            )
+            .disabled(progress.microphone_mute_pending)
+    }
+
     fn items(&self, items: &[live::Item], cx: &mut Context<Self>) -> Vec<AnyElement> {
         items
             .iter()
@@ -537,6 +631,9 @@ impl Render for CompanionWindow {
             .active
             .as_ref()
             .map(|active| active.progress());
+        let speaker_status = progress
+            .as_ref()
+            .and_then(|progress| reader.recording.speaker_cues.live_label_status(progress));
         let recap = reader.companion.live.recap.clone();
         let through = reader.companion.live.through;
         let answer = reader.companion.live.answer.clone();
@@ -550,6 +647,7 @@ impl Render for CompanionWindow {
         let prep = reader.agenda.companion_prep(None, l);
         let transcript = reader.companion.live.paragraphs.clone();
         let phase = progress.as_ref().map(|p| p.phase);
+        let chrome_controls = reader.chrome_owns_recording();
         let saved = reader.can_open_saved_recording();
         let saving = reader.recording_is_saving();
         let live = matches!(phase, Some(Phase::Recording | Phase::Paused)) && !saving;
@@ -586,17 +684,28 @@ impl Render for CompanionWindow {
             );
         if let Some(progress) = &progress {
             recording_status = recording_status
+                .when(reader.recording.deferred, |status| {
+                    status.child(
+                        div()
+                            .id("capture-deferred")
+                            .role(gpui::Role::Alert)
+                            .text_color(p.warning)
+                            .child(l.text("capture-deferred")),
+                    )
+                })
                 .child(
                     div()
                         .text_sm()
                         .child(timestamp(progress.elapsed.as_millis() as u64)),
                 )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(p.muted)
-                        .child(crate::recording::companion_source_label(progress, l)),
-                );
+                .when(!self.hidden, |status| {
+                    status.child(
+                        div()
+                            .text_sm()
+                            .text_color(p.muted)
+                            .child(crate::recording::companion_source_label(progress, l)),
+                    )
+                });
         }
         let title = reader
             .recording
@@ -744,53 +853,25 @@ impl Render for CompanionWindow {
         } else {
             "companion-hide"
         });
-        controls = controls.child(
-            Self::action_button("companion-hide-content", privacy_label, cx, |v, w, c| {
-                if v.hidden {
-                    v.restore_expanded_size(w);
-                    v.select(v.tab, c);
-                } else {
-                    v.hidden = true;
-                    v.collapse(w);
-                    let _ = v.reader.update(c, |r, c| {
-                        r.companion.desktop_summary = false;
-                        r.companion.edits_notes = false;
-                        c.notify();
-                    });
-                    c.notify();
-                }
-            })
-            .child(glyph(
-                ui::icon(if self.hidden { "show" } else { "hide" }),
-                16.,
-                p.text,
-            ))
-            .child(privacy_label),
-        );
-        #[cfg(any(windows, target_os = "macos"))]
-        let pin_button = |cx: &mut Context<Self>| {
-            Self::action(
-                "companion-pin",
-                l.text(if self.pinned {
-                    "companion-unpin"
-                } else {
-                    "companion-pin"
-                }),
-                cx,
-                |v, w, c| {
-                    if pin(w, !v.pinned) {
-                        v.pinned = !v.pinned;
-                        c.notify();
-                    }
-                },
-            )
-        };
-        #[cfg(any(windows, target_os = "macos"))]
-        if !live {
-            controls = controls.child(pin_button(cx));
+        if !chrome_controls {
+            controls = controls.child(
+                Self::action_button("companion-hide-content", privacy_label, cx, |v, w, c| {
+                    v.set_hidden(!v.hidden, w, c);
+                })
+                .child(glyph(
+                    ui::icon(if self.hidden { "show" } else { "hide" }),
+                    16.,
+                    p.text,
+                ))
+                .child(privacy_label),
+            );
         }
         let mut options = None;
-        if live {
+        if self.hidden && live {
+            if let Some(progress) = &progress {
+                controls = controls.child(Self::microphone_control(progress, l, cx));
+            }
+        } else if live {
             controls = controls.child(
                 Self::action(
                     "companion-capture-options",
@@ -805,24 +886,8 @@ impl Render for CompanionWindow {
             );
             if self.capture_options {
                 let mut options_row = div().flex().flex_wrap().items_center().gap_2();
-                #[cfg(any(windows, target_os = "macos"))]
-                {
-                    options_row = options_row.child(pin_button(cx));
-                }
                 if let Some(progress) = &progress {
-                    let mute_label =
-                        crate::recording_indicator::microphone_button(progress.microphone_muted, l);
-                    options_row = options_row.child(
-                        MediaIcon::microphone(progress.microphone_muted)
-                            .render(
-                                Self::action_button("companion-mute", mute_label, cx, |v, _, c| {
-                                    let _ = v.reader.update(c, Reader::toggle_recording_microphone);
-                                }),
-                                mute_label.into(),
-                                cx,
-                            )
-                            .disabled(progress.microphone_mute_pending),
-                    );
+                    options_row = options_row.child(Self::microphone_control(progress, l, cx));
                 }
                 if !self.hidden {
                     options_row = options_row.child(Self::action(
@@ -848,7 +913,9 @@ impl Render for CompanionWindow {
                         .child(l.text("low-disk-space-the-rest-of-this")),
                 );
             }
-            if let Some(notice) = &progress.notice {
+            if !self.hidden
+                && let Some(notice) = &progress.notice
+            {
                 alerts.push(div().w_full().min_w_0().text_sm().child(notice.clone()));
             }
         }
@@ -884,13 +951,16 @@ impl Render for CompanionWindow {
         }
 
         let mut tabs = div()
+            .id("companion-tabs")
+            .role(gpui::Role::TabList)
+            .aria_label(l.text("meeting-views"))
             .flex()
             .flex_wrap()
             .gap_1()
             .border_b_1()
             .border_color(p.border)
             .pb_2();
-        for definition in &ui::definition().tabs {
+        for (i, definition) in ui::definition().tabs.iter().enumerate() {
             let tab = definition.id;
             let label = match l {
                 Language::ENGLISH => definition.label.en.as_str(),
@@ -899,6 +969,24 @@ impl Render for CompanionWindow {
             };
             tabs = tabs.child(
                 Self::action_button(tab.label(), label, cx, move |v, _, c| v.select(tab, c))
+                    .role(gpui::Role::Tab)
+                    .aria_selected(tab == self.tab)
+                    .tab_stop(tab == self.tab)
+                    .track_focus(&self.tab_focus[i])
+                    .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, w, c| {
+                        let tabs = &ui::definition().tabs;
+                        let n = tabs.len();
+                        let next = match e.keystroke.key.as_str() {
+                            "left" => (i + n - 1) % n,
+                            "right" => (i + 1) % n,
+                            "home" => 0,
+                            "end" => n - 1,
+                            _ => return,
+                        };
+                        v.select(tabs[next].id, c);
+                        w.focus(&v.tab_focus[next], c);
+                        c.stop_propagation();
+                    }))
                     .text_sm()
                     .child(glyph(ui::icon(&definition.icon), 15., p.accent))
                     .child(label.to_owned())
@@ -997,13 +1085,8 @@ impl Render for CompanionWindow {
                         },
                     ));
                 }
-                if progress.as_ref().is_some_and(|p| {
-                    p.live_speakers_enabled
-                        && p.remembered_voices
-                            == Some(sonafolio_recorder::RememberedVoiceStatus::Unavailable)
-                }) {
-                    controls =
-                        controls.child(div().text_sm().child(l.text("live-speakers-unavailable")));
+                if let Some(status) = speaker_status {
+                    controls = controls.child(div().text_sm().child(l.text(status)));
                 }
                 let mut list = div()
                     .id("companion-caption-list")
@@ -1022,21 +1105,7 @@ impl Render for CompanionWindow {
                         self.scroll.scroll_to_item(index);
                         self.scroll_to_citation = false;
                     }
-                    let speaker = match &row.speaker {
-                        Some(sonafolio_recorder::LiveSpeaker::Person(number)) => {
-                            l.message("live-speaker-person", &[("number", number.to_string())])
-                        }
-                        Some(sonafolio_recorder::LiveSpeaker::Known(name)) if name.is_empty() => {
-                            l.text("live-speaker-you").to_owned()
-                        }
-                        Some(sonafolio_recorder::LiveSpeaker::Known(name)) => name.clone(),
-                        None => l
-                            .text(match row.source {
-                                CaptionSource::Microphone => "companion-mic-label",
-                                CaptionSource::Meeting => "meeting-audio",
-                            })
-                            .to_owned(),
-                    };
+                    let speaker = row.label(l);
                     list = list.child(
                         div()
                             .text_sm()
@@ -1107,53 +1176,110 @@ impl Render for CompanionWindow {
     }
 }
 
+fn raise_companion(window: &Window, explicit: bool) {
+    #[cfg(target_os = "macos")]
+    if explicit {
+        crate::tray_integration::restore_macos_window(window, true);
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    pin(window);
+    #[cfg(target_os = "linux")]
+    if let Err(error) = request_x11_above(window) {
+        eprintln!("Could not keep the companion above other windows: {error}");
+    }
+    if explicit {
+        window.activate_window();
+    }
+}
+
 #[cfg(windows)]
-fn pin(window: &Window, pinned: bool) -> bool {
+fn pin(window: &Window) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::{
         Foundation::HWND,
         UI::WindowsAndMessaging::{
-            HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+            HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
         },
     };
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return false;
+        return;
     };
     let RawWindowHandle::Win32(raw) = handle.as_raw() else {
-        return false;
+        return;
     };
     unsafe {
-        SetWindowPos(
+        let _ = SetWindowPos(
             HWND(raw.hwnd.get() as _),
-            Some(if pinned { HWND_TOPMOST } else { HWND_NOTOPMOST }),
+            Some(HWND_TOPMOST),
             0,
             0,
             0,
             0,
             SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
-        )
-        .is_ok()
+        );
     }
 }
 
 #[cfg(target_os = "macos")]
-fn pin(window: &Window, pinned: bool) -> bool {
-    use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel, NSView};
+fn pin(window: &Window) {
+    use objc2_app_kit::{NSFloatingWindowLevel, NSView, NSWindowCollectionBehavior as Behavior};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return false;
+        return;
     };
     let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
-        return false;
+        return;
     };
     let view = unsafe { &*raw.ns_view.as_ptr().cast::<NSView>() };
     let Some(window) = view.window() else {
-        return false;
+        return;
     };
-    window.setLevel(if pinned {
-        NSFloatingWindowLevel
-    } else {
-        NSNormalWindowLevel
-    });
-    true
+    let behavior = window.collectionBehavior();
+    let overlay = Behavior::CanJoinAllSpaces
+        | Behavior::CanJoinAllApplications
+        | Behavior::FullScreenAuxiliary;
+    // Stage Manager, Spaces and full-screen behavior each have mutually exclusive flags.
+    let incompatible = Behavior::Primary
+        | Behavior::Auxiliary
+        | Behavior::MoveToActiveSpace
+        | Behavior::FullScreenPrimary
+        | Behavior::FullScreenNone;
+    window.setCollectionBehavior((behavior - incompatible) | overlay);
+    window.setLevel(NSFloatingWindowLevel);
+    window.setHidesOnDeactivate(false);
+    window.orderFrontRegardless();
+}
+
+#[cfg(target_os = "linux")]
+fn request_x11_above(window: &Window) -> Result<(), Box<dyn std::error::Error>> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask};
+
+    let handle = HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;
+    let RawWindowHandle::Xcb(handle) = handle.as_raw() else {
+        // Wayland compositors control stacking for ordinary floating windows.
+        return Ok(());
+    };
+    let id = handle.window.get();
+    let (connection, _) = x11rb::connect(None)?;
+    let root = connection.query_tree(id)?.reply()?.root;
+    let state = connection
+        .intern_atom(false, b"_NET_WM_STATE")?
+        .reply()?
+        .atom;
+    let above = connection
+        .intern_atom(false, b"_NET_WM_STATE_ABOVE")?
+        .reply()?
+        .atom;
+    // EWMH: add the ABOVE state as an application request, retaining other window states.
+    let event = ClientMessageEvent::new(32, id, state, [1, above, 0, 1, 0]);
+    connection
+        .send_event(
+            false,
+            root,
+            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+            event,
+        )?
+        .check()?;
+    Ok(())
 }

@@ -2108,3 +2108,4 @@ model-language-unavailable = Incompatible with the selected language
 model-runtime-unavailable = Incompatible with the selected engine
 speaker-detection-in-setup = Speaker detection · { $download }
 setup-audio-description = Choose sources and check retention before recording. You can set up transcription later.
+tray-mini-companion = Mini companion

@@ -71,16 +71,18 @@ impl Reader {
             .recording
             .busy_with_audio()
             .then_some(Phase::Finalizing));
+        let muted = self.recording.microphone_for_meeting_reminder();
         let Some(tray) = &mut self.system_tray else {
             return;
         };
-        tray.set_state(phase, language(cx));
+        tray.set_state(phase, muted, language(cx));
         for action in tray.drain_actions() {
             match action {
                 TrayAction::Open => {
                     activate_main_window(handle, cx);
                 }
                 TrayAction::Companion => self.open_companion(cx),
+                TrayAction::CompactCompanion => self.open_compact_companion(cx),
                 TrayAction::Start => {
                     activate_main_window(handle, cx);
                     if self.onboarding.is_none()
@@ -95,6 +97,11 @@ impl Reader {
                 TrayAction::PauseResume => {
                     if self.recording.has_recording_controls() {
                         self.pause_or_resume(cx);
+                    }
+                }
+                TrayAction::Microphone => {
+                    if self.recording.microphone_for_meeting_reminder().is_some() {
+                        self.toggle_recording_microphone(cx);
                     }
                 }
                 TrayAction::Stop => self.stop_recording(cx),
@@ -219,7 +226,7 @@ fn restore_windows_window(window: &Window, reveal_hidden: bool) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn restore_macos_window(window: &Window, reveal_hidden: bool) -> bool {
+pub(super) fn restore_macos_window(window: &Window, reveal_hidden: bool) -> bool {
     use objc2_app_kit::{NSApplication, NSView};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 

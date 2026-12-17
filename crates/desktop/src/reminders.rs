@@ -167,8 +167,26 @@ impl Reader {
             };
             self.close_reminder_popup(cx);
             if let Some(window) = open_popup(kind, self.exclude_app_windows_from_capture, cx) {
-                self.reminders.popup = Some((kind, shown, window));
                 cx.spawn(async move |reader, cx| {
+                    let Some((window, configured)) = window.await else {
+                        return;
+                    };
+                    if !configured
+                        || !reader
+                            .update(cx, |r, _| {
+                                if r.reminders.notices[kind.index()] != Some(shown)
+                                    || r.reminders.popup.is_some()
+                                {
+                                    return false;
+                                }
+                                r.reminders.popup = Some((kind, shown, window));
+                                true
+                            })
+                            .unwrap_or(false)
+                    {
+                        _ = window.update(cx, |_, w, _| w.remove_window());
+                        return;
+                    }
                     cx.background_executor().timer(POPUP_FOR).await;
                     if reader
                         .update(cx, |reader, cx| {
@@ -315,7 +333,7 @@ fn open_popup(
     kind: Kind,
     exclude: bool,
     cx: &mut Context<Reader>,
-) -> Option<WindowHandle<ReminderPopup>> {
+) -> Option<impl Future<Output = Option<(WindowHandle<ReminderPopup>, bool)>> + use<>> {
     if exclude && !crate::window_privacy::available() {
         return None;
     }
@@ -326,39 +344,35 @@ fn open_popup(
         (area.size.width - dimensions.width - px(18.)).max(px(0.)),
         (area.size.height - dimensions.height - px(18.)).max(px(0.)),
     );
-    let mut configured = false;
-    let popup = cx
-        .open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    area.origin + offset,
-                    dimensions,
-                ))),
-                kind: WindowKind::PopUp,
-                titlebar: None,
-                focus: false,
-                show: true,
-                is_resizable: false,
-                is_minimizable: false,
-                display_id: Some(display.id()),
-                ..WindowOptions::default()
-            },
-            |window, cx| {
-                configured = recording_indicator_native::configure(window, exclude).is_ok();
-                cx.new(|cx| ReminderPopup {
-                    kind,
-                    _style: observe_style(cx),
-                })
-            },
-        )
-        .ok()?;
-    if !configured {
-        cx.defer(move |cx| {
-            _ = popup.update(cx, |_, window, _| window.remove_window());
-        });
-        return None;
-    }
-    Some(popup)
+    let configured = std::rc::Rc::new(std::cell::Cell::new(false));
+    let ready = configured.clone();
+    let popup = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                area.origin + offset,
+                dimensions,
+            ))),
+            kind: WindowKind::PopUp,
+            titlebar: None,
+            focus: false,
+            show: true,
+            is_resizable: false,
+            is_minimizable: false,
+            display_id: Some(display.id()),
+            ..WindowOptions::default()
+        },
+        move |window, cx| {
+            ready.set(recording_indicator_native::configure(window, exclude).is_ok());
+            cx.new(|cx| ReminderPopup {
+                kind,
+                _style: observe_style(cx),
+            })
+        },
+    );
+    Some(async move {
+        let popup = popup.await.ok()?;
+        Some((popup, configured.get()))
+    })
 }
 
 #[cfg(test)]

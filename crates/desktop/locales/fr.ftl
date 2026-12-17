@@ -2108,3 +2108,4 @@ model-language-unavailable = Incompatible avec la langue sélectionnée
 model-runtime-unavailable = Incompatible avec le moteur sélectionné
 speaker-detection-in-setup = Détection des intervenants · { $download }
 setup-audio-description = Choisissez les sources et vérifiez la conservation avant d’enregistrer. Vous pouvez configurer la transcription plus tard.
+tray-mini-companion = Mini-compagnon

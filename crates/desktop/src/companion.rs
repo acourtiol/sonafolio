@@ -55,6 +55,7 @@ pub(super) struct Companion {
     live: Live,
     pub edits_notes: bool,
     window: Option<gpui::WindowHandle<view::CompanionWindow>>,
+    window_request: u64,
     desktop_summary: bool,
     desktop_tab: Option<view::Tab>,
     selected_prep: Option<String>,

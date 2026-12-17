@@ -1856,7 +1856,7 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 cx.new(|cx| {
                     let mut reader = Reader::new(window, cx);
                     reader.install_system_tray(window, cx);
@@ -1871,21 +1871,25 @@ fn main() {
                 })
             },
         );
-        match opened {
-            Err(error) => {
-                eprintln!("Could not open Sonafolio: {error:#}");
-                cx.quit();
-            }
-            Ok(handle) if !companion_launch => {
-                #[cfg(windows)]
-                tray_integration::activate_main_window(handle.into(), cx);
-                #[cfg(not(windows))]
-                {
-                    let _ = handle;
-                    cx.activate(true);
+        cx.spawn(async move |cx| {
+            let opened = opened.await;
+            cx.update(|cx| match opened {
+                Err(error) => {
+                    eprintln!("Could not open Sonafolio: {error:#}");
+                    cx.quit();
                 }
-            }
-            Ok(_) => {}
-        }
+                Ok(handle) if !companion_launch => {
+                    #[cfg(windows)]
+                    tray_integration::activate_main_window(handle.into(), cx);
+                    #[cfg(not(windows))]
+                    {
+                        let _ = handle;
+                        cx.activate(true);
+                    }
+                }
+                Ok(_) => {}
+            });
+        })
+        .detach();
     });
 }

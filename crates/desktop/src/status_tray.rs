@@ -14,7 +14,9 @@ use sonafolio_recorder::Phase;
 pub(super) enum TrayAction {
     Open,
     Companion,
+    CompactCompanion,
     Start,
+    Microphone,
     PauseResume,
     Stop,
     OpenLibrary,
@@ -33,7 +35,9 @@ mod native {
 
     const OPEN: &str = "sonafolio.tray.open";
     const COMPANION: &str = "sonafolio.tray.companion";
+    const COMPACT_COMPANION: &str = "sonafolio.tray.compact_companion";
     const START: &str = "sonafolio.tray.start";
+    const MICROPHONE: &str = "sonafolio.tray.microphone";
     const PAUSE_RESUME: &str = "sonafolio.tray.pause_resume";
     const STOP: &str = "sonafolio.tray.stop";
     const OPEN_LIBRARY: &str = "sonafolio.tray.open_library";
@@ -41,11 +45,14 @@ mod native {
 
     pub struct StatusTray {
         _icon: TrayIcon,
-        state: Option<(Option<Phase>, Language)>,
+        state: Option<(Option<Phase>, Option<bool>, Language)>,
         status: MenuItem,
         open: MenuItem,
         companion: MenuItem,
+        #[cfg(target_os = "macos")]
+        compact_companion: MenuItem,
         start: MenuItem,
+        microphone: MenuItem,
         pause_resume: MenuItem,
         open_library: MenuItem,
         quit: MenuItem,
@@ -56,7 +63,7 @@ mod native {
         pub fn can_hide_window(&self) -> bool {
             #[cfg(windows)]
             {
-                let (phase, locale) = self.state.unwrap_or((None, Language::ENGLISH));
+                let (phase, _, locale) = self.state.unwrap_or((None, None, Language::ENGLISH));
                 self._icon
                     .set_tooltip(Some(format!("Sonafolio · {}", phase_label(phase, locale))))
                     .is_ok()
@@ -72,7 +79,11 @@ mod native {
                 MenuItem::with_id("sonafolio.tray.status", "Sonafolio · Ready", false, None);
             let open = MenuItem::with_id(OPEN, "Open Sonafolio", true, None);
             let companion = MenuItem::with_id(COMPANION, "Meeting companion", true, None);
+            #[cfg(target_os = "macos")]
+            let compact_companion =
+                MenuItem::with_id(COMPACT_COMPANION, "Mini companion", true, None);
             let start = MenuItem::with_id(START, "Start recording", true, None);
+            let microphone = MenuItem::with_id(MICROPHONE, "Mute microphone", false, None);
             let pause_resume = MenuItem::with_id(PAUSE_RESUME, "Pause recording", false, None);
             let stop = MenuItem::with_id(STOP, "Stop recording", false, None);
             let open_library =
@@ -85,7 +96,10 @@ mod native {
                 &separator_one,
                 &open,
                 &companion,
+                #[cfg(target_os = "macos")]
+                &compact_companion,
                 &start,
+                &microphone,
                 &pause_resume,
                 &stop,
                 &separator_two,
@@ -114,27 +128,43 @@ mod native {
                 status,
                 open,
                 companion,
+                #[cfg(target_os = "macos")]
+                compact_companion,
                 start,
+                microphone,
                 pause_resume,
                 stop,
                 open_library,
                 quit,
             };
-            tray.set_state(None, Language::ENGLISH);
+            tray.set_state(None, None, Language::ENGLISH);
             Ok(tray)
         }
 
-        pub fn set_state(&mut self, phase: Option<Phase>, locale: Language) {
-            if self.state == Some((phase, locale)) {
+        pub fn set_state(&mut self, phase: Option<Phase>, muted: Option<bool>, locale: Language) {
+            if self.state == Some((phase, muted, locale)) {
                 return;
             }
-            let previous_phase = self.state.map(|(phase, _)| phase);
-            self.state = Some((phase, locale));
+            let previous_phase = self.state.map(|(phase, _, _)| phase);
+            self.state = Some((phase, muted, locale));
             self.status
                 .set_text(format!("Sonafolio · {}", phase_label(phase, locale)));
             self.open.set_text(locale.text("tray-open-sonafolio"));
             self.companion.set_text(locale.text("companion-title"));
+            #[cfg(target_os = "macos")]
+            {
+                self.compact_companion
+                    .set_text(locale.text("tray-mini-companion"));
+                self.compact_companion
+                    .set_enabled(action_allowed(TrayAction::CompactCompanion, phase));
+            }
             self.start.set_text(locale.text("tray-start-recording"));
+            self.microphone
+                .set_text(crate::recording_indicator::microphone_button(
+                    muted.unwrap_or(false),
+                    locale,
+                ));
+            self.microphone.set_enabled(muted.is_some());
             self.pause_resume
                 .set_text(locale.text(if phase == Some(Phase::Paused) {
                     "tray-resume-recording"
@@ -167,7 +197,7 @@ mod native {
         }
 
         pub fn drain_actions(&mut self) -> Vec<TrayAction> {
-            let phase = self.state.and_then(|(phase, _)| phase);
+            let (phase, muted, _) = self.state.unwrap_or((None, None, Language::ENGLISH));
             let mut actions = Vec::new();
             #[cfg(windows)]
             while let Ok(event) = TrayIconEvent::receiver().try_recv() {
@@ -180,7 +210,9 @@ mod native {
                 let action = match event.id().as_ref() {
                     OPEN => Some(TrayAction::Open),
                     COMPANION => Some(TrayAction::Companion),
+                    COMPACT_COMPANION => Some(TrayAction::CompactCompanion),
                     START => Some(TrayAction::Start),
+                    MICROPHONE if muted.is_some() => Some(TrayAction::Microphone),
                     PAUSE_RESUME => Some(TrayAction::PauseResume),
                     STOP => Some(TrayAction::Stop),
                     OPEN_LIBRARY => Some(TrayAction::OpenLibrary),
@@ -248,7 +280,7 @@ mod native {
             Err("The system tray is unavailable on this platform.".into())
         }
 
-        pub fn set_state(&mut self, _: Option<Phase>, _: Language) {}
+        pub fn set_state(&mut self, _: Option<Phase>, _: Option<bool>, _: Language) {}
 
         pub fn drain_actions(&mut self) -> Vec<TrayAction> {
             Vec::new()
@@ -273,12 +305,15 @@ fn phase_label(phase: Option<Phase>, locale: Language) -> &'static str {
 fn action_allowed(action: TrayAction, phase: Option<Phase>) -> bool {
     match action {
         TrayAction::Start => phase.is_none(),
+        TrayAction::Microphone => phase == Some(Phase::Recording),
         TrayAction::PauseResume | TrayAction::Stop => {
             matches!(phase, Some(Phase::Recording | Phase::Paused))
         }
-        TrayAction::Open | TrayAction::Companion | TrayAction::OpenLibrary | TrayAction::Quit => {
-            true
-        }
+        TrayAction::Open
+        | TrayAction::Companion
+        | TrayAction::CompactCompanion
+        | TrayAction::OpenLibrary
+        | TrayAction::Quit => true,
     }
 }
 
@@ -290,9 +325,16 @@ mod tests {
     fn action_enablement_tracks_recording_lifecycle() {
         assert!(action_allowed(TrayAction::Start, None));
         assert!(action_allowed(TrayAction::Companion, None));
+        assert!(action_allowed(TrayAction::CompactCompanion, None));
+        assert!(action_allowed(
+            TrayAction::Microphone,
+            Some(Phase::Recording)
+        ));
+        assert!(!action_allowed(TrayAction::Microphone, Some(Phase::Paused)));
         assert!(!action_allowed(TrayAction::PauseResume, None));
         for phase in [Phase::Recording, Phase::Paused] {
             assert!(!action_allowed(TrayAction::Start, Some(phase)));
+            assert!(action_allowed(TrayAction::CompactCompanion, Some(phase)));
             assert!(action_allowed(TrayAction::PauseResume, Some(phase)));
             assert!(action_allowed(TrayAction::Stop, Some(phase)));
         }

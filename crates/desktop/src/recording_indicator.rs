@@ -31,18 +31,26 @@ impl Default for IndicatorSettings {
 pub(super) struct IndicatorPosition {
     x: f32,
     y: f32,
+    #[serde(default)]
+    display_id: Option<u64>,
 }
 
 impl IndicatorPosition {
-    pub(super) fn from_origin(origin: Point<Pixels>) -> Self {
+    pub(super) fn from_window(window: &gpui::Window, cx: &App) -> Self {
+        let origin = window.window_bounds().get_bounds().origin;
         Self {
             x: origin.x.into(),
             y: origin.y.into(),
+            display_id: window.display(cx).map(|display| display.id().into()),
         }
     }
 
     pub(super) fn origin(self) -> Option<Point<Pixels>> {
         (self.x.is_finite() && self.y.is_finite()).then(|| point(px(self.x), px(self.y)))
+    }
+
+    pub(super) fn display(self) -> Option<gpui::DisplayId> {
+        self.display_id.map(gpui::DisplayId::new)
     }
 }
 

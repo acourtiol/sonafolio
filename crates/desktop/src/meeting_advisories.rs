@@ -195,7 +195,7 @@ impl Reader {
             })
             .unwrap_or(false);
         if !main_is_active {
-            state.popup = open_call_popup(
+            let _ = open_call_popup(
                 notice.clone(),
                 crate::window_privacy::available() && self.exclude_app_windows_from_capture,
                 cx,
@@ -558,7 +558,7 @@ fn open_call_popup(
     notice: Notice,
     exclude_from_capture: bool,
     cx: &mut Context<Reader>,
-) -> Option<WindowHandle<CallPopup>> {
+) -> Option<()> {
     let display = cx.primary_display()?;
     let area = display.visible_bounds();
     let popup_size = size(
@@ -571,40 +571,52 @@ fn open_call_popup(
     );
     let reader = cx.weak_entity();
     let title = language(cx).text("sonafolio-meeting-reminder");
-    let mut configured = false;
-    let popup = cx
-        .open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    area.origin + offset,
-                    popup_size,
-                ))),
-                kind: WindowKind::PopUp,
-                titlebar: None,
-                focus: false,
-                show: true,
-                is_resizable: false,
-                is_minimizable: false,
-                display_id: Some(display.id()),
-                ..WindowOptions::default()
-            },
-            |window, cx| {
-                configured =
-                    recording_indicator_native::configure(window, exclude_from_capture).is_ok();
-                if configured {
-                    window.set_window_title(title);
-                }
-                cx.new(|cx| CallPopup {
-                    reader,
-                    notice,
-                    _observe_style: observe_style(cx),
+    let configured = std::rc::Rc::new(std::cell::Cell::new(false));
+    let ready = configured.clone();
+    let id = notice.id;
+    let popup = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                area.origin + offset,
+                popup_size,
+            ))),
+            kind: WindowKind::PopUp,
+            titlebar: None,
+            focus: false,
+            show: true,
+            is_resizable: false,
+            is_minimizable: false,
+            display_id: Some(display.id()),
+            ..WindowOptions::default()
+        },
+        move |window, cx| {
+            ready.set(recording_indicator_native::configure(window, exclude_from_capture).is_ok());
+            if ready.get() {
+                window.set_window_title(title);
+            }
+            cx.new(|cx| CallPopup {
+                reader,
+                notice,
+                _observe_style: observe_style(cx),
+            })
+        },
+    );
+    cx.spawn(async move |reader, cx| {
+        let Ok(window) = popup.await else { return };
+        if !configured.get()
+            || !reader
+                .update(cx, |r, _| {
+                    if r.meeting_advisories.notice.as_ref().map(|n| n.id) != Some(id) {
+                        return false;
+                    }
+                    r.meeting_advisories.popup = Some(window);
+                    true
                 })
-            },
-        )
-        .ok()?;
-    if !configured {
-        _ = popup.update(cx, |_, window, _| window.remove_window());
-        return None;
-    }
-    Some(popup)
+                .unwrap_or(false)
+        {
+            _ = window.update(cx, |_, w, _| w.remove_window());
+        }
+    })
+    .detach();
+    Some(())
 }
