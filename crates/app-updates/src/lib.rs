@@ -640,9 +640,7 @@ fn can_stage(locator: &VelopackLocator) -> bool {
     let main = if cfg!(target_os = "macos")
         && locator.get_manifest().main_exe == "Contents/MacOS/sonafolio-desktop"
     {
-        locator
-            .get_root_dir()
-            .join("Contents/MacOS/sonafolio-desktop")
+        locator.get_current_bin_dir().join("sonafolio-desktop")
     } else {
         locator.get_main_exe_path()
     };
