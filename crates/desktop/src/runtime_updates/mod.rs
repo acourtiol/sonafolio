@@ -13,7 +13,15 @@ pub(crate) fn cache_root() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
-    Some(base?.join("Sonafolio").join("runtimes"))
+    let runtime_folder = if cfg!(all(
+        any(windows, target_os = "linux"),
+        target_arch = "aarch64"
+    )) {
+        "runtimes-arm64"
+    } else {
+        "runtimes"
+    };
+    Some(base?.join("Sonafolio").join(runtime_folder))
 }
 
 pub(super) fn publisher_supports(id: &str) -> bool {
@@ -299,6 +307,9 @@ fn legacy_revision(platform: RuntimePlatform, id: &str) -> Option<u64> {
             .map_or(pack, |root| runtime_tools::installed_pin(root, pack))
     });
     if id == "media-ffmpeg" {
+        if installed.is_some_and(|p| p.id == "ffmpeg-lgpl-9.1-20261203") {
+            return Some(827_170_404);
+        }
         if installed.is_some_and(|p| p.id == "ffmpeg-lgpl-9.1") {
             return Some(812_654_893);
         }
@@ -439,10 +450,11 @@ impl Reader {
         self.recommended_components()
             .iter()
             .filter_map(|id| match *id {
-                "speech-cpu" => Some(if platform == RuntimePlatform::LinuxX86_64 {
-                    10_413_708
-                } else {
-                    9_168_428
+                "speech-cpu" => Some(match platform {
+                    RuntimePlatform::LinuxX86_64 => 10_413_708,
+                    RuntimePlatform::LinuxAarch64 => 4_623_550,
+                    RuntimePlatform::WindowsAarch64 => 4_379_517,
+                    RuntimePlatform::WindowsX86_64 | RuntimePlatform::MacosAarch64 => 9_168_428,
                 }),
                 "speech-vulkan" if platform == RuntimePlatform::LinuxX86_64 => Some(30_981_577),
                 "speech-cuda" if platform == RuntimePlatform::LinuxX86_64 => Some(512_313_289),

@@ -40,8 +40,13 @@ pub(super) fn discover(platform: RuntimePlatform) -> io::Result<Component> {
         .map_err(io::Error::other)?;
     let (key, entry) = match platform {
         RuntimePlatform::WindowsX86_64 => ("windows-x64", "lib/sherpa-onnx-c-api.dll"),
+        RuntimePlatform::WindowsAarch64 => ("windows-arm64", "lib/sherpa-onnx-c-api.dll"),
         RuntimePlatform::LinuxX86_64 => (
             "linux-x64",
+            "models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+        ),
+        RuntimePlatform::LinuxAarch64 => (
+            "linux-arm64",
             "models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
         ),
         RuntimePlatform::MacosAarch64 => (
@@ -52,7 +57,10 @@ pub(super) fn discover(platform: RuntimePlatform) -> io::Result<Component> {
     let pack = Pack {
         sdk: matches!(
             platform,
-            RuntimePlatform::WindowsX86_64 | RuntimePlatform::LinuxX86_64
+            RuntimePlatform::WindowsX86_64
+                | RuntimePlatform::WindowsAarch64
+                | RuntimePlatform::LinuxX86_64
+                | RuntimePlatform::LinuxAarch64
         )
         .then(|| pins.runtimes[key].clone()),
         signed_sdk: None,

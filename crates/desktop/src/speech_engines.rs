@@ -481,7 +481,7 @@ impl SpeechEngines {
         let mut candidates = Vec::new();
         if cfg!(all(
             any(windows, target_os = "linux"),
-            target_arch = "x86_64"
+            any(target_arch = "x86_64", target_arch = "aarch64")
         )) || sonafolio_speech::supports_mlx()
         {
             candidates.push(Compute::Cpu);
