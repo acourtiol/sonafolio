@@ -206,7 +206,7 @@ impl Reader {
         .detach();
     }
 
-    fn open_search_document_page(
+    pub(super) fn open_search_document_page(
         &mut self,
         id: String,
         page: u32,

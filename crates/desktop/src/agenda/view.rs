@@ -752,7 +752,29 @@ impl Reader {
             }
             card = card.child(saved.brief.text.clone());
             for (i, source) in saved.brief.sources.iter().enumerate() {
-                if let Some(entry) = self.agenda.source_list.iter().find(|e| e.id == source.id) {
+                if let Some((id, page)) = source
+                    .id
+                    .strip_prefix("document:")
+                    .and_then(|v| v.split_once(':'))
+                    && let Ok(page) = page.parse::<u32>()
+                {
+                    let id = id.to_owned();
+                    let title = source.title.clone();
+                    let library = self.agenda.source_root.clone();
+                    card = card.child(button(
+                        ("prep-page", i),
+                        format!("[M{}] {}", i + 1, title),
+                        move |r, c| {
+                            if library.is_some() && r.local_recordings_path() == library {
+                                r.show_search(c);
+                                r.open_search_document_page(id.clone(), page, title.clone(), c);
+                            }
+                        },
+                        cx,
+                    ));
+                } else if let Some(entry) =
+                    self.agenda.source_list.iter().find(|e| e.id == source.id)
+                {
                     let path = entry.path.clone();
                     card = card.child(button(
                         ("prep-source", i),
@@ -860,6 +882,22 @@ impl Reader {
                     ),
                 ],
             )));
+        }
+        if self.agenda.prep_job.is_none() {
+            panel = panel.child(button(
+                "agenda-context-mode",
+                l.text(if self.agenda.manual_context {
+                    "prep-manual"
+                } else {
+                    "prep-library"
+                })
+                .into(),
+                |r, c| {
+                    r.agenda.manual_context = !r.agenda.manual_context;
+                    c.notify();
+                },
+                cx,
+            ));
         }
         if self.agenda.prep_job.is_none() && !candidates.is_empty() {
             panel = panel.child(button(

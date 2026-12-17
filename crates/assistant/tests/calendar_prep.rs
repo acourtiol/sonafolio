@@ -64,6 +64,7 @@ fn native_local_meeting_prep_uses_only_synthetic_invite_and_notebook() {
 
     let brief = meeting_prep::generate(
         meeting_prep::Request {
+            agenda: "",
             invitation,
             sources: &[source],
             output_language: "French",

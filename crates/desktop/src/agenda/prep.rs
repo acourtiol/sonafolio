@@ -128,12 +128,16 @@ impl Agenda {
     }
 
     fn prep_sources_for(&self, event: &Meeting) -> Vec<NotebookListing> {
-        select_prep_sources(
+        let mut sources = select_prep_sources(
             event,
             &self.source_list,
             &self.selected_sources,
             Utc::now().timestamp(),
-        )
+        );
+        if self.manual_context {
+            sources.retain(|n| self.selected_sources.contains(&n.id));
+        }
+        sources
     }
     pub(super) fn included_series_count(&self, event: &Meeting) -> usize {
         let Some(series_id) = &event.series_id else {
@@ -227,6 +231,22 @@ fn select_prep_sources(
                 .map(|(_, notebook)| notebook.clone()),
         );
     }
+    let mut related = source_list
+        .iter()
+        .filter(|n| !n.archived && !sources.iter().any(|s| s.id == n.id))
+        .filter_map(|n| {
+            let date = DateTime::parse_from_rfc3339(n.started_at_utc.as_deref()?).ok()?;
+            let score = meeting_prep::relevance(&event.title, &n.title);
+            (score > 0 && date.timestamp() < before).then_some((Reverse(score), Reverse(date), n))
+        })
+        .collect::<Vec<_>>();
+    related.sort_by_key(|(score, date, _)| (*score, *date));
+    sources.extend(
+        related
+            .into_iter()
+            .take(MAX_SOURCES - sources.len())
+            .map(|(_, _, n)| n.clone()),
+    );
     sources
 }
 
@@ -338,6 +358,7 @@ impl Reader {
             return;
         };
         let sources = self.agenda.prep_sources_for(&event);
+        let use_library = !self.agenda.manual_context;
         let output_language =
             self.assistant
                 .requested_language()
@@ -365,8 +386,9 @@ impl Reader {
                     cx,
                     |_| {},
                     move |cancel| {
-                        let brief = meeting_prep::generate(
+                        let brief = meeting_prep::generate_with_library(
                             meeting_prep::Request {
+                                agenda: &event.description,
                                 invitation: &text,
                                 sources: &sources,
                                 output_language,
@@ -375,6 +397,7 @@ impl Reader {
                             },
                             &engine.runtime,
                             cancel.clone(),
+                            use_library.then_some(root.as_path()),
                         )?;
                         let saved = SavedBrief {
                             invitation_hash: fingerprint,
@@ -558,6 +581,26 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["event-one-notebook"]
         );
+    }
+
+    #[test]
+    fn default_context_excludes_archived_future_and_unrelated_meetings() {
+        let event = Meeting {
+            title: "Atlas weekly sync".into(),
+            start: "2026-12-10T10:00:00Z".into(),
+            ..Default::default()
+        };
+        let mut library = vec![
+            notebook("Atlas plan", None, "2026-12-02T10:00:00Z"),
+            notebook("weekly sync", None, "2026-12-03T10:00:00Z"),
+            notebook("Atlas later", None, "2026-12-11T10:00:00Z"),
+            notebook("Atlas archived", None, "2026-12-03T10:00:00Z"),
+        ];
+        library.last_mut().unwrap().archived = true;
+        let sources =
+            select_prep_sources(&event, &library, &[], event_instant(&event, false).unwrap());
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].id, "Atlas plan");
     }
 
     #[test]
