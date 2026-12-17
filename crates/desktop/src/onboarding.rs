@@ -33,6 +33,8 @@ pub(super) struct Onboarding {
     meeting_audio: AudioPreference,
     setup_requested: bool,
     estimated_bytes: Option<u64>,
+    estimated_packs: Vec<(&'static str, u64)>,
+    catalog_pending: bool,
     estimated_models: Vec<ModelCandidate>,
     stages: [Option<ModelCandidate>; 2],
     estimated_resources: Vec<Resource>,
@@ -181,12 +183,6 @@ impl Reader {
                                 .text_color(p.muted)
                                 .child(l.text("uses-fastflowlm-on-the-amd-xdna2-npu")),
                         )
-                    })
-                    .when_some(self.recommended_speaker_bytes(), |card, bytes| {
-                        card.child(div().text_sm().child(l.message(
-                            "speaker-detection-in-setup",
-                            &[("download", size_label(bytes, l))],
-                        )))
                     })
                     .when_some(draft.estimated_bytes, |card, bytes| {
                         card.child(self.onboarding_download_details(draft, bytes, l))
@@ -435,6 +431,13 @@ impl Reader {
                 .child(crate::model_guide::family_description(model.family, l));
         }
         if draft.advanced {
+            for (id, bytes) in &draft.estimated_packs {
+                details = details.child(format!(
+                    "{} · {}",
+                    crate::runtime_updates::view::name(id),
+                    size_label(*bytes, l)
+                ));
+            }
             for resource in &draft.estimated_resources {
                 details = details.child(format!(
                     "{} · {}",
@@ -529,6 +532,28 @@ impl Reader {
         draft.estimated_bytes = None;
         draft.estimated_models.clear();
         draft.estimated_resources.clear();
+        draft.estimated_packs.clear();
+        if sonafolio_app_updates::runtimes::catalog::enabled() && !draft.catalog_pending {
+            draft.catalog_pending = true;
+            cx.spawn(async move |reader, cx| {
+                let result = cx
+                    .background_spawn(async {
+                        sonafolio_app_updates::runtimes::catalog::prefetch()
+                    })
+                    .await;
+                _ = reader.update(cx, |reader, cx| {
+                    if let Some(draft) = &mut reader.onboarding {
+                        draft.catalog_pending = false;
+                        reader.continue_onboarding_setup(cx);
+                        if let Err(error) = result {
+                            reader.status = error.to_string();
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         draft.estimated_device = None;
         draft.fastflowlm_recommended = fastflowlm_recommended;
         draft.openvino_recommended = openvino_recommended;
@@ -544,7 +569,7 @@ impl Reader {
         if !self
             .onboarding
             .as_ref()
-            .is_some_and(|draft| draft.setup_requested)
+            .is_some_and(|draft| draft.setup_requested && !draft.catalog_pending)
             || !self.recording.model_guide.scan_ready()
             || !self.local_setup.ready_for_onboarding()
         {
@@ -580,16 +605,26 @@ impl Reader {
             .iter()
             .map(|model| crate::model_guide::speech_model_download_bytes(model, npu_accelerator))
             .sum::<u64>();
+        let packs: Vec<_> = self
+            .recommended_downloads()
+            .into_iter()
+            .filter(|(id, _)| {
+                !resources
+                    .iter()
+                    .any(|r| r.package_id().as_deref() == Some(*id))
+            })
+            .collect();
         let bytes = speech_bytes
             + resources
                 .iter()
                 .map(|resource| resource.bytes())
                 .sum::<u64>()
-            + self.recommended_component_bytes();
+            + packs.iter().map(|(_, size)| size).sum::<u64>();
         let Some(draft) = self.onboarding.as_mut() else {
             return;
         };
         draft.estimated_bytes = Some(bytes);
+        draft.estimated_packs = packs;
         draft.stages = stages;
         draft.estimated_models = models;
         draft.estimated_resources = resources;

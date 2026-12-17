@@ -2031,7 +2031,6 @@ one-meeting-language = Une langue
 several-meeting-languages = Plusieurs langues ou détection automatique
 model-language-unavailable = Incompatible avec la langue sélectionnée
 model-runtime-unavailable = Incompatible avec le moteur sélectionné
-speaker-detection-in-setup = Détection des intervenants · { $download }
 
 capture-deferred = Enregistrement audio en cours. La transcription démarrera dès que le modèle local sera prêt.
 capture-queued = Audio enregistré. Transcription locale en attente.

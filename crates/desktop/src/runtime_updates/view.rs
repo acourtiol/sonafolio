@@ -528,7 +528,7 @@ impl Reader {
         Some(section.into_any_element())
     }
 }
-pub(super) fn name(id: &str) -> &str {
+pub(crate) fn name(id: &str) -> &str {
     match id {
         "mcp" => "MCP",
         "speakers" => "Sherpa-ONNX",

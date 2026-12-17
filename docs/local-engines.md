@@ -8,6 +8,8 @@ Open **Settings → Models & hardware** to change engines or manage downloads. U
 
 See the [automatic routing and qualification guide](runtime-routing-decisions.md) for device preference, workload requirements and diagnostic details.
 
+New installations check selected components automatically while idle. Existing update preferences remain in effect.
+
 ## Recommended models
 
 | Workload | Managed choices and automatic defaults |

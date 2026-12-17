@@ -112,9 +112,19 @@ struct Transfer {
 }
 
 impl Resource {
+    pub(super) fn package_id(self) -> Option<String> {
+        match self {
+            Self::Package(package) => runtime_component_id(package),
+            _ => None,
+        }
+    }
+
     pub(super) fn bytes(self) -> u64 {
         match self {
-            Self::Package(package) => package.bytes,
+            Self::Package(package) => self
+                .package_id()
+                .and_then(|id| sonafolio_app_updates::runtimes::catalog::cached_bytes(&id))
+                .unwrap_or(package.bytes),
             Self::WhisperRuntime(asset) => asset.bytes,
             Self::Model(model) => model.bytes(),
             Self::EmbeddingModel(model) => model.bytes(),

@@ -18,7 +18,7 @@ The optional session path opens an existing notebook folder. A development app c
 Build on Windows with the Windows SDK shader compiler available to Cargo.
 
 ```powershell
-cargo build --locked --release -p sonafolio-desktop -p sonafolio-browser-bridge -p sonafolio-speakers -p sonafolio-mcp
+cargo build --locked --release -p sonafolio-desktop
 & .\target\release\sonafolio-desktop.exe
 ```
 

@@ -61,8 +61,8 @@ use std::{
 #[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Mode {
-    Automatic,
     #[default]
+    Automatic,
     Notify,
     Manual,
 }
@@ -375,7 +375,11 @@ pub(super) fn install_first(
     }
     let offer = match discover_offer(platform, id, None, cancel) {
         Ok(offer) => offer,
-        Err(_) if !id.starts_with("assistant-rocm-") && !cancel.load(Ordering::Acquire) => {
+        Err(_)
+            if !runtimes::catalog::enabled()
+                && !id.starts_with("assistant-rocm-")
+                && !cancel.load(Ordering::Acquire) =>
+        {
             return Ok(None);
         }
         Err(error) => return Err(error),
@@ -450,35 +454,42 @@ fn discover(
 }
 
 impl Reader {
-    pub(super) fn recommended_speaker_bytes(&self) -> Option<u64> {
-        let platform = RuntimePlatform::current()?;
-        (self.speakers.automatic && sonafolio_speakers::LocalSpeakers::discover().is_err())
-            .then(|| components::baseline_bytes(platform, "speakers"))
-            .flatten()
-    }
-
-    pub(super) fn recommended_component_bytes(&self) -> u64 {
+    pub(super) fn recommended_downloads(&self) -> Vec<(&'static str, u64)> {
         let Some(platform) = RuntimePlatform::current() else {
-            return 0;
+            return Vec::new();
         };
         self.recommended_components()
-            .iter()
-            .filter_map(|id| match *id {
-                "speech-cpu" => Some(match platform {
-                    RuntimePlatform::LinuxX86_64 => 10_413_708,
-                    RuntimePlatform::LinuxAarch64 => 4_623_550,
-                    RuntimePlatform::WindowsAarch64 => 4_379_517,
-                    RuntimePlatform::WindowsX86_64 | RuntimePlatform::MacosAarch64 => 9_168_428,
-                }),
-                "speech-vulkan" if platform == RuntimePlatform::LinuxX86_64 => Some(30_981_577),
-                "speech-cuda" if platform == RuntimePlatform::LinuxX86_64 => Some(512_313_289),
-                "speech-vulkan" => Some(26_500_000),
-                "assistant-vulkan" => Some(39_000_000),
-                "speech-cuda" => Some(735_571_214),
-                "media-ffmpeg" if platform == RuntimePlatform::MacosAarch64 => Some(57_164_381),
-                _ => components::baseline_bytes(platform, id),
+            .into_iter()
+            .filter(|id| active_path(id).is_none())
+            .filter_map(|id| {
+                runtimes::catalog::cached_bytes(id)
+                    .or_else(|| match id {
+                        "speech-metal" | "speech-coreml" => Some(4_000_000),
+                        "speech-cpu" => Some(match platform {
+                            RuntimePlatform::LinuxX86_64 => 10_413_708,
+                            RuntimePlatform::LinuxAarch64 => 4_623_550,
+                            RuntimePlatform::WindowsAarch64 => 4_379_517,
+                            RuntimePlatform::WindowsX86_64 | RuntimePlatform::MacosAarch64 => {
+                                9_168_428
+                            }
+                        }),
+                        "speech-vulkan" if platform == RuntimePlatform::LinuxX86_64 => {
+                            Some(30_981_577)
+                        }
+                        "speech-cuda" if platform == RuntimePlatform::LinuxX86_64 => {
+                            Some(512_313_289)
+                        }
+                        "speech-vulkan" => Some(26_500_000),
+                        "assistant-vulkan" => Some(39_000_000),
+                        "speech-cuda" => Some(735_571_214),
+                        "media-ffmpeg" if platform == RuntimePlatform::MacosAarch64 => {
+                            Some(57_164_381)
+                        }
+                        _ => components::baseline_bytes(platform, id),
+                    })
+                    .map(|bytes| (id, bytes))
             })
-            .sum()
+            .collect()
     }
     fn recommended_components(&self) -> Vec<&'static str> {
         let mut ids = Vec::new();
@@ -792,12 +803,13 @@ impl Reader {
             return;
         };
         let mut ids: BTreeSet<_> = self.local_setup.updatable_packages().into_iter().collect();
-        if self
-            .recording
-            .engines
-            .suggested_runtime_pack_ids()
-            .iter()
-            .any(|id| id == "speech-cpu")
+        if self.runtime_updates.settings.recommended
+            && self
+                .recording
+                .engines
+                .suggested_runtime_pack_ids()
+                .iter()
+                .any(|id| id == "speech-cpu")
         {
             ids.insert("speech-cpu".into());
         }
