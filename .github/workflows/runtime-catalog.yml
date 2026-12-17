@@ -1,0 +1,55 @@
+name: Runtime catalog
+on:
+  schedule:
+    - cron: '36 9 * * *'
+  workflow_dispatch:
+  workflow_run:
+    workflows: ['MCP runtime packs', 'Speaker runtime packs', 'macOS runtime packs']
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: runtime-catalog
+  cancel-in-progress: false
+jobs:
+  resolve:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    strategy:
+      matrix:
+        platform: [macos-arm64, windows-x64, windows-arm64, linux-x64, linux-arm64]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: cargo test --locked -p sonafolio-app-updates
+      - env:
+          SONAFOLIO_RUNTIME_RESOLVER_TOKEN: ${{ github.token }}
+        run: |
+          cargo run --locked -p sonafolio-app-updates --example resolve-catalog -- "${{ matrix.platform }}" > "${{ matrix.platform }}.json"
+          jq -e 'length > 0' "${{ matrix.platform }}.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: catalog-${{ matrix.platform }}
+          path: ${{ matrix.platform }}.json
+  publish:
+    needs: resolve
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: catalog-*
+          merge-multiple: true
+          path: resolved
+      - run: python3 -m unittest discover -s packaging/release -p test_runtime_catalog.py
+      - run: python3 packaging/release/runtime_catalog.py publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CATALOG_SIGNING_KEY: ${{ secrets.SONAFOLIO_RUNTIME_SIGNING_KEY }}
+          SONAFOLIO_RUNTIME_PUBLIC_KEY: ${{ vars.SONAFOLIO_RUNTIME_PUBLIC_KEY }}

@@ -15,7 +15,7 @@ docker_args=(
     --volume "$toolchain:/toolchain:ro"
     --env "BUILD_UID=$(id -u)" --env "BUILD_GID=$(id -g)"
     --env CARGO_INCREMENTAL --env SONAFOLIO_GOOGLE_CLIENT_ID --env SONAFOLIO_GOOGLE_CLIENT_SECRET
-    --env SONAFOLIO_CHROME_STORE_ID
+    --env SONAFOLIO_CHROME_STORE_ID --env SONAFOLIO_RUNTIME_PUBLIC_KEY
 )
 docker run "${docker_args[@]}" "${SONAFOLIO_LINUX_BUILD_IMAGE:-ubuntu:24.04}" bash -es <<'CONTAINER'
 dependencies=(

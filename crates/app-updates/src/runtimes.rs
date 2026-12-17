@@ -19,6 +19,7 @@ use std::{
 use tempfile::Builder as TempBuilder;
 use url::Url;
 
+pub mod catalog;
 mod unsloth;
 
 const API_MAX: usize = 12 * 1024 * 1024;
@@ -241,6 +242,23 @@ impl GithubRuntimeProvider {
     /// Check official GitHub release metadata for a supported component. Only explicitly
     /// supported release channels and exact platform asset names with GitHub SHA-256 digests qualify.
     pub fn discover(
+        &self,
+        platform: RuntimePlatform,
+        id: &str,
+        current_revision: Option<u64>,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Option<RuntimeUpdate>> {
+        if catalog::enabled() && asset_spec(id, platform).is_some() {
+            let record = catalog::lookup(platform, id, cancelled)?;
+            if current_revision.is_some_and(|r| r >= record.revision) {
+                return Ok(None);
+            }
+            return record.offer(platform, id).map(Some);
+        }
+        self.discover_upstream(platform, id, current_revision, cancelled)
+    }
+
+    fn discover_upstream(
         &self,
         platform: RuntimePlatform,
         id: &str,
@@ -1349,10 +1367,30 @@ fn get_json<T: for<'de> Deserialize<'de>>(
     if parsed.scheme() != "https" || parsed.host_str() != Some("api.github.com") {
         return Err(invalid("The upstream API must use GitHub HTTPS."));
     }
+    check_cancelled(cancel)?;
+    // Multiple backend variants typically use the same release listing.
+    type Listings = BTreeMap<String, (Instant, Vec<u8>)>;
+    static LISTINGS: std::sync::Mutex<Listings> = std::sync::Mutex::new(BTreeMap::new());
+    {
+        let mut cache = LISTINGS.lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|_, (created, _)| created.elapsed() < Duration::from_secs(180));
+        if let Some((_, bytes)) = cache.get(url)
+            && bytes.len() <= max
+        {
+            return serde_json::from_slice(bytes).map_err(io::Error::other);
+        }
+    }
     let client = http_client()?;
     let rt = new_runtime()?;
+    let mut request = client
+        .get(parsed)
+        .header("User-Agent", "Sonafolio-runtime-updater")
+        .header("Accept", "application/vnd.github+json");
+    if let Ok(token) = std::env::var("SONAFOLIO_RUNTIME_RESOLVER_TOKEN") {
+        request = request.bearer_auth(token);
+    }
     let response = rt.block_on(async {
-        tokio::select! { _ = tokio::time::sleep(Duration::from_secs(30)) => Err(io::Error::other("GitHub release lookup timed out.")), result = client.get(parsed).header("User-Agent","Sonafolio-runtime-updater").header("Accept","application/vnd.github+json").send() => result.map_err(|_| io::Error::other("Could not check upstream GitHub releases.")) }
+        tokio::select! { _ = tokio::time::sleep(Duration::from_secs(30)) => Err(io::Error::other("GitHub release lookup timed out.")), result = request.send() => result.map_err(|_| io::Error::other("Could not check upstream GitHub releases.")) }
     })?;
     check_cancelled(cancel)?;
     if response.status() == StatusCode::FORBIDDEN {
@@ -1391,8 +1429,13 @@ fn get_json<T: for<'de> Deserialize<'de>>(
         }
         Ok::<_, io::Error>(bytes)
     })?;
-    serde_json::from_slice(&bytes)
-        .map_err(|_| invalid("GitHub returned malformed release metadata."))
+    let result = serde_json::from_slice(&bytes)
+        .map_err(|_| invalid("GitHub returned malformed release metadata."))?;
+    let mut cache = LISTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.values().map(|(_, data)| data.len()).sum::<usize>() + bytes.len() <= 24 * 1024 * 1024 {
+        cache.insert(url.to_owned(), (Instant::now(), bytes));
+    }
+    Ok(result)
 }
 
 fn download_asset(pin: &ArchivePin, dest: &Path, cancel: &AtomicBool) -> io::Result<()> {

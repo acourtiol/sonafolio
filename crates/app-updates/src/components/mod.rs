@@ -12,7 +12,7 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 pub(crate) struct Asset {
     pub(crate) url: String,
     #[serde(alias = "size")]
@@ -128,6 +128,24 @@ pub fn baseline_bytes(platform: RuntimePlatform, id: &str) -> Option<u64> {
     .map(|pack| pack.bytes())
 }
 
+use crate::runtimes::catalog;
+pub(crate) fn resolve_record(
+    platform: RuntimePlatform,
+    id: &str,
+    cancel: &AtomicBool,
+) -> io::Result<Option<catalog::Record>> {
+    let Some(c) = discover_upstream(platform, id, None, cancel)? else {
+        return Ok(None);
+    };
+    let assets = match c.recipe {
+        Recipe::OpenVino(a) | Recipe::MacosMedia(a) => a,
+        _ => return Ok(None),
+    };
+    Ok(Some(catalog::Record::component(
+        c.version, c.revision, c.entry, assets,
+    )))
+}
+
 /// A qualified baseline is available for first setup even during a PyPI metadata outage.
 pub fn discover(
     platform: RuntimePlatform,
@@ -139,6 +157,40 @@ pub fn discover(
     if id == "speakers" {
         return speakers::discover_pack(platform, current, cancel);
     }
+    if catalog::enabled() {
+        let (id, entry, recipe): (_, _, fn(Vec<Asset>) -> Recipe) = match (id, platform) {
+            ("speech-openvino", RuntimePlatform::WindowsX86_64) => {
+                ("speech-openvino", "python.exe", Recipe::OpenVino)
+            }
+            ("speech-openvino", RuntimePlatform::LinuxX86_64) => {
+                ("speech-openvino", "python/bin/python3.15", Recipe::OpenVino)
+            }
+            ("media-ffmpeg", RuntimePlatform::MacosAarch64) => {
+                ("media-ffmpeg", "ffmpeg", Recipe::MacosMedia)
+            }
+            _ => return Ok(None),
+        };
+        let r = catalog::lookup(platform, id, cancel)?;
+        if r.entry != Path::new(entry) || r.assets.is_empty() {
+            return Err(invalid("Invalid catalog component"));
+        }
+        return Ok(current.is_none_or(|v| v < r.revision).then(|| Component {
+            id,
+            version: r.version,
+            revision: r.revision,
+            entry,
+            recipe: recipe(r.assets),
+        }));
+    }
+    discover_upstream(platform, id, current, cancel)
+}
+
+fn discover_upstream(
+    platform: RuntimePlatform,
+    id: &str,
+    current: Option<u64>,
+    cancel: &AtomicBool,
+) -> io::Result<Option<Component>> {
     let pack = match id {
         "speech-openvino" if platform == RuntimePlatform::WindowsX86_64 => {
             match openvino::discover(cancel) {

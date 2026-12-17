@@ -21,6 +21,7 @@ permissions:
 
 # Keep the debug test build within the standard hosted runners' disk budget.
 env:
+  SONAFOLIO_RUNTIME_PUBLIC_KEY: ${{ vars.SONAFOLIO_RUNTIME_PUBLIC_KEY }}
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
@@ -265,6 +266,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          python3 packaging/release/runtime_catalog.py verify
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -e '
             def provisionable($channel; $assets):
               any(.[][]; .prerelease and (.draft | not)

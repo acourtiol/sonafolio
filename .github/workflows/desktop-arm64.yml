@@ -10,6 +10,7 @@ permissions:
   contents: read
 
 env:
+  SONAFOLIO_RUNTIME_PUBLIC_KEY: ${{ vars.SONAFOLIO_RUNTIME_PUBLIC_KEY }}
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
 
