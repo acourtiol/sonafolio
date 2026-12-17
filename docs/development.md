@@ -103,3 +103,20 @@ To run the standalone MCP server against an explicit data location, use `sonafol
 ## Build and release notes
 
 The packaging guide covers installer builds, runtimes, signing, release rehearsals, and publication. [Packaging and release](https://github.com/acourtiol/sonafolio/blob/main/packaging/README.md)
+
+## Desktop interface and runtime review, 16 December 2026
+
+The [design guide](https://github.com/acourtiol/sonafolio/blob/main/DESIGN.md) documents the palette, typography and responsive layout. The recording editor previously followed audio configuration and used a fixed fraction of the window. It now fills the available space above the recording controls. Saved notes and generated drafts used to share one vertical list. They now have separate reading positions and a compact view switch. The website screenshots use a synthetic bilingual meeting and an illustrative recap.
+
+The desktop uses GPUI Base 1.0.0 with GPUI and gpui_platform 0.3.0. Base still names its backend feature `gpui-pre`. The workspace resolves one GPUI core. Its platform dependency graph requires unicode-properties 0.1.3. Keep the explicit Chrono serde feature for reminders and diagnostics. Window creation is asynchronous, so changes to popup handling must account for dismissal while opening.
+
+| Component | Selected version | Compatibility note |
+| --- | --- | --- |
+| llama.cpp | b13368 | Binaries corresponding to [v1.2.0](https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0). The publisher audit also reports newer nightly builds. |
+| FFmpeg Windows | 9.1-53-gc00b149001 | LGPL shared build. Older installs keep their previous asset revisions. |
+| FastFlowLM | 1.0.16 | Retain verified 1.0.14 installs and the existing model revision. |
+| OpenVINO GenAI | 2026.5.1.0 | CPython 3.15.3 with standard cp315 wheels on Windows and Linux x64. |
+| Sherpa ONNX | 2.0.3 | The helper's C declaration comparison rejected 2.0.4. Requalify the native bindings before changing this pin. |
+| Whisper | 1.9.6 source and b5907 Windows | Current qualified builds at review time. |
+
+On Apple silicon, the desktop build, workspace tests, Clippy, Chrome tests and site builds were checked locally. Archive checks covered macOS llama.cpp, Windows FFmpeg and Windows and Linux FastFlowLM. The Windows OpenVINO package was assembled locally. These checks do not exercise accelerator hardware, microphone or system capture, or signing. Before release, run the Linux companion harness, test real calls on each platform and check a previously installed runtime with networking disabled.
