@@ -270,20 +270,7 @@ impl Reader {
             .aria_label(heading)
             .flex()
             .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .id("meeting-advisory-heading")
-                    .role(Role::Heading)
-                    .aria_level(3)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(heading),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .child(language(cx).text("get-a-reminder-when-a-listed-app")),
-            );
+            .gap_3();
         let enabled = self.meeting_advisories.settings.enabled;
         let toggle = crate::controls::switch(
             "meeting-detection",
@@ -296,6 +283,16 @@ impl Reader {
             cx,
         )
         .into_any_element();
+        section = section.child(div().flex().items_center().gap_2().child(toggle).child(
+            crate::controls::help(
+                "detection-help",
+                locale.text("get-a-reminder-when-a-listed-app"),
+                cx,
+            ),
+        ));
+        if !enabled {
+            return Some(section.into_any_element());
+        }
         let watched_apps = &self.meeting_advisories.settings.apps;
         let mut apps = div()
             .id("meeting-watched-apps")
@@ -397,7 +394,6 @@ impl Reader {
         let reset = locale.text("restore-default-apps").to_owned();
         let none = locale.text("no-apps-selected");
         section = section
-            .child(toggle)
             .when(empty, |section| section.child(div().text_sm().child(none)))
             .when(!empty, |section| section.child(apps))
             .child(

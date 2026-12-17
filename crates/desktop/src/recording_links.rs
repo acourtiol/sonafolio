@@ -278,10 +278,7 @@ impl Reader {
                         .child(label),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
+                    crate::controls::action_row()
                         .child(button(
                             "recording-link-keep",
                             locale.text("keep-recording").into(),

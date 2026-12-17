@@ -7,7 +7,7 @@ use crate::{
 use chrono::{DateTime, Local, Utc};
 use gpui::{Context, Div, FontWeight, Role, div, prelude::*, px};
 
-const PAGE: usize = 12;
+use super::Filter;
 
 impl Reader {
     pub(crate) fn google_connection_card(
@@ -47,7 +47,17 @@ impl Reader {
                         || sonafolio_google::GoogleClient::has_build_credentials()
                 },
             );
-        let mut actions = div().flex().flex_wrap().items_center().gap_2();
+        let mut actions = crate::controls::action_row();
+        if calendar && !onboarding && self.settings_open {
+            actions = actions.child(button(
+                "drive-folder-guide",
+                l.text("use-a-google-drive-folder").into(),
+                |_, _| {
+                    let _ = open::that_detached(format!("{}#drive", super::SITE));
+                },
+                cx,
+            ));
+        }
         if let Some(op) = operation {
             actions = actions
                 .child(
@@ -103,22 +113,11 @@ impl Reader {
                 cx,
             ));
         }
-        if grant.is_some() && !onboarding && (calendar || super::DIRECT_DRIVE_AVAILABLE) {
+        if !calendar && grant.is_some() && !onboarding && super::DIRECT_DRIVE_AVAILABLE {
             actions = actions.child(button(
                 (id, 3usize),
-                if calendar {
-                    l.text("open-agenda")
-                } else {
-                    l.text("open-backups")
-                }
-                .into(),
-                move |r, c| {
-                    if calendar {
-                        r.show_agenda(c)
-                    } else {
-                        r.open_drive_backups(c)
-                    }
-                },
+                l.text("open-backups").into(),
+                Reader::open_drive_backups,
                 cx,
             ));
         }
@@ -132,8 +131,27 @@ impl Reader {
             .py_4()
             .border_t_1()
             .border_color(p.border)
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(div().text_sm().text_color(p.muted).child(description));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .when(!onboarding, |row| {
+                        row.child(crate::controls::help(
+                            if calendar {
+                                "calendar-help"
+                            } else {
+                                "drive-help"
+                            },
+                            description,
+                            cx,
+                        ))
+                    }),
+            )
+            .when(onboarding, |card| {
+                card.child(div().text_sm().text_color(p.muted).child(description))
+            });
         if grant.is_some() {
             card = card.child(div().text_sm().child(
                 if calendar && oauth && !self.agenda.cache.calendar_scope_current {
@@ -152,26 +170,6 @@ impl Reader {
                     .text_color(p.muted)
                     .child(l.text("google-sign-in-requires-a-configured-sonafolio")),
             );
-        }
-        if calendar {
-            card = card.child(button(
-                (id, 6usize),
-                l.text("privacy-policy").into(),
-                |_, _| {
-                    let _ = open::that_detached(super::PRIVACY);
-                },
-                cx,
-            ));
-            if !onboarding {
-                card = card.child(button(
-                    (id, 7usize),
-                    l.text("google-account-connections").into(),
-                    |_, _| {
-                        let _ = open::that_detached("https://myaccount.google.com/connections");
-                    },
-                    cx,
-                ));
-            }
         }
         card = card.child(actions);
         if !status.is_empty() {
@@ -271,8 +269,7 @@ impl Reader {
     }
 
     pub(crate) fn google_connections(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let l = language(cx);
-        let mut group = div()
+        div()
             .flex()
             .flex_col()
             .gap_3()
@@ -281,48 +278,6 @@ impl Reader {
                 super::DIRECT_DRIVE_AVAILABLE || self.agenda.cache.drive.is_some(),
                 |group| group.child(self.google_connection_card(Scope::Drive, false, cx)),
             )
-            .child(button(
-                "drive-folder-guide",
-                l.text("use-a-google-drive-folder").into(),
-                |_, _| {
-                    let _ = open::that_detached(format!("{}#drive", super::SITE));
-                },
-                cx,
-            ));
-        let can_import = self.agenda.drive_op.is_none()
-            && self.agenda.calendar_op.is_none()
-            && self
-                .agenda
-                .cache
-                .calendar
-                .is_none_or(|grant| grant.method == super::Method::Feed);
-        if can_import {
-            group = group.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(crate::controls::disclosure(
-                        "advanced-google",
-                        l.text("advanced-google-settings"),
-                        self.agenda.advanced_google,
-                        |r, c| {
-                            r.agenda.advanced_google = !r.agenda.advanced_google;
-                            c.notify();
-                        },
-                        cx,
-                    ))
-                    .when(self.agenda.advanced_google, |row| {
-                        row.child(button(
-                            "google-change-client",
-                            l.text("import-desktop-oauth-client-json").into(),
-                            |r, c| r.choose_google_client(Scope::Calendar, c),
-                            cx,
-                        ))
-                    }),
-            );
-        }
-        group
     }
 
     pub(crate) fn render_agenda(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -416,11 +371,14 @@ impl Reader {
                         l.message("next-14-days-last-synced", &[("when", (when).to_string())]),
                     ));
                 }
-                content.child(self.agenda_list(cx))
+                content.child(self.schedule(false, cx))
             }
         };
         div()
             .id("agenda-scroll")
+            .when(self.agenda.event().is_none(), |v| {
+                v.track_scroll(&self.agenda.scroll)
+            })
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -461,10 +419,7 @@ impl Reader {
             )
             .child(div().w_full().min_w_0().child(self.agenda.input.clone()))
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
+                crate::controls::action_row()
                     .child(workspace::primary(
                         "agenda-subscribe",
                         l.text("connect-calendar-link").into(),
@@ -486,61 +441,32 @@ impl Reader {
 
     pub(crate) fn today_agenda(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         self.agenda.cache.calendar.as_ref()?;
-        let now = Utc::now().timestamp();
-        let event = self
-            .agenda
-            .meetings()
-            .iter()
-            .filter(|m| event_instant(m, true).is_some_and(|t| t >= now))
-            .min_by_key(|m| event_instant(m, false))?;
-        let l = language(cx);
-        let p = colors(cx);
-        let title = display_title(event, l);
-        let when = event_time(event, l);
-        let key = event.id.clone();
-        let section = if event_instant(event, false).is_some_and(|t| t <= now) {
-            l.text("happening-now")
-        } else {
-            l.text("up-next")
-        };
-        Some(
-            workspace::action(
-                "today-agenda",
-                format!("{section} · {title}, {when}"),
-                move |r, c| {
-                    r.show_agenda(c);
-                    r.select_agenda_event(key.clone(), c);
-                },
-                cx,
-            )
-            .flex_shrink_0()
-            .flex()
-            .gap_3()
-            .items_center()
-            .p_3()
-            .border_1()
-            .border_color(p.border)
-            .bg(p.surface)
-            .rounded_lg()
-            .hover(|s| s.bg(p.selected))
-            .focus_visible(|s| s.border_color(p.accent))
-            .child(glyph(icon!("calendar"), 23., p.accent))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .child(div().text_xs().text_color(p.muted).child(section))
-                    .child(
-                        div()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    ),
-            )
-            .child(div().text_sm().text_color(p.muted).child(when))
-            .child(glyph(icon!("arrow"), 16., p.muted))
-            .into_any_element(),
-        )
+        Some(self.schedule(true, cx).into_any_element())
+    }
+
+    fn set_hidden_event(&mut self, key: String, hide: bool, cx: &mut Context<Self>) {
+        let owner = self.agenda.cache.calendar;
+        let result = self.agenda.path().and_then(|path| {
+            super::store::Cache::update(&path, |cache| {
+                if cache.calendar != owner || owner.is_none() {
+                    return Err(super::store::changed());
+                }
+                if hide {
+                    cache.hidden.insert(key.clone());
+                } else {
+                    cache.hidden.remove(&key);
+                }
+                Ok(())
+            })
+        });
+        match result {
+            Ok(cache) => {
+                self.agenda.reconcile(cache);
+                self.agenda.undo = hide.then_some(key);
+            }
+            Err(e) => self.status = e.to_string(),
+        }
+        cx.notify();
     }
 
     fn select_agenda_event(&mut self, key: String, cx: &mut Context<Self>) {
@@ -553,121 +479,293 @@ impl Reader {
         cx.notify();
     }
 
-    fn agenda_list(&self, cx: &mut Context<Self>) -> Div {
+    fn schedule(&self, today: bool, cx: &mut Context<Self>) -> Div {
         let l = language(cx);
         let p = colors(cx);
-
+        let filter = self.agenda.filter;
         let now = Utc::now().timestamp();
+        let day = Local::now().date_naive();
+        let date = |t| {
+            DateTime::from_timestamp(t, 0)
+                .unwrap()
+                .with_timezone(&Local)
+        };
         let events: Vec<_> = self
             .agenda
             .meetings()
             .iter()
-            .filter(|e| event_instant(e, true).is_some_and(|t| t >= now))
+            .filter_map(|m| {
+                let start = event_instant(m, false)?;
+                let end = event_instant(m, true)?;
+                let hidden = self.agenda.hidden_key(m);
+                if end <= now || end <= start || (filter == Filter::Hidden) != hidden.is_some() {
+                    return None;
+                }
+                let provider = self.agenda.providers.get(&m.id).copied();
+                if filter == Filter::Calls && provider.is_none() {
+                    return None;
+                }
+                Some((start, end, m, provider, hidden))
+            })
             .collect();
-        let mut list = div().flex().flex_col().gap_2();
-        if events.is_empty() {
-            return list.child(
-                div()
-                    .p_4()
-                    .rounded_lg()
-                    .bg(p.surface)
-                    .child(l.text("no-upcoming-meetings-in-the-next-14")),
-            );
-        }
-        let pages = events.len().div_ceil(PAGE);
-        let page = self.agenda.page.min(pages - 1);
-        for (index, event) in events.iter().enumerate().skip(page * PAGE).take(PAGE) {
-            let key = event.id.clone();
-            let when = event_time(event, l);
-            let title = display_title(event, l);
-            let record_key = key.clone();
-            let open = workspace::action(
-                ("upcoming-meeting", index),
-                l.message(
-                    "prepare",
-                    &[("title", (title).to_string()), ("when", (when).to_string())],
-                ),
-                move |r, c| r.select_agenda_event(key.clone(), c),
-                cx,
-            )
+        let mut header = div()
             .flex()
+            .flex_wrap()
+            .gap_2()
             .items_center()
-            .gap_4()
-            .p_3()
-            .flex_1()
-            .min_w_0()
-            .rounded_md()
-            .hover(|s| s.bg(p.selected))
-            .focus_visible(|s| s.border_color(p.accent))
-            .child(glyph(icon!("calendar"), 19., p.accent))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(div().text_sm().text_color(p.muted).child(when)),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(p.muted)
-                    .child(l.text("view-prepare")),
-            )
-            .child(glyph(icon!("arrow"), 16., p.muted));
-            list = list.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .pr_2()
-                    .rounded_md()
-                    .bg(p.surface)
-                    .border_b_1()
-                    .border_color(p.border)
-                    .child(open)
-                    .when(!self.recording.busy_with_audio(), |row| {
-                        row.child(crate::secondary_button(
-                            ("agenda-record", index),
-                            l.text("record").into(),
-                            move |r, c| {
-                                r.select_agenda_event(record_key.clone(), c);
-                                r.record_event(c);
-                            },
-                            cx,
-                        ))
-                    }),
-            );
+            .when(today, |v| {
+                v.child(
+                    div()
+                        .flex_1()
+                        .text_size(px(19.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(l.text("agenda")),
+                )
+            })
+            .child(crate::controls::select(
+                "schedule-filter",
+                l.text("agenda"),
+                Some(filter),
+                [
+                    (Filter::Calls, "schedule-calls"),
+                    (Filter::All, "schedule-all"),
+                    (Filter::Hidden, "schedule-hidden"),
+                ]
+                .into_iter()
+                .map(|(f, k)| (f, l.text(k).into(), true))
+                .collect(),
+                None,
+                |r, f, c| {
+                    r.agenda.visible_count = 40;
+                    r.agenda.filter = f;
+                    r.agenda.scroll = Default::default();
+                    c.notify()
+                },
+                cx,
+            ));
+        if let Some(key) = self.agenda.undo.clone() {
+            header = header.child(button(
+                "schedule-undo",
+                l.text("schedule-undo").into(),
+                move |r, c| r.set_hidden_event(key.clone(), false, c),
+                cx,
+            ));
         }
-        if pages > 1 {
-            let controls = div()
+        let mut list = div().flex().flex_col().gap_2().child(header);
+        if events.is_empty() {
+            return list.child(div().text_sm().text_color(p.muted).child(l.text(
+                if filter == Filter::Calls {
+                    "schedule-empty"
+                } else {
+                    "schedule-none"
+                },
+            )));
+        }
+        let limit_day = date(events[0].0).date_naive().max(day);
+        let next = events.iter().find(|e| e.0 > now).map(|e| e.0);
+        let mut group = String::new();
+        let mut until = 0;
+        for (i, (start, end, m, provider, hidden)) in events.iter().enumerate() {
+            let at = date(*start);
+            if today && at.date_naive() > limit_day {
+                break;
+            }
+            // Only break at the end of an overlap group.
+            if i >= self.agenda.visible_count && *start >= until {
+                list = list.child(button(
+                    "more-meetings",
+                    l.text("more").into(),
+                    move |r, c| {
+                        r.agenda.visible_count = i + 40;
+                        c.notify()
+                    },
+                    cx,
+                ));
+                break;
+            }
+            let section = if *start <= now {
+                l.text("happening-now").to_owned()
+            } else if !today || at.date_naive() != day {
+                at.format("%d/%m/%Y").to_string()
+            } else if Some(*start) == next {
+                l.text("up-next").into()
+            } else {
+                l.text("schedule-later").into()
+            };
+            if group != section {
+                group = section;
+                list = list.child(
+                    div()
+                        .pt_2()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.muted)
+                        .child(group.clone()),
+                );
+            }
+            let overlap = *start < until || events.get(i + 1).is_some_and(|e| e.0 < *end);
+            until = until.max(*end);
+            let mut meta = format!(
+                "{} – {}",
+                at.format("%H:%M"),
+                date(*end).format(if date(*end).date_naive() == at.date_naive() {
+                    "%H:%M"
+                } else {
+                    "%d/%m %H:%M"
+                })
+            );
+            if let Some(name) = provider {
+                meta.push_str(&format!(" · {name}"))
+            }
+            if overlap {
+                meta.push_str(&format!(" · {}", l.text("schedule-overlap")))
+            }
+            let title = display_title(m, l);
+            let id = m.id.clone();
+            let text = div()
                 .flex()
-                .gap_2()
+                .flex_col()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(p.muted)
+                        .child(meta.clone()),
+                );
+            let mut row = div()
+                .flex()
                 .items_center()
-                .when(page > 0, |s| {
-                    s.child(button(
-                        "agenda-prev",
-                        l.text("previous").into(),
-                        move |r, c| {
-                            r.agenda.page = page - 1;
-                            c.notify();
-                        },
-                        cx,
+                .flex_wrap()
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .bg(p.surface)
+                .border_b_1()
+                .border_color(p.border);
+            if let Some(key) = hidden.clone() {
+                let label = if self.agenda.key(m, true).as_ref() == Some(&key) {
+                    "schedule-restore-series"
+                } else {
+                    "schedule-restore"
+                };
+                list = list.child(row.child(div().flex_1().child(text)).child(button(
+                    ("restore", i),
+                    l.text(label).into(),
+                    move |r, c| r.set_hidden_event(key.clone(), false, c),
+                    cx,
+                )));
+                continue;
+            }
+            row = row.child(
+                workspace::action(
+                    ("schedule-open", i),
+                    format!("{title}, {meta}"),
+                    move |r, c| {
+                        if today {
+                            r.show_agenda(c);
+                        }
+                        r.select_agenda_event(id.clone(), c)
+                    },
+                    cx,
+                )
+                .min_w(px(155.))
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .hover(|s| s.bg(p.selected))
+                .focus_visible(|s| s.bg(p.selected))
+                .child(text)
+                .child(glyph(icon!("arrow"), 15., p.muted)),
+            );
+            if !self.recording.busy_with_audio() {
+                let key = m.id.clone();
+                let quick = today && self.agenda.eligible(m, now);
+                row = row.child(button(
+                    ("schedule-record", i),
+                    l.text("record").into(),
+                    move |r, c| {
+                        if quick {
+                            r.quick_record_event(&key, c)
+                        } else {
+                            r.select_agenda_event(key.clone(), c);
+                            r.record_event(c)
+                        }
+                    },
+                    cx,
+                ));
+            }
+            let items = [false, true]
+                .into_iter()
+                .filter_map(|series| {
+                    Some((
+                        self.agenda.key(m, series)?,
+                        l.text(if series {
+                            "schedule-series"
+                        } else {
+                            "schedule-hide"
+                        }),
                     ))
                 })
-                .child(format!("{} / {}", page + 1, pages))
-                .when(page + 1 < pages, |s| {
-                    s.child(button(
-                        "agenda-next",
-                        l.text("next").into(),
-                        move |r, c| {
-                            r.agenda.page = page + 1;
-                            c.notify();
-                        },
-                        cx,
-                    ))
-                });
-            list = list.child(controls);
+                .collect::<Vec<_>>();
+            let reader = cx.weak_entity();
+            row = row.child(
+                gpui_base::Popover::new(("event-more", i))
+                    .trigger_with(move |_, _, _| {
+                        gpui_base::Button::new(("more-trigger", i))
+                            .accessibility_label(l.text("more"))
+                            .size(px(34.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .hover(|s| s.bg(p.selected))
+                            .focus_visible(|s| s.bg(p.selected))
+                            .child("•••")
+                            .into_any_element()
+                    })
+                    .content(move |_, _, c| {
+                        let mut menu = div()
+                            .flex()
+                            .flex_col()
+                            .p_1()
+                            .rounded_md()
+                            .bg(p.surface)
+                            .border_1()
+                            .border_color(p.border)
+                            .shadow_md();
+                        for (j, (key, label)) in items.into_iter().enumerate() {
+                            let reader = reader.clone();
+                            menu = menu.child(
+                                gpui_base::Button::new(("hide-item", j))
+                                    .accessibility_label(label)
+                                    .p_2()
+                                    .text_sm()
+                                    .hover(|s| s.bg(p.selected))
+                                    .focus_visible(|s| s.bg(p.selected))
+                                    .child(label)
+                                    .on_click(c.listener(move |state, _, w, c| {
+                                        state.dismiss(w, c);
+                                        let _ = reader.update(c, |r, c| {
+                                            r.set_hidden_event(key.clone(), true, c)
+                                        });
+                                    })),
+                            );
+                        }
+                        menu
+                    }),
+            );
+            list = list.child(row);
         }
         list
     }
@@ -681,7 +779,7 @@ impl Reader {
             .flex_col()
             .gap_3()
             .items_start()
-            .child(button(
+            .child(crate::back_button(
                 "agenda-back",
                 l.text("all-upcoming-meetings").into(),
                 |r, c| {
@@ -973,7 +1071,7 @@ impl Reader {
                 }
             }
         }
-        let mut actions = div().flex().flex_wrap().items_center().gap_2();
+        let mut actions = crate::controls::action_row();
         if self.agenda.prep_job.is_some() {
             actions = actions
                 .child(

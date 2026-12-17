@@ -42,6 +42,7 @@ pub(super) struct Cache {
     revision: u64,
     pub client: Option<Uuid>,
     pub calendar: Option<Connection>,
+    pub hidden: BTreeSet<String>,
     pub calendar_scope_current: bool,
     #[serde(skip)]
     pub oauth_deadline: Option<std::time::Instant>,
@@ -68,6 +69,7 @@ impl Default for Cache {
             revision: 0,
             client: None,
             calendar: None,
+            hidden: Default::default(),
             calendar_scope_current: false,
             oauth_deadline: None,
             legacy_oauth_data: false,
@@ -182,6 +184,9 @@ impl Cache {
     }
 
     pub fn set_calendar(&mut self, connection: Option<Connection>) {
+        if self.calendar != connection {
+            self.hidden.clear();
+        }
         self.calendar = connection;
         self.calendar_scope_current = false;
         self.clear_agenda();
@@ -237,6 +242,26 @@ pub(super) fn library_key(root: &Path) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn hidden_preferences_survive_refresh_but_not_disconnection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agenda.json");
+        let account = Connection {
+            id: Uuid::new_v4(),
+            method: Method::OAuth,
+            client: None,
+        };
+        Cache::update(&path, |cache| {
+            cache.set_calendar(Some(account));
+            cache.hidden.insert("hash".into());
+            cache.replace_events(account, FeedWindow::default(), 0)
+        })
+        .unwrap();
+        let mut cache = Cache::load(&path).unwrap();
+        assert!(cache.hidden.contains("hash"));
+        cache.set_calendar(None);
+        assert!(cache.hidden.is_empty());
+    }
     #[test]
     fn sync_keeps_timed_meetings_and_discards_all_day_calendar_events() {
         let all_day = Meeting {

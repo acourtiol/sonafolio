@@ -2,7 +2,6 @@ mod access;
 
 pub(crate) const DIRECT_DRIVE_AVAILABLE: bool = false;
 const SITE: &str = "https://sonafolio.acourtiol.com/";
-const PRIVACY: &str = "https://sonafolio.acourtiol.com/privacy/";
 
 mod automatic;
 mod drive;
@@ -48,12 +47,15 @@ impl Drop for Operation {
 pub(super) struct Agenda {
     path: Option<PathBuf>,
     cache: Cache,
+    providers: std::collections::HashMap<String, &'static str>,
     selected: Option<String>,
-    page: usize,
+    filter: Filter,
+    undo: Option<String>,
+    visible_count: usize,
+    scroll: gpui::ScrollHandle,
     input: Entity<TextEntry>,
     source_filter: Entity<TextEntry>,
     feed_form: bool,
-    advanced_google: bool,
     source_list: Vec<NotebookListing>,
     series_follow_up: Vec<prep::SeriesFollowUp>,
     source_root: Option<PathBuf>,
@@ -72,10 +74,56 @@ pub(super) struct Agenda {
     upload: Option<(PathBuf, String)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    Calls,
+    All,
+    Hidden,
+}
+
+fn links(m: &Meeting) -> impl Iterator<Item = String> + '_ {
+    let mut finder = linkify::LinkFinder::new();
+    finder.kinds(&[linkify::LinkKind::Url]);
+    m.join_url
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::once(m.description.as_str()))
+        .flat_map(move |text| {
+            finder
+                .links(text)
+                .map(|link| link.as_str().replace("&amp;", "&"))
+                .collect::<Vec<_>>()
+        })
+}
+fn call_provider(m: &Meeting) -> Option<&'static str> {
+    links(m).find_map(|s| {
+        let identity = sonafolio_browser_bridge::meeting_identity(&s)?;
+        Some(if identity.starts_with("Zoom") {
+            "Zoom"
+        } else if identity.starts_with("meet.google.com") {
+            "Google Meet"
+        } else {
+            "Teams"
+        })
+    })
+}
+fn providers(cache: &Cache) -> std::collections::HashMap<String, &'static str> {
+    cache
+        .meetings
+        .iter()
+        .filter_map(|m| Some((m.id.clone(), call_provider(m)?)))
+        .collect()
+}
+
 impl Agenda {
     pub(crate) fn imminent_meetings(&self, now: i64) -> impl Iterator<Item = (i64, &str)> {
         self.meetings().iter().filter_map(move |meeting| {
-            if self.cache.calendar.is_none() || meeting.all_day || meeting.id.trim().is_empty() {
+            if self.cache.calendar.is_none()
+                || self.hidden_key(meeting).is_some()
+                || !self.providers.contains_key(&meeting.id)
+                || meeting.all_day
+                || meeting.id.trim().is_empty()
+            {
                 return None;
             }
             let start = event_instant(meeting, false)?;
@@ -87,10 +135,36 @@ impl Agenda {
 
     pub(crate) fn due_event(&self, now: i64) -> Option<&Meeting> {
         self.cache.calendar?;
-        due_meeting(self.meetings(), now)
+        unique_due(self.meetings().iter().filter(|m| self.eligible(m, now)))
+    }
+    fn eligible(&self, m: &Meeting, now: i64) -> bool {
+        self.hidden_key(m).is_none()
+            && self.providers.contains_key(&m.id)
+            && due_meeting(std::slice::from_ref(m), now).is_some()
+    }
+    fn key(&self, m: &Meeting, series: bool) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let id = if series { m.series_id.as_ref()? } else { &m.id };
+        Some(hex::encode(Sha256::digest(format!(
+            "{}-{series}-{id}",
+            self.cache.calendar?.id
+        ))))
+    }
+    fn hidden_key(&self, m: &Meeting) -> Option<String> {
+        if self.cache.hidden.is_empty() {
+            return None;
+        }
+        [true, false]
+            .into_iter()
+            .filter_map(|s| self.key(m, s))
+            .find(|k| self.cache.hidden.contains(k))
     }
 }
 
+fn unique_due<'a>(mut candidates: impl Iterator<Item = &'a Meeting>) -> Option<&'a Meeting> {
+    let one = candidates.next()?;
+    candidates.next().is_none().then_some(one)
+}
 fn due_meeting(meetings: &[Meeting], now: i64) -> Option<&Meeting> {
     meetings
         .iter()
@@ -133,12 +207,15 @@ impl Agenda {
         cx.observe(&source_filter, |_, _, cx| cx.notify()).detach();
         Self {
             path,
+            providers: providers(&cache),
             cache,
             selected: None,
-            page: 0,
+            filter: Filter::Calls,
+            undo: None,
+            visible_count: 40,
+            scroll: Default::default(),
             input: cx.new(|cx| TextEntry::password(cx.focus_handle(), "secret-ical-address")),
             feed_form: false,
-            advanced_google: false,
             source_filter,
             source_list: vec![],
             series_follow_up: vec![],
@@ -238,13 +315,32 @@ impl Agenda {
     fn event(&self) -> Option<&Meeting> {
         self.meetings()
             .iter()
-            .find(|m| Some(&m.id) == self.selected.as_ref())
+            .find(|m| Some(&m.id) == self.selected.as_ref() && self.hidden_key(m).is_none())
     }
-    fn reconcile(&mut self, cache: Cache) {
+    fn reconcile(&mut self, mut cache: Cache) {
         if cache.revision() < self.cache.revision() {
             return;
         }
         let changed = self.cache.calendar != cache.calendar;
+        if changed {
+            self.undo = None;
+            self.visible_count = 40;
+            self.filter = Filter::Calls;
+        }
+        if !changed
+            && cache.oauth_calendar()
+            && cache.oauth_deadline.is_none()
+            && self
+                .cache
+                .oauth_deadline
+                .is_some_and(|t| t > std::time::Instant::now())
+            && cache.calendar_scope_current
+        {
+            cache.meetings = std::mem::take(&mut self.cache.meetings);
+            cache.briefs = std::mem::take(&mut self.cache.briefs);
+            cache.refreshed = self.cache.refreshed;
+            cache.oauth_deadline = self.cache.oauth_deadline;
+        }
         if changed
             || self
                 .selected
@@ -274,6 +370,7 @@ impl Agenda {
         if !cache.automatic_drive_backups {
             self.backup_timer = None;
         }
+        self.providers = providers(&cache);
         self.cache = cache;
     }
 }
@@ -395,6 +492,7 @@ impl Reader {
             .is_some_and(|deadline| deadline <= std::time::Instant::now())
         {
             self.agenda.cache.clear_agenda();
+            self.agenda.providers.clear();
             if let Some(job) = self.agenda.prep_job.take() {
                 job.cancel();
             }
@@ -440,6 +538,31 @@ mod due_tests {
             end: end.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn concurrent_calls_require_an_explicit_selection() {
+        let a = meeting("a", "2026-12-03T10:00:00Z", "2026-12-03T11:00:00Z");
+        let b = meeting("b", &a.start, &a.end);
+        assert!(unique_due([&a, &b].into_iter()).is_none());
+        assert_eq!(unique_due([&b].into_iter()), Some(&b));
+    }
+
+    #[test]
+    fn recognized_invitations_only() {
+        let mut m = meeting("x", "", "");
+        for url in [
+            "https://meet.google.com/abc-defg-hij",
+            "https://teams.microsoft.com/l/meetup-join/19%3ameeting_01/0?context=1",
+            "https://us02web.zoom.us/j/123456789?pwd=test",
+        ] {
+            m.description = format!("Invitation (<a href=\"{url}\">Join</a>).");
+            assert!(call_provider(&m).is_some(), "{url}");
+        }
+        m.description="Reminder https://zoom.us.example.net/j/123456789 https://example.com https://teams.microsoft.com/v2/".into();
+        assert!(call_provider(&m).is_none());
+        m.join_url = Some("https://zoom.us/j/123456789".into());
+        assert!(call_provider(&m).is_some());
     }
 
     #[test]

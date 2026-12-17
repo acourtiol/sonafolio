@@ -4,13 +4,12 @@ use super::{
 };
 use crate::credential_store;
 use chrono::{TimeDelta, Utc};
-use gpui::{AppContext, Context, PathPromptOptions};
+use gpui::{AppContext, Context};
 use sha2::Digest;
 use sonafolio_google::{DriveBackup, Error as GoogleError, GoogleClient, OAuthTokens};
 use sonafolio_notebook::calendar_import::feed::FeedWindow;
 use std::{
-    fs::File,
-    io::{self, Read},
+    io,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -331,6 +330,10 @@ impl Reader {
                     match result {
                         Ok(cache) => r.agenda.reconcile(cache),
                         Err(e) => {
+                            if r.agenda.cache.oauth_calendar() {
+                                r.agenda.cache.clear_agenda();
+                                r.agenda.providers.clear();
+                            }
                             if let Ok(cache) = r.agenda.path().and_then(|path| Cache::load(&path)) {
                                 r.agenda.reconcile(cache);
                             }
@@ -510,52 +513,6 @@ impl Reader {
             });
         })
         .detach();
-    }
-
-    pub(super) fn choose_google_client(&mut self, scope: Scope, cx: &mut Context<Self>) {
-        let l = language(cx);
-        let Ok(path) = self.agenda.path() else {
-            return;
-        };
-        let selected = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(l.text("choose-google-desktop-client-json").into()),
-        });
-        let Some(flag) = self.agenda.begin(scope, l.text("choosing-an-oauth-client")) else {
-            return;
-        };
-        let prev = self.agenda.cache.client;
-        cx.notify();
-        cx.spawn(async move|reader,cx|{
-            let chosen=selected.await;
-            let cancel=flag.clone();
-            let result=cx.background_spawn(async move{
-                let Some(file)=chosen.map_err(|_|io::Error::other("File selection failed."))?.map_err(|_|io::Error::other("File selection failed."))?.and_then(|p|p.into_iter().next())else{return Ok(None);};
-                let mut bytes=String::new();File::open(file)?.take(8193).read_to_string(&mut bytes)?;
-                if bytes.len()>8192{return Err(io::Error::other("The Google Desktop client JSON is too large."));}
-                let fields:serde_json::Value=serde_json::from_str(&bytes).map_err(|_|io::Error::other("Invalid Google Desktop client JSON."))?;
-                let obj=&fields["installed"];
-                let credentials=serde_json::json!({"installed":{"client_id":obj["client_id"],"client_secret":obj["client_secret"]}}).to_string();
-                GoogleClient::from_installed_json(&credentials).map_err(error)?;
-                let id=Uuid::new_v4();
-                let result=Cache::update(&path,|cache|{
-                    check(&cancel)?;
-                    if cache.client!=prev || cache.calendar.is_some_and(|c|c.method==Method::OAuth) {return Err(io::Error::other("Disconnect Google sign-ins before changing the desktop client."));}
-                    credential_store::save(&vault_key(id),&credentials)?;
-                    cache.client=Some(id);Ok(())
-                });
-                if result.is_err(){let _=credential_store::remove(&vault_key(id));}
-                else if let Some(old)=prev {let _=credential_store::remove(&vault_key(old));}
-                result.map(Some)
-            }).await;
-            _=reader.update(cx,|r,c|{
-                if !r.agenda.finish(scope,&flag){return;}
-                match result{Ok(Some(cache))=>{r.agenda.reconcile(cache);r.agenda.message(scope,l.text("desktop-client-configured-you-can-now-connect").into());},Ok(None)=>{},Err(e)=>r.agenda.message(scope,e.to_string())}
-                c.notify();
-            });
-        }).detach();
     }
 
     pub(super) fn disconnect_google(&mut self, scope: Scope, cx: &mut Context<Self>) {

@@ -91,20 +91,14 @@ impl Agenda {
             let identity = sonafolio_browser_bridge::meeting_identity(url)?;
             let now = Utc::now().timestamp();
             let mut candidates = self.meetings().iter().filter(|event| {
-                !event.all_day
+                self.hidden_key(event).is_none()
+                    && !event.all_day
                     && event_instant(event, false).is_some_and(|start| start <= now + 1800)
                     && event_instant(event, true).is_some_and(|end| end >= now - 900)
-                    && event
-                        .join_url
-                        .iter()
-                        .map(String::as_str)
-                        .chain(event.description.split(|c: char| {
-                            c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'')
-                        }))
-                        .any(|link| {
-                            sonafolio_browser_bridge::meeting_identity(link).as_ref()
-                                == Some(&identity)
-                        })
+                    && super::links(event).any(|link| {
+                        sonafolio_browser_bridge::meeting_identity(&link).as_ref()
+                            == Some(&identity)
+                    })
             });
             let first = candidates.next()?;
             if candidates.next().is_some() {
@@ -488,8 +482,9 @@ impl Reader {
     pub(crate) fn quick_record_event(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self
             .agenda
-            .due_event(Utc::now().timestamp())
-            .is_some_and(|event| event.id == id)
+            .meetings()
+            .iter()
+            .any(|event| event.id == id && self.agenda.eligible(event, Utc::now().timestamp()))
         {
             self.status = language(cx).text("this-event-is-no-longer-the-next").into();
             cx.notify();
@@ -499,7 +494,12 @@ impl Reader {
     }
 
     fn record_calendar_event(&mut self, id: &str, quick: bool, cx: &mut Context<Self>) {
-        let Some(event) = self.agenda.meetings().iter().find(|event| event.id == id) else {
+        let Some(event) = self
+            .agenda
+            .meetings()
+            .iter()
+            .find(|event| event.id == id && self.agenda.hidden_key(event).is_none())
+        else {
             return;
         };
         let l = language(cx);

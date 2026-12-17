@@ -216,8 +216,8 @@ impl Reader {
                             ),
                     )
                     .child(hero)
-                    .children(self.render_setup_progress(cx))
                     .children(self.today_agenda(cx))
+                    .children(self.render_setup_progress(cx))
                     .child(
                         div()
                             .mt_2()
