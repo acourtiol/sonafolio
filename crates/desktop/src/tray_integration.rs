@@ -37,7 +37,7 @@ impl Reader {
                 })
                 .unwrap_or(true)
         });
-        self.system_tray = StatusTray::new().ok();
+        self.system_tray = StatusTray::new().inspect_err(|e| eprintln!("{e}")).ok();
         let handle = window.window_handle();
         cx.spawn(async move |reader, cx| {
             loop {
@@ -75,14 +75,21 @@ impl Reader {
         let Some(tray) = &mut self.system_tray else {
             return;
         };
-        tray.set_state(phase, muted, language(cx));
+        tray.set_state(
+            phase,
+            muted,
+            language(cx),
+            self.recording
+                .active
+                .as_ref()
+                .map(|r| r.progress().elapsed.as_secs()),
+        );
         for action in tray.drain_actions() {
             match action {
                 TrayAction::Open => {
                     activate_main_window(handle, cx);
                 }
                 TrayAction::Companion => self.open_companion(cx),
-                TrayAction::CompactCompanion => self.open_compact_companion(cx),
                 TrayAction::Start => {
                     activate_main_window(handle, cx);
                     if self.onboarding.is_none()
@@ -129,7 +136,7 @@ impl Reader {
         }
     }
 
-    fn request_application_quit(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn request_application_quit(&mut self, cx: &mut Context<Self>) -> bool {
         if self.trash_target.is_some() && self.loading {
             return false;
         }
@@ -238,7 +245,7 @@ pub(super) fn restore_macos_window(window: &Window, reveal_hidden: bool) -> bool
         if !reveal_hidden {
             return false;
         }
-        app.unhide(None);
+        app.unhideWithoutActivation();
     }
     if let Ok(handle) = HasWindowHandle::window_handle(window)
         && let RawWindowHandle::AppKit(raw) = handle.as_raw()

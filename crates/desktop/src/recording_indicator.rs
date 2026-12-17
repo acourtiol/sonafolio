@@ -154,6 +154,7 @@ impl Reader {
                     .role(Role::Heading)
                     .aria_level(3)
                     .aria_label(heading)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(heading),
             )
             .child(controls)

@@ -3,7 +3,7 @@
 //! This is separate from `TextEntry` so existing compact fields keep their
 //! single-line behavior. Text and selection offsets remain UTF-8 internally;
 //! the platform IME contract remains UTF-16.
-use super::{utf8_to_utf16, utf16_to_utf8};
+use super::{Copy, Cut, Paste, SelectAll, utf8_to_utf16, utf16_to_utf8};
 use crate::appearance::colors;
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
@@ -31,12 +31,8 @@ actions!(
         SelectRight,
         SelectUp,
         SelectDown,
-        SelectAll,
         Home,
         End,
-        Paste,
-        Copy,
-        Cut,
         Undo,
         Redo,
         Bold,

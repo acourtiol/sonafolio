@@ -250,19 +250,13 @@ impl Reader {
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                div()
-                    .id("meeting-mute-heading")
-                    .role(Role::Heading)
-                    .aria_level(3)
-                    .child(heading),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .child(locale.text("while-recording-get-a-reminder-when-your")),
-            )
-            .child(choices);
+            .child(div().flex().items_center().gap_2().child(choices).child(
+                crate::controls::help(
+                    "mute-help",
+                    locale.text("while-recording-get-a-reminder-when-your"),
+                    cx,
+                ),
+            ));
         if self.meeting_mute.enabled
             && self.meeting_mute.access == MeetingMuteAccess::PermissionRequired
         {

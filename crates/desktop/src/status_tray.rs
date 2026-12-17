@@ -14,7 +14,6 @@ use sonafolio_recorder::Phase;
 pub(super) enum TrayAction {
     Open,
     Companion,
-    CompactCompanion,
     Start,
     Microphone,
     PauseResume,
@@ -26,16 +25,68 @@ pub(super) enum TrayAction {
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 mod native {
     use super::{Language, Phase, TrayAction, action_allowed, phase_label};
-    use tray_icon::{
-        Icon, TrayIcon, TrayIconBuilder,
-        menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
-    };
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    #[cfg(windows)]
+    use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+    // Keep the native menu attached for the lifetime of the status item.
+    // AppKit handles tracking in the current Space, including fullscreen.
+    #[cfg(target_os = "macos")]
+    struct TrayIcon {
+        item: objc2::rc::Retained<objc2_app_kit::NSStatusItem>,
+        button: objc2::rc::Retained<objc2_app_kit::NSStatusBarButton>,
+        _menu: Menu,
+    }
+    #[cfg(target_os = "macos")]
+    impl TrayIcon {
+        fn new(menu: Menu) -> Result<Self, String> {
+            use tray_icon::menu::ContextMenu;
+            let mtm = objc2::MainThreadMarker::new().ok_or("Status menu requires main thread")?;
+            let bar = objc2_app_kit::NSStatusBar::systemStatusBar();
+            let item = bar.statusItemWithLength(objc2_app_kit::NSVariableStatusItemLength);
+            let Some(button) = item.button(mtm) else {
+                bar.removeStatusItem(&item);
+                return Err("Missing macOS status button".into());
+            };
+            // muda lends an NSMenu owned by menu. It stays alive in Self.
+            let native = unsafe { &*menu.ns_menu().cast::<objc2_app_kit::NSMenu>() };
+            item.setMenu(Some(native));
+            Ok(Self {
+                item,
+                button,
+                _menu: menu,
+            })
+        }
+        fn update_icon(&self, phase: Option<Phase>) {
+            use image::ImageEncoder;
+            use objc2::AnyThread;
+            use objc2_app_kit::NSImage;
+            use objc2_foundation::{NSData, NSSize};
+            let mut data = Vec::new();
+            if image::codecs::png::PngEncoder::new(&mut data)
+                .write_image(&icon_pixels(phase), 22, 22, image::ExtendedColorType::Rgba8)
+                .is_ok()
+                && let Some(image) =
+                    NSImage::initWithData(NSImage::alloc(), &NSData::from_vec(data))
+            {
+                image.setSize(NSSize::new(18., 18.));
+                image.setTemplate(true);
+                self.button.setImage(Some(&image));
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    impl Drop for TrayIcon {
+        fn drop(&mut self) {
+            self.item.setMenu(None);
+            objc2_app_kit::NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
+        }
+    }
     #[cfg(windows)]
     use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
     const OPEN: &str = "sonafolio.tray.open";
     const COMPANION: &str = "sonafolio.tray.companion";
-    const COMPACT_COMPANION: &str = "sonafolio.tray.compact_companion";
     const START: &str = "sonafolio.tray.start";
     const MICROPHONE: &str = "sonafolio.tray.microphone";
     const PAUSE_RESUME: &str = "sonafolio.tray.pause_resume";
@@ -43,14 +94,13 @@ mod native {
     const OPEN_LIBRARY: &str = "sonafolio.tray.open_library";
     const QUIT: &str = "sonafolio.tray.quit";
 
+    type TrayState = (Option<Phase>, Option<bool>, Language, Option<u64>);
     pub struct StatusTray {
         _icon: TrayIcon,
-        state: Option<(Option<Phase>, Option<bool>, Language)>,
+        state: Option<TrayState>,
         status: MenuItem,
         open: MenuItem,
         companion: MenuItem,
-        #[cfg(target_os = "macos")]
-        compact_companion: MenuItem,
         start: MenuItem,
         microphone: MenuItem,
         pause_resume: MenuItem,
@@ -63,7 +113,8 @@ mod native {
         pub fn can_hide_window(&self) -> bool {
             #[cfg(windows)]
             {
-                let (phase, _, locale) = self.state.unwrap_or((None, None, Language::ENGLISH));
+                let (phase, _, locale, _) =
+                    self.state.unwrap_or((None, None, Language::ENGLISH, None));
                 self._icon
                     .set_tooltip(Some(format!("Sonafolio · {}", phase_label(phase, locale))))
                     .is_ok()
@@ -79,9 +130,6 @@ mod native {
                 MenuItem::with_id("sonafolio.tray.status", "Sonafolio · Ready", false, None);
             let open = MenuItem::with_id(OPEN, "Open Sonafolio", true, None);
             let companion = MenuItem::with_id(COMPANION, "Meeting companion", true, None);
-            #[cfg(target_os = "macos")]
-            let compact_companion =
-                MenuItem::with_id(COMPACT_COMPANION, "Mini companion", true, None);
             let start = MenuItem::with_id(START, "Start recording", true, None);
             let microphone = MenuItem::with_id(MICROPHONE, "Mute microphone", false, None);
             let pause_resume = MenuItem::with_id(PAUSE_RESUME, "Pause recording", false, None);
@@ -96,8 +144,6 @@ mod native {
                 &separator_one,
                 &open,
                 &companion,
-                #[cfg(target_os = "macos")]
-                &compact_companion,
                 &start,
                 &microphone,
                 &pause_resume,
@@ -107,29 +153,21 @@ mod native {
                 &quit,
             ])
             .map_err(|error| format!("Could not create the status menu: {error}"))?;
-            let icon = create_icon(None)
-                .map_err(|error| format!("Could not create the status icon: {error}"))?;
-            let builder = TrayIconBuilder::new()
-                .with_menu(Box::new(menu))
-                .with_tooltip("Sonafolio · Ready");
-            #[cfg(windows)]
-            let builder = builder.with_menu_on_left_click(false);
             #[cfg(target_os = "macos")]
-            let builder = builder.with_icon_templated(icon);
-            #[cfg(not(target_os = "macos"))]
-            let builder = builder.with_icon(icon);
-            let tray = builder
+            let tray = TrayIcon::new(menu)?;
+            #[cfg(windows)]
+            let tray = TrayIconBuilder::new()
+                .with_menu(Box::new(menu))
+                .with_icon(Icon::from_rgba(icon_pixels(None), 22, 22).map_err(|e| e.to_string())?)
+                .with_menu_on_left_click(false)
                 .build()
-                .map_err(|error| format!("Could not create the system status icon: {error}"))?;
-
+                .map_err(|e| e.to_string())?;
             let mut tray = Self {
                 _icon: tray,
                 state: None,
                 status,
                 open,
                 companion,
-                #[cfg(target_os = "macos")]
-                compact_companion,
                 start,
                 microphone,
                 pause_resume,
@@ -137,27 +175,33 @@ mod native {
                 open_library,
                 quit,
             };
-            tray.set_state(None, None, Language::ENGLISH);
+            tray.set_state(None, None, Language::ENGLISH, None);
             Ok(tray)
         }
 
-        pub fn set_state(&mut self, phase: Option<Phase>, muted: Option<bool>, locale: Language) {
-            if self.state == Some((phase, muted, locale)) {
+        pub fn set_state(
+            &mut self,
+            phase: Option<Phase>,
+            muted: Option<bool>,
+            locale: Language,
+            elapsed: Option<u64>,
+        ) {
+            if self.state == Some((phase, muted, locale, elapsed)) {
                 return;
             }
-            let previous_phase = self.state.map(|(phase, _, _)| phase);
-            self.state = Some((phase, muted, locale));
+            let previous = self.state;
+            let previous_phase = self.state.map(|(phase, _, _, _)| phase);
+            self.state = Some((phase, muted, locale, elapsed));
+            let clock = elapsed
+                .map(|s| format!(" · {}:{:02}", s / 60, s % 60))
+                .unwrap_or_default();
             self.status
-                .set_text(format!("Sonafolio · {}", phase_label(phase, locale)));
+                .set_text(format!("Sonafolio · {}{clock}", phase_label(phase, locale)));
+            if previous.is_some_and(|(p, m, l, _)| (p, m, l) == (phase, muted, locale)) {
+                return;
+            }
             self.open.set_text(locale.text("tray-open-sonafolio"));
             self.companion.set_text(locale.text("companion-title"));
-            #[cfg(target_os = "macos")]
-            {
-                self.compact_companion
-                    .set_text(locale.text("tray-mini-companion"));
-                self.compact_companion
-                    .set_enabled(action_allowed(TrayAction::CompactCompanion, phase));
-            }
             self.start.set_text(locale.text("tray-start-recording"));
             self.microphone
                 .set_text(crate::recording_indicator::microphone_button(
@@ -184,20 +228,28 @@ mod native {
                 .set_enabled(action_allowed(TrayAction::Stop, phase));
 
             let tooltip = format!("Sonafolio · {}", phase_label(phase, locale));
-            let _ = self._icon.set_tooltip(Some(tooltip));
-            if previous_phase != Some(phase)
-                && let Ok(icon) = create_icon(phase)
+            #[cfg(target_os = "macos")]
             {
-                #[cfg(target_os = "macos")]
-                let result = self._icon.set_icon_templated(Some(icon));
-                #[cfg(not(target_os = "macos"))]
-                let result = self._icon.set_icon(Some(icon));
-                let _ = result;
+                self._icon
+                    .button
+                    .setToolTip(Some(&objc2_foundation::NSString::from_str(&tooltip)));
+                if previous_phase != Some(phase) {
+                    self._icon.update_icon(phase);
+                }
+            }
+            #[cfg(windows)]
+            {
+                let _ = self._icon.set_tooltip(Some(tooltip));
+                if previous_phase != Some(phase)
+                    && let Ok(icon) = Icon::from_rgba(icon_pixels(phase), 22, 22)
+                {
+                    let _ = self._icon.set_icon(Some(icon));
+                }
             }
         }
 
         pub fn drain_actions(&mut self) -> Vec<TrayAction> {
-            let (phase, muted, _) = self.state.unwrap_or((None, None, Language::ENGLISH));
+            let (phase, muted, _, _) = self.state.unwrap_or((None, None, Language::ENGLISH, None));
             let mut actions = Vec::new();
             #[cfg(windows)]
             while let Ok(event) = TrayIconEvent::receiver().try_recv() {
@@ -210,7 +262,6 @@ mod native {
                 let action = match event.id().as_ref() {
                     OPEN => Some(TrayAction::Open),
                     COMPANION => Some(TrayAction::Companion),
-                    COMPACT_COMPANION => Some(TrayAction::CompactCompanion),
                     START => Some(TrayAction::Start),
                     MICROPHONE if muted.is_some() => Some(TrayAction::Microphone),
                     PAUSE_RESUME => Some(TrayAction::PauseResume),
@@ -227,7 +278,7 @@ mod native {
         }
     }
 
-    fn create_icon(phase: Option<Phase>) -> Result<Icon, tray_icon::BadIcon> {
+    fn icon_pixels(phase: Option<Phase>) -> Vec<u8> {
         const MASK: &[u8; 22 * 22] = include_bytes!("../../../assets/brand/tray-22.alpha");
         #[cfg(target_os = "windows")]
         let color = match phase {
@@ -261,7 +312,7 @@ mod native {
                 }
             }
         }
-        Icon::from_rgba(pixels, 22, 22)
+        pixels
     }
 }
 
@@ -280,7 +331,14 @@ mod native {
             Err("The system tray is unavailable on this platform.".into())
         }
 
-        pub fn set_state(&mut self, _: Option<Phase>, _: Option<bool>, _: Language) {}
+        pub fn set_state(
+            &mut self,
+            _: Option<Phase>,
+            _: Option<bool>,
+            _: Language,
+            _: Option<u64>,
+        ) {
+        }
 
         pub fn drain_actions(&mut self) -> Vec<TrayAction> {
             Vec::new()
@@ -309,11 +367,9 @@ fn action_allowed(action: TrayAction, phase: Option<Phase>) -> bool {
         TrayAction::PauseResume | TrayAction::Stop => {
             matches!(phase, Some(Phase::Recording | Phase::Paused))
         }
-        TrayAction::Open
-        | TrayAction::Companion
-        | TrayAction::CompactCompanion
-        | TrayAction::OpenLibrary
-        | TrayAction::Quit => true,
+        TrayAction::Open | TrayAction::Companion | TrayAction::OpenLibrary | TrayAction::Quit => {
+            true
+        }
     }
 }
 
@@ -325,7 +381,6 @@ mod tests {
     fn action_enablement_tracks_recording_lifecycle() {
         assert!(action_allowed(TrayAction::Start, None));
         assert!(action_allowed(TrayAction::Companion, None));
-        assert!(action_allowed(TrayAction::CompactCompanion, None));
         assert!(action_allowed(
             TrayAction::Microphone,
             Some(Phase::Recording)
@@ -334,7 +389,6 @@ mod tests {
         assert!(!action_allowed(TrayAction::PauseResume, None));
         for phase in [Phase::Recording, Phase::Paused] {
             assert!(!action_allowed(TrayAction::Start, Some(phase)));
-            assert!(action_allowed(TrayAction::CompactCompanion, Some(phase)));
             assert!(action_allowed(TrayAction::PauseResume, Some(phase)));
             assert!(action_allowed(TrayAction::Stop, Some(phase)));
         }

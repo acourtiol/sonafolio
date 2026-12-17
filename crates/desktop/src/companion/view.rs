@@ -13,7 +13,6 @@ use gpui::{
 enum CompanionMode {
     Expanded,
     RecordingStart,
-    Compact,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -196,10 +195,6 @@ impl Reader {
         self.defer_companion_open(CompanionMode::RecordingStart, cx);
     }
 
-    pub(crate) fn open_compact_companion(&mut self, cx: &mut Context<Self>) {
-        self.defer_companion_open(CompanionMode::Compact, cx);
-    }
-
     pub(crate) fn close_companion(&mut self, cx: &mut Context<Self>) {
         self.companion.window_request = self.companion.window_request.wrapping_add(1);
         let handle = self.companion.window.take();
@@ -230,11 +225,8 @@ impl Reader {
         let app_state = entity.read(cx);
         let request = app_state.companion.window_request;
         let recording_started = mode == CompanionMode::RecordingStart;
-        let compact = mode == CompanionMode::Compact;
         let recording_controls = app_state.recording.has_recording_controls();
-        if (!compact && app_state.chrome_owns_recording())
-            || (recording_started && !recording_controls)
-        {
+        if app_state.chrome_owns_recording() || (recording_started && !recording_controls) {
             return;
         }
         let existing = app_state.companion.window;
@@ -270,7 +262,7 @@ impl Reader {
                             view.select(initial_tab, cx);
                         }
                     } else {
-                        view.set_hidden(compact, window, cx);
+                        view.set_hidden(false, window, cx);
                     }
                     raise_companion(window, !recording_started);
                     cx.notify();
@@ -280,19 +272,24 @@ impl Reader {
             return;
         }
         let reader = entity.downgrade();
-        let preferred = size(px(420.), px(if compact { 190. } else { 570. }));
+        let preferred = size(px(420.), px(570.));
         let saved_origin = position.and_then(|position| position.origin());
-        let display = position
-            .and_then(|position| position.display())
-            .and_then(|id| cx.displays().into_iter().find(|display| display.id() == id))
+        let display = (cfg!(target_os = "macos") && !recording_started)
+            .then(|| cx.active_display())
+            .flatten()
             .or_else(|| {
-                saved_origin.and_then(|origin| {
-                    cx.displays()
-                        .into_iter()
-                        .find(|display| display.visible_bounds().contains(&origin))
-                })
-            })
-            .or_else(|| cx.primary_display());
+                position
+                    .and_then(|position| position.display())
+                    .and_then(|id| cx.displays().into_iter().find(|display| display.id() == id))
+                    .or_else(|| {
+                        saved_origin.and_then(|origin| {
+                            cx.displays()
+                                .into_iter()
+                                .find(|display| display.visible_bounds().contains(&origin))
+                        })
+                    })
+                    .or_else(|| cx.primary_display())
+            });
         let bounds = display
             .as_ref()
             .map(|display| {
@@ -328,17 +325,17 @@ impl Reader {
                 )
             })
             .unwrap_or_else(|| Bounds::centered(None, preferred, cx));
-        let title = language(cx).text(if compact {
-            "tray-mini-companion"
-        } else {
-            "companion-title"
-        });
+        let title = language(cx).text("companion-title");
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 display_id: display.map(|display| display.id()),
-                focus: mode == CompanionMode::Expanded,
-                kind: WindowKind::Floating,
+                focus: !cfg!(target_os = "macos") && mode == CompanionMode::Expanded,
+                kind: if cfg!(target_os = "macos") {
+                    WindowKind::PopUp
+                } else {
+                    WindowKind::Floating
+                },
                 titlebar: Some(TitlebarOptions {
                     title: Some(title.into()),
                     ..Default::default()
@@ -378,7 +375,7 @@ impl Reader {
                     if let Some(entity) = reader.upgrade() {
                         cx.observe(&entity, |_, _, cx| cx.notify()).detach();
                     }
-                    Self::new_companion_window(reader, initial_tab, compact, cx)
+                    Self::new_companion_window(reader, initial_tab, cx)
                 })
             },
         );
@@ -387,7 +384,7 @@ impl Reader {
             cx.update(|cx| {
                 entity.update(cx, |reader, cx| {
                     if reader.companion.window_request != request
-                        || (!compact && reader.chrome_owns_recording())
+                        || reader.chrome_owns_recording()
                         || (recording_started && !reader.recording.has_recording_controls())
                     {
                         if let Ok(handle) = opened {
@@ -400,15 +397,12 @@ impl Reader {
                     match opened {
                         Ok(handle) => {
                             reader.companion.window = Some(handle);
-                            if !compact
-                                && initial_tab == Tab::Notes
-                                && reader.companion_note_input().is_none()
+                            if initial_tab == Tab::Notes && reader.companion_note_input().is_none()
                             {
                                 reader.prepare_companion_notes(cx);
                             }
-                            reader.companion.edits_notes = !compact && initial_tab == Tab::Notes;
-                            reader.companion.desktop_summary =
-                                !compact && initial_tab == Tab::Summary;
+                            reader.companion.edits_notes = initial_tab == Tab::Notes;
+                            reader.companion.desktop_summary = initial_tab == Tab::Summary;
                         }
                         Err(error) => {
                             reader.companion.window = None;
@@ -430,7 +424,6 @@ impl Reader {
     fn new_companion_window(
         reader: WeakEntity<Self>,
         tab: Tab,
-        compact: bool,
         cx: &mut Context<CompanionWindow>,
     ) -> CompanionWindow {
         let question =
@@ -440,8 +433,8 @@ impl Reader {
             tab,
             tab_focus: std::array::from_fn(|_| cx.focus_handle()),
             capture_options: false,
-            hidden: compact,
-            expanded_size: compact.then_some(size(px(420.), px(570.))),
+            hidden: false,
+            expanded_size: None,
             #[cfg(target_os = "macos")]
             compact_material: false,
             rows: 80,
@@ -482,11 +475,6 @@ impl CompanionWindow {
             self.restore_expanded_size(window);
             self.select(self.tab, cx);
         }
-        window.set_window_title(language(cx).text(if hidden && cfg!(target_os = "macos") {
-            "tray-mini-companion"
-        } else {
-            "companion-title"
-        }));
         cx.notify();
     }
 
@@ -536,7 +524,12 @@ impl CompanionWindow {
         callback: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> gpui_base::Button {
         let text = text.into();
-        Self::action_button(id, &text, cx, callback).child(text)
+        Self::action_button(id, &text, cx, callback)
+            .w(crate::workspace::action_width(&text, false))
+            .justify_center()
+            .text_sm()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .child(text)
     }
 
     fn action_button(
@@ -607,7 +600,7 @@ impl CompanionWindow {
 }
 
 impl Render for CompanionWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = language(cx);
         let p = colors(cx);
         #[cfg(target_os = "macos")]
@@ -680,6 +673,8 @@ impl Render for CompanionWindow {
                 div()
                     .id("companion-phase")
                     .role(gpui::Role::Status)
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(l.text(label)),
             );
         if let Some(progress) = &progress {
@@ -720,7 +715,14 @@ impl Render for CompanionWindow {
             .flex_shrink_0()
             .gap_2()
             .when(!self.hidden, |header| {
-                header.child(div().font_family(DISPLAY).text_size(px(24.)).child(title))
+                header.child(
+                    div()
+                        .font_family(DISPLAY)
+                        .text_size(px(21.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(title),
+                )
             })
             .child(recording_status);
         let mut meters = None;
@@ -955,7 +957,8 @@ impl Render for CompanionWindow {
             .role(gpui::Role::TabList)
             .aria_label(l.text("meeting-views"))
             .flex()
-            .flex_wrap()
+            .flex_shrink_0()
+            .items_center()
             .gap_1()
             .border_b_1()
             .border_color(p.border)
@@ -967,6 +970,8 @@ impl Render for CompanionWindow {
                 Language::FRENCH => definition.label.fr.as_str(),
                 _ => l.text(tab.label()),
             };
+            let tooltip = label.to_owned();
+            let narrow = window.viewport_size().width < px(380.);
             tabs = tabs.child(
                 Self::action_button(tab.label(), label, cx, move |v, _, c| v.select(tab, c))
                     .role(gpui::Role::Tab)
@@ -987,9 +992,27 @@ impl Render for CompanionWindow {
                         w.focus(&v.tab_focus[next], c);
                         c.stop_propagation();
                     }))
-                    .text_sm()
-                    .child(glyph(ui::icon(&definition.icon), 15., p.accent))
-                    .child(label.to_owned())
+                    .px_1()
+                    .min_w_0()
+                    .flex_grow(1.)
+                    .justify_center()
+                    .text_xs()
+                    .tooltip(move |_, c| {
+                        c.new(|_| crate::workspace::Tooltip(tooltip.clone())).into()
+                    })
+                    .when(narrow, |b| {
+                        b.flex_1()
+                            .child(glyph(ui::icon(&definition.icon), 16., p.accent))
+                    })
+                    .when(!narrow, |b| {
+                        b.child(div().truncate().child(label.to_owned()))
+                    })
+                    .font_weight(if tab == self.tab {
+                        gpui::FontWeight::SEMIBOLD
+                    } else {
+                        gpui::FontWeight::MEDIUM
+                    })
+                    .text_color(if tab == self.tab { p.accent } else { p.text })
                     .border_color(if tab == self.tab {
                         p.accent
                     } else {
@@ -1010,7 +1033,16 @@ impl Render for CompanionWindow {
             Tab::Notes => {
                 if let Some(notes) = notes {
                     body = body
-                        .child(div().text_sm().child(l.text("companion-private-notes")))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(l.text("companion-private-notes")),
+                        )
+                        .child(crate::notebook_actions::note_formatting_toolbar(
+                            notes.clone(),
+                            cx,
+                        ))
                         .child(notes);
                 } else {
                     body = body.child(l.text("companion-notes-empty"));
@@ -1181,13 +1213,15 @@ fn raise_companion(window: &Window, explicit: bool) {
     if explicit {
         crate::tray_integration::restore_macos_window(window, true);
     }
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
     pin(window);
+    #[cfg(target_os = "macos")]
+    pin(window, explicit);
     #[cfg(target_os = "linux")]
     if let Err(error) = request_x11_above(window) {
         eprintln!("Could not keep the companion above other windows: {error}");
     }
-    if explicit {
+    if explicit && !cfg!(target_os = "macos") {
         window.activate_window();
     }
 }
@@ -1221,8 +1255,8 @@ fn pin(window: &Window) {
 }
 
 #[cfg(target_os = "macos")]
-fn pin(window: &Window) {
-    use objc2_app_kit::{NSFloatingWindowLevel, NSView, NSWindowCollectionBehavior as Behavior};
+fn pin(window: &Window, explicit: bool) {
+    use objc2_app_kit::{NSPopUpMenuWindowLevel, NSView, NSWindowCollectionBehavior as Behavior};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
@@ -1245,8 +1279,33 @@ fn pin(window: &Window) {
         | Behavior::FullScreenPrimary
         | Behavior::FullScreenNone;
     window.setCollectionBehavior((behavior - incompatible) | overlay);
-    window.setLevel(NSFloatingWindowLevel);
+    window.setLevel(NSPopUpMenuWindowLevel);
     window.setHidesOnDeactivate(false);
+    // Menu bar commands belong to the display where the user clicked.
+    if explicit && let Some(mtm) = objc2::MainThreadMarker::new() {
+        let mouse = objc2_app_kit::NSEvent::mouseLocation();
+        for screen in objc2_app_kit::NSScreen::screens(mtm).iter() {
+            let bounds = screen.frame();
+            if mouse.x >= bounds.origin.x
+                && mouse.y >= bounds.origin.y
+                && mouse.x < bounds.origin.x + bounds.size.width
+                && mouse.y < bounds.origin.y + bounds.size.height
+            {
+                if window
+                    .screen()
+                    .is_none_or(|current| current.frame() != bounds)
+                {
+                    let area = screen.visibleFrame();
+                    let size = window.frame().size;
+                    window.setFrameOrigin(objc2_foundation::NSPoint::new(
+                        area.origin.x + (area.size.width - size.width - 16.).max(0.),
+                        area.origin.y + ((area.size.height - size.height) / 2.).max(0.),
+                    ));
+                }
+                break;
+            }
+        }
+    }
     window.orderFrontRegardless();
 }
 
