@@ -21,25 +21,26 @@ class ReleaseTests(unittest.TestCase):
         self.input = self.root / "collected"
         self.input.mkdir()
         self.value = version()
-        self.names = ["Sonafolio-Windows-Setup.exe", "Sonafolio-macOS-Apple-Silicon.dmg",
+        self.names = ["Sonafolio-Windows-ARM64-Setup.exe", f"sonafolio_{self.value}_arm64.deb",
+                      f"sonafolio-{self.value}-1.fc44.aarch64.rpm", "Sonafolio-Windows-Setup.exe", "Sonafolio-macOS-Apple-Silicon.dmg",
                       f"sonafolio_{self.value}_amd64.deb", f"sonafolio-{self.value}-1.fc44.x86_64.rpm"]
         for name in self.names:
             (self.input / name).write_bytes(name.encode())
         self.dest = self.root / "dist"
 
-    def test_updater_requires_both_platforms_and_matching_checksums(self):
+    def test_updater_requires_all_channels_and_matching_checksums(self):
         collect(self.input, self.dest, self.value)
         (self.dest / "SHA256SUMS.sigstore.json").write_text("bundle")
-        for channel in ("win-x64", "osx-arm64"):
+        for channel in ("win-x64", "win-arm64", "osx-arm64"):
             for name in (f"releases.{channel}.json", f"releases.{channel}.json.sig",
                          f"SonafolioDesktop-{self.value}-{channel}-full.nupkg"):
                 (self.dest / name).write_bytes(name.encode())
                 with (self.dest / "SHA256SUMS").open("a") as sums:
                     sums.write(f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n")
-            if channel == "win-x64":
+            if channel != "osx-arm64":
                 with self.assertRaises(ValueError):
                     publish.checked_files(self.dest, self.value)
-        self.assertEqual(len(publish.checked_files(self.dest, self.value)), 12)
+        self.assertEqual(len(publish.checked_files(self.dest, self.value)), 18)
         (self.dest / "releases.osx-arm64.json").write_text("tampered")
         with self.assertRaises(ValueError):
             publish.checked_files(self.dest, self.value)
@@ -52,7 +53,7 @@ class ReleaseTests(unittest.TestCase):
     def test_complete_set_is_verified_after_upload(self):
         collect(self.input, self.dest, self.value)
         records = (self.dest / "SHA256SUMS").read_text().splitlines()
-        self.assertEqual(len(records), 4)
+        self.assertEqual(len(records), 7)
         for record in records:
             digest, name = record.split("  ")
             self.assertEqual(hashlib.sha256((self.dest / name).read_bytes()).hexdigest(), digest)
@@ -121,7 +122,7 @@ class ReleaseTests(unittest.TestCase):
     def test_signed_checksums_must_name_the_tagged_version_installers(self):
         collect(self.input, self.dest, self.value)
         (self.dest / "SHA256SUMS.sigstore.json").write_text("test bundle")
-        self.assertEqual(len(publish.checked_files(self.dest, self.value)), 6)
+        self.assertEqual(len(publish.checked_files(self.dest, self.value)), 9)
         with self.assertRaisesRegex(ValueError, "Unexpected installer in checksums"):
             publish.checked_files(self.dest, "0.0.0")
 

@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from assets import version
+from assets import UPDATE_CHANNELS, version
 
 
 def collect(source, dest, release):
@@ -17,7 +17,7 @@ def collect(source, dest, release):
     with tempfile.TemporaryDirectory() as work:
         pem = Path(work) / "key.pem"
         pem.write_text(key)
-        for channel in ("win-x64", "osx-arm64"):
+        for channel in UPDATE_CHANNELS:
             feed, = source.rglob(f"releases.{channel}.json")
             name = f"SonafolioDesktop-{release}-{channel}-full.nupkg"
             package = feed.with_name(name)

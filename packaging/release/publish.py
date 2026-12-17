@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from assets import installer_inputs, version
+from assets import UPDATE_CHANNELS, installer_inputs, version
 
 
 def gh(*args, check=True):
@@ -20,7 +20,7 @@ def checked_files(directory, release_version):
     expected = {"SHA256SUMS", "SHA256SUMS.sigstore.json"}
     remaining = set(installer_inputs(release_version).values())
     if any(p.suffix == ".nupkg" or p.name.startswith("releases.") for p in files):
-        for channel in ("win-x64", "osx-arm64"):
+        for channel in UPDATE_CHANNELS:
             remaining.update([f"SonafolioDesktop-{release_version}-{channel}-full.nupkg",
                               f"releases.{channel}.json", f"releases.{channel}.json.sig"])
     for line in sums.read_text(encoding="ascii").splitlines():
@@ -59,7 +59,7 @@ def main():
     if release is None:
         notes = (f"Download the installer for your operating system. "
                  f"[Installation and first-launch instructions](https://github.com/{repo}/blob/{tag}/docs/install.md).\n\n"
-                 "GitHub Actions signed SHA256SUMS using Sigstore. The accompanying bundle authenticates all four downloads.")
+                 "GitHub Actions signed SHA256SUMS using Sigstore. The accompanying bundle authenticates all seven installers.")
         release = json.loads(gh("api", releases, "--method", "POST", "-f", f"tag_name={tag}",
                                 "-f", f"target_commitish={commit}", "-f", f"name=Sonafolio {tag}",
                                 "-f", f"body={notes}", "-F", "draft=true").stdout)

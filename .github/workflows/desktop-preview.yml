@@ -55,7 +55,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-latest, windows-11-arm, macos-15, ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -137,7 +137,7 @@ jobs:
             target/release/deps
           cache-workspace-crates: 'false'
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-      - if: runner.os == 'Linux' && (github.event_name == 'pull_request' || env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true')
+      - if: runner.os == 'Linux' && runner.arch == 'X64' && (github.event_name == 'pull_request' || env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true')
         name: Check formatting and Clippy
         run: |
           rustup component add --toolchain stable rustfmt clippy
@@ -150,7 +150,7 @@ jobs:
         env:
           SONAFOLIO_GOOGLE_CLIENT_ID: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID || '' }}
           SONAFOLIO_GOOGLE_CLIENT_SECRET: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET || '' }}
-      - if: runner.os == 'Windows'
+      - if: runner.os == 'Windows' && runner.arch == 'X64'
         name: Qualify the on-demand Intel OpenVINO baseline
         shell: pwsh
         run: |
@@ -164,7 +164,11 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          python packaging/build-speakers.py --platform windows-x64 --output target/release/runtimes/speakers
+          $arch = $env:RUNNER_ARCH.ToLowerInvariant()
+          if ($arch -eq 'arm64' -and (rustc +stable -vV) -notcontains 'host: aarch64-pc-windows-msvc') {
+            throw 'Windows ARM64 requires the native ARM64 toolchain.'
+          }
+          python packaging/build-speakers.py --platform "windows-$arch" --output target/release/runtimes/speakers
           if ($LASTEXITCODE -ne 0) { throw "Speaker runtime staging exited with $LASTEXITCODE" }
           $speakerRoot = (Resolve-Path target/release/runtimes/speakers).Path
           & target/release/sonafolio-speaker-helper.exe --probe $speakerRoot
@@ -175,15 +179,19 @@ jobs:
           $probe = Start-Process -FilePath (Resolve-Path target/release/sonafolio-desktop.exe).Path -Wait -PassThru `
             -ArgumentList '--verify-update-key', $env:SONAFOLIO_UPDATE_PUBLIC_KEY
           if ($probe.ExitCode -ne 0) { throw "Update key probe failed with exit code $($probe.ExitCode)" }
-          ./packaging/windows/package-preview.ps1 -ReleaseDirectory target/release -OutputZip target/Sonafolio-Preview-windows-x64.zip -VpkOutputDirectory target/Sonafolio-Velopack-windows-x64
+          $arch = $env:RUNNER_ARCH.ToLowerInvariant()
+          $output = "target/Sonafolio-Velopack-windows-$arch"
+          ./packaging/windows/package-preview.ps1 -Architecture $arch -ReleaseDirectory target/release -OutputZip "target/Sonafolio-Preview-windows-$arch.zip" -VpkOutputDirectory $output
           New-Item -ItemType Directory -Force target/installers | Out-Null
-          Copy-Item -LiteralPath 'target/Sonafolio-Velopack-windows-x64/SonafolioDesktop-win-x64-Setup.exe' -Destination 'target/installers/Sonafolio-Windows-Setup.exe'
-      - if: runner.os == 'Windows' && env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true'
+          $installer = if ($arch -eq 'arm64') { 'Sonafolio-Windows-ARM64-Setup.exe' } else { 'Sonafolio-Windows-Setup.exe' }
+          Copy-Item -LiteralPath "$output/SonafolioDesktop-win-$arch-Setup.exe" -Destination "target/installers/$installer"
+      - if: runner.os == 'Windows' && (runner.arch == 'ARM64' || env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true')
         name: Smoke-test Windows Setup from the release build
         timeout-minutes: 10
         shell: pwsh
         run: |
-          ./packaging/windows/verify.ps1 -Installer target/installers/Sonafolio-Windows-Setup.exe -ReleaseDirectory target/release
+          $installer = Get-Item target/installers/*.exe
+          ./packaging/windows/verify.ps1 -Installer $installer.FullName -ReleaseDirectory target/release -SmokeLaunch
       - if: runner.os == 'macOS'
         run: |
           sh packaging/macos/bundle.sh target/release/sonafolio-desktop "target/Sonafolio.app"
@@ -208,12 +216,12 @@ jobs:
         run: |
           version=$(python3 packaging/release/assets.py)
           packaging/linux/build-rpm.sh "$version" target/installers
-          packaging/linux/verify.sh "target/installers/sonafolio_${version}_amd64.deb" target/installers/sonafolio-*.x86_64.rpm
+          packaging/linux/verify.sh "target/installers/sonafolio_${version}_$(dpkg --print-architecture).deb" target/installers/sonafolio-*."$(uname -m)".rpm
       - if: runner.os == 'Linux'
         run: npm test --prefix browser/chrome
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: installers-${{ runner.os }}
+          name: installers-${{ runner.os }}-${{ runner.arch }}
           path: target/installers/*
           if-no-files-found: error
           compression-level: 0
@@ -222,7 +230,7 @@ jobs:
       - if: runner.os != 'Linux'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sonafolio-preview-${{ runner.os }}
+          name: sonafolio-preview-${{ runner.os }}-${{ runner.arch }}
           path: |
             target/Sonafolio-Preview-*
             target/Sonafolio-Velopack-*
@@ -250,7 +258,7 @@ jobs:
         with:
           pattern: sonafolio-preview-*
           path: previews
-      - name: Collect the four installers and generate checksums
+      - name: Collect the seven installers and generate checksums
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             python3 packaging/release/assets.py --tag "$GITHUB_REF_NAME" --collect collected dist
