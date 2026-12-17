@@ -50,7 +50,11 @@ Choose **Collapse console** for floating captions and recording controls. Use **
 
 If you requested transcription and the model is unavailable, Sonafolio can start recording with audio retention enabled. Look for the warning and check the input meters. After saving, a missing transcript is queued locally. Complete model setup in the same library. Keep the original version unedited for automatic recovery. If you chose audio only, cancelled transcription, or have an older recording, use **Re-transcribe** yourself.
 
-For slides, use **Presentation capture** on Windows or macOS to select part of a meeting window. Sonafolio saves changed frames with the recording. Open **Presentations** to browse the captured images, read recognized text, and jump to the corresponding transcript.
+Choose **Capture shared presentation** and select the Zoom or Teams window that shows the shared content. On Linux, choose the window in the system picker when recording starts. In the preview, draw a rectangle around the presentation and confirm it. Use the pin control to keep a particular frame. If the window changes size, confirm the area again. Stop presentation capture when the presenter finishes sharing so you don’t capture the returning gallery view.
+
+On Linux the system picker requires an XDG ScreenCast portal with window support, Python GI, GStreamer and PipeWire.
+
+Sonafolio saves changed frames with the recording. Open **Presentations** to browse the captured images, read recognized text, and jump to the corresponding transcript.
 
 ## Review and organize
 

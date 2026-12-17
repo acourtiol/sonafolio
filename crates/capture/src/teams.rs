@@ -3,6 +3,9 @@ use std::{io, sync::atomic::AtomicBool, time::Instant};
 #[cfg(target_os = "macos")]
 #[path = "teams/macos.rs"]
 mod native;
+#[cfg(target_os = "linux")]
+#[path = "teams/linux.rs"]
+mod native;
 #[cfg(windows)]
 #[path = "teams/windows.rs"]
 mod native;
@@ -116,20 +119,20 @@ pub struct SlideFrame {
 }
 
 pub const fn supports_presentations() -> bool {
-    cfg!(any(windows, target_os = "macos"))
+    cfg!(any(target_os = "linux", windows, target_os = "macos"))
 }
 
 pub const fn supports_teams_slides() -> bool {
-    supports_presentations()
+    cfg!(any(windows, target_os = "macos"))
 }
 
 /// List eligible visible application windows only. Call after the user opens the picker.
 pub fn presentation_windows() -> io::Result<Vec<CaptureWindow>> {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     {
         native::list(false)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     {
         Err(unsupported())
     }
@@ -237,17 +240,17 @@ fn parse_speaking_label(label: &str) -> Option<String> {
 
 /// Native capture resources stay on the worker that opened the chosen window.
 pub struct PresentationSource {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     source: native::Source,
 }
 
 impl PresentationSource {
     pub fn open(target: &CaptureWindow, cancelled: &AtomicBool) -> io::Result<Self> {
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
         {
             native::Source::open(target, cancelled).map(|source| Self { source })
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
         {
             let _ = (target, cancelled);
             Err(unsupported())
@@ -259,11 +262,11 @@ impl PresentationSource {
         region: Option<SlideRegion>,
         cancelled: &AtomicBool,
     ) -> io::Result<Option<SlideFrame>> {
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
         {
             self.source.frame(region, cancelled)
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
         {
             let _ = (region, cancelled);
             Err(unsupported())

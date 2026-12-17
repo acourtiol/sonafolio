@@ -200,7 +200,19 @@ impl TeamsSlidesPanel {
                     let window = window.clone();
                     choices = choices.child(button(
                         ("teams-window", index),
-                        format!("{} · {}", window.application(), window.title()),
+                        format!(
+                            "{} · {}",
+                            if meeting_window(&window) {
+                                format!(
+                                    "{} {}",
+                                    locale.text("meeting-window-prefix"),
+                                    window.application()
+                                )
+                            } else {
+                                window.application().to_owned()
+                            },
+                            window.title()
+                        ),
                         move |reader, cx| {
                             reader.select_presentation_window(window.clone(), cx);
                         },
@@ -377,6 +389,10 @@ impl SelectedWindow {
     }
 }
 
+fn meeting_window(window: &CaptureWindow) -> bool {
+    matches!(window.application(), "Zoom" | "Microsoft Teams")
+}
+
 fn close_button(cx: &mut Context<Reader>) -> impl IntoElement {
     button(
         "teams-stop-slides",
@@ -502,7 +518,14 @@ impl Reader {
                     return;
                 }
                 match windows {
-                    Ok(windows) => panel.picker = Picker::Windows(windows),
+                    Ok(mut windows) => {
+                        if cfg!(target_os = "linux") && windows.len() == 1 {
+                            reader.select_presentation_window(windows.remove(0), cx);
+                            return;
+                        }
+                        windows.sort_by_key(|w| !meeting_window(w));
+                        panel.picker = Picker::Windows(windows);
+                    }
                     Err(error) => {
                         panel.picker = Picker::Closed;
                         panel.notice = Some(language(cx).message(

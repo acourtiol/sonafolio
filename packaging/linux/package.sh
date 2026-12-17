@@ -57,7 +57,7 @@ Priority: optional
 Architecture: $arch
 Maintainer: Sonafolio contributors
 Depends: libc6 (>= 2.39), libstdc++6, libgcc-s1, libgomp1, curl, ca-certificates, libasound2t64, libfontconfig1, libfreetype6, libx11-6, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxrandr2, libxi6, libxext6, libxrender1, libxfixes3
-Suggests: ffmpeg
+Suggests: ffmpeg, python3-gi, gir1.2-gstreamer-1.0, gstreamer1.0-pipewire, gstreamer1.0-plugins-base, xdg-desktop-portal
 Description: Private, local-first meeting notes and transcription
  Sonafolio keeps meeting recordings and transcripts on this device.
 EOF
@@ -84,7 +84,7 @@ Requires: glibc >= 2.39
 Requires: curl, ca-certificates
 Requires: alsa-lib, fontconfig, freetype, libX11, libxcb, libxkbcommon
 Requires: libxkbcommon-x11, vulkan-loader, libstdc++, libgomp
-Suggests: ffmpeg
+Suggests: ffmpeg, python3-gobject, gstreamer1-plugins-base, pipewire-gstreamer, xdg-desktop-portal
 %description
 Sonafolio keeps meeting recordings and transcripts on this device.
 %prep

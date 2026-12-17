@@ -242,7 +242,7 @@ choose-the-local-recording-library-for-your = Choose the local recording library
 choose-the-material-to-include-the-preview = Choose the material to include. The preview below is the outgoing text.
 choose-wav-and-test-models = Choose WAV and test models
 choose-what-each-assistant-can-read-a = Choose what each assistant can read. A connected assistant can send retrieved passages to its AI provider.
-choose-what-s-on-screen = Choose what’s on screen
+choose-what-s-on-screen = Capture shared presentation
 choose-where-to-save = Choose where to save
 choose-where-to-save-the-collection-archive = Choose where to save the collection archive.
 choose-your-shared-google-drive-folder = Choose your shared Google Drive folder
@@ -2090,3 +2090,4 @@ meeting-series-title = Meeting series
 setup-audio-description = Choose sources and check retention before recording. You can set up transcription later.
 
 file-exports-label = Export files
+meeting-window-prefix = Meeting ·

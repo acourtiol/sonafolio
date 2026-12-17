@@ -8,6 +8,7 @@ license = "MIT"
 cpal = "0.18.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 cpal = { version = "0.18.2", features = ["pulseaudio"] }
 
 [target.'cfg(windows)'.dependencies]

@@ -242,7 +242,7 @@ choose-the-local-recording-library-for-your = Choisir la bibliothèque locale po
 choose-the-material-to-include-the-preview = Sélectionnez le contenu à inclure. L’aperçu ci-dessous présente le texte à partager.
 choose-wav-and-test-models = Choisir un fichier WAV et tester les modèles
 choose-what-each-assistant-can-read-a = Choisissez ce que chaque assistant peut lire. Un assistant connecté peut envoyer les passages consultés à son fournisseur d’IA.
-choose-what-s-on-screen = Choisir le contenu affiché
+choose-what-s-on-screen = Capturer la présentation partagée
 choose-where-to-save = Choisir où enregistrer
 choose-where-to-save-the-collection-archive = Choisissez où enregistrer l’archive de la collection.
 choose-your-shared-google-drive-folder = Choisir le dossier partagé Google Drive
@@ -2090,3 +2090,4 @@ meeting-series-title = Série de réunions
 setup-audio-description = Choisissez les sources et vérifiez la conservation avant d’enregistrer. Vous pouvez configurer la transcription plus tard.
 
 file-exports-label = Exporter des fichiers
+meeting-window-prefix = Réunion ·
