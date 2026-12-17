@@ -291,7 +291,13 @@ fn legacy_revision(platform: RuntimePlatform, id: &str) -> Option<u64> {
         runtime_tools::{self, Tool},
     };
     if id == "speech-fastflowlm" {
-        return runtimes::github_revision_for_version(id, platform, fastflowlm::VERSION);
+        let version = crate::preferences::preference_file()
+            .and_then(|path| {
+                path.parent()
+                    .map(|dir| fastflowlm::installed_version(&dir.join("runtimes")))
+            })
+            .unwrap_or(fastflowlm::VERSION);
+        return runtimes::github_revision_for_version(id, platform, version);
     }
     let tool = if id == "media-ffmpeg" {
         Tool::Media

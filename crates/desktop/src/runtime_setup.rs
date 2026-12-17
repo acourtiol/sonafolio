@@ -127,7 +127,7 @@ impl Resource {
             Self::Package(package) if package.tool == Tool::Media => locale.text("media-decoder"),
             Self::Package(_) => locale.text("assistant-engine"),
             Self::WhisperRuntime(asset) if asset.backend == Compute::FastFlowLmNpu => {
-                locale.text("fastflowlm-1-0-14-amd-xdna2-npu")
+                locale.text("fastflowlm-amd-xdna2-npu")
             }
             Self::WhisperRuntime(asset) if asset.backend == Compute::Cuda => {
                 locale.text("nvidia-cuda-transcription")

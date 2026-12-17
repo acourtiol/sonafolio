@@ -7,6 +7,7 @@
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux_npu;
+pub mod pilot;
 
 use super::{Compute, RuntimeAsset};
 #[cfg(any(
@@ -51,44 +52,44 @@ const EXECUTABLE: &str = if cfg!(all(target_os = "linux", target_arch = "x86_64"
 } else {
     "flm.exe"
 };
-pub const VERSION: &str = "1.0.14";
+pub const VERSION: &str = "1.0.16";
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-const ARCHIVE: &str = "fastflowlm_1.0.14_windows_amd64.zip";
+const ARCHIVE: &str = "fastflowlm_1.0.16_windows_amd64.zip";
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const ARCHIVE: &str = "fastflowlm_1.0.14_linux.tar.gz";
+const ARCHIVE: &str = "fastflowlm_1.0.16_linux.tar.gz";
 #[cfg(not(any(
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64")
 )))]
-const ARCHIVE: &str = "fastflowlm_1.0.14_windows_amd64.zip";
+const ARCHIVE: &str = "fastflowlm_1.0.16_windows_amd64.zip";
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-const ARCHIVE_BYTES: u64 = 41_525_674;
+const ARCHIVE_BYTES: u64 = 53_490_949;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const ARCHIVE_BYTES: u64 = 50_608_062;
+const ARCHIVE_BYTES: u64 = 63_685_268;
 #[cfg(not(any(
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64")
 )))]
-const ARCHIVE_BYTES: u64 = 41_525_674;
+const ARCHIVE_BYTES: u64 = 53_490_949;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-const ARCHIVE_SHA256: &str = "c92d73f831a03e724cc9a3f2f7bd3d3baefb90ea1c0dd24823335fbb451fba3f";
+const ARCHIVE_SHA256: &str = "a0cdc96e75818cf73d3f38cf05133b949d37ddf665cd5a0378b2ae51872a6338";
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const ARCHIVE_SHA256: &str = "5b72ad4292e7348d6aa7170c26527aa5a5ea87a49557dd19290fadd4fbf3291c";
+const ARCHIVE_SHA256: &str = "84fb349604eef0eb73f6eebad7ae168cf109f8e14b1dfb4fa44bd6fdd012b1d9";
 #[cfg(not(any(
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64")
 )))]
-const ARCHIVE_SHA256: &str = "c92d73f831a03e724cc9a3f2f7bd3d3baefb90ea1c0dd24823335fbb451fba3f";
+const ARCHIVE_SHA256: &str = "a0cdc96e75818cf73d3f38cf05133b949d37ddf665cd5a0378b2ae51872a6338";
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-const ARCHIVE_URL: &str = "https://github.com/ROCm/FastFlowLM/releases/download/v1.0.14/fastflowlm_1.0.14_windows_amd64.zip";
+const ARCHIVE_URL: &str = "https://github.com/ROCm/FastFlowLM/releases/download/v1.0.16/fastflowlm_1.0.16_windows_amd64.zip";
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const ARCHIVE_URL: &str =
-    "https://github.com/ROCm/FastFlowLM/releases/download/v1.0.14/fastflowlm_1.0.14_linux.tar.gz";
+    "https://github.com/ROCm/FastFlowLM/releases/download/v1.0.16/fastflowlm_1.0.16_linux.tar.gz";
 #[cfg(not(any(
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64")
 )))]
-const ARCHIVE_URL: &str = "https://github.com/ROCm/FastFlowLM/releases/download/v1.0.14/fastflowlm_1.0.14_windows_amd64.zip";
+const ARCHIVE_URL: &str = "https://github.com/ROCm/FastFlowLM/releases/download/v1.0.16/fastflowlm_1.0.16_windows_amd64.zip";
 pub const MODEL_REVISION: &str = "611f2e150c4d61fc52780c17cd2f1d2c1675fd74";
 const MODEL_NAME: &str = "Whisper-V3-Turbo-NPU2";
 const MODEL_BYTES: u64 = 653_190_847;
@@ -378,13 +379,40 @@ pub fn model_is_available(root: &Path) -> bool {
     model_marked_ready(root)
 }
 
+const PREVIOUS_VERSION: &str = "1.0.14";
+
+pub fn installed_version(root: &Path) -> &'static str {
+    let current = runtime_dir(root, &ASSET);
+    if std::fs::symlink_metadata(current).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        && base_dir(root)
+            .join(format!("runtime-{PREVIOUS_VERSION}"))
+            .is_dir()
+    {
+        PREVIOUS_VERSION
+    } else {
+        VERSION
+    }
+}
+
+fn pinned_runtime(directory: &Path, receipt: &InstallManifest) -> bool {
+    let previous_hash = if cfg!(target_os = "linux") {
+        "5b72ad4292e7348d6aa7170c26527aa5a5ea87a49557dd19290fadd4fbf3291c"
+    } else {
+        "c92d73f831a03e724cc9a3f2f7bd3d3baefb90ea1c0dd24823335fbb451fba3f"
+    };
+    (receipt.version == VERSION && receipt.archive_sha256 == ARCHIVE_SHA256)
+        || (receipt.version == PREVIOUS_VERSION
+            && receipt.archive_sha256 == previous_hash
+            && directory.ends_with("runtime-1.0.14"))
+}
+
 /// Return the executable only when the runtime binary and install receipt still
 /// match the publisher pin. Model hashes are checked on the transcription worker.
 pub fn installed_executable(root: &Path, asset: &RuntimeAsset) -> Option<PathBuf> {
     if asset != &ASSET {
         return None;
     }
-    let directory = runtime_dir(root, asset);
+    let directory = base_dir(root).join(format!("runtime-{}", installed_version(root)));
     if !std::fs::symlink_metadata(&directory).is_ok_and(|metadata| metadata.is_dir())
         || !std::fs::symlink_metadata(directory.join(MANIFEST))
             .is_ok_and(|metadata| metadata.is_file())
@@ -393,8 +421,7 @@ pub fn installed_executable(root: &Path, asset: &RuntimeAsset) -> Option<PathBuf
     }
     let receipt: InstallManifest =
         serde_json::from_reader(File::open(directory.join(MANIFEST)).ok()?).ok()?;
-    if receipt.version != VERSION
-        || receipt.archive_sha256 != ARCHIVE_SHA256
+    if !pinned_runtime(&directory, &receipt)
         || receipt.model_revision != MODEL_REVISION
         || !receipt
             .flm_sha256
@@ -419,10 +446,7 @@ fn verify_runtime_files(directory: &Path, cancelled: &AtomicBool) -> io::Result<
     }
     let receipt: InstallManifest =
         serde_json::from_reader(File::open(directory.join(MANIFEST))?).map_err(io::Error::other)?;
-    if receipt.version != VERSION
-        || receipt.archive_sha256 != ARCHIVE_SHA256
-        || receipt.model_revision != MODEL_REVISION
-    {
+    if !pinned_runtime(directory, &receipt) || receipt.model_revision != MODEL_REVISION {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "FastFlowLM runtime receipt does not match the publisher pin.",
@@ -1412,8 +1436,7 @@ fn verify_runtime_files_linux(directory: &Path, cancelled: &AtomicBool) -> io::R
     }
     let receipt: InstallManifest =
         serde_json::from_reader(File::open(path)?).map_err(io::Error::other)?;
-    if receipt.version != VERSION
-        || receipt.archive_sha256 != ARCHIVE_SHA256
+    if !pinned_runtime(directory, &receipt)
         || receipt.model_revision != MODEL_REVISION
         || collect_runtime_files(directory, cancelled)? != receipt.files
         || !receipt.files.iter().any(|file| {
@@ -1652,97 +1675,108 @@ impl Session {
                 )
             })?;
             verify_runtime_for_execution(executable, model_directory, cancelled)?;
-            let port = reserve_loopback_port()?;
-            use std::process::{Command, Stdio};
-            let mut command = Command::new(executable);
-            command
-                .args([
-                    "serve",
-                    "-a",
-                    "whisper-v3:turbo",
-                    "--port",
-                    &port.to_string(),
-                    "--socket",
-                    "1",
-                    "--q-len",
-                    "1",
-                    "--quiet",
-                ])
-                .env("FLM_MODEL_PATH", model_root)
-                .env("FLM_DISABLE_UPDATE_CHECK", "1")
-                .env("FLM_LOG_CONTENT", "0")
-                .env("FLM_LOG_RAW_OUTPUT", "0")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-            }
-            let mut child = command.spawn()?;
-            let pid = child.id();
-            let deadline = std::time::Instant::now()
-                + startup_timeout.min(std::time::Duration::from_secs(180));
-            loop {
-                if cancelled.load(Ordering::Relaxed) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(io::Error::new(
-                        io::ErrorKind::Interrupted,
-                        "transcription cancelled",
-                    ));
-                }
-                match child.try_wait() {
-                    Ok(Some(status)) => {
-                        return Err(io::Error::other(format!(
-                            "The private FastFlowLM Whisper process exited during startup ({status})."
-                        )));
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(error);
-                    }
-                }
-                match request(
-                    port,
-                    pid,
-                    "GET",
-                    "/v1/models",
-                    None,
-                    &AtomicBool::new(false),
-                    deadline,
-                ) {
-                    Ok((200, _)) => break,
-                    Ok((status, _)) if status != 0 => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(io::Error::other(format!(
-                            "The private FastFlowLM process returned HTTP {status} during startup."
-                        )));
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(error);
-                    }
-                    Err(_) => {}
-                    _ => {}
-                }
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "The private FastFlowLM Whisper process did not become ready.",
-                    ));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            Ok(Self { child, port })
+            Self::start_verified(
+                executable,
+                model_root,
+                &["-a", "whisper-v3:turbo"],
+                startup_timeout,
+                cancelled,
+            )
         }
+    }
+
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    fn start_verified(
+        executable: &Path,
+        model_root: &Path,
+        models: &[&str],
+        startup_timeout: std::time::Duration,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Self> {
+        check_cancelled(cancelled)?;
+        let port = reserve_loopback_port()?;
+        use std::process::{Command, Stdio};
+        let mut command = Command::new(executable);
+        command
+            .arg("serve")
+            .args(models)
+            .args([
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+                "--socket",
+                "1",
+                "--q-len",
+                "1",
+                "--quiet",
+            ])
+            .env("FLM_MODEL_PATH", model_root)
+            .env("FLM_DISABLE_UPDATE_CHECK", "1")
+            .env("FLM_LOG_CONTENT", "0")
+            .env("FLM_LOG_RAW_OUTPUT", "0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut child = command.spawn()?;
+        let pid = child.id();
+        let deadline =
+            std::time::Instant::now() + startup_timeout.min(std::time::Duration::from_secs(180));
+        loop {
+            if cancelled.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "transcription cancelled",
+                ));
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    return Err(io::Error::other(format!(
+                        "The private FastFlowLM process exited during startup ({status})."
+                    )));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error);
+                }
+            }
+            match request(port, pid, "GET", "/v1/models", None, cancelled, deadline) {
+                Ok((200, _)) => break,
+                Ok((status, _)) if status != 0 => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(io::Error::other(format!(
+                        "The private FastFlowLM process returned HTTP {status} during startup."
+                    )));
+                }
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error);
+                }
+                Err(_) => {}
+                _ => {}
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "The private FastFlowLM process did not become ready.",
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Ok(Self { child, port })
     }
 
     pub fn transcribe_file(
@@ -1832,71 +1866,27 @@ impl Session {
                     "transcription timeout must be positive",
                 ));
             }
-            let pid = self.child.id();
-            if self.child.try_wait()?.is_some() {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "The private FastFlowLM process exited.",
-                ));
-            }
-            #[cfg(target_os = "linux")]
-            let activity = linux_npu::ActivityProbe::begin(pid)?;
-            #[cfg(windows)]
-            let (active, confirmed, monitor) = {
-                let active = std::sync::Arc::new(AtomicBool::new(true));
-                let confirmed = std::sync::Arc::new(AtomicBool::new(false));
-                let monitor_active = std::sync::Arc::clone(&active);
-                let monitor_confirmed = std::sync::Arc::clone(&confirmed);
-                let port = self.port;
-                let monitor = std::thread::Builder::new()
-                    .name("fastflowlm-device-watch".into())
-                    .spawn(move || {
-                        while monitor_active.load(Ordering::Relaxed) {
-                            if let Ok((200, body)) = request(
-                                port,
-                                pid,
-                                "GET",
-                                "/v1/flm/devices",
-                                None,
-                                &AtomicBool::new(false),
-                                std::time::Instant::now() + std::time::Duration::from_secs(2),
-                            ) && device_report_confirms_npu(&body)
-                            {
-                                monitor_confirmed.store(true, Ordering::Relaxed);
-                            }
-                            std::thread::sleep(std::time::Duration::from_millis(400));
-                        }
-                    })?;
-                (active, confirmed, monitor)
-            };
-            let result = request_multipart(
-                self.port,
-                pid,
-                path,
-                bytes,
-                "/v1/audio/transcriptions",
-                TranscriptOptions {
-                    duration_ms,
-                    language,
-                    prompt,
-                    timeout,
-                },
-                cancelled,
-            );
-            #[cfg(windows)]
-            let used_npu = {
-                active.store(false, Ordering::Relaxed);
-                let _ = monitor.join();
-                confirmed.load(Ordering::Relaxed)
-            };
-            let (status, body) = result?;
+            let ((status, body), used_npu) = self.observe_npu(|port, pid| {
+                request_multipart(
+                    port,
+                    pid,
+                    path,
+                    bytes,
+                    "/v1/audio/transcriptions",
+                    TranscriptOptions {
+                        duration_ms,
+                        language,
+                        prompt,
+                        timeout,
+                    },
+                    cancelled,
+                )
+            })?;
             if status != 200 {
                 return Err(io::Error::other(format!(
                     "FastFlowLM transcription returned HTTP {status}."
                 )));
             }
-            #[cfg(target_os = "linux")]
-            let used_npu = activity.completed_work();
             if !used_npu {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
@@ -1946,6 +1936,60 @@ impl Session {
                 model: "whisper-v3:turbo".into(),
             })
         }
+    }
+
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    fn observe_npu<T>(
+        &mut self,
+        run: impl FnOnce(u16, u32) -> io::Result<T>,
+    ) -> io::Result<(T, bool)> {
+        let pid = self.child.id();
+        if self.child.try_wait()?.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "The private FastFlowLM process exited.",
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        let activity = linux_npu::ActivityProbe::begin(pid)?;
+        #[cfg(windows)]
+        let (active, confirmed, monitor) = {
+            let active = std::sync::Arc::new(AtomicBool::new(true));
+            let confirmed = std::sync::Arc::new(AtomicBool::new(false));
+            let monitor_active = std::sync::Arc::clone(&active);
+            let monitor_confirmed = std::sync::Arc::clone(&confirmed);
+            let port = self.port;
+            let monitor = std::thread::Builder::new()
+                .name("fastflowlm-device-watch".into())
+                .spawn(move || {
+                    while monitor_active.load(Ordering::Relaxed) {
+                        if let Ok((200, body)) = request(
+                            port,
+                            pid,
+                            "GET",
+                            "/v1/flm/devices",
+                            None,
+                            &AtomicBool::new(false),
+                            std::time::Instant::now() + std::time::Duration::from_secs(2),
+                        ) && device_report_confirms_npu(&body)
+                        {
+                            monitor_confirmed.store(true, Ordering::Relaxed);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(400));
+                    }
+                })?;
+            (active, confirmed, monitor)
+        };
+        let result = run(self.port, pid);
+        #[cfg(windows)]
+        let used_npu = {
+            active.store(false, Ordering::Relaxed);
+            let _ = monitor.join();
+            confirmed.load(Ordering::Relaxed)
+        };
+        #[cfg(target_os = "linux")]
+        let used_npu = activity.completed_work();
+        result.map(|output| (output, used_npu))
     }
 }
 
@@ -2442,7 +2486,7 @@ mod tests {
         fs::write(&npu, b"npu plugin").unwrap();
         fs::write(&xclbin, b"whisper NPU image").unwrap();
         let receipt = UpdatedRuntimeReceipt {
-            version: "1.0.14".into(),
+            version: "1.0.16".into(),
             model_revision: MODEL_REVISION.into(),
             files: collect_runtime_files(directory.path(), &AtomicBool::new(false)).unwrap(),
         };
@@ -2483,11 +2527,11 @@ mod tests {
     #[test]
     fn runtime_and_model_are_independently_pinned_and_estimated() {
         assert_eq!(ASSET.backend, Compute::FastFlowLmNpu);
-        assert_eq!(ASSET.version, "1.0.14");
+        assert_eq!(ASSET.version, "1.0.16");
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            assert_eq!(ASSET.bytes, 703_798_909);
+            assert_eq!(ASSET.bytes, 716_876_115);
         } else {
-            assert_eq!(ASSET.bytes, 694_716_521);
+            assert_eq!(ASSET.bytes, 706_681_796);
         }
         assert_eq!(MODEL_REVISION, "611f2e150c4d61fc52780c17cd2f1d2c1675fd74");
         assert_eq!(
