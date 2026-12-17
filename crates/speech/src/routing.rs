@@ -12,7 +12,9 @@ pub enum Device {
 pub fn reported_device(backend: &str) -> Option<Device> {
     match backend {
         "npu" | "openvino-npu" | "fastflowlm-npu" => Some(Device::Npu),
-        "vulkan" | "cuda" | "rocm" | "metal" | "mlx" | "openvino-gpu" => Some(Device::Gpu),
+        "opencl" | "vulkan" | "cuda" | "rocm" | "metal" | "mlx" | "openvino-gpu" => {
+            Some(Device::Gpu)
+        }
         "cpu" => Some(Device::Cpu),
         _ => None,
     }

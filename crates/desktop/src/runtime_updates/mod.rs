@@ -279,6 +279,8 @@ const COMPONENTS: &[&str] = &[
     "assistant-metal",
     "assistant-cpu",
     "assistant-vulkan",
+    "assistant-opencl",
+    "speech-opencl",
     "assistant-cuda",
     "speech-cpu",
     "speech-metal",
@@ -465,6 +467,7 @@ fn discover(
                     | "speech-metal"
                     | "speech-coreml"
                     | "speech-openvino"
+                    | "speech-opencl"
                     | "speech-vulkan"
                     | "speech-cuda"
             ) || id.starts_with("speech-rocm-")
@@ -563,14 +566,17 @@ impl Reader {
                 "speech-coreml",
                 "speech-metal",
                 "speech-openvino",
+                "speech-opencl",
                 "speech-vulkan",
             ]
             .into_iter()
             .find(|id| suggested.iter().any(|candidate| candidate == *id))
         };
         ids.extend(accelerator);
-        if self.assistant.enabled && self.local_setup.should_upgrade_to_vulkan() {
-            ids.push("assistant-vulkan");
+        if self.assistant.enabled
+            && let Some(id) = self.local_setup.suggested_gpu()
+        {
+            ids.push(id);
         }
         ids.retain(|id| !self.runtime_updates.settings.removed.contains(*id));
         ids

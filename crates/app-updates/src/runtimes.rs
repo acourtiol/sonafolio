@@ -71,6 +71,8 @@ pub fn github_supported_components(platform: RuntimePlatform) -> Vec<&'static st
     [
         "assistant-cpu",
         "assistant-vulkan",
+        "assistant-opencl",
+        "speech-opencl",
         "assistant-cuda",
         "assistant-rocm",
         "assistant-rocm-gfx1103",
@@ -294,7 +296,7 @@ impl GithubRuntimeProvider {
                 && Spec::llama_revision(&release.tag_name).is_some())
                 || (matches!(
                     spec.assets,
-                    AssetPattern::WhisperCpu(_) | AssetPattern::WhisperCuda
+                    AssetPattern::WhisperArchive(_) | AssetPattern::WhisperCuda
                 ) && Spec::whisper_revision(&release.tag_name).is_some());
             let runtime_pack = matches!(
                 spec.assets,
@@ -965,14 +967,14 @@ enum AssetPattern {
     LinuxFastFlow,
     FfmpegN91(&'static str),
     FfmpegLinux(&'static str),
-    LlamaCpu(&'static str),
+    LlamaWindows(&'static str),
     LlamaVulkan,
     LlamaCuda,
     LlamaUnslothRocm(&'static str, &'static str),
     LlamaMac,
     LlamaLinux(&'static str),
     LlamaLinuxGpu(&'static str),
-    WhisperCpu(&'static str),
+    WhisperArchive(&'static str),
     WhisperCuda,
     WhisperUnsloth(&'static str),
 }
@@ -1020,8 +1022,8 @@ impl Spec {
                     vec![name]
                 }
             }
-            AssetPattern::LlamaCpu(arch) if Self::llama_revision(tag).is_some() => {
-                vec![format!("llama-{tag}-bin-win-cpu-{arch}.zip")]
+            AssetPattern::LlamaWindows(flavor) if Self::llama_revision(tag).is_some() => {
+                vec![format!("llama-{tag}-bin-win-{flavor}.zip")]
             }
             AssetPattern::LlamaVulkan if Self::llama_revision(tag).is_some() => {
                 vec![format!("llama-{tag}-bin-win-vulkan-x64.zip")]
@@ -1043,7 +1045,7 @@ impl Spec {
             AssetPattern::WhisperCuda if Self::whisper_revision(tag).is_some() => {
                 vec!["whisper-bin-win-cuda-12.4.0-x64.zip".to_owned()]
             }
-            AssetPattern::WhisperCpu(filename) if Self::whisper_revision(tag).is_some() => {
+            AssetPattern::WhisperArchive(filename) if Self::whisper_revision(tag).is_some() => {
                 vec![filename.to_owned()]
             }
             AssetPattern::WhisperUnsloth(_) if unsloth::revision(tag).is_some() => {
@@ -1056,10 +1058,10 @@ impl Spec {
                     },
                 )]
             }
-            AssetPattern::WhisperCpu(_)
+            AssetPattern::WhisperArchive(_)
             | AssetPattern::WhisperCuda
             | AssetPattern::WhisperUnsloth(_) => Vec::new(),
-            AssetPattern::LlamaCpu(_)
+            AssetPattern::LlamaWindows(_)
             | AssetPattern::LlamaVulkan
             | AssetPattern::LlamaCuda
             | AssetPattern::LlamaMac
@@ -1083,13 +1085,15 @@ impl Spec {
                 .filter(|revision| *revision > 0)
             }
 
-            AssetPattern::LlamaCpu(_)
+            AssetPattern::LlamaWindows(_)
             | AssetPattern::LlamaVulkan
             | AssetPattern::LlamaCuda
             | AssetPattern::LlamaMac
             | AssetPattern::LlamaLinux(_)
             | AssetPattern::LlamaLinuxGpu(_) => Self::llama_revision(tag),
-            AssetPattern::WhisperCpu(_) | AssetPattern::WhisperCuda => Self::whisper_revision(tag),
+            AssetPattern::WhisperArchive(_) | AssetPattern::WhisperCuda => {
+                Self::whisper_revision(tag)
+            }
             AssetPattern::WhisperUnsloth(_) => unsloth::revision(tag),
             AssetPattern::LlamaUnslothRocm(..) => unsloth::llama_revision(tag),
             AssetPattern::VersionedFastFlow | AssetPattern::LinuxFastFlow => {
@@ -1302,14 +1306,28 @@ fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
             Some(Spec {
                 owner: "ggml-org",
                 repo: "llama.cpp",
-                assets: AssetPattern::LlamaCpu(if platform == RuntimePlatform::WindowsAarch64 {
-                    "arm64"
-                } else {
-                    "x64"
-                }),
+                assets: AssetPattern::LlamaWindows(
+                    if platform == RuntimePlatform::WindowsAarch64 {
+                        "cpu-arm64"
+                    } else {
+                        "cpu-x64"
+                    },
+                ),
                 entry: EntryPattern::Fixed("llama-server.exe"),
             })
         }
+        ("assistant-opencl", RuntimePlatform::WindowsAarch64) => Some(Spec {
+            owner: "ggml-org",
+            repo: "llama.cpp",
+            assets: AssetPattern::LlamaWindows("opencl-adreno-arm64"),
+            entry: EntryPattern::Fixed("llama-server.exe"),
+        }),
+        ("speech-opencl", RuntimePlatform::WindowsAarch64) => Some(Spec {
+            owner: "ggml-org",
+            repo: "whisper.cpp",
+            assets: AssetPattern::WhisperArchive("whisper-bin-win-opencl-adreno-arm64.zip"),
+            entry: EntryPattern::Fixed("Release/whisper-cli.exe"),
+        }),
         ("assistant-vulkan", RuntimePlatform::WindowsX86_64) => Some(Spec {
             owner: "ggml-org",
             repo: "llama.cpp",
@@ -1325,25 +1343,25 @@ fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
         ("speech-cpu", RuntimePlatform::WindowsX86_64) => Some(Spec {
             owner: "ggml-org",
             repo: "whisper.cpp",
-            assets: AssetPattern::WhisperCpu("whisper-bin-x64.zip"),
+            assets: AssetPattern::WhisperArchive("whisper-bin-x64.zip"),
             entry: EntryPattern::Fixed("Release/whisper-cli.exe"),
         }),
         ("speech-cpu", RuntimePlatform::LinuxX86_64) => Some(Spec {
             owner: "ggml-org",
             repo: "whisper.cpp",
-            assets: AssetPattern::WhisperCpu("whisper-bin-ubuntu-x64.tar.gz"),
+            assets: AssetPattern::WhisperArchive("whisper-bin-ubuntu-x64.tar.gz"),
             entry: EntryPattern::Fixed("whisper-bin-ubuntu-x64/whisper-cli"),
         }),
         ("speech-cpu", RuntimePlatform::WindowsAarch64) => Some(Spec {
             owner: "ggml-org",
             repo: "whisper.cpp",
-            assets: AssetPattern::WhisperCpu("whisper-bin-win-cpu-arm64.zip"),
+            assets: AssetPattern::WhisperArchive("whisper-bin-win-cpu-arm64.zip"),
             entry: EntryPattern::Fixed("Release/whisper-cli.exe"),
         }),
         ("speech-cpu", RuntimePlatform::LinuxAarch64) => Some(Spec {
             owner: "ggml-org",
             repo: "whisper.cpp",
-            assets: AssetPattern::WhisperCpu("whisper-bin-ubuntu-arm64.tar.gz"),
+            assets: AssetPattern::WhisperArchive("whisper-bin-ubuntu-arm64.tar.gz"),
             entry: EntryPattern::Fixed("whisper-bin-ubuntu-arm64/whisper-cli"),
         }),
         ("speech-vulkan", RuntimePlatform::WindowsX86_64) => Some(Spec {
@@ -2215,6 +2233,30 @@ mod tests {
             assert_eq!(whisper.entry_for("b5907"), Some(PathBuf::from(entry)));
             assert!(asset_spec("speech-cuda", platform).is_none());
             assert!(asset_spec("speech-fastflowlm", platform).is_none());
+        }
+    }
+
+    #[test]
+    fn adreno_archives_only_target_windows_arm64() {
+        for (id, tag, asset, entry) in [
+            (
+                "assistant-opencl",
+                "b13418",
+                "llama-b13418-bin-win-opencl-adreno-arm64.zip",
+                "llama-server.exe",
+            ),
+            (
+                "speech-opencl",
+                "b5907",
+                "whisper-bin-win-opencl-adreno-arm64.zip",
+                "Release/whisper-cli.exe",
+            ),
+        ] {
+            let spec = asset_spec(id, RuntimePlatform::WindowsAarch64).unwrap();
+            assert_eq!(spec.assets_for(tag), [asset]);
+            assert_eq!(spec.entry_for(tag), Some(PathBuf::from(entry)));
+            assert!(asset_spec(id, RuntimePlatform::WindowsX86_64).is_none());
+            assert!(asset_spec(id, RuntimePlatform::LinuxAarch64).is_none());
         }
     }
 

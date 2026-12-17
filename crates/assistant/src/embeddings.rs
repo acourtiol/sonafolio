@@ -527,6 +527,7 @@ fn gpu_device_matches(device: &str, backend: Compute) -> bool {
         Compute::Metal => device.starts_with("metal") || device.starts_with("mtl"),
         Compute::Cuda => device.starts_with("cuda"),
         Compute::Vulkan => device.starts_with("vulkan"),
+        Compute::OpenCl => device.starts_with("opencl") || device.starts_with("gpuopencl"),
         Compute::Rocm => device.starts_with("rocm") || device.starts_with("hip"),
         _ => false,
     }

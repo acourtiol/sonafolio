@@ -235,6 +235,7 @@ impl Inventory {
         // measured benchmarks can promote it when it performs better.
         let acceleration = [
             Compute::Metal,
+            Compute::OpenCl,
             Compute::Cuda,
             Compute::Vulkan,
             Compute::Rocm,
@@ -256,6 +257,9 @@ impl Inventory {
         let mut assistant_engines: Vec<_> = runtime_tools::available(Tool::Assistant)
             .filter_map(|package| Some((package.backend, installed(package)?)))
             .collect();
+        if let Some(path) = crate::runtime_updates::active_path("assistant-opencl") {
+            assistant_engines.push((Compute::OpenCl, path));
+        }
         // The Apple Silicon package runs on the CPU when GPU offload is disabled.
         if let Some((_, executable)) = assistant_engines
             .iter()
@@ -683,14 +687,22 @@ impl LocalSetup {
         section
     }
 
-    pub(super) fn should_upgrade_to_vulkan(&self) -> bool {
-        self.compute == Compute::Automatic
+    pub(super) fn suggested_gpu(&self) -> Option<&'static str> {
+        (self.compute == Compute::Automatic
             && self.custom.executable.is_none()
             && self
                 .engine()
-                .is_some_and(|(backend, _)| backend == Compute::Cpu)
-            && self.acceleration_budget(Compute::Vulkan) > 0
-            && crate::runtime_updates::publisher_supports("assistant-vulkan")
+                .is_some_and(|(backend, _)| backend == Compute::Cpu))
+        .then_some(())?;
+        [
+            (Compute::OpenCl, "assistant-opencl"),
+            (Compute::Vulkan, "assistant-vulkan"),
+        ]
+        .into_iter()
+        .find(|(kind, id)| {
+            self.acceleration_budget(*kind) > 0 && crate::runtime_updates::publisher_supports(id)
+        })
+        .map(|(_, id)| id)
     }
 
     pub(super) fn pending_publisher(&self) -> Option<String> {
@@ -1186,6 +1198,12 @@ impl LocalSetup {
         let mut engine_options = vec![(Compute::Automatic, locale.text("automatic").into(), true)];
         for backend in runtime_tools::available(Tool::Assistant)
             .map(|package| package.backend)
+            .chain(
+                self.inventory
+                    .acceleration
+                    .iter()
+                    .filter_map(|(backend, _)| (*backend == Compute::OpenCl).then_some(*backend)),
+            )
             .chain(cfg!(all(target_os = "macos", target_arch = "aarch64")).then_some(Compute::Cpu))
         {
             if !engine_options
@@ -1526,6 +1544,7 @@ fn backend_label(backend: Compute, locale: Language) -> &'static str {
         Compute::Automatic => locale.text("custom"),
         Compute::Cpu => locale.text("processor-cpu"),
         Compute::Vulkan => locale.text("vulkan-most-gpus"),
+        Compute::OpenCl => "Adreno GPU (OpenCL)",
         Compute::Rocm => "ROCm (AMD)",
         Compute::Cuda => "CUDA (NVIDIA)",
         Compute::Metal => "Metal (Apple Silicon)",

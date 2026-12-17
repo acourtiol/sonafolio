@@ -134,7 +134,7 @@ pub(super) fn verify(
                     .map_err(|error| error.error)?;
             }
         }
-        "speech-cpu" | "speech-metal" | "speech-coreml" => {
+        "speech-cpu" | "speech-metal" | "speech-coreml" | "speech-opencl" => {
             use sonafolio_speech::Runtime;
             #[cfg(target_os = "macos")]
             sonafolio_app_updates::runtimes::verify_macos_code(path)?;
@@ -157,7 +157,7 @@ pub(super) fn verify(
                     (
                         model,
                         Runtime::WhisperCpp { cpu_only },
-                        if cpu_only { "cpu" } else { "metal" },
+                        id.strip_prefix("speech-").unwrap(),
                     )
                 }
             };
@@ -295,6 +295,7 @@ pub(super) fn verify(
                 let backend = match component {
                     "assistant-metal" => "metal",
                     "assistant-vulkan" => "vulkan",
+                    "assistant-opencl" => "opencl",
                     "assistant-cuda" => "cuda",
                     id if id == "assistant-rocm" || id.starts_with("assistant-rocm-") => "rocm",
                     _ => return Err(failure("Unknown assistant backend")),
@@ -302,6 +303,11 @@ pub(super) fn verify(
                 if !has_backend(&devices, backend) {
                     return Err(failure("The updated assistant cannot use the selected GPU"));
                 }
+            }
+            if component == "assistant-opencl" && model.is_none() {
+                return Err(failure(
+                    "Install a local assistant model to qualify Adreno.",
+                ));
             }
             if component.starts_with("assistant-rocm-") && model.is_none() {
                 return Err(failure(
@@ -318,6 +324,9 @@ pub(super) fn verify(
                 let measured =
                     calibration::measure(&runtime, model, calibration::Task::Question, cancel)
                         .map_err(io::Error::other)?;
+                if component == "assistant-opencl" && measured.backend != "opencl" {
+                    return Err(failure("The assistant test did not use OpenCL."));
+                }
                 if component.starts_with("assistant-rocm") && measured.backend != "rocm" {
                     return Err(failure(
                         "The assistant test did not use the requested ROCm GPU.",
@@ -382,6 +391,7 @@ fn has_backend(output: &str, backend: &str) -> bool {
         "metal" => &["mtl", "metal"],
         "rocm" => &["rocm", "hip"],
         "vulkan" => &["vulkan"],
+        "opencl" => &["opencl", "gpuopencl"],
         "cuda" => &["cuda"],
         _ => return false,
     };
@@ -396,6 +406,9 @@ fn has_backend(output: &str, backend: &str) -> bool {
                 }
             }
             let id = id.to_ascii_lowercase();
+            if backend == "opencl" && prefixes.contains(&id.as_str()) {
+                return true;
+            }
             prefixes.iter().any(|prefix| {
                 id.strip_prefix(prefix).is_some_and(|suffix| {
                     !suffix.is_empty() && suffix.bytes().all(|c| c.is_ascii_digit())
@@ -514,6 +527,7 @@ mod tests {
             ("metal", "  MTL0: Apple M4"),
             ("rocm", "ROCm0: Radeon"),
             ("vulkan", " Vulkan0: Radeon"),
+            ("opencl", " OpenCL: Qualcomm Adreno"),
         ] {
             assert!(super::has_backend(line, backend));
         }

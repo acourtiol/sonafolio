@@ -1129,6 +1129,22 @@ mod accelerator_tests {
     }
 
     #[test]
+    fn adreno_requires_an_initialized_opencl_backend() {
+        let runtime = Runtime::WhisperCpp { cpu_only: false };
+        assert_eq!(
+            observed_backend(&runtime, "whisper_backend_init_gpu: using OpenCL backend"),
+            "opencl"
+        );
+        assert_eq!(
+            observed_backend(
+                &runtime,
+                "whisper_backend_init_gpu: using OpenCL backend\nwhisper_backend_init_gpu: failed to initialize OpenCL"
+            ),
+            "cpu"
+        );
+    }
+
+    #[test]
     fn observed_backend_recognizes_confirmed_whisper_metal_device() {
         let runtime = Runtime::WhisperCpp { cpu_only: false };
         assert_eq!(

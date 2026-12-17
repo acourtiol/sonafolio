@@ -605,6 +605,8 @@ pub(crate) fn name(id: &str) -> &str {
         id if id.starts_with("speech-rocm-") => "Whisper ROCm (Unsloth)",
         "speech-cuda" => "Whisper CUDA",
         "speech-fastflowlm" => "AMD FastFlowLM",
+        "assistant-opencl" => "llama.cpp Adreno GPU",
+        "speech-opencl" => "Whisper Adreno GPU",
         "assistant-vulkan" => "llama.cpp Vulkan",
         "assistant-cuda" => "llama.cpp CUDA",
         id if id == "assistant-rocm" || id.starts_with("assistant-rocm-") => "llama.cpp ROCm",

@@ -311,6 +311,9 @@ fn observed_backend(runtime: &SummaryRuntime, diagnostic: &str) -> &'static str 
         if line.contains("rocm") || line.contains("hip") {
             return "rocm";
         }
+        if line.contains("opencl") {
+            return "opencl";
+        }
         if line.contains("vulkan") {
             return "vulkan";
         }

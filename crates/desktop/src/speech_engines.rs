@@ -34,7 +34,8 @@ struct AmdGfxArchitectureCache {
 }
 
 const GIB: u64 = 1024 * 1024 * 1024;
-const BUNDLED: [Compute; 7] = [
+const BUNDLED: [Compute; 8] = [
+    Compute::OpenCl,
     Compute::Cpu,
     Compute::Vulkan,
     Compute::Cuda,
@@ -50,6 +51,7 @@ mod linux_hardware;
 #[derive(Default, Debug)]
 struct Graphics {
     available: Option<u64>,
+    adreno: Option<u64>,
     amd: Option<u64>,
     intel: Option<u64>,
     nvidia: Option<u64>,
@@ -494,6 +496,11 @@ impl SpeechEngines {
         {
             candidates.push(Compute::Vulkan);
         }
+        if self.graphics.adreno.is_some()
+            && matches!(self.preference, Compute::Automatic | Compute::OpenCl)
+        {
+            candidates.push(Compute::OpenCl);
+        }
         if self.graphics.nvidia.is_some()
             && (!cfg!(target_os = "linux")
                 || matches!(self.preference, Compute::Automatic | Compute::Cuda))
@@ -747,6 +754,7 @@ impl SpeechEngines {
             Compute::Cuda,
             Compute::Rocm,
             Compute::Vulkan,
+            Compute::OpenCl,
             Compute::Metal,
             Compute::CoreMl,
             Compute::FastFlowLmNpu,
@@ -758,7 +766,10 @@ impl SpeechEngines {
             let available = matches!(backend, Compute::Automatic | Compute::Cpu)
                 || self.asset_for_backend(backend).is_some()
                 || (backend == Compute::Rocm && self.rocm_runtime_id().is_some())
-                || (backend == Compute::Vulkan && self.graphics.available.is_some())
+                || (backend == Compute::OpenCl && self.graphics.adreno.is_some())
+                || (backend == Compute::Vulkan
+                    && self.graphics.available.is_some()
+                    && crate::runtime_updates::publisher_supports("speech-vulkan"))
                 || (backend == Compute::Cuda && self.graphics.nvidia.is_some())
                 || (backend == Compute::OpenVinoNpu && self.intel_npu_present)
                 || (backend == Compute::OpenVinoGpu && self.graphics.intel.is_some())
@@ -897,6 +908,7 @@ fn backend_label(backend: Compute, locale: Language) -> &'static str {
         Compute::Cuda => "CUDA (NVIDIA)",
         Compute::Rocm => "ROCm (AMD)",
         Compute::Vulkan => "Vulkan",
+        Compute::OpenCl => "Adreno GPU (OpenCL)",
         Compute::Metal => "Metal",
         Compute::CoreMl => locale.text("core-ml-encoder-metal-enabled-decoder"),
 
@@ -925,6 +937,7 @@ pub(super) fn describe_backend(backend: &str, locale: Language) -> Option<String
         "" | "unknown" | "auto" => return None,
         "cpu" => "CPU",
         "vulkan" => "Vulkan",
+        "opencl" => "Adreno GPU (OpenCL)",
         "metal" => "Metal",
         "cuda" => "CUDA",
         "rocm" => "ROCm",
@@ -946,6 +959,7 @@ fn runtime_update_id(backend: Compute, graphics: &Graphics) -> Option<String> {
     let id = match backend {
         Compute::Cpu => "speech-cpu".to_owned(),
         Compute::Vulkan => "speech-vulkan".to_owned(),
+        Compute::OpenCl => "speech-opencl".to_owned(),
         Compute::Cuda => "speech-cuda".to_owned(),
         Compute::Metal => "speech-metal".to_owned(),
         Compute::CoreMl => "speech-coreml".to_owned(),
@@ -1210,7 +1224,9 @@ fn automatic_order(
     if openvino_gpu && intel_only {
         order.push(Compute::OpenVinoGpu);
     }
-    if graphics.available.is_some() {
+    if graphics.adreno.is_some() {
+        order.push(Compute::OpenCl);
+    } else if graphics.available.is_some() {
         order.push(Compute::Vulkan);
     }
     if rocm_memory_budget(graphics).is_some_and(|bytes| bytes >= 2 * GIB) {
@@ -1241,6 +1257,7 @@ pub(super) fn graphics_memory(available_ram: u64, backend: Compute) -> Option<u6
         Compute::OpenVinoGpu => graphics().intel,
         Compute::Metal | Compute::CoreMl => apple_graphics_memory(available_ram),
         Compute::Cuda => graphics().nvidia,
+        Compute::OpenCl => graphics().adreno,
         Compute::Rocm => rocm_memory_budget(&graphics()),
         Compute::Automatic if sonafolio_speech::supports_mlx() => {
             apple_graphics_memory(available_ram)
@@ -1339,6 +1356,10 @@ fn windows_graphics() -> Graphics {
         )
         .filter(|bytes| *bytes != 0);
         hardware.available = hardware.available.max(budget);
+        #[cfg(target_arch = "aarch64")]
+        if product_name.to_ascii_lowercase().contains("adreno") {
+            hardware.adreno = hardware.adreno.max(budget);
+        }
         match desc.VendorId {
             0x10de => hardware.nvidia = hardware.nvidia.max(budget),
             0x1002 => hardware.amd = hardware.amd.max(budget),

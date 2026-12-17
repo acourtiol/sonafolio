@@ -70,7 +70,7 @@ def previous():
 def mirror(records, directory, tag):
     """Keep redistributable upstream archives byte-identical and retain provenance."""
     for key, record in records.items():
-        if key.split("/")[1] not in {"assistant-metal", "assistant-cpu", "speech-cpu", "assistant-vulkan"}:
+        if key.split("/")[1] not in {"assistant-metal", "assistant-cpu", "speech-cpu", "assistant-vulkan", "assistant-opencl", "speech-opencl"}:
             continue
         for asset in record["assets"]:
             url = asset["url"]
