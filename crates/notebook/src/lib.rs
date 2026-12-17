@@ -184,6 +184,27 @@ struct Session {
     backend: Option<String>,
 }
 
+impl Session {
+    fn retained_audio_paths(&self, path: &Path) -> Vec<PathBuf> {
+        ["local", "remote"]
+            .into_iter()
+            .filter(|side| {
+                self.retained_audio_sources.as_ref().is_none_or(|sources| {
+                    sources
+                        .iter()
+                        .any(|source| source.eq_ignore_ascii_case(side))
+                })
+            })
+            .filter_map(|side| {
+                ["flac", "wav"]
+                    .into_iter()
+                    .map(|ext| path.join(format!("{side}.{ext}")))
+                    .find(|file| file.is_file())
+            })
+            .collect()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ImportedAudio {
@@ -561,6 +582,11 @@ impl Notebook {
         if session.ended_at_utc.is_none() {
             return Err(invalid("This recording has not finished"));
         }
+        let audio = if overrides.transcript_only {
+            Vec::new()
+        } else {
+            session.retained_audio_paths(path)
+        };
         let default_version = session.active_version.unwrap_or_else(|| "v1".to_owned());
         let active_version = selected.unwrap_or(&default_version).to_owned();
         let mut language = session.language;
@@ -641,26 +667,6 @@ impl Notebook {
             &vocabulary::Corrections::for_session(path, &metadata.matter_ids),
             session.recovered,
         )?;
-        let audio = ["local", "remote"]
-            .iter()
-            .filter(|_| !overrides.transcript_only)
-            .filter(|side| {
-                session
-                    .retained_audio_sources
-                    .as_ref()
-                    .is_none_or(|sources| {
-                        sources
-                            .iter()
-                            .any(|source| source.eq_ignore_ascii_case(side))
-                    })
-            })
-            .filter_map(|side| {
-                ["flac", "wav"]
-                    .iter()
-                    .map(|ext| path.join(format!("{side}.{ext}")))
-                    .find(|file| file.is_file())
-            })
-            .collect();
         let (speaker_hints, shared_tiles) = if overrides.transcript_only {
             Default::default()
         } else {

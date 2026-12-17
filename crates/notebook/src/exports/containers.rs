@@ -54,18 +54,46 @@ pub(super) fn add_session_folder<W: Write + io::Seek>(
             )
             .map_err(zip_error)?;
 
-        let mut source = open_archive_file(&path, &stamp, session)?;
-        loop {
-            super::check_cancelled(cancelled)?;
-            let count = source.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            archive.write_all(&buffer[..count])?;
-        }
+        copy_file(
+            &mut open_archive_file(&path, &stamp, session)?,
+            archive,
+            &mut buffer,
+            cancelled,
+        )?;
     }
     super::check_cancelled(cancelled)?;
     Ok(())
+}
+
+pub(super) fn copy_retained_track(
+    out: &mut File,
+    session: &Path,
+    path: &Path,
+    cancelled: &AtomicBool,
+) -> io::Result<()> {
+    let stamp = FileStamp::from_metadata(&fs::symlink_metadata(path)?);
+    let mut source = open_archive_file(path, &stamp, session)?;
+    copy_file(&mut source, out, &mut vec![0; COPY_BUFFER_SIZE], cancelled)?;
+    if out.metadata()?.len() != stamp.length || !stamp.matches(&source.metadata()?) {
+        return Err(invalid_data("Audio track changed during the export"));
+    }
+    Ok(())
+}
+
+fn copy_file(
+    source: &mut File,
+    out: &mut impl Write,
+    buffer: &mut [u8],
+    cancelled: &AtomicBool,
+) -> io::Result<()> {
+    loop {
+        super::check_cancelled(cancelled)?;
+        let count = source.read(buffer)?;
+        if count == 0 {
+            return Ok(());
+        }
+        out.write_all(&buffer[..count])?;
+    }
 }
 
 fn collect_files(

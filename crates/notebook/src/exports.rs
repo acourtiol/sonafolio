@@ -430,39 +430,8 @@ pub fn export_session(
         ));
     }
     let session = session.canonicalize()?;
-    let parent = destination
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .canonicalize()?;
-    if parent.starts_with(&session) {
-        return Err(invalid(
-            "Choose an export destination outside the notebook folder.",
-        ));
-    }
-    let filename = destination
-        .file_name()
-        .ok_or_else(|| invalid("Choose an export filename."))?;
-    let destination = parent.join(filename);
-    if destination.try_exists()? {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "An export with this name already exists.",
-        ));
-    }
-
-    let _lock = match lock_session(&session) {
-        Ok(lock) => Some(lock),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
-            ) =>
-        {
-            None
-        }
-        Err(error) => return Err(error),
-    };
+    let (parent, destination) = session_export_destination(&session, destination)?;
+    let _lock = lock_export_session(&session)?;
     let mut temporary = tempfile::NamedTempFile::new_in(&parent)?;
     if options.kind == ExportKind::SessionArchive {
         if excerpt.is_some() {
@@ -499,6 +468,83 @@ pub fn export_session(
         .persist_noclobber(destination)
         .map_err(|error| error.error)?;
     Ok(())
+}
+
+/// Copy a retained track byte for byte to a new file outside the notebook.
+pub fn export_audio_track(
+    session: &Path,
+    filename: &str,
+    destination: &Path,
+    cancelled: &AtomicBool,
+) -> io::Result<()> {
+    check_cancelled(cancelled)?;
+    let session = session.canonicalize()?;
+    let (parent, destination) = session_export_destination(&session, destination)?;
+    let _lock = lock_export_session(&session)?;
+    let descriptor = session.join("session.json");
+    validate_optional_file(&session, &descriptor, u64::MAX)?;
+    let record: Session = read_json(&descriptor)?;
+    if record.id.is_empty() || !(1..=4).contains(&record.schema_version) {
+        return Err(invalid("Unsupported session format."));
+    }
+    if record.ended_at_utc.is_none() {
+        return Err(invalid("This recording has not finished."));
+    }
+    let source = record
+        .retained_audio_paths(&session)
+        .into_iter()
+        .find(|path| path.file_name().and_then(|name| name.to_str()) == Some(filename))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Audio track was not retained."))?;
+    let mut temporary = tempfile::NamedTempFile::new_in(&parent)?;
+    containers::copy_retained_track(temporary.as_file_mut(), &session, &source, cancelled)?;
+    temporary.as_file().sync_all()?;
+    check_cancelled(cancelled)?;
+    temporary
+        .persist_noclobber(destination)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn session_export_destination(
+    session: &Path,
+    destination: &Path,
+) -> io::Result<(PathBuf, PathBuf)> {
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()?;
+    if parent.starts_with(session) {
+        return Err(invalid(
+            "Choose an export destination outside the notebook folder.",
+        ));
+    }
+    let filename = destination
+        .file_name()
+        .ok_or_else(|| invalid("Choose an export filename."))?;
+    let destination = parent.join(filename);
+    if destination.try_exists()? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "An export with this name already exists.",
+        ));
+    }
+    Ok((parent, destination))
+}
+
+fn lock_export_session(session: &Path) -> io::Result<Option<File>> {
+    match lock_session(session) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Save exactly the reviewed selection, without reopening private notes, audio or AI drafts.
@@ -1213,6 +1259,79 @@ fn clip_markdown_text(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exports_original_audio_and_respects_retention_and_destination() {
+        let directory = tempfile::tempdir().unwrap();
+        let session = directory.path().join("notebook");
+        std::fs::create_dir(&session).unwrap();
+        std::fs::write(
+            session.join("session.json"),
+            r#"{"schemaVersion":4,"id":"meeting","endedAtUtc":"2026-12-01T10:00:00Z","retainedAudioSources":["Local"]}"#,
+        )
+        .unwrap();
+        std::fs::write(session.join("local.flac"), b"original track bytes").unwrap();
+        std::fs::write(session.join("remote.wav"), b"stray track").unwrap();
+        let dest = directory.path().join("microphone.flac");
+        let cancelled = AtomicBool::new(false);
+        export_audio_track(&session, "local.flac", &dest, &cancelled).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"original track bytes");
+        assert_eq!(
+            export_audio_track(&session, "local.flac", &dest, &cancelled)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            export_audio_track(
+                &session,
+                "remote.wav",
+                &directory.path().join("meeting.wav"),
+                &cancelled,
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(
+            export_audio_track(
+                &session,
+                "local.flac",
+                &session.join("copy.flac"),
+                &cancelled
+            )
+            .is_err()
+        );
+        assert!(
+            export_audio_track(
+                &session,
+                "local.flac",
+                &directory.path().join("cancelled.flac"),
+                &AtomicBool::new(true)
+            )
+            .is_err()
+        );
+        assert!(!directory.path().join("cancelled.flac").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_audio_linked_outside_the_notebook() {
+        let directory = tempfile::tempdir().unwrap();
+        let session = directory.path().join("notebook");
+        std::fs::create_dir(&session).unwrap();
+        std::fs::write(
+            session.join("session.json"),
+            r#"{"schemaVersion":4,"id":"meeting","endedAtUtc":"2026-12-01T10:00:00Z"}"#,
+        )
+        .unwrap();
+        let private = directory.path().join("private.wav");
+        std::fs::write(&private, b"private bytes").unwrap();
+        std::os::unix::fs::symlink(private, session.join("local.wav")).unwrap();
+        let dest = directory.path().join("microphone.wav");
+        assert!(export_audio_track(&session, "local.wav", &dest, &AtomicBool::new(false)).is_err());
+        assert!(!dest.exists());
+    }
     use std::{fs, io::Read};
 
     #[test]
