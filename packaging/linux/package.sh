@@ -23,7 +23,7 @@ rm -rf "$stage" "$control" "$rpmdir"
 mkdir -p "$stage/opt/sonafolio/bin" "$stage/usr/bin" \
   "$stage/usr/share/applications" "$stage/usr/share/icons/hicolor/128x128/apps" "$out"
 
-for executable in sonafolio-desktop sonafolio-mcp sonafolio-browser-host; do
+for executable in sonafolio-desktop sonafolio-mcp; do
   test -x "$release/$executable" || { echo "Missing built executable: $release/$executable" >&2; exit 1; }
   if ! LC_ALL=C readelf -h "$release/$executable" | awk -F ': *' -v expected="$elf_machine" '
       /^[[:space:]]*Machine:/ && $2 == expected { found = 1 }
@@ -34,7 +34,6 @@ for executable in sonafolio-desktop sonafolio-mcp sonafolio-browser-host; do
   fi
   install -m755 "$release/$executable" "$stage/opt/sonafolio/bin/$executable"
 done
-python3 packaging/build-chrome.py --unpacked --output "$stage/opt/sonafolio/bin/browser/chrome"
 install -Dm755 packaging/linux/sonafolio "$stage/usr/bin/sonafolio"
 install -Dm644 packaging/linux/sonafolio.desktop "$stage/usr/share/applications/sonafolio.desktop"
 install -Dm644 assets/brand/mark-128.png "$stage/usr/share/icons/hicolor/128x128/apps/sonafolio.png"

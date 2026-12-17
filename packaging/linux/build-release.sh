@@ -31,9 +31,9 @@ builder=(
     env HOME=/tmp/build-home CARGO_HOME=/cargo PATH="/toolchain/bin:$PATH"
 )
 "${builder[@]}" bash -es <<'BUILD'
-cargo build --locked --release -p sonafolio-desktop -p sonafolio-browser-bridge -p sonafolio-speakers -p sonafolio-mcp
+cargo build --locked --release -p sonafolio-desktop -p sonafolio-speakers -p sonafolio-mcp
 
-python3 packaging/release/chrome_store.py check-host target/release/sonafolio-browser-host
+python3 packaging/release/chrome_store.py check-host target/release/sonafolio-desktop
 
 BUILD
 CONTAINER

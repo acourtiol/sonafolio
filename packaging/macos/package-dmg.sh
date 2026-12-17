@@ -41,8 +41,10 @@ codesign --verify --deep --strict "$work/mount/Sonafolio.app"
 for key in NSScreenCaptureUsageDescription NSMicrophoneUsageDescription NSAudioCaptureUsageDescription; do
     plutil -extract "$key" raw "$work/mount/Sonafolio.app/Contents/Info.plist" >/dev/null
 done
-test ! -e "$work/mount/Sonafolio.app/Contents/MacOS/sonafolio-speaker-helper"
-python3 "$script_dir/../release/chrome_store.py" check-host "$work/mount/Sonafolio.app/Contents/MacOS/sonafolio-browser-host"
+for optional in MacOS/sonafolio-speaker-helper MacOS/sonafolio-browser-host Resources/browser Resources/runtimes Resources/models; do
+    test ! -e "$work/mount/Sonafolio.app/Contents/$optional"
+done
+python3 "$script_dir/../release/chrome_store.py" check-host "$work/mount/Sonafolio.app/Contents/MacOS/sonafolio-desktop"
 if [ "${SONAFOLIO_VERIFY_GOOGLE_OAUTH:-false}" = true ]; then
     "$work/mount/Sonafolio.app/Contents/MacOS/sonafolio-desktop" --verify-google-oauth
 fi

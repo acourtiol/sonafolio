@@ -20,7 +20,7 @@ pub(super) enum ChromeSetup {
 
 impl Reader {
     pub(super) fn render_chrome_setup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        packaged_paths()?;
+        desktop_host()?;
         let locale = language(cx);
         let title = locale.text("chrome-companion");
         let panel = div()
@@ -109,7 +109,7 @@ impl Reader {
         if matches!(self.chrome_setup, ChromeSetup::Registering) {
             return;
         }
-        let Some((host, _)) = packaged_paths() else {
+        let Some(host) = desktop_host() else {
             return;
         };
         self.chrome_setup = ChromeSetup::Registering;
@@ -140,7 +140,7 @@ impl Reader {
 
     pub(super) fn repair_chrome_registration(&self, cx: &mut Context<Self>) {
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-        if let Some((host, _)) = packaged_paths() {
+        if let Some(host) = desktop_host() {
             cx.background_spawn(async move {
                 let result =
                     chrome_manifest_path().and_then(|manifest| {
@@ -159,25 +159,8 @@ impl Reader {
     }
 }
 
-fn packaged_paths() -> Option<(PathBuf, PathBuf)> {
-    let executable = std::env::current_exe().ok()?;
-    let directory = executable.parent()?;
-    let (host, extension) = match std::env::consts::OS {
-        "windows" => (
-            directory.join("sonafolio-browser-host.exe"),
-            directory.join("browser/chrome"),
-        ),
-        "macos" => (
-            directory.join("sonafolio-browser-host"),
-            directory.parent()?.join("Resources/browser/chrome"),
-        ),
-        "linux" => (
-            directory.join("sonafolio-browser-host"),
-            directory.join("browser/chrome"),
-        ),
-        _ => return None,
-    };
-    (host.is_file() && extension.join("manifest.json").is_file()).then_some((host, extension))
+fn desktop_host() -> Option<PathBuf> {
+    std::env::current_exe().ok().filter(|path| path.is_file())
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -239,6 +222,7 @@ fn install_host_manifest(host: &Path, destination: &Path) -> io::Result<()> {
             if existing["name"] != HOST_NAME
                 || existing["type"] != "stdio"
                 || (*origins != serde_json::json!([origin])
+                    && *origins != serde_json::json!([origin, companion_origins()[0]])
                     && *origins != serde_json::json!(companion_origins()))
             {
                 return Err(io::Error::new(
@@ -325,6 +309,17 @@ mod tests {
             "allowed_origins": [format!("chrome-extension://{}/", sonafolio_browser_bridge::EXTENSION_ID)]
         })).unwrap()).unwrap();
         install_host_manifest(&host, &manifest).unwrap();
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        legacy["allowed_origins"].as_array_mut().unwrap().insert(
+            0,
+            format!(
+                "chrome-extension://{}/",
+                sonafolio_browser_bridge::EXTENSION_ID
+            )
+            .into(),
+        );
+        fs::write(&manifest, serde_json::to_vec(&legacy).unwrap()).unwrap();
         install_host_manifest(&other_host, &manifest).unwrap();
         let value: serde_json::Value =
             serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();

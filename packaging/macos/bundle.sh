@@ -4,8 +4,8 @@ if [ "$(uname -s)" != Darwin ]; then
     printf '%s\n' 'Build the preview bundle on macOS.' >&2
     exit 1
 fi
-if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-    printf '%s\n' 'Usage: bundle.sh PATH_TO_DESKTOP_BINARY PATH_TO_NEW_APP_BUNDLE [PATH_TO_BROWSER_HOST]' >&2
+if [ "$#" -ne 2 ]; then
+    printf '%s\n' 'Usage: bundle.sh PATH_TO_DESKTOP_BINARY PATH_TO_NEW_APP_BUNDLE' >&2
     exit 2
 fi
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -56,13 +56,6 @@ install -m 755 "$mcp_source" "$app/Contents/MacOS/sonafolio-mcp"
 sign_code "$app/Contents/MacOS/sonafolio-mcp"
 python3 "$script_dir/../build-mcpb.py" --binary "$app/Contents/MacOS/sonafolio-mcp" \
     --platform darwin --version "$release_version" --output "$resources/sonafolio-claude.mcpb"
-if [ "$#" -eq 3 ]; then
-    host="$app/Contents/MacOS/sonafolio-browser-host"
-    install -m 755 "$3" "$host"
-    sign_code "$host"
-    mkdir -p "$app/Contents/Resources/browser"
-    python3 "$script_dir/../build-chrome.py" --unpacked --output "$resources/browser/chrome"
-fi
 plutil -lint "$app/Contents/Info.plist"
 sign_code "$app"
 codesign --verify --deep --strict "$app"

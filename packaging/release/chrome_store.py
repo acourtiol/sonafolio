@@ -49,12 +49,26 @@ def check_host(path, store_id):
         manifest = Path(directory) / "host.json"
         subprocess.run([path.resolve(), "--write-manifest", manifest], check=True, timeout=30)
         value = json.loads(manifest.read_bytes())
-        allowed = {f"chrome-extension://{item}/" for item in (BUNDLED_ID, store_id)}
+        allowed = {f"chrome-extension://{store_id}/"}
         origins = value["allowed_origins"]
         if (value.get("name") != "ai.sonafolio.meeting" or value.get("type") != "stdio"
                 or set(origins) != allowed or len(origins) != len(allowed)):
             raise ValueError("The native host did not produce the expected exact Chrome allowlist")
-    print("Native host name, transport and exact Chrome origins verified.")
+    # Exercise inherited pipes, including the GUI subsystem on Windows. The
+    # invalid companion command cannot start a real meeting or launch the GUI.
+    payload = b'{"companion":1,"kind":"invalid"}'
+    frame = len(payload).to_bytes(4, "little") + payload
+    for origin in [store_id, BUNDLED_ID]:
+        result = subprocess.run([path.resolve(), f"chrome-extension://{origin}/"],
+                                input=frame, capture_output=True, check=True, timeout=15)
+        if origin == BUNDLED_ID:
+            if result.stdout:
+                raise ValueError("Unpacked extension origin accepted by production host")
+        else:
+            reply = result.stdout
+            if len(reply) < 5 or int.from_bytes(reply[:4], "little") != len(reply) - 4 or json.loads(reply[4:]).get("ok") is not False:
+                raise ValueError("Native host protocol framing check failed")
+    print("Desktop host, protocol framing and exact Chrome origin verified.")
 
 
 class NoRedirect(HTTPRedirectHandler):

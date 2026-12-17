@@ -1,4 +1,4 @@
-use sonafolio_browser_bridge::{
+use crate::{
     Response, companion_origin_allowed, read_frame, transport_connect, write_host_manifest,
 };
 use std::{
@@ -6,11 +6,23 @@ use std::{
     path::Path,
 };
 
-fn main() {
+/// Run before initializing the GUI, logging, or desktop updater.
+pub fn dispatch() -> bool {
+    let Some(first) = std::env::args_os().nth(1) else {
+        return false;
+    };
+    if first != "--write-manifest" && !first.to_string_lossy().starts_with("chrome-extension://") {
+        return false;
+    }
+    host_main();
+    true
+}
+
+fn host_main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "--write-manifest") {
         if args.len() != 2 {
-            eprintln!("Usage: sonafolio-browser-host --write-manifest <new-path>");
+            eprintln!("Usage: sonafolio-desktop --write-manifest <new-path>");
             std::process::exit(2);
         }
         let result =
@@ -36,8 +48,7 @@ fn run(origin: Option<&str>) -> io::Result<()> {
     let mut output = io::stdout().lock();
     let mut launched = false;
     while let Some(bytes) = read_frame(&mut input)? {
-        let reply = if let Ok(request) =
-            serde_json::from_slice::<sonafolio_browser_bridge::companion::Request>(&bytes)
+        let reply = if let Ok(request) = serde_json::from_slice::<crate::companion::Request>(&bytes)
         {
             companion(origin.unwrap_or_default(), request, &mut launched)?
         } else {
@@ -77,7 +88,7 @@ fn capture(bytes: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 fn write_frame_bytes(output: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
-    if bytes.is_empty() || bytes.len() > sonafolio_browser_bridge::MAXIMUM_MESSAGE_BYTES {
+    if bytes.is_empty() || bytes.len() > crate::MAXIMUM_MESSAGE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Invalid reply size",
@@ -90,10 +101,10 @@ fn write_frame_bytes(output: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
 
 fn companion(
     origin: &str,
-    request: sonafolio_browser_bridge::companion::Request,
+    request: crate::companion::Request,
     launched: &mut bool,
 ) -> io::Result<Vec<u8>> {
-    use sonafolio_browser_bridge::{
+    use crate::{
         companion::{Command, ENDPOINT, Envelope},
         desktop_ipc,
     };
@@ -118,12 +129,7 @@ fn companion(
                 )
             {
                 *launched = true;
-                let exe = std::env::current_exe()?.canonicalize()?;
-                let desktop = exe.with_file_name(if cfg!(windows) {
-                    "sonafolio-desktop.exe"
-                } else {
-                    "sonafolio-desktop"
-                });
+                let desktop = std::env::current_exe()?.canonicalize()?;
                 if desktop.is_file() {
                     let child = std::process::Command::new(desktop)
                         .arg("--chrome-companion")

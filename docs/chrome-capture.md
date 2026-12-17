@@ -11,7 +11,9 @@ Sonafolio opens beside the call in Google Meet, Microsoft Teams web and Zoom Web
 
 If the panel cannot find the desktop app, open **Settings → Connections** and choose **Repair Chrome connection**. This refreshes the local registration without removing the extension or asking you to approve the same profile again. If you move the app, repair the connection. To revoke trust, choose **Disconnect trusted Chrome profiles** in Connections.
 
-For the bundled developer build, open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**. Select the folder Sonafolio copied to your clipboard. [Chrome's instructions for unpacked extensions](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
+Chrome installs and updates the companion from the Web Store. The desktop executable handles Chrome’s local connection directly. If you previously used the unpacked developer extension, install the Web Store version and connect that profile.
+
+On a Mac, Chrome grants access to the selected tab when you open the extension from the toolbar. For a separate microphone or desktop window, check **Settings → Recording & presentations** in Sonafolio. You can open the corresponding macOS privacy controls there.
 
 ## During a call
 

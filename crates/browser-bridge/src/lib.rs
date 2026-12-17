@@ -2,6 +2,7 @@
 pub mod companion;
 #[cfg(any(windows, unix))]
 pub mod desktop_ipc;
+pub mod host;
 mod transport;
 pub use transport::connect as transport_connect;
 
@@ -36,7 +37,7 @@ pub fn store_extension_id() -> &'static str {
 }
 
 fn companion_ids(store: &str) -> impl Iterator<Item = &str> {
-    [EXTENSION_ID, store].into_iter()
+    std::iter::once(store)
 }
 
 pub fn companion_origins() -> Vec<String> {
@@ -1146,12 +1147,12 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     #[test]
-    fn store_identity_is_exact_and_preserves_the_pilot_extension() {
+    fn store_identity_is_exact_and_excludes_the_pilot_extension() {
         let store_id = store_extension_id();
-        assert_eq!(
-            companion_ids(store_id).collect::<Vec<_>>(),
-            [EXTENSION_ID, store_id]
-        );
+        assert!(!companion_origin_allowed(&format!(
+            "chrome-extension://{EXTENSION_ID}/"
+        )));
+        assert_eq!(companion_ids(store_id).collect::<Vec<_>>(), [store_id]);
         assert!(companion_origin_allowed(&format!(
             "chrome-extension://{store_id}/"
         )));

@@ -144,7 +144,7 @@ jobs:
       - run: cargo +stable test --locked --workspace
       - run: python -c "import shutil; shutil.rmtree('target/debug')"
       - if: runner.os != 'Linux'
-        run: cargo +stable build --locked --release -p sonafolio-desktop -p sonafolio-browser-bridge -p sonafolio-speakers -p sonafolio-mcp
+        run: cargo +stable build --locked --release -p sonafolio-desktop -p sonafolio-speakers -p sonafolio-mcp
         env:
           SONAFOLIO_GOOGLE_CLIENT_ID: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID || '' }}
           SONAFOLIO_GOOGLE_CLIENT_SECRET: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET || '' }}
@@ -181,7 +181,7 @@ jobs:
           ./packaging/windows/verify.ps1 -Installer target/installers/Sonafolio-Windows-Setup.exe -ReleaseDirectory target/release
       - if: runner.os == 'macOS'
         run: |
-          sh packaging/macos/bundle.sh target/release/sonafolio-desktop "target/Sonafolio.app" target/release/sonafolio-browser-host
+          sh packaging/macos/bundle.sh target/release/sonafolio-desktop "target/Sonafolio.app"
           sh packaging/macos/package-velopack.sh "target/Sonafolio.app" target/Sonafolio-Velopack-osx-arm64
           "target/Sonafolio.app/Contents/MacOS/sonafolio-mcp" --help
           ditto -c -k --sequesterRsrc --keepParent "target/Sonafolio.app" target/Sonafolio-Preview-macos-arm64.zip
@@ -201,8 +201,6 @@ jobs:
           version=$(python3 packaging/release/assets.py)
           packaging/linux/build-rpm.sh "$version" target/installers
           packaging/linux/verify.sh "target/installers/sonafolio_${version}_amd64.deb" target/installers/sonafolio-*.x86_64.rpm
-      - run: python packaging/build-chrome.py --output target/Sonafolio-Chrome.zip
-      - run: python packaging/build-chrome.py --store --output target/Sonafolio-Chrome-Web-Store.zip
       - if: runner.os == 'Linux'
         run: npm test --prefix browser/chrome
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -216,8 +214,6 @@ jobs:
         with:
           name: sonafolio-preview-${{ runner.os }}
           path: |
-            target/Sonafolio-Chrome.zip
-            target/Sonafolio-Chrome-Web-Store.zip
             target/Sonafolio-Preview-*
             target/Sonafolio-Velopack-*
           if-no-files-found: error

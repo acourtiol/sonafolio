@@ -1696,6 +1696,9 @@ fn transcript_timestamp(book: &Notebook, elapsed: u64, style: TimestampStyle) ->
 }
 
 fn main() {
+    if sonafolio_browser_bridge::host::dispatch() {
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-google-oauth"))
     {
         use sonafolio_google::GoogleClient;

@@ -34,7 +34,6 @@ if ($ChannelName -and $ChannelName -notmatch '\A[A-Za-z0-9][A-Za-z0-9.-]{0,59}\z
 $channel = if ([string]::IsNullOrWhiteSpace($ChannelName)) { $runtime } else { "$ChannelName-$runtime" }
 $root = Join-Path ([IO.Path]::GetTempPath()) ("sonafolio-preview-" + [guid]::NewGuid().ToString('N'))
 $app = Join-Path $root 'Sonafolio'
-$extensionSource = Join-Path $PSScriptRoot '..\..\browser\chrome'
 
 function Assert-NativeExecutable([string] $Path, [switch] $Gui) {
     $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
@@ -56,9 +55,7 @@ function Assert-NativeExecutable([string] $Path, [switch] $Gui) {
 try {
     foreach ($required in @(
         (Join-Path $release 'sonafolio-desktop.exe'),
-        (Join-Path $release 'sonafolio-browser-host.exe'),
         (Join-Path $release 'sonafolio-mcp.exe'),
-        (Join-Path $extensionSource 'manifest.json'),
         (Join-Path $PSScriptRoot '..\..\LICENSE')
     )) {
         if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
@@ -67,11 +64,9 @@ try {
     }
 
     Assert-NativeExecutable (Join-Path $release 'sonafolio-desktop.exe') -Gui
-    Assert-NativeExecutable (Join-Path $release 'sonafolio-browser-host.exe')
     Assert-NativeExecutable (Join-Path $release 'sonafolio-mcp.exe')
     New-Item -ItemType Directory -Path $app -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $release 'sonafolio-desktop.exe') -Destination $app
-    Copy-Item -LiteralPath (Join-Path $release 'sonafolio-browser-host.exe') -Destination $app
     Copy-Item -LiteralPath (Join-Path $release 'sonafolio-mcp.exe') -Destination $app
     & python (Join-Path $PSScriptRoot '..\build-mcpb.py') --binary (Join-Path $app 'sonafolio-mcp.exe') --platform win32 --version $ReleaseVersion --output (Join-Path $app 'sonafolio-claude.mcpb')
     if ($LASTEXITCODE -ne 0) { throw "MCP extension packaging failed with exit code $LASTEXITCODE" }
@@ -79,9 +74,6 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../assets/fonts/LICENSE-DejaVu.txt') -Destination $app
     Copy-Item -Path (Join-Path $PSScriptRoot '../../assets/brand/OFL-*.txt') -Destination $app
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\LICENSE') -Destination (Join-Path $app 'LICENSE')
-    $extensionDestination = Join-Path $app 'browser\chrome'
-    & python (Join-Path $PSScriptRoot '..\build-chrome.py') --unpacked --output $extensionDestination
-    if ($LASTEXITCODE -ne 0) { throw "Chrome companion packaging failed" }
 
     $outputDirectory = Split-Path -Parent $output
     New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null

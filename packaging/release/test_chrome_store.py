@@ -106,9 +106,13 @@ class StoreReleaseTest(unittest.TestCase):
         flagged.request.assert_called_once_with("fetchStatus")
 
     def test_native_host_allowlist_is_exact(self):
-        origins = [f"chrome-extension://{value}/" for value in (BUNDLED_ID, ITEM_ID)]
+        origins = [f"chrome-extension://{ITEM_ID}/"]
 
         def generate(args, **_kwargs):
+            if "input" in _kwargs:
+                from types import SimpleNamespace
+                payload = b'{"ok":false}'
+                return SimpleNamespace(stdout=b"" if BUNDLED_ID in args[1] else len(payload).to_bytes(4, "little") + payload)
             Path(args[-1]).write_text(json.dumps({
                 "name": "ai.sonafolio.meeting", "type": "stdio", "allowed_origins": origins,
             }))
