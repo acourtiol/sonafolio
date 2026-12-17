@@ -2,6 +2,7 @@
 mod browser;
 mod capture_health;
 mod disk_space;
+pub use disk_space::available_bytes;
 mod flac;
 mod import;
 mod live;

@@ -56,7 +56,7 @@ impl DiskSpaceGuard {
 
 /// Query the available-to-current-user space for the filesystem containing `path`. If the
 /// configured recording folder has not been created yet, use its nearest existing parent.
-pub(crate) fn available_bytes(path: &Path) -> io::Result<u64> {
+pub fn available_bytes(path: &Path) -> io::Result<u64> {
     let path = existing_directory(path)?;
     platform_available_bytes(&path)
 }
