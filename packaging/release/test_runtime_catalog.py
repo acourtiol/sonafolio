@@ -8,12 +8,16 @@ import runtime_catalog as catalog
 
 
 class RuntimeCatalog(unittest.TestCase):
+    def test_rejects_standalone_mcp(self):
+        with self.assertRaisesRegex(ValueError, "built into"):
+            catalog.check({"LinuxAarch64/mcp": {}})
+
     def test_requires_full_coverage(self):
         records = {f"{target}/{component}": {
             "entry": "bin/tool", "revision": 1,
             "assets": [{"url": "https://github.com/example/tool", "bytes": 10, "sha256": "a" * 64}]}
             for target in catalog.TARGETS
-            for component in ("mcp", "speakers-pack", "media-ffmpeg", "speech-cpu", "speech-metal",
+            for component in ("speakers-pack", "media-ffmpeg", "speech-cpu", "speech-metal",
                               "assistant-metal", "assistant-cpu")}
         catalog.check(records)
         del records["WindowsAarch64/speakers-pack"]

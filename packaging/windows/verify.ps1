@@ -29,6 +29,8 @@ if (Test-Path -LiteralPath (Join-Path $current 'sonafolio-speaker-helper.exe')) 
 foreach ($name in @('browser','runtimes','models','sonafolio-browser-host.exe','sonafolio-mcp.exe','sonafolio-claude.mcpb')) {
     if (Test-Path -LiteralPath (Join-Path $current $name)) { throw "Unexpected optional component: $name" }
 }
+& python (Join-Path $PSScriptRoot '..\release\verify_mcp.py') (Join-Path $current 'sonafolio-desktop.exe')
+if ($LASTEXITCODE -ne 0) { throw 'Installed MCP handshake failed.' }
 $checker = Join-Path $PSScriptRoot '..\release\chrome_store.py'
 & python $checker check-host (Join-Path $current 'sonafolio-desktop.exe')
 if ($LASTEXITCODE -ne 0) { throw 'Installed Chrome host validation failed.' }

@@ -5,7 +5,6 @@ use serde::Serialize;
 use std::sync::Mutex;
 
 const FILE: &str = "runtime-catalog-v1.json";
-const LEGACY_KEY: Option<&str> = option_env!("SONAFOLIO_LEGACY_RUNTIME_PUBLIC_KEY");
 const KEY: Option<&str> = option_env!("SONAFOLIO_RUNTIME_PUBLIC_KEY");
 type Catalog = BTreeMap<String, Record>;
 
@@ -120,7 +119,7 @@ pub fn resolve(platform: RuntimePlatform) -> io::Result<String> {
     let mut records = Catalog::new();
     for id in github_supported_components(platform)
         .into_iter()
-        .chain(["speakers-pack", "mcp", "speech-openvino", "media-ffmpeg"])
+        .chain(["speakers-pack", "speech-openvino", "media-ffmpeg"])
         .collect::<std::collections::BTreeSet<_>>()
     {
         let special = id == "speech-openvino"
@@ -148,10 +147,10 @@ pub fn resolve(platform: RuntimePlatform) -> io::Result<String> {
     serde_json::to_string_pretty(&records).map_err(io::Error::other)
 }
 
-fn select_catalog(releases: Vec<Release>, legacy: bool) -> Option<(u64, Release)> {
+fn select_catalog(releases: Vec<Release>) -> Option<(u64, Release)> {
     releases
         .into_iter()
-        .filter(|r| !r.draft && r.prerelease == legacy)
+        .filter(|r| !r.draft && !r.prerelease)
         .filter_map(|r| {
             Some((
                 r.tag_name
@@ -164,28 +163,14 @@ fn select_catalog(releases: Vec<Release>, legacy: bool) -> Option<(u64, Release)
         .max_by_key(|(n, _)| *n)
 }
 
-// Only use the old channel if no stable catalog has been published.
-// A failed signature, malformed file or interrupted transfer must fail closed.
 fn load(key: &str, cancel: &AtomicBool) -> io::Result<Catalog> {
-    let list = |repo: &str| {
-        get_json(
-            &format!("{RELEASE_API}/acourtiol/{repo}/releases?per_page=30"),
-            API_MAX,
-            cancel,
-        )
-    };
-    let (repo, key, (revision, release)) =
-        if let Some(selected) = select_catalog(list(PACK_REPO)?, false) {
-            (PACK_REPO, key, selected)
-        } else {
-            let missing = || invalid("No published runtime catalog");
-            let legacy = LEGACY_KEY.filter(|k| !k.is_empty()).ok_or_else(missing)?;
-            (
-                "sonafolio",
-                legacy,
-                select_catalog(list("sonafolio")?, true).ok_or_else(missing)?,
-            )
-        };
+    let releases = get_json(
+        &format!("{RELEASE_API}/acourtiol/{PACK_REPO}/releases?per_page=30"),
+        API_MAX,
+        cancel,
+    )?;
+    let (revision, release) =
+        select_catalog(releases).ok_or_else(|| invalid("No published runtime catalog"))?;
     let read = |file: &str| -> io::Result<Vec<u8>> {
         let asset = release
             .assets
@@ -202,7 +187,7 @@ fn load(key: &str, cancel: &AtomicBool) -> io::Result<Catalog> {
             .ok_or_else(|| invalid("Missing catalog digest"))?;
         let tag = format!("runtime-catalog-v1-{revision}");
         let url = Url::parse(&format!(
-            "https://github.com/acourtiol/{repo}/releases/download/{tag}/{file}"
+            "https://github.com/acourtiol/{PACK_REPO}/releases/download/{tag}/{file}"
         ))
         .map_err(io::Error::other)?;
         let dest = tempfile::NamedTempFile::new()?.into_temp_path();
@@ -279,7 +264,7 @@ pub(crate) fn lookup(
 mod tests {
     use super::*;
     #[test]
-    fn stable_and_legacy_catalogs_never_mix() {
+    fn only_stable_catalogs_are_eligible() {
         let releases = || {
             [
                 (2, false, false),
@@ -298,23 +283,22 @@ mod tests {
             })
             .collect()
         };
-        assert_eq!(select_catalog(releases(), false).unwrap().0, 11);
-        assert_eq!(select_catalog(releases(), true).unwrap().0, 30);
+        assert_eq!(select_catalog(releases()).unwrap().0, 11);
     }
 
     #[test]
     fn catalog_cannot_substitute_a_helper_or_move_it_to_another_platform() {
         let platform = RuntimePlatform::MacosAarch64;
         let record = Record {
-            version: "runtime-mcp-v1-15".into(),
+            version: "runtime-speakers-v1-15".into(),
             revision: 15,
-            entry: "bin/sonafolio-mcp".into(),
+            entry: "bin/sonafolio-speaker-helper".into(),
             upstream: None,
             ids: vec![61],
             assets: vec![crate::components::Asset {
                 url: concat!(
-                    "https://github.com/acourtiol/sonafolio/releases/download/",
-                    "runtime-mcp-v1-15/sonafolio-mcp-v1-macos-arm64.tar.gz"
+                    "https://github.com/acourtiol/sonafolio-runtimes/releases/download/",
+                    "runtime-speakers-v1-15/sonafolio-speakers-v1-macos-arm64.tar.gz"
                 )
                 .into(),
                 sha256: "ad".repeat(32),
@@ -323,19 +307,22 @@ mod tests {
         };
         let wire = serde_json::to_string(&record).unwrap();
         let recovered: Record = serde_json::from_str(&wire).unwrap();
-        assert_eq!(recovered.offer(platform, "mcp").unwrap().bytes(), 81);
+        assert_eq!(
+            recovered.offer(platform, "speakers-pack").unwrap().bytes(),
+            81
+        );
         assert!(
             record
                 .clone()
-                .offer(RuntimePlatform::LinuxAarch64, "mcp")
+                .offer(RuntimePlatform::LinuxAarch64, "speakers-pack")
                 .is_err()
         );
-        assert!(record.clone().offer(platform, "speakers-pack").is_err());
+        assert!(record.clone().offer(platform, "mcp").is_err());
         let mut tampered = record.clone();
-        tampered.entry = "../sonafolio-mcp".into();
-        assert!(tampered.offer(platform, "mcp").is_err());
+        tampered.entry = "../sonafolio-speaker-helper".into();
+        assert!(tampered.offer(platform, "speakers-pack").is_err());
         let mut tampered = record;
         tampered.assets[0].url = tampered.assets[0].url.replace("acourtiol", "other");
-        assert!(tampered.offer(platform, "mcp").is_err());
+        assert!(tampered.offer(platform, "speakers-pack").is_err());
     }
 }

@@ -15,7 +15,7 @@ docker_args=(
     --volume "$toolchain:/toolchain:ro"
     --env "BUILD_UID=$(id -u)" --env "BUILD_GID=$(id -g)"
     --env CARGO_INCREMENTAL --env SONAFOLIO_GOOGLE_CLIENT_ID --env SONAFOLIO_GOOGLE_CLIENT_SECRET
-    --env SONAFOLIO_CHROME_STORE_ID --env SONAFOLIO_RUNTIME_PUBLIC_KEY --env SONAFOLIO_LEGACY_RUNTIME_PUBLIC_KEY
+    --env SONAFOLIO_CHROME_STORE_ID --env SONAFOLIO_RUNTIME_PUBLIC_KEY
 )
 docker run "${docker_args[@]}" "${SONAFOLIO_LINUX_BUILD_IMAGE:-ubuntu:24.04}" bash -es <<'CONTAINER'
 dependencies=(
@@ -33,6 +33,7 @@ builder=(
 "${builder[@]}" bash -es <<'BUILD'
 cargo build --locked --release -p sonafolio-desktop
 
+python3 packaging/release/verify_mcp.py target/release/sonafolio-desktop
 python3 packaging/release/chrome_store.py check-host target/release/sonafolio-desktop
 
 BUILD

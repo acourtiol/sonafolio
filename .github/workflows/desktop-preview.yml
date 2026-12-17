@@ -23,7 +23,6 @@ permissions:
 env:
   SONAFOLIO_UPDATE_PUBLIC_KEY: ${{ vars.SONAFOLIO_RUNTIME_PUBLIC_KEY }}
   SONAFOLIO_RUNTIME_PUBLIC_KEY: ${{ vars.SONAFOLIO_STABLE_RUNTIME_PUBLIC_KEY }}
-  SONAFOLIO_LEGACY_RUNTIME_PUBLIC_KEY: ${{ vars.SONAFOLIO_RUNTIME_PUBLIC_KEY }}
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
@@ -193,6 +192,7 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent "target/Sonafolio.app" target/Sonafolio-Preview-macos-arm64.zip
           python3 packaging/macos/prepare-update.py target/Sonafolio-Velopack-osx-arm64 target/update-macos
           target/update-macos/Sonafolio.app/Contents/MacOS/sonafolio-desktop --verify-update-key "$SONAFOLIO_UPDATE_PUBLIC_KEY"
+          python3 packaging/release/verify_mcp.py target/update-macos/Sonafolio.app/Contents/MacOS/sonafolio-desktop
           sh packaging/macos/package-dmg.sh target/update-macos/Sonafolio.app target/installers/Sonafolio-macOS-Apple-Silicon.dmg
       - if: runner.os == 'Linux'
         name: Build Linux binaries for Ubuntu 24.04 and later
@@ -295,10 +295,6 @@ jobs:
               ["sonafolio-speech-cpu-macos-arm64.tar.gz",
                "sonafolio-speech-metal-macos-arm64.tar.gz",
                "sonafolio-speech-coreml-macos-arm64.tar.gz"])
-            and provisionable("^runtime-mcp-v1-[0-9]+$";
-              ["sonafolio-mcp-v1-linux-x64.tar.gz", "sonafolio-mcp-v1-windows-x64.tar.gz",
-               "sonafolio-mcp-v1-linux-arm64.tar.gz", "sonafolio-mcp-v1-windows-arm64.tar.gz",
-               "sonafolio-mcp-v1-macos-arm64.tar.gz"])
             and provisionable("^runtime-speakers-v1-[0-9]+$";
               ["sonafolio-speakers-v1-linux-x64.tar.gz",
                "sonafolio-speakers-v1-linux-arm64.tar.gz", "sonafolio-speakers-v1-windows-arm64.tar.gz",

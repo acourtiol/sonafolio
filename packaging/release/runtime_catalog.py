@@ -15,8 +15,10 @@ TARGETS = ["LinuxX86_64", "LinuxAarch64", "WindowsX86_64", "WindowsAarch64", "Ma
 
 
 def check(records):
+    if any(key.endswith("/mcp") for key in records):
+        raise ValueError("MCP is built into the desktop")
     for platform in TARGETS:
-        minimum = ["mcp", "speakers-pack", "media-ffmpeg", "speech-cpu"]
+        minimum = ["speakers-pack", "media-ffmpeg", "speech-cpu"]
         minimum.append("assistant-metal" if platform == "MacosAarch64" else "assistant-cpu")
         if platform == "MacosAarch64":
             minimum.append("speech-metal")
@@ -101,7 +103,14 @@ def main():
         return
     if not private:
         raise ValueError("Missing SONAFOLIO_RUNTIME_SIGNING_KEY")
-    records = old.copy()
+    # Retire the separate MCP package. Re-mirror the initial catalog's upstream
+    # archives so that removing its obsolete MCP references cannot strand clients.
+    records = {k: v for k, v in old.items() if not k.endswith("/mcp")}
+    if len(records) != len(old):
+        for record in records.values():
+            for asset in record["assets"]:
+                if "upstream_url" in asset:
+                    asset["url"] = asset.pop("upstream_url")
     for path in sorted(Path("resolved").glob("*.json")):
         for key, record in json.loads(path.read_bytes()).items():
             if key not in old or record["revision"] > old[key]["revision"]:

@@ -957,7 +957,6 @@ struct Spec {
 }
 enum AssetPattern {
     MacRuntime(&'static str),
-    Mcp(&'static str),
     SpeakerPack(&'static str),
     VersionedFastFlow,
     LinuxFastFlow,
@@ -984,11 +983,6 @@ enum EntryPattern {
 impl Spec {
     fn assets_for(&self, tag: &str) -> Vec<String> {
         match self.assets {
-            AssetPattern::Mcp(platform) => self
-                .revision_for(tag)
-                .map(|_| format!("sonafolio-mcp-v1-{platform}.tar.gz"))
-                .into_iter()
-                .collect(),
             AssetPattern::SpeakerPack(platform) => self
                 .revision_for(tag)
                 .map(|_| format!("sonafolio-speakers-v1-{platform}.tar.gz"))
@@ -1070,16 +1064,14 @@ impl Spec {
     }
     fn revision_for(&self, tag: &str) -> Option<u64> {
         match self.assets {
-            AssetPattern::MacRuntime(_) | AssetPattern::SpeakerPack(_) | AssetPattern::Mcp(_) => {
-                tag.strip_prefix(match self.assets {
-                    AssetPattern::Mcp(_) => "runtime-mcp-v1-",
+            AssetPattern::MacRuntime(_) | AssetPattern::SpeakerPack(_) => tag
+                .strip_prefix(match self.assets {
                     AssetPattern::SpeakerPack(_) => "runtime-speakers-v1-",
                     _ => "runtime-macos-v1-",
                 })?
                 .parse::<u64>()
                 .ok()
-                .filter(|revision| *revision > 0)
-            }
+                .filter(|revision| *revision > 0),
 
             AssetPattern::LlamaWindows(_)
             | AssetPattern::LlamaVulkan
@@ -1254,7 +1246,7 @@ fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
             });
         }
     }
-    if matches!(id, "speakers-pack" | "mcp") {
+    if id == "speakers-pack" {
         let (platform, entry) = match platform {
             RuntimePlatform::LinuxX86_64 => ("linux-x64", "bin/sonafolio-speaker-helper"),
             RuntimePlatform::LinuxAarch64 => ("linux-arm64", "bin/sonafolio-speaker-helper"),
@@ -1267,18 +1259,8 @@ fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
         return Some(Spec {
             owner: "acourtiol",
             repo: PACK_REPO,
-            assets: if id == "mcp" {
-                AssetPattern::Mcp(platform)
-            } else {
-                AssetPattern::SpeakerPack(platform)
-            },
-            entry: EntryPattern::Fixed(if id != "mcp" {
-                entry
-            } else if platform.starts_with("windows") {
-                "bin/sonafolio-mcp.exe"
-            } else {
-                "bin/sonafolio-mcp"
-            }),
+            assets: AssetPattern::SpeakerPack(platform),
+            entry: EntryPattern::Fixed(entry),
         });
     }
     if platform == RuntimePlatform::MacosAarch64 {
@@ -1628,20 +1610,13 @@ fn validate_update(u: &RuntimeUpdate) -> io::Result<()> {
                     spec.assets,
                     AssetPattern::MacRuntime(_)
                         | AssetPattern::SpeakerPack(_)
-                        | AssetPattern::Mcp(_)
                         | AssetPattern::LlamaUnslothRocm(..)
                 ) || (a.url.host_str() == Some("github.com")
-                    && (a.url.path()
+                    && a.url.path()
                         == format!(
                             "/{}/{}/releases/download/{}/{}",
                             spec.owner, spec.repo, u.version, name
                         )
-                        || (spec.repo == PACK_REPO
-                            && a.url.path()
-                                == format!(
-                                    "/acourtiol/sonafolio/releases/download/{}/{}",
-                                    u.version, name
-                                )))
                     && a.url.query().is_none()
                     && a.url.fragment().is_none()))
                 && (!matches!(
@@ -2315,7 +2290,7 @@ mod tests {
             }],
             entry: "bin/whisper-cli".into(),
         };
-        assert!(validate_update(&update).is_ok());
+        assert!(validate_update(&update).is_err());
         update.assets[0].url.set_path(&format!(
             "/acourtiol/{PACK_REPO}/releases/download/{version}/{name}"
         ));
