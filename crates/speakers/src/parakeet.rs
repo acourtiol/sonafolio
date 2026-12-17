@@ -559,19 +559,19 @@ mod tests {
         );
         assert_eq!(
             std::mem::offset_of!(super::OfflineRecognizerConfig, lm),
-            512
-        );
-        assert_eq!(
-            std::mem::offset_of!(super::OfflineRecognizerConfig, decoding_method),
             528
         );
         assert_eq!(
+            std::mem::offset_of!(super::OfflineRecognizerConfig, decoding_method),
+            544
+        );
+        assert_eq!(
             std::mem::offset_of!(super::OfflineRecognizerConfig, homophone),
-            584
+            600
         );
         assert_eq!(
             std::mem::offset_of!(super::OfflineRecognizerConfig, ctc_fst),
-            608
+            624
         );
         assert_eq!(
             std::mem::offset_of!(super::OfflineModelConfig, transducer),
