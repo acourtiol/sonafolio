@@ -41,6 +41,10 @@ pub(crate) struct Theme {
     pub on_action: String,
     pub selected: String,
     pub danger: String,
+    pub sidebar: String,
+    pub recording: String,
+    pub action_hover: String,
+    pub warning: String,
 }
 
 pub(crate) fn definition() -> &'static Definition {
@@ -63,6 +67,41 @@ pub(crate) fn icon(name: &str) -> &'static [u8] {
 mod tests {
     use super::*;
     use crate::companion::view::Tab;
+
+    #[test]
+    fn text_colors_remain_readable_across_shared_surfaces() {
+        fn luminance(value: &str) -> f64 {
+            let linear = |i| {
+                let channel = f64::from(u8::from_str_radix(&value[i..i + 2], 16).unwrap()) / 255.;
+                if channel <= 0.04045 {
+                    channel / 12.92
+                } else {
+                    ((channel + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5)
+        }
+        let check = |a: &str, b: &str| {
+            let x = luminance(a) + 0.05;
+            let y = luminance(b) + 0.05;
+            assert!(x.max(y) / x.min(y) >= 4.5, "{a} against {b}");
+        };
+        let colors = &definition().colors;
+        for theme in [&colors.light, &colors.dark] {
+            for surface in [
+                &theme.canvas,
+                &theme.sidebar,
+                &theme.surface,
+                &theme.selected,
+            ] {
+                for text in [&theme.ink, &theme.muted, &theme.action] {
+                    check(text, surface);
+                }
+            }
+            check(&theme.on_action, &theme.action);
+            check(&theme.on_action, &theme.action_hover);
+        }
+    }
 
     #[test]
     fn shared_companion_assets_match_the_native_controls() {
@@ -96,6 +135,10 @@ mod tests {
                 &theme.on_action,
                 &theme.selected,
                 &theme.danger,
+                &theme.recording,
+                &theme.sidebar,
+                &theme.action_hover,
+                &theme.warning,
             ] {
                 assert!(value.starts_with('#') && value.len() == 7);
                 let _ = color(value);

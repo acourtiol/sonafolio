@@ -1,5 +1,5 @@
 //! Preferences and resolved colors for the desktop interface.
-use gpui::{App, Context, Global, Rgba, Subscription, WindowAppearance, rgb};
+use gpui::{App, Context, Global, Rgba, Subscription, WindowAppearance};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -169,6 +169,8 @@ pub(super) struct Palette {
     pub selected: Rgba,
     pub warning: Rgba,
     pub danger: Rgba,
+    pub sidebar: Rgba,
+    pub recording: Rgba,
 }
 
 impl UiTheme {
@@ -199,10 +201,12 @@ impl UiTheme {
             surface: color(&theme.surface),
             border: color(&theme.line),
             accent: color(&theme.action),
-            accent_hover: rgb(if dark { 0xffba97 } else { 0x823321 }),
+            accent_hover: color(&theme.action_hover),
             on_accent: color(&theme.on_action),
             selected: color(&theme.selected),
-            warning: rgb(if dark { 0xf5b88d } else { 0x89452e }),
+            warning: color(&theme.warning),
+            sidebar: color(&theme.sidebar),
+            recording: color(&theme.recording),
             danger: color(&theme.danger),
         }
     }
