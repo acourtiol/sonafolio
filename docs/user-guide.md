@@ -4,7 +4,7 @@ This guide covers the main ways to record, review, and share a meeting. For inst
 
 ## Your first meeting
 
-Choose **Try a bilingual sample** to explore the reader. Choose **New recording** to create a private notepad, add a title, check the selected audio source, and start recording. Give Sonafolio access to your microphone or system audio when your operating system asks.
+Choose **New recording** to create a private notepad, add a title, check the selected audio source, and start recording. Give Sonafolio access to your microphone or system audio when your operating system asks.
 
 The recommended setup selects transcription and assistant models for the computer. Choose **Advanced options** to review individual downloads, languages, and recording sources. The **Test microphone** check shows input levels and does not save audio.
 
@@ -13,6 +13,22 @@ Choose **Transcription language** in recording setup or advanced onboarding. Use
 Use **Output language** in the assistant panel to choose the language of a summary or recap. **Follow transcript language** is the default. Writing quality depends on the selected assistant model and language.
 
 Recordings and transcripts are saved in your local library. A new library starts in the Sonafolio folder in your home directory. You can open a different library from the app. Disk encryption depends on your operating system and storage settings.
+
+Open **Settings → General → What affects my meetings?** to review your name, spelling choices, saved voices, audio retention and connections. Your name and voice samples are separate. Changing the global vocabulary affects all meetings on this computer.
+
+## Write and review notes
+
+During recording, write in the private notepad. The bottom controls show the active audio source and let you pause or stop. Open **Recording options** to change the source. When live captions are available, choose **Transcript** to read along.
+
+After saving, **Notes** shows your private notes alongside decisions, actions and any recap draft. In a narrow window, switch between **Private notes** and **Recap**. Choose **View source** to see a transcript excerpt beside a claim. Use **Check transcript** to see the full exchange or **Play from here** if you kept audio. **Return to recap** takes you back to the excerpt. **Ask about this** starts an editable question about this meeting. You can remove the quoted text before submitting. An unlinked time may have more than one matching speaker or no available transcript.
+
+| Desktop shortcut | Action |
+| --- | --- |
+| Ctrl+Shift+T | Toggle the live transcript, or switch between saved notes and transcript |
+| Ctrl+Shift+P | Pause or resume capture |
+| Ctrl+Shift+L | Collapse or expand the sidebar on a wide window |
+
+On macOS use Command in place of Ctrl. The sidebar also collapses when you select the Sonafolio mark.
 
 ## Agenda and Calendar
 
@@ -26,15 +42,25 @@ You can also choose **Use a calendar link** to subscribe with a private iCalenda
 
 Sonafolio can capture a microphone and system audio. On Linux, system audio uses the default PulseAudio or PipeWire-Pulse monitor. The recording setup lets you choose **Microphone only**, **System audio**, **Chrome meeting tab**, **Teams desktop**, or another app when that source is supported. Check the source before recording because system audio can include notifications and other apps.
 
+With live captions enabled, the recording screen and companion show provisional labels when the local voice matcher is available. The microphone uses your configured name. On the meeting track, several short voice samples can support the same label. If no single voice covers at least 60% of a caption, you see the audio source. Check names after the meeting, especially with overlapping speech or a shared microphone.
+
 Use the notepad while recording. Mark decisions, actions, questions, or bookmarks as they come up. The recording screen shows separate input levels. Select the microphone to mute or unmute it. A red microphone with a slash shows that Sonafolio has muted the input. Select the pause bars to pause, the triangle to resume, or the square to stop and save. On Windows and macOS, the notification area or menu bar keeps recording controls available when the main window is closed.
 
 Choose **Collapse console** for floating captions and recording controls. Use **Settings → Audio retention** to keep FLAC or WAV audio, or choose **Transcript only** to keep text. Transcript-only recording needs a local transcription model. Imported source files are always retained.
+
+If you requested transcription and the model is unavailable, Sonafolio can start recording with audio retention enabled. Look for the warning and check the input meters. After saving, a missing transcript is queued locally. Complete model setup in the same library. Keep the original version unedited for automatic recovery. If you chose audio only, cancelled transcription, or have an older recording, use **Re-transcribe** yourself.
 
 For slides, use **Presentation capture** on Windows or macOS to select part of a meeting window. Sonafolio saves changed frames with the recording. Open **Presentations** to browse the captured images, read recognized text, and jump to the corresponding transcript.
 
 ## Review and organize
 
-Open a completed notebook to read and correct the transcript. You can add or split lines, change speakers, and create another transcript version from retained audio. Use a timestamp to return to the recording.
+If playback stops after a device disconnects, choose **Audio output** and select an available device. You can also export the audio to check it in another player. A playback error alone does not establish that the saved recording is damaged.
+
+Open a completed notebook to read and correct the transcript. You can add or split lines and change speakers. Choose **Re-transcribe** to create another transcript version from retained audio. A newly downloaded compatible model appears in the open picker. The job shows its current stage and a percentage when the engine reports progress. Cancel to keep reviewing the existing version. Use a timestamp to return to the recording.
+
+**Settings → Recording → Improve the transcript after each meeting** enables a second local pass when you retain audio and a distinct higher-quality model qualifies on your device. It defaults on when no preference has been saved. Existing choices are preserved. Run **Test transcription on this computer** after installing models. The automatic pass keeps the original transcript and skips notebooks with existing edits or alternate versions.
+
+With automatic speaker detection enabled, Sonafolio analyzes retained speech tracks after transcription. This full pass can revise the provisional speaker groups. Automatic recaps wait for queued speaker analysis and slide text, then read the updated notebook. If a recognizer fails, the recap can use the remaining evidence. Select the languages you use in **Review this device's setup** and check the recommendations for live and final transcription.
 
 Use **Session details** to change the title or description. Use **People** to listen to a speaker sample and review proposed names. Choose **Remember this voice** to use a name in future meetings. [Speaker name checks](voice-qualification.md)
 
@@ -44,23 +70,29 @@ When a decision replaces an earlier one, open **Notebook moments** and choose **
 
 Use **Import transcript** for timed SRT and WebVTT, text, Markdown, or supported transcript JSON. Select several files to see a result for each one. Open Granola CSV and iCalendar files individually to choose what to import. Media import saves the original file and prepares audio for playback and transcription.
 
+## Teach Sonafolio a spelling
+
+Edit a transcript line and choose **Save and review spelling**. Review the proposed changes, then choose a collection for project-specific terms or this computer for words you use across libraries. Use **Prefer this spelling** for ambiguous acronyms. A replacement rule can change other occurrences of the same words. Choose **Save spellings** to confirm.
+
+You can revise or remove terms in the vocabulary editor. Compatible transcription engines receive preferred spellings. Summaries, recaps and automatic meeting prep receive a short list of approved spellings found in the selected evidence. These choices do not train a model or rewrite existing drafts. Regenerate a draft to use new feedback.
+
 ## Prepare, summarize, and search
 
-Sonafolio can prepare a brief from a calendar event and selected local notebooks. With a local assistant installed, the app prepares a private recap after the transcript is ready. Open **Review drafts** to check a cited passage and mark it as an action, decision, or question. **Meeting timeline** brings speech, slides, and marked moments together. You can also ask questions about a notebook or collection and write summaries.
+Sonafolio can prepare a brief from a calendar event using related meetings and imported material in the current library. Open source references to check the matches. Switch to **selected meetings only** to restrict the brief. Prepare offline using previously saved information. Refreshing Calendar or Drive requires a connection. With a local assistant installed, the app prepares a private recap after the transcript is ready. Open **Review drafts** to check a cited passage and mark it as an action, decision, or question. Choosing a revision for this transcript changes the draft shown in Notes. **Use for this meeting series** remembers the template for future recaps in that calendar series. Reset the series default to remove that preference. When a previous outline is available, review the headings and choose **Use the standard outline for the next draft only** to skip them once.
 
-For an OpenAI-compatible remote assistant, open **Settings → Remote assistant**, add the server address and optional model or key, then choose **Use remote assistant**. Sonafolio names the destination and notebook material before it sends a request. API keys stay in the operating system's credential store.
+**Meeting timeline** brings speech, slides, and marked moments together. You can also ask questions about a notebook or collection and write summaries.
 
-You can configure a separate server for retained audio under **Settings → Remote re-transcription**. In **Re-transcribe**, select **Remote server** when you want to send audio to it. Recording, live captions, and related-passage search use local engines.
-
-**Related passages** and **Ask library** can search the current local library. In **Search meetings**, use **Import a document…** to add a text PDF, Markdown, or plain-text file. Search results open the matching page. Select up to six pages for a question, then enter it under **Ask about selected pages**. You can select pages across different searches and open the source page beside each answer. This uses the local assistant. Use **Save this search** to rerun the same words and filters. Search indexes and models stay on this computer. Collection access limits which recordings external MCP tools can read.
+**Related passages** and **Ask library** can search the current local library. In **Search meetings**, use **Import a document…** to add a text PDF, Word document (.docx), PowerPoint presentation (.pptx), Markdown, or plain-text file. Search results open the matching page. Select up to six pages for a question, then enter it under **Ask about selected pages**. You can select pages across different searches and open the source page beside each answer. This uses the local assistant. Use **Save this search** to rerun the same words and filters. Search indexes and models stay on this computer. Collection access limits which recordings external MCP tools can read.
 
 ## Share and move notebooks
 
-Choose **Share minutes** in a notebook to select a summary, marked moments, transcript quotes, or slide text. The preview shows what goes into the clipboard or file. Choose HTML for a file the recipient can open in a browser, or use Word, PDF, Markdown, or plain text. If you have connected a shared folder, use **Advanced sharing → Save HTML to shared folder** to save one reviewed revision there. Include private notes only when you want the recipient to read them.
+Open **Share & export** for export options. Choose **Export transcript** to save the version you are viewing, with its corrections and speaker labels. Use **Export audio** to save a retained microphone or meeting track as FLAC or WAV. Choose **Prepare minutes**. When available, the transcript summary starts selected. You can deselect it and choose individual lines from the current recap, marked moments, transcript quotes or slide text. Including private notes adds the entire notes field. The preview shows what goes into the clipboard or file. Choose HTML for a file the recipient can open in a browser, or use Word, PDF, Markdown, or plain text. If you have connected a shared folder, use **Advanced sharing → Save HTML to shared folder** to save one reviewed revision there. **Open email draft** opens your mail app. For long messages, Sonafolio asks before replacing your clipboard. Paste the copied minutes into the draft and check the recipients before sending. A full backup includes private notes even if you excluded them from minutes.
 
-Use **Full notebook backup** and **Restore backup** to move a notebook with its retained media, transcript versions, notes, and revisions. The backup verifies file checksums and preserves the meeting ID.
+In **Notes** or **Transcript**, choose **Export transcript** to save the version you are viewing, including corrections and speaker labels. Choose **Export audio** to save the microphone or meeting track in its original FLAC or WAV format. Open **Session archive** for a ZIP of the session files. Use **Full notebook backup** and **Restore backup** to move a notebook with its retained media, transcript versions, notes, and revisions. The backup verifies file checksums and preserves the meeting ID.
 
-On Windows and macOS, choose a dedicated folder synced by Google Drive for desktop under **Settings → Shared notebooks**. Open a completed notebook, choose **Publish to shared folder**, then open the same folder on another computer and choose **Get a local working copy**. Check the folder's sharing permissions before publishing. Keep the active recording library on a local disk.
+On Windows and macOS, choose a dedicated folder synced by Google Drive for desktop under **Settings → Shared notebooks**. If playback stops after a device disconnects, choose **Audio output** and select an available device. You can also export the audio to check it in another player. A playback error alone does not establish that the saved recording is damaged.
+
+Open a completed notebook, choose **Publish to shared folder**, then open the same folder on another computer and choose **Get a local working copy**. Check the folder's sharing permissions before publishing. Keep the active recording library on a local disk.
 
 Open a shared revision and use **Revision feedback** to leave a comment about that copy. Anyone with access to the shared folder can read it. Use **Refresh** to pick up new comments.
 
@@ -70,7 +102,7 @@ On Linux, save a full backup ZIP and transfer it with the Drive website in your 
 
 ## Meeting companion
 
-Starting a desktop recording opens **Meeting companion** by default. Keep browsing your notebooks or Agenda in the main window. Closing the companion leaves capture running. Reopen it from the recording bar or tray. Move the window beside your call and use **Hide content** when sharing your display. Windows and macOS can keep the companion on top.
+Starting a desktop recording opens **Meeting companion** by default. Keep browsing your notebooks or Agenda in the main window. Closing the companion leaves capture running. Reopen it from the recording bar or tray. Move the window beside your call and use **Hide content** when sharing your display. The companion stays above ordinary windows on Mac and Windows. On Mac, choose **Mini companion** from the menu bar before or during a recording to hide meeting content. Use **Show content** to return to the full companion. During recording, the mini view includes microphone, pause, and stop controls.
 
 Use **Notes**, **Prep**, **Transcript**, **Summary**, and **Ask** while the call is visible. The transcript and assistant run on your device. Summary catches up from captured speech and refreshes while you view it. Open a timestamp to see the source. Stop saves the meeting to your local library.
 

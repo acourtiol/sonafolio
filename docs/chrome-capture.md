@@ -21,6 +21,8 @@ For the bundled developer build, open `chrome://extensions`, enable **Developer 
 - Use **Pause** or **Stop and save** from the panel or desktop. Leaving, navigating, reloading or closing the meeting tab also ends tab capture. When tab capture ends independently, check the recording state in Sonafolio. The microphone can keep recording, and only an explicit source change can widen capture to other computer audio.
 - Choose your headset under **Audio output** if the system output is wrong. Chrome may ask for temporary device access to list outputs. If the headset disconnects, tab capture stops unless you allowed the system default output to take over.
 
+Closing the side panel leaves capture running. If you see a note conflict or an unsaved draft, choose **Copy my draft** before switching meetings. Check the save status separately from the audio indicators.
+
 The transcript and assistant require installed local models. Follow the setup action if either is unavailable. You can continue taking notes while the recorder and the assistant catch up. Older compatible desktop builds open the classic capture window, where you approve each tab and keep that capture window open.
 
 The panel shows separate statuses for your microphone and the meeting audio. If either signal is interrupted while people are speaking, check that source. Use **Reconnect tab** when Chrome loses access to the meeting audio.

@@ -12,11 +12,11 @@ Sonafolio is a free, MIT-licensed desktop notebook for meetings. Record locally,
 ## Try Sonafolio
 
 1. When a tagged installer release is available, download it for your computer and follow the [installation guide](docs/install.md).
-2. Choose **Try a bilingual sample** to explore the app. You can do this before downloading any models.
+2. Review the recommended local models and recording source during setup.
 3. Choose **New recording**, write a title, check the selected audio source, and start when the meeting is ready.
 4. Review the transcript and mark actions, decisions, and questions. See the [user guide](docs/user-guide.md) for recording, sharing, and integrations.
 
-Recordings, transcripts, notes, and remembered voices stay on your computer by default. Local transcription and the assistant use models installed on that computer. Connecting a remote service or sharing a file sends information only after you choose that feature.
+Recordings, transcripts, notes, and remembered voices stay on your computer by default. Local transcription and the assistant use models installed on that computer. You control which notebooks and excerpts you share with other people and external tools.
 
 ## Google Calendar and Drive
 

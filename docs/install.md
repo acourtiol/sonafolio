@@ -1,6 +1,6 @@
 # Install Sonafolio
 
-Choose your computer's installer from the [Sonafolio home page](https://sonafolio.acourtiol.com/) when a compatible desktop release is available. You can also download it from [Sonafolio releases](https://github.com/acourtiol/sonafolio/releases). Sonafolio does not require an app account. If the home page does not show installers yet, use the sample and come back to this guide later.
+Choose your computer's installer from the [Sonafolio home page](https://sonafolio.acourtiol.com/) when a compatible desktop release is available. You can also download it from [Sonafolio releases](https://github.com/acourtiol/sonafolio/releases). Sonafolio does not require an app account.
 
 | Computer | Package |
 | --- | --- |
@@ -8,6 +8,14 @@ Choose your computer's installer from the [Sonafolio home page](https://sonafoli
 | Windows 11, x64 | `Sonafolio-VERSION-windows-x64.exe` |
 | Ubuntu 24.04 or compatible x86-64 Linux | `sonafolio_VERSION_amd64.deb` |
 | Fedora 44 or compatible x86-64 Linux | `sonafolio-VERSION-1.x86_64.rpm` |
+
+### Native ARM64 previews
+
+The **Native ARM64 desktop preview** workflow builds a Windows 11 installer and
+portable ZIP, an `arm64` DEB for Ubuntu 24.04 and compatible systems, and an
+`aarch64` RPM for Fedora 44 and compatible systems. These CI artifacts check the
+native binaries and package installation. Physical device qualification is
+tracked per accelerator and workload.
 
 ## macOS
 
@@ -46,13 +54,11 @@ Linux Calendar connections use Secret Service. Start and unlock a desktop keyrin
 
 ## First use
 
-Choose **Try the sample** on first launch to explore a bilingual meeting without downloading models. Review the notebook, transcript, and example decisions before deciding to set up recording.
+On first launch, Sonafolio checks your computer and shows the combined download size for transcription and the local assistant before you start. Setup selects models for transcription, meeting preparation, summaries, and questions. Choose **Advanced options** to review individual downloads or adjust transcription settings. **Connections and name** is optional. [Local engines and models](local-engines.md)
 
-When you are ready, choose **Download and open sample** on first launch, or open recording setup from the sample. Sonafolio checks your computer and shows the combined download size for transcription and the local assistant before you start. Setup selects models for transcription, meeting preparation, summaries, and questions. Choose **Advanced options** to review individual downloads or adjust transcription settings. **Connections and name** is optional. [Local engines and models](local-engines.md)
+Joining a call now? Choose **Open recording setup** while the device check runs. Check the audio source and retention before pressing Start. If transcription is unavailable, you need to keep the audio to transcribe later. In **Settings**, choose English or French for the interface and light or dark appearance. Both follow your system by default.
 
-When the sample opens, review the recording source before recording a real meeting. In **Settings**, choose English or French for the interface and light or dark appearance. Both follow your system by default.
-
-Open **Today** for recent meetings and your next recording. During a recording, use the private notepad and mark actions, decisions, questions, or bookmarks. Afterward, review the transcript and use **Share minutes** to choose what to export.
+Open **Today** for recent meetings and your next recording. During a recording, use the private notepad and mark actions, decisions, questions, or bookmarks. Afterward, review the transcript and use **Prepare minutes** to choose what to export.
 
 In a desktop release with Google Calendar enabled, open **Settings → Connections** and choose **Connect Google Calendar**. Sonafolio requests read-only access to events on calendars you own. You can also add a calendar link in Agenda. To use Google Drive, choose a dedicated synced folder in **Settings → Shared notebooks** on Windows or macOS. On Linux, save a full backup ZIP and transfer it through the Drive website. [Calendar connection guide and release status](https://sonafolio.acourtiol.com/#calendar) · [Drive setup](https://sonafolio.acourtiol.com/#drive)
 
