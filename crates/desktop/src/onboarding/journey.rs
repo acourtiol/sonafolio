@@ -20,6 +20,7 @@ pub(crate) struct Progress {
     language: LanguagePreference,
     priority: Priority,
     audio: AudioPreference,
+    refinement: Option<bool>,
 }
 
 impl Onboarding {
@@ -30,16 +31,18 @@ impl Onboarding {
             language: self.language,
             priority: self.priority,
             audio: self.meeting_audio,
+            refinement: Some(self.refine_after_recording),
         }
     }
 
-    pub(crate) fn resume(progress: &Progress) -> Self {
+    pub(crate) fn resume(progress: &Progress, fallback: bool) -> Self {
         Self {
             step: progress.step,
             name: progress.name.clone(),
             language: progress.language,
             priority: progress.priority,
             meeting_audio: progress.audio,
+            refine_after_recording: progress.refinement.unwrap_or(fallback),
             ..Self::default()
         }
     }
@@ -59,6 +62,7 @@ impl Reader {
         self.onboarding = Some(Onboarding {
             return_to_workspace: true,
             language: current.speech_language,
+            refine_after_recording: self.recording.refine_after_recording,
             priority: current.speech_priority,
             meeting_audio: self.recording.default_meeting_audio(),
             ..Onboarding::default()
@@ -195,9 +199,23 @@ mod tests {
     fn new_and_legacy_welcome_profiles_start_with_device_setup() {
         assert!(Onboarding::default().device_step());
         let progress = serde_json::from_str(r#"{"step":"welcome","name":"Alex"}"#).unwrap();
-        let draft = Onboarding::resume(&progress);
+        let draft = Onboarding::resume(&progress, true);
+        assert!(draft.refine_after_recording);
         assert!(draft.device_step());
         assert_eq!(draft.name.as_deref(), Some("Alex"));
+    }
+
+    #[test]
+    fn refinement_round_trips_independently_of_the_previous_default() {
+        for value in [true, false] {
+            let draft = Onboarding {
+                refine_after_recording: value,
+                ..Default::default()
+            };
+            let json = serde_json::to_string(&draft.progress()).unwrap();
+            let restored = Onboarding::resume(&serde_json::from_str(&json).unwrap(), !value);
+            assert_eq!(restored.refine_after_recording, value);
+        }
     }
 
     #[test]
@@ -209,7 +227,8 @@ mod tests {
             ..Onboarding::default()
         };
         let json = serde_json::to_string(&draft.progress()).unwrap();
-        let restored = Onboarding::resume(&serde_json::from_str(&json).unwrap());
+        let restored = Onboarding::resume(&serde_json::from_str(&json).unwrap(), true);
+        assert!(!restored.refine_after_recording);
         assert!(restored.step == Step::Connections);
         assert_eq!(restored.name.as_deref(), Some(""));
         assert_eq!(restored.meeting_audio, AudioPreference::Browser);

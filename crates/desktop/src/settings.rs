@@ -558,7 +558,18 @@ impl Reader {
                 .child(
                     group()
                         .child(self.render_indicator_settings(cx))
-                        .child(self.render_live_speaker_settings(cx)),
+                        .child(self.render_live_speaker_settings(cx))
+                        .when(
+                            sonafolio_speakers::LocalSpeakers::discover().is_err(),
+                            |view| {
+                                view.child(crate::button(
+                                    "install-speaker-runtime-in-settings",
+                                    locale.text("install-speaker-detection").into(),
+                                    Reader::request_speaker_runtime,
+                                    cx,
+                                ))
+                            },
+                        ),
                 )
                 .when_some(
                     self.render_meeting_advisory_settings(cx),

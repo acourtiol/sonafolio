@@ -1619,40 +1619,6 @@ fn models_root() -> Option<PathBuf> {
 }
 
 impl Reader {
-    pub(super) fn sample_setup_footer(&self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(progress) = self.render_setup_progress(cx) {
-            return progress;
-        }
-        let l = language(cx);
-        let mut footer = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .child(button(
-                "sample-record",
-                l.text("record-my-meeting").into(),
-                Reader::quick_record,
-                cx,
-            ));
-        if self.recording.model_guide.scan_ready()
-            && !self.local_setup.scanning()
-            && (!self.local_setup.ready()
-                || !self
-                    .recording
-                    .speech_configuration(l)
-                    .is_ok_and(|s| s.is_some()))
-        {
-            footer = footer.child(button(
-                "sample-setup",
-                l.text("set-up-local-features").into(),
-                Reader::review_device_setup,
-                cx,
-            ));
-        }
-        footer.into_any_element()
-    }
-
     pub(super) fn render_setup_progress(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.local_setup.installing()
             && !self.recording.model_guide.downloading()

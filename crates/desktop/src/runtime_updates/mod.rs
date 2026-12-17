@@ -449,6 +449,13 @@ fn discover(
 }
 
 impl Reader {
+    pub(super) fn recommended_speaker_bytes(&self) -> Option<u64> {
+        let platform = RuntimePlatform::current()?;
+        (self.speakers.automatic && sonafolio_speakers::LocalSpeakers::discover().is_err())
+            .then(|| components::baseline_bytes(platform, "speakers"))
+            .flatten()
+    }
+
     pub(super) fn recommended_component_bytes(&self) -> u64 {
         let Some(platform) = RuntimePlatform::current() else {
             return 0;

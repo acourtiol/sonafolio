@@ -109,7 +109,7 @@ impl Preferences {
         serde_json::from_reader(file).map_err(io::Error::other)
     }
 
-    fn save(&self) -> io::Result<()> {
+    pub(super) fn save(&self) -> io::Result<()> {
         let Some(path) = preference_file() else {
             return Ok(());
         };
@@ -143,6 +143,10 @@ impl Reader {
     }
 
     pub(super) fn try_save_preferences(&self) -> io::Result<()> {
+        self.current_preferences().save()
+    }
+
+    pub(super) fn current_preferences(&self) -> Preferences {
         let mut current = Preferences {
             appearance: self.appearance,
             app_updates: self.app_updates.settings.clone(),
@@ -171,7 +175,7 @@ impl Reader {
         self.recording.save_to(&mut current);
         self.assistant.save_to(&mut current);
         self.local_setup.save_to(&mut current);
-        current.save()
+        current
     }
 }
 

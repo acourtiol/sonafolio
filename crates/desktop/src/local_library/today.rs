@@ -326,8 +326,7 @@ impl Reader {
                         div()
                             .text_color(p.muted)
                             .child(l.text("your-saved-meetings-will-appear-here")),
-                    )
-                    .child(self.sample_notebook_button(cx)),
+                    ),
             );
         }
         page = page.child(rows).child(

@@ -1111,9 +1111,6 @@ impl Reader {
                 cx,
             ));
         }
-        if book.id == crate::sample_notebook::SAMPLE_ID {
-            overview = overview.child(self.sample_setup_footer(cx));
-        }
         overview
     }
     pub(super) fn focus_transcript_row(&mut self, index: usize, cx: &mut Context<Self>) {

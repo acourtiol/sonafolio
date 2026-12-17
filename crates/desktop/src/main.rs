@@ -47,7 +47,6 @@ mod recording_links;
 mod reminders;
 mod runtime_setup;
 mod runtime_updates;
-mod sample_notebook;
 mod semantic_search;
 mod session_details;
 mod settings;
@@ -337,7 +336,12 @@ impl Reader {
             onboarding: preferences
                 .onboarding_progress
                 .as_ref()
-                .map(onboarding::Onboarding::resume)
+                .map(|progress| {
+                    onboarding::Onboarding::resume(
+                        progress,
+                        preferences.refine_after_recording.unwrap_or(true),
+                    )
+                })
                 .or_else(|| onboarding::first_run().then(onboarding::Onboarding::default)),
             consent_notice: preferences.consent_notice.clone(),
             settings_open: false,
@@ -1334,8 +1338,7 @@ impl Render for Reader {
                     .gap_3()
                     .text_color(palette.muted)
                     .pt_6()
-                    .child(language(cx).text("open-a-session-local-recordings-folder-or"))
-                    .child(self.sample_notebook_button(cx)),
+                    .child(language(cx).text("open-a-session-local-recordings-folder-or")),
             );
         }
         let context = if self.recording.has_recording_controls() {
@@ -1502,17 +1505,6 @@ impl Render for Reader {
             })
             .child(content)
             .children(self.render_download_toast((width - px(36.)).max(px(0.)), cx))
-    }
-}
-
-impl Reader {
-    fn sample_notebook_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        button(
-            "open-sample-notebook",
-            language(cx).text("try-a-bilingual-sample-notebook").into(),
-            Reader::open_sample_notebook,
-            cx,
-        )
     }
 }
 

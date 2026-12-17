@@ -37,6 +37,7 @@ struct Scan {
     below_speech_floor: bool,
     device_label: String,
     models: Vec<ModelCandidate>,
+    installed_families: Vec<Family>,
     downloads: Vec<ModelCandidate>,
     parakeet_runtime: Option<(PathBuf, PathBuf)>,
     benchmarks: calibration::Benchmarks,
@@ -80,6 +81,7 @@ impl Scan {
         let available_ram = system.available_memory();
         let below_speech_floor = below_speech_floor(system.total_memory());
         let mut models = directory.map_or_else(Vec::new, |path| installed_models(path, mlx));
+        let installed_families = models.iter().map(|model| model.family).collect();
         let openvino_only = matches!(
             compute_preference,
             Compute::OpenVinoNpu | Compute::OpenVinoGpu
@@ -157,6 +159,7 @@ impl Scan {
             below_speech_floor,
             device_label,
             models,
+            installed_families,
             downloads,
             parakeet_runtime,
             benchmarks,
@@ -241,6 +244,11 @@ impl ModelGuide {
     ) {
         self.language = language;
         self.priority = priority;
+        if let ModelChoice::Family(family) = self.choice
+            && !family.supports(language)
+        {
+            self.choice = ModelChoice::Automatic;
+        }
     }
 
     fn selected_by_estimate(&self, family: Option<Family>) -> Option<&ModelCandidate> {
@@ -431,11 +439,42 @@ impl ModelGuide {
         })
     }
 
+    /// Compute the setup estimate without committing draft choices to live preferences.
+    pub(super) fn onboarding_plan(
+        &mut self,
+        language: LanguagePreference,
+        priority: Priority,
+        refine: bool,
+        accelerator: Option<SpeechAccelerator>,
+    ) -> ([Option<ModelCandidate>; 2], Vec<ModelCandidate>) {
+        let prior = (self.language, self.priority, self.choice);
+        self.set_initial_preferences(language, priority);
+        let mut stages = self.onboarding_stages();
+        if !refine {
+            stages[1] = None;
+        }
+        let downloads = self.onboarding_download_models(&stages, accelerator);
+        (self.language, self.priority, self.choice) = prior;
+        (stages, downloads)
+    }
+
     pub(super) fn onboarding_stages(&self) -> [Option<ModelCandidate>; 2] {
-        [
-            self.automatic_candidate(true, true),
-            self.automatic_candidate(false, true),
-        ]
+        let final_target = self.scan.as_ref().and_then(|scan| {
+            estimated_candidate(
+                scan.models.iter().chain(&scan.downloads).filter(|m| {
+                    scan.benchmarks
+                        .may_try_automatic_model(m, self.language, false)
+                }),
+                ModelPreferences {
+                    priority: Priority::Detail,
+                    ..self.model_preferences()
+                },
+                scan.hardware,
+                false,
+            )
+            .cloned()
+        });
+        [self.automatic_candidate(true, true), final_target]
     }
 
     pub(super) fn onboarding_download_models(
@@ -703,17 +742,27 @@ impl ModelGuide {
         model_options.extend(
             Family::ALL
                 .into_iter()
-                .filter(|family| family.supports(self.language))
                 .filter(|family| {
                     self.selected(Some(*family), live).is_some()
                         || self.choice == ModelChoice::Family(*family)
+                        || self
+                            .scan
+                            .as_ref()
+                            .is_some_and(|scan| scan.installed_families.contains(family))
                 })
                 .map(|family| {
-                    (
-                        ModelChoice::Family(family),
-                        family_label(family, locale).into(),
-                        self.selected(Some(family), live).is_some(),
-                    )
+                    let available = family.supports(self.language)
+                        && self.selected(Some(family), live).is_some();
+                    let name = family_label(family, locale);
+                    let label = if available {
+                        name.to_owned()
+                    } else {
+                        format!(
+                            "{name} · {}",
+                            self.unavailable_family_reason(family, locale)
+                        )
+                    };
+                    (ModelChoice::Family(family), label.into(), available)
                 }),
         );
         if self.choice == ModelChoice::Custom {
@@ -739,6 +788,22 @@ impl ModelGuide {
             Reader::set_model_choice,
             cx,
         )
+    }
+
+    fn unavailable_family_reason(&self, family: Family, locale: Language) -> &'static str {
+        if !family.supports(self.language) {
+            return locale.text("model-language-unavailable");
+        }
+        let Some(scan) = &self.scan else {
+            return locale.text("checking-availability");
+        };
+        if scan.models.iter().any(|model| model.family == family) {
+            locale.text("memory-needed")
+        } else if scan.installed_families.contains(&family) {
+            locale.text("model-runtime-unavailable")
+        } else {
+            locale.text("model-files-needed")
+        }
     }
 
     pub fn render(
@@ -1473,7 +1538,10 @@ impl Reader {
         let guide = &mut self.recording.model_guide;
         // A runtime change or newer folder selection can finish while this scan is in flight.
         let scan_id = guide.begin_scan(keep_current);
-        let speech_language = guide.language;
+        let speech_language = self
+            .onboarding
+            .as_ref()
+            .map_or(guide.language, |draft| draft.language);
         cx.spawn(async move |reader, cx| {
             let scan = cx
                 .background_spawn(async move {
@@ -1512,6 +1580,19 @@ mod tests {
         assert!(!below_speech_floor(0));
         assert!(below_speech_floor(768 * 1024 * 1024));
         assert!(!below_speech_floor(2 * 1024 * 1024 * 1024));
+    }
+
+    #[test]
+    fn onboarding_estimates_leave_the_current_model_preferences_intact() {
+        let mut guide = ModelGuide {
+            choice: ModelChoice::Family(Family::BaseEnglish),
+            language: LanguagePreference::ENGLISH,
+            priority: Priority::Speed,
+            ..Default::default()
+        };
+        let before = (guide.language, guide.priority, guide.choice);
+        let _ = guide.onboarding_plan(LanguagePreference::FRENCH, Priority::Detail, true, None);
+        assert_eq!((guide.language, guide.priority, guide.choice), before);
     }
 
     #[test]
@@ -1709,6 +1790,7 @@ mod tests {
                 hardware,
                 below_speech_floor: false,
                 device_label: String::new(),
+                installed_families: Default::default(),
                 models: vec![live.clone()],
                 downloads: models.clone(),
                 parakeet_runtime: None,

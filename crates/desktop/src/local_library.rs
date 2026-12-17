@@ -681,23 +681,16 @@ impl Reader {
                         div()
                             .text_sm()
                             .text_color(palette.muted)
-                            .child(locale.text("record-a-meeting-import-audio-or-explore")),
+                            .child(locale.text("record-a-meeting-or-import-audio")),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .when(!self.recording.busy_with_audio(), |actions| {
-                                actions.child(crate::workspace::primary(
-                                    "empty-library-record",
-                                    locale.text("new-recording").into(),
-                                    Reader::show_recording_setup,
-                                    cx,
-                                ))
-                            })
-                            .child(self.sample_notebook_button(cx)),
-                    ),
+                    .when(!self.recording.busy_with_audio(), |panel| {
+                        panel.child(crate::workspace::primary(
+                            "empty-library-record",
+                            locale.text("new-recording").into(),
+                            Reader::show_recording_setup,
+                            cx,
+                        ))
+                    }),
             );
         }
         panel.child(entries).when(page_count > 1, |panel| {
