@@ -2654,6 +2654,7 @@ mod tests {
                                 .ok_or_else(|| io::Error::other("Missing runtime directory"))?,
                         )
                         .arg(argument)
+                        .env_remove("SONAFOLIO_RUNTIME_RESOLVER_TOKEN")
                         .env("FLM_DISABLE_UPDATE_CHECK", "1")
                         .output()?;
                     if !output.status.success() {
