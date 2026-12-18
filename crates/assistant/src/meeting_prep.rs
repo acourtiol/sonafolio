@@ -236,6 +236,17 @@ pub fn generate_with_library(
     cancel: Arc<AtomicBool>,
     library: Option<&Path>,
 ) -> Result<Brief, SummaryError> {
+    generate_with_documents(request, runtime, cancel, library, &[], &Default::default())
+}
+
+pub fn generate_with_documents(
+    request: Request<'_>,
+    runtime: &SummaryRuntime,
+    cancel: Arc<AtomicBool>,
+    library: Option<&Path>,
+    documents: &[(String, String, String)],
+    matched: &std::collections::BTreeMap<String, String>,
+) -> Result<Brief, SummaryError> {
     if !runtime.has_local_executable() || !request.model.is_file() {
         return Err(SummaryError::Invalid(
             "Set up the local assistant first.".into(),
@@ -302,11 +313,18 @@ pub fn generate_with_library(
         pages.retain(|p| seen.insert((p.document_id.clone(), p.page_number)));
         pages.truncate(3);
     }
-    let budget = (4200 / (request.sources.len() + pages.len()).max(1)).min(1400);
+    let budget =
+        (4200 / (request.sources.len() + pages.len() + documents.len().min(3)).max(1)).min(1400);
     let mut ids = BTreeSet::new();
     for listing in request.sources {
         check(&cancel, started, runtime.job_timeout)?;
-        if let Some(content) = notebook_excerpt(listing, &query, budget)? {
+        // Automatically retrieved cross-series evidence is scoped to the matching
+        // passage. Do not fetch that notebook's unrelated notes.
+        let content = match matched.get(&listing.id) {
+            Some(text) => Some(text.clone()),
+            None => notebook_excerpt(listing, &query, budget)?,
+        };
+        if let Some(content) = content {
             ids.extend(listing.matter_ids.iter().cloned());
             sources.push(Source {
                 id: listing.id.clone(),
@@ -314,6 +332,23 @@ pub fn generate_with_library(
             });
             records.push(serde_json::json!({"source": format!("M{}",sources.len()), "title": excerpt(&listing.title, 100), "meeting_date": listing.started_at_utc.as_deref().map(|v| excerpt(v, 32)), "content": excerpt(&content,budget)}));
         }
+    }
+    for (id, name, text) in documents.iter().take(3) {
+        let lines: Vec<_> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .take(5000)
+            .collect();
+        let content = focus(lines.iter().copied(), &query, 5)
+            .into_iter()
+            .map(|n| lines[n])
+            .collect::<Vec<_>>()
+            .join("\n");
+        sources.push(Source {
+            id: format!("drive:{id}"),
+            title: name.clone(),
+        });
+        records.push(serde_json::json!({"source":format!("M{}",sources.len()),"title":excerpt(name,100),"content":excerpt(&content,budget)}));
     }
     for page in pages {
         let title = format!("{} · p. {}", excerpt(&page.title, 100), page.page_number);
