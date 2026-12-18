@@ -43,6 +43,17 @@ impl Component {
     pub fn version(&self) -> &str {
         &self.version
     }
+    pub fn display_version(&self) -> &str {
+        if let Recipe::Speakers(pack) = &self.recipe
+            && let Some(sdk) = pack
+                .signed_sdk
+                .as_ref()
+                .and_then(|update| update.speaker_sdk_version())
+        {
+            return sdk;
+        }
+        self.version()
+    }
     pub fn revision(&self) -> u64 {
         self.revision
     }

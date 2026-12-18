@@ -507,7 +507,7 @@ mod tests {
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let root = tempfile::tempdir().unwrap();
         let platform = RuntimePlatform::current().unwrap();
-        let component = components::discover(platform, "speakers", Some(2_000_003), &cancel)
+        let component = components::discover(platform, "speakers", Some(4_000_010), &cancel)
             .unwrap()
             .unwrap();
         component

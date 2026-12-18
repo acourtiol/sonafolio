@@ -472,7 +472,7 @@ impl Reader {
                     if open {
                         locale.text("hide-installed-versions").into()
                     } else {
-                        locale.text("installed-versions-and-rollback").into()
+                        locale.text("installed-versions").into()
                     },
                     |reader, cx| {
                         reader.runtime_updates.installed_history_open =
@@ -494,25 +494,16 @@ impl Reader {
                         .items_center()
                         .child(div().text_sm().child(format!(
                             "{} · {} · {:.1} MB",
-                            name(&item.id),
+                            if item.id == "speech-cpu"
+                                && updates.installed.iter().any(|i| i.id == "speech-metal")
+                            {
+                                locale.text("whisper-cpu-alternative")
+                            } else {
+                                name(&item.id)
+                            },
                             item.version,
                             item.bytes as f64 / 1e6
                         )));
-                if updates.job.is_none()
-                    && self.runtime_idle()
-                    && let Some((revision, version)) = &item.previous
-                {
-                    let id = item.id.clone();
-                    let revision = *revision;
-                    let label =
-                        locale.message("view-restore", &[("version", (version).to_string())]);
-                    row = row.child(button(
-                        ("restore-runtime", index),
-                        label,
-                        move |reader, cx| reader.restore_runtime(id.clone(), revision, cx),
-                        cx,
-                    ));
-                }
                 if updates.job.is_none() && self.runtime_idle() {
                     let id = item.id.clone();
                     let revision = item.revision;
@@ -604,6 +595,8 @@ pub(crate) fn name(id: &str) -> &str {
         id if id.starts_with("speech-rocm-") => "Whisper ROCm (Unsloth)",
         "speech-cuda" => "Whisper CUDA",
         "speech-fastflowlm" => "AMD FastFlowLM",
+        "assistant-hexagon" => "llama.cpp Hexagon NPU",
+        "speech-hexagon" => "Whisper Hexagon NPU",
         "assistant-opencl" => "llama.cpp Adreno GPU",
         "speech-opencl" => "Whisper Adreno GPU",
         "assistant-vulkan" => "llama.cpp Vulkan",

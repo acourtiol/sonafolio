@@ -153,7 +153,7 @@ impl SpeechEngines {
         }
         self.installed = installed;
         if cfg!(all(windows, target_arch = "aarch64"))
-            && std::env::var_os("SONAFOLIO_HEXAGON_WHISPER").is_some()
+            && crate::runtime_updates::active_path("speech-hexagon").is_some()
         {
             cx.spawn(async move |reader, cx| {
                 let Some(path) = cx
@@ -507,6 +507,10 @@ impl SpeechEngines {
     /// Runtime pack IDs that are known to fit this machine but have no active
     /// signed upstream runtime yet. Setup can schedule these without parsing
     /// UI labels or guessing from CPU model names.
+    pub(super) fn snapdragon(&self) -> bool {
+        cfg!(all(windows, target_arch = "aarch64")) && self.graphics.adreno.is_some()
+    }
+
     pub fn suggested_runtime_pack_ids(&self) -> Vec<String> {
         let mut candidates = Vec::new();
         if cfg!(all(

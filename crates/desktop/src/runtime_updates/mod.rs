@@ -38,8 +38,7 @@ pub(crate) fn active_path(id: &str) -> Option<PathBuf> {
 
 mod health;
 
-// Only operator-provided Windows ARM64 runtimes can carry trusted Hexagon DSP
-// libraries. Never search PATH or treat these files as downloadable packages.
+// A signed download is only eligible after the HTP hardware probe succeeds.
 pub(super) fn qualified_hexagon(
     model: Option<&(PathBuf, &'static str)>,
     speech: bool,
@@ -47,23 +46,12 @@ pub(super) fn qualified_hexagon(
     if !cfg!(all(windows, target_arch = "aarch64")) {
         return None;
     }
-    let (key, component, name) = if speech {
-        (
-            "SONAFOLIO_HEXAGON_WHISPER",
-            "speech-hexagon",
-            "whisper-cli.exe",
-        )
+    let component = if speech {
+        "speech-hexagon"
     } else {
-        (
-            "SONAFOLIO_HEXAGON_SERVER",
-            "assistant-hexagon",
-            "llama-server.exe",
-        )
+        "assistant-hexagon"
     };
-    let path = PathBuf::from(std::env::var_os(key)?);
-    if !path.is_absolute() || !path.is_file() || path.file_name()? != name {
-        return None;
-    }
+    let path = active_path(component)?;
     // Setup can rescan many times during a download. Retain successful probes
     // for this process only, and recheck when the executable or model changes.
     type Probe = (PathBuf, std::time::SystemTime, Option<&'static str>);
@@ -125,6 +113,7 @@ pub(super) struct Settings {
     mode: Mode,
     recommended: bool,
     last_checked: u64,
+    checked_app_version: String,
     last_model_check: u64,
     pending: bool,
     held_revisions: BTreeMap<String, u64>,
@@ -148,7 +137,7 @@ impl Offer {
     }
     fn version(&self) -> &str {
         match self {
-            Self::Component(c) => c.version(),
+            Self::Component(c) => c.display_version(),
             Self::Github(c) => c.version(),
         }
     }
@@ -193,7 +182,6 @@ struct Installed {
     bytes: u64,
     id: String,
     version: String,
-    previous: Option<(u64, String)>,
 }
 
 struct Job {
@@ -262,7 +250,8 @@ impl Manager {
         }
         let due = self.settings.mode != Mode::Manual
             && time >= self.next_discovery
-            && (self.settings.last_checked > time
+            && (self.settings.checked_app_version != env!("CARGO_PKG_VERSION")
+                || self.settings.last_checked > time
                 || time.saturating_sub(self.settings.last_checked) >= DAY);
         due.then_some(Work::Scan)
     }
@@ -312,6 +301,8 @@ const COMPONENTS: &[&str] = &[
     "assistant-metal",
     "assistant-cpu",
     "assistant-vulkan",
+    "assistant-hexagon",
+    "speech-hexagon",
     "assistant-opencl",
     "speech-opencl",
     "assistant-cuda",
@@ -352,7 +343,6 @@ fn installed(root: &Path, id: &str) -> io::Result<Option<(u64, Installed)>> {
             bytes: runtimes::active_bytes(root, id).unwrap_or_default(),
             id: id.to_owned(),
             version,
-            previous: runtimes::previous_revision(root, id)?,
         },
     )))
 }
@@ -504,6 +494,7 @@ fn discover(
                     | "speech-coreml"
                     | "speech-openvino"
                     | "speech-opencl"
+                    | "speech-hexagon"
                     | "speech-vulkan"
                     | "speech-cuda"
             ) || id.starts_with("speech-rocm-")
@@ -609,6 +600,19 @@ impl Reader {
             .find(|id| suggested.iter().any(|candidate| candidate == *id))
         };
         ids.extend(accelerator);
+        if self.recording.engines.snapdragon() {
+            if self.recording.engines.preference
+                == sonafolio_speech::managed_runtime::Compute::Automatic
+            {
+                ids.push("speech-hexagon");
+            }
+            if self.assistant.enabled
+                && self.local_setup.automatic_assistant()
+                && self.local_setup.health_model().is_some()
+            {
+                ids.push("assistant-hexagon");
+            }
+        }
         if self.assistant.enabled
             && let Some(id) = self.local_setup.suggested_gpu()
         {
@@ -862,62 +866,6 @@ impl Reader {
         cx.notify();
     }
 
-    fn restore_runtime(&mut self, id: String, revision: u64, cx: &mut Context<Self>) {
-        if self.runtime_updates.job.is_some() || !self.runtime_idle() {
-            return;
-        }
-        let Some(root) = cache_root() else {
-            return;
-        };
-        let cancel = Arc::new(AtomicBool::new(false));
-        let model = self.local_setup.health_model();
-        let legacy_root = self.recording.engines.fastflowlm_legacy_root();
-        self.runtime_updates.job = Some(Job {
-            cancel: cancel.clone(),
-            installing: true,
-            checking_models: false,
-            transfer: None,
-        });
-        cx.notify();
-        cx.spawn(async move |reader, cx| {
-            let result = cx
-                .background_spawn({
-                    let id = id.clone();
-                    async move {
-                        let held = runtimes::active_version(&root, &id)?
-                            .ok_or_else(|| io::Error::other("Missing active runtime"))?
-                            .0;
-                        runtimes::rollback(&root, &id, revision, |p| {
-                            health::verify(&id, p, model.as_ref(), legacy_root.as_deref(), &cancel)
-                        })?;
-                        Ok::<_, io::Error>(held)
-                    }
-                })
-                .await;
-            _ = reader.update(cx, |reader, cx| {
-                reader.runtime_updates.job = None;
-                match result {
-                    Ok(held) => {
-                        reader
-                            .runtime_updates
-                            .settings
-                            .held_revisions
-                            .insert(id.clone(), held);
-                        reader.runtime_updates.scan_requested = true;
-                        reader.runtime_updates.offers.retain(|o| o.id() != id);
-                        reader.recording.engines.refresh(cx);
-                        reader.refresh_local_setup(cx);
-                        reader.scan_models(cx);
-                        reader.save_preferences();
-                    }
-                    Err(e) => reader.runtime_updates.errors.push(format!("{id} · {e}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     pub(super) fn app_update_idle(&self) -> bool {
         self.runtime_idle()
             && self.runtime_updates.job.is_none()
@@ -1163,6 +1111,7 @@ impl Reader {
                     }
                     if updates.errors.is_empty() {
                         updates.settings.last_checked = now();
+                        updates.settings.checked_app_version = env!("CARGO_PKG_VERSION").into();
                         updates.next_discovery = 0;
                     } else {
                         updates.next_discovery = now() + 3600;
@@ -1176,7 +1125,8 @@ impl Reader {
     }
 
     fn runtime_offer_ready(&self, id: &str) -> bool {
-        !id.starts_with("assistant-rocm-") || self.local_setup.health_model().is_some()
+        !(id.starts_with("assistant-rocm-") || id == "assistant-hexagon")
+            || self.local_setup.health_model().is_some()
     }
 
     fn install_runtime_update(&mut self, cx: &mut Context<Self>) {
@@ -1208,7 +1158,7 @@ impl Reader {
         });
         self.download_started(crate::notifications::Download::Publisher, cx);
         cx.spawn(async move |reader, cx| {
-            let (result, previous, phase, entry) = cx
+            let (result, phase, entry) = cx
                 .background_spawn({
                     let offer = offer.clone();
                     let cancel = cancel.clone();
@@ -1230,14 +1180,11 @@ impl Reader {
                                 Duration::from_secs(DAY * 7),
                             );
                         }
-                        let previous = runtimes::previous_revision(&root, offer.id())
-                            .ok()
-                            .flatten();
                         let entry = installed(&root, offer.id())
                             .ok()
                             .flatten()
                             .map(|(_, item)| item);
-                        (result, previous, phase, entry)
+                        (result, phase, entry)
                     }
                 })
                 .await;
@@ -1273,7 +1220,6 @@ impl Reader {
                             revision: offer.revision(),
                             id: offer.id().into(),
                             version: offer.version().into(),
-                            previous,
                         }));
                         updates.settings.pending = !updates.offers.is_empty();
                         reader.save_preferences();
@@ -1412,6 +1358,20 @@ mod tests {
             manager.clear_install_approval();
             assert!(!manager.offer_is_authorized("speakers", 12));
         }
+    }
+
+    #[test]
+    fn runtime_check_is_daily_and_refreshes_once_after_upgrade() {
+        let mut manager = Manager::new(Settings::default());
+        let today = DAY * 10;
+        manager.settings.last_checked = today;
+        assert_eq!(manager.next_work(today, false), Some(Work::Scan));
+        manager.settings.checked_app_version = env!("CARGO_PKG_VERSION").into();
+        assert_eq!(manager.next_work(today + DAY - 1, false), None);
+        assert_eq!(manager.next_work(today + DAY, false), Some(Work::Scan));
+        manager.settings.mode = Mode::Manual;
+        manager.settings.checked_app_version.clear();
+        assert_eq!(manager.next_work(today + DAY, false), None);
     }
 
     #[test]

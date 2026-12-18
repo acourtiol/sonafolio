@@ -8,7 +8,7 @@ Open **Settings → Models & hardware** to change engines or manage downloads. U
 
 See the [automatic routing and qualification guide](runtime-routing-decisions.md) for device preference, workload requirements and diagnostic details.
 
-New installations check selected components automatically while idle. Review the installed versions and download sizes in **Settings → Downloads**. Expand installed versions to roll back an update or move a managed runtime and its stored versions to Trash. The app preserves separate model downloads. Existing update preferences remain in effect.
+Sonafolio checks for runtime updates daily while idle and again after an app upgrade. Review the installed versions and download sizes in **Settings → Downloads**. Open **Installed versions** to move a managed runtime and its stored versions to Trash. The app preserves separate model downloads. Existing update preferences remain in effect.
 
 ## Recommended models
 
@@ -29,7 +29,7 @@ With **Detect language**, Whisper.cpp re-detects the language in bounded windows
 | Computer | Engines Sonafolio can set up |
 | --- | --- |
 | Windows 11 x64 | Whisper.cpp on CPU, Vulkan, NVIDIA CUDA, or ROCm. OpenVINO for compatible Intel GPUs and NPUs. FastFlowLM for supported AMD XDNA2 NPUs. |
-| Windows 11 ARM64 | Native CPU engines and Adreno OpenCL packages for speech and the assistant. Experimental Hexagon support requires a separately installed runtime. |
+| Windows 11 ARM64 | Native CPU engines and Adreno OpenCL packages for speech and the assistant. Hexagon NPU support is experimental. |
 | Apple silicon, macOS 15 or later | Whisper.cpp with Metal, Core ML, or CPU. The Core ML helper uses a matching downloaded encoder and enables Metal for decoding. |
 | Ubuntu, Fedora, and compatible x86-64 Linux | Whisper.cpp on CPU, Vulkan, NVIDIA CUDA, or ROCm. OpenVINO for compatible Intel GPUs and NPUs. FastFlowLM for supported AMD XDNA2 NPUs. |
 | Ubuntu, Fedora, and compatible ARM64 Linux | Native CPU engines for speech and the assistant. |
@@ -38,12 +38,7 @@ With **Detect language**, Whisper.cpp re-detects the language in bounded windows
 
 Sonafolio for Windows ARM64 can download the Adreno engines from the signed catalog. Sonafolio checks the GPU driver and runs a local sample before activating each package. Physical Snapdragon performance and compatibility remain unverified.
 
-For experimental Hexagon inference, install a trusted Windows ARM64 runtime with signed HTP libraries and a compatible driver. See the [llama.cpp Windows prerequisites](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/snapdragon/windows.md). Keep Windows signature enforcement enabled. Set either environment variable before launching Sonafolio, using the absolute path to the executable you trust.
-
-- SONAFOLIO_HEXAGON_SERVER selects a compatible llama-server.exe with an HTP0 device. Sonafolio verifies a local assistant model and tests inference with that device.
-- SONAFOLIO_HEXAGON_WHISPER selects a compatible whisper-cli.exe that uses Hexagon by default. It must transcribe the bundled sample and report HTP0 or Hexagon as the initialized backend.
-
-Install the relevant models first. In Automatic mode, successful checks make the NPU eligible ahead of the GPU and CPU. Failed checks leave the other engines available. Restart after changing drivers or libraries. Unset the variables to disable the local integrations. Sonafolio does not distribute Hexagon binaries.
+The current runtime catalog has no Hexagon packages. The next desktop build can download them when signed HTP libraries become available. Sonafolio tests speech and assistant inference separately on the device. If a check fails, the other engines remain available. [Windows requirements for Hexagon](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/snapdragon/windows.md)
 
 ### Other accelerators
 

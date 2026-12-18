@@ -28,7 +28,7 @@ struct Named {
 #[derive(Clone, Debug)]
 pub(super) struct Pack {
     sdk: Option<Asset>,
-    signed_sdk: Option<RuntimeUpdate>,
+    pub(super) signed_sdk: Option<RuntimeUpdate>,
     cuda: Option<(Asset, String)>,
     files: BTreeMap<String, String>,
     embedding: Asset,

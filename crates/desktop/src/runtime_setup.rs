@@ -704,9 +704,12 @@ impl LocalSetup {
         section
     }
 
+    pub(super) fn automatic_assistant(&self) -> bool {
+        self.compute == Compute::Automatic && self.custom.executable.is_none()
+    }
+
     pub(super) fn suggested_gpu(&self) -> Option<&'static str> {
-        (self.compute == Compute::Automatic
-            && self.custom.executable.is_none()
+        (self.automatic_assistant()
             && self
                 .engine()
                 .is_some_and(|(backend, _)| backend == Compute::Cpu))
