@@ -246,7 +246,7 @@ impl Reader {
     }
 
     fn reconcile_automatic_backups(&mut self, cx: &mut Context<Self>) {
-        if self.agenda.drive_op.is_some() {
+        if self.agenda.drive_locked || self.agenda.drive_op.is_some() {
             return;
         }
         let Some(grant) = self.agenda.cache.drive else {
@@ -341,7 +341,13 @@ impl Reader {
                     if candidates.is_empty() && owners.is_empty() {
                         return Ok(notices.join("; "));
                     }
-                    let (google, tokens) = access(&path, Scope::Drive, grant, &stopped)?;
+                    let (google, tokens) = access(
+                        &path,
+                        Scope::Drive,
+                        grant,
+                        &stopped,
+                        crate::credential_store::Interaction::Background,
+                    )?;
                     let token = &tokens.access_token;
                     let mut uploaded = 0usize;
                     for candidate in candidates {
@@ -411,6 +417,11 @@ impl Reader {
                         match result {
                             Ok(message) if !message.is_empty() => {
                                 reader.agenda.drive_message = message
+                            }
+                            Err(error) if crate::credential_store::needs_interaction(&error) => {
+                                reader.agenda.drive_locked = true;
+                                reader.agenda.drive_message =
+                                    language(cx).text("drive-keychain-paused").into();
                             }
                             Err(error) => reader.agenda.drive_message = error.to_string(),
                             _ => {}

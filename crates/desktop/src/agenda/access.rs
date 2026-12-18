@@ -2,7 +2,7 @@ use super::{
     Agenda, Cache, Connection, Meeting, Method, Reader, Scope, event_instant, language,
     store::changed,
 };
-use crate::credential_store;
+use crate::credential_store::{self, Interaction};
 use chrono::{TimeDelta, Utc};
 use gpui::{AppContext, Context};
 use sha2::Digest;
@@ -111,10 +111,10 @@ impl Cache {
     }
 }
 
-fn client(id: Option<Uuid>) -> io::Result<GoogleClient> {
+fn client(id: Option<Uuid>, interaction: Interaction) -> io::Result<GoogleClient> {
     match id {
         Some(id) => GoogleClient::from_installed_json(
-            &credential_store::load(&vault_key(id))?.ok_or_else(missing)?,
+            &interaction.load(&vault_key(id))?.ok_or_else(missing)?,
         ),
         None => GoogleClient::from_build_env(),
     }
@@ -164,6 +164,7 @@ pub(super) fn access(
     scope: Scope,
     grant: Connection,
     cancel: &AtomicBool,
+    interaction: Interaction,
 ) -> io::Result<(GoogleClient, OAuthTokens)> {
     check(cancel)?;
     require_google_scope(scope)?;
@@ -174,9 +175,9 @@ pub(super) fn access(
     if scope == Scope::Calendar && !cache.calendar_scope_current {
         return Err(error(GoogleError::NeedsReconnect));
     }
-    let google = client(grant.client)?;
+    let google = client(grant.client, interaction)?;
     let key = vault_key(grant.id);
-    let existing = credential_store::load(&key)?.ok_or_else(missing)?;
+    let existing = interaction.load(&key)?.ok_or_else(missing)?;
     let tokens = google.refresh(&existing, scope, cancel).map_err(error)?;
     check(cancel)?;
     if let Some(next) = &tokens.refresh_token
@@ -186,7 +187,7 @@ pub(super) fn access(
             if c.grant(scope) != Some(grant) {
                 return Err(changed());
             }
-            credential_store::save(&key, next)
+            interaction.save(&key, next)
         })?;
     }
     Ok((google, tokens))
@@ -210,6 +211,7 @@ fn sync_feed(url: &str, cancel: &AtomicBool) -> io::Result<FeedWindow> {
 }
 
 fn events(
+    interaction: Interaction,
     path: &Path,
     grant: Connection,
     cancel: &AtomicBool,
@@ -219,12 +221,14 @@ fn events(
             return Err(changed());
         }
         return sync_feed(
-            &credential_store::load(&vault_key(grant.id))?.ok_or_else(missing)?,
+            &interaction
+                .load(&vault_key(grant.id))?
+                .ok_or_else(missing)?,
             cancel,
         )
         .map(|window| (window, None));
     }
-    let (google, tokens) = access(path, Scope::Calendar, grant, cancel)?;
+    let (google, tokens) = access(path, Scope::Calendar, grant, cancel, interaction)?;
     oauth_events(&google, &tokens.access_token, cancel)
         .map(|(window, deadline)| (window, Some(deadline)))
 }
@@ -295,6 +299,14 @@ impl Agenda {
 
 impl Reader {
     pub(super) fn refresh_calendar(&mut self, cx: &mut Context<Self>) {
+        self.start_calendar_refresh(Interaction::UserInitiated, cx);
+    }
+
+    pub(super) fn start_calendar_refresh(
+        &mut self,
+        interaction: Interaction,
+        cx: &mut Context<Self>,
+    ) {
         let Some(grant) = self.agenda.cache.calendar else {
             return;
         };
@@ -315,7 +327,7 @@ impl Reader {
             let result = cx
                 .background_spawn(async move {
                     let at = Utc::now().timestamp_millis();
-                    let (mut meetings, deadline) = events(&path, grant, &cancel)?;
+                    let (mut meetings, deadline) = events(interaction, &path, grant, &cancel)?;
                     order(&mut meetings.meetings);
                     check(&cancel)?;
                     Cache::update(&path, |c| {
@@ -327,8 +339,14 @@ impl Reader {
                 .await;
             _ = reader.update(cx, |r, c| {
                 if r.agenda.finish(Scope::Calendar, &flag) {
+                    r.agenda.calendar_locked = result
+                        .as_ref()
+                        .is_err_and(credential_store::needs_interaction);
                     match result {
                         Ok(cache) => r.agenda.reconcile(cache),
+                        Err(_) if r.agenda.calendar_locked => {
+                            r.agenda.calendar_message = l.text("calendar-keychain-paused").into();
+                        }
                         Err(e) => {
                             if r.agenda.cache.oauth_calendar() {
                                 r.agenda.cache.clear_agenda();
@@ -446,7 +464,7 @@ impl Reader {
                     credential_store::check_unlocked().map_err(|_| {
                         io::Error::other(l.text("start-and-unlock-your-desktop-keyring-before"))
                     })?;
-                    let google = client(config)?;
+                    let google = client(config, Interaction::UserInitiated)?;
                     let pending = google
                         .begin_authorization(scope, Duration::from_secs(180))
                         .map_err(error)?;

@@ -8,21 +8,54 @@ pub(crate) use platform::check_unlocked;
 #[cfg(any(windows, target_os = "macos"))]
 const SERVICE: &str = "org.sonafolio.preview.inference";
 
-pub(super) fn save(id: &str, secret: &str) -> io::Result<()> {
-    platform::save(id, secret.as_bytes())
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Interaction {
+    Background,
+    UserInitiated,
 }
 
-pub(super) fn load(id: &str) -> io::Result<Option<String>> {
-    platform::load(id)?
-        .map(|bytes| {
-            String::from_utf8(bytes)
-                .map_err(|_| io::Error::other("The password saved for this server is invalid."))
-        })
-        .transpose()
+impl Interaction {
+    fn perform<T>(self, action: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        #[cfg(target_os = "macos")]
+        {
+            platform::with_interaction(self, action)
+        }
+        #[cfg(not(target_os = "macos"))]
+        action()
+    }
+
+    pub(crate) fn save(self, id: &str, secret: &str) -> io::Result<()> {
+        self.perform(|| platform::save(id, secret.as_bytes()))
+    }
+
+    pub(crate) fn load(self, id: &str) -> io::Result<Option<String>> {
+        self.perform(|| platform::load(id))?
+            .map(|bytes| {
+                String::from_utf8(bytes)
+                    .map_err(|_| io::Error::other("The password saved for this server is invalid."))
+            })
+            .transpose()
+    }
+}
+
+pub(super) fn save(id: &str, secret: &str) -> io::Result<()> {
+    Interaction::UserInitiated.save(id, secret)
 }
 
 pub(super) fn remove(id: &str) -> io::Result<()> {
-    platform::remove(id)
+    Interaction::UserInitiated.perform(|| platform::remove(id))
+}
+
+pub(crate) fn needs_interaction(error: &io::Error) -> bool {
+    #[cfg(target_os = "macos")]
+    return error
+        .get_ref()
+        .is_some_and(|e| e.is::<platform::KeychainUnavailable>());
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = error;
+        false
+    }
 }
 
 #[cfg(windows)]
@@ -125,6 +158,69 @@ mod platform {
     use security_framework::passwords::{
         PasswordOptions, delete_generic_password, generic_password, set_generic_password,
     };
+
+    use super::Interaction;
+    use security_framework::os::macos::keychain::SecKeychain;
+
+    #[derive(Debug)]
+    pub(super) struct KeychainUnavailable;
+    impl std::fmt::Display for KeychainUnavailable {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("Keychain access requires your approval.")
+        }
+    }
+    impl std::error::Error for KeychainUnavailable {}
+
+    fn blocked() -> io::Error {
+        io::Error::new(io::ErrorKind::PermissionDenied, KeychainUnavailable)
+    }
+
+    // Security.framework's UI switch is process-wide. Serialize individual
+    // vault calls, never network requests, and preserve an existing UI ban.
+    pub(super) fn with_interaction<T>(
+        mode: Interaction,
+        action: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _access = GATE.lock().map_err(|_| blocked())?;
+        let _silent = if mode == Interaction::Background
+            && SecKeychain::user_interaction_allowed().map_err(|_| blocked())?
+        {
+            Some(SecKeychain::disable_user_interaction().map_err(|_| blocked())?)
+        } else {
+            None
+        };
+        action().map_err(|error| {
+            if error
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<security_framework::base::Error>())
+                .is_some_and(|e| matches!(e.code(), -25308 | -25293 | -128 | -25315))
+            {
+                blocked()
+            } else {
+                error
+            }
+        })
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn background_calls_suppress_keychain_ui_and_restore_it_on_error() {
+        let before = SecKeychain::user_interaction_allowed().unwrap();
+        let err = with_interaction(Interaction::Background, || {
+            assert!(!SecKeychain::user_interaction_allowed().unwrap());
+            Err::<(), _>(io::Error::other(
+                security_framework::base::Error::from_code(-25308),
+            ))
+        })
+        .unwrap_err();
+        assert!(super::needs_interaction(&err));
+        with_interaction(Interaction::UserInitiated, || {
+            assert_eq!(SecKeychain::user_interaction_allowed().unwrap(), before);
+            Ok(())
+        })
+        .unwrap();
+    }
 
     const ITEM_NOT_FOUND: i32 = -25300; // errSecItemNotFound
 
@@ -283,16 +379,22 @@ mod tests {
             }
         }
         let entry = Entry(format!("test-{}", uuid::Uuid::new_v4()));
-        assert!(load(&entry.0).unwrap().is_none());
+        assert!(Interaction::UserInitiated.load(&entry.0).unwrap().is_none());
         save(&entry.0, "synthetic-key").unwrap();
         assert!(
-            load(&entry.0)
+            Interaction::UserInitiated
+                .load(&entry.0)
                 .unwrap()
                 .is_some_and(|s| s == "synthetic-key")
         );
         save(&entry.0, "replacement").unwrap();
-        assert!(load(&entry.0).unwrap().is_some_and(|s| s == "replacement"));
+        assert!(
+            Interaction::UserInitiated
+                .load(&entry.0)
+                .unwrap()
+                .is_some_and(|s| s == "replacement")
+        );
         remove(&entry.0).unwrap();
-        assert!(load(&entry.0).unwrap().is_none());
+        assert!(Interaction::UserInitiated.load(&entry.0).unwrap().is_none());
     }
 }

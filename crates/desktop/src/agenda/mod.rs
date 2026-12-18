@@ -69,6 +69,8 @@ pub(super) struct Agenda {
     drive_message: String,
     timer: Option<Task<()>>,
     backup_timer: Option<Task<()>>,
+    calendar_locked: bool,
+    drive_locked: bool,
     last_refresh_attempt: Option<std::time::Instant>,
     backups: Vec<DriveBackup>,
     upload: Option<(PathBuf, String)>,
@@ -236,6 +238,8 @@ impl Agenda {
             drive_message: String::new(),
             timer: None,
             backup_timer: None,
+            calendar_locked: false,
+            drive_locked: false,
             last_refresh_attempt: None,
             backups: vec![],
             upload: None,
@@ -329,6 +333,7 @@ impl Agenda {
         }
         let changed = self.cache.calendar != cache.calendar;
         if changed {
+            self.calendar_locked = false;
             self.undo = None;
             self.visible_count = 40;
             self.filter = Filter::Calls;
@@ -361,6 +366,7 @@ impl Agenda {
             }
         }
         if self.cache.drive != cache.drive {
+            self.drive_locked = false;
             self.backups.clear();
             if cache.drive.is_none() {
                 self.backup_timer = None;
@@ -509,6 +515,7 @@ impl Reader {
         }
         let now = Utc::now().timestamp_millis();
         if self.agenda.cache.calendar.is_some()
+            && !self.agenda.calendar_locked
             && self.agenda.calendar_op.is_none()
             && self
                 .agenda
@@ -520,7 +527,7 @@ impl Reader {
                 .last_refresh_attempt
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(300))
         {
-            self.refresh_calendar(cx);
+            self.start_calendar_refresh(crate::credential_store::Interaction::Background, cx);
         }
     }
 

@@ -148,12 +148,19 @@ impl Reader {
         let Some(flag) = self.agenda.begin(Scope::Drive, label) else {
             return;
         };
+        self.agenda.drive_locked = false;
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let cancel = flag.clone();
             let result = cx
                 .background_spawn(async move {
-                    let (client, token) = access(&path, Scope::Drive, grant, &cancel)?;
+                    let (client, token) = access(
+                        &path,
+                        Scope::Drive,
+                        grant,
+                        &cancel,
+                        crate::credential_store::Interaction::UserInitiated,
+                    )?;
                     let token = &token.access_token;
                     let fail = io::Error::other;
                     let mut restored = None;
