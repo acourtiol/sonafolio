@@ -50,7 +50,7 @@ jobs:
   build:
     needs: preflight
     environment:
-      name: ${{ (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.rehearse_release)) && 'production' || 'desktop-ci' }}
+      name: ${{ (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.rehearse_release)) && 'google-oauth-release' || 'desktop-ci' }}
       deployment: false
     env:
       SONAFOLIO_GOOGLE_EXPECTED_CLIENT_ID: ${{ vars.SONAFOLIO_GOOGLE_EXPECTED_CLIENT_ID }}
