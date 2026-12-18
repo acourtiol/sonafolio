@@ -58,11 +58,77 @@ impl VocabularyStore {
         &self,
         edit: impl FnOnce(&MatterVocabulary) -> io::Result<MatterVocabulary>,
     ) -> io::Result<MatterVocabulary> {
+        self.update_with_hint(edit, None)
+    }
+
+    /// Keep confirmed alternatives separate from unconditional replacement rules.
+    pub fn remember(
+        &self,
+        request: &super::learning::LearningRequest,
+    ) -> io::Result<MatterVocabulary> {
+        self.update_with_hint(
+            |v| super::learning::merge(v, std::slice::from_ref(request)),
+            request
+                .prompt_only
+                .then_some((request.heard.trim(), request.correct.trim())),
+        )
+    }
+
+    pub fn spelling_hints(&self) -> io::Result<Vec<super::SpellingHint>> {
+        let (_, document, vocabulary) = self.read_current_value()?;
+        Ok(document
+            .get("spellingHints")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(heard, value)| {
+                let correct = value.as_str()?;
+                if !vocabulary
+                    .preferred_terms
+                    .iter()
+                    .any(|term| term == correct)
+                    || super::learning::correction_for(&vocabulary, heard).is_some()
+                {
+                    return None;
+                }
+                super::SpellingHint::new(heard, correct)
+            })
+            .take(256)
+            .collect())
+    }
+
+    fn update_with_hint(
+        &self,
+        edit: impl FnOnce(&MatterVocabulary) -> io::Result<MatterVocabulary>,
+        hint: Option<(&str, &str)>,
+    ) -> io::Result<MatterVocabulary> {
         let _lock = self.lock()?;
         let (previous, mut value, current) = self.read_current_value()?;
         let edited = edit(&current)?;
-        if edited == current {
+        if edited == current && hint.is_none() {
             return Ok(current);
+        }
+        if let Some((heard, correct)) = hint
+            && !heard.eq_ignore_ascii_case(correct)
+        {
+            if value.get("spellingHints").is_none() {
+                value["spellingHints"] = json!({});
+            }
+            let hints = value["spellingHints"]
+                .as_object_mut()
+                .ok_or_else(|| invalid("Invalid spelling hints."))?;
+            hints.insert(heard.to_owned(), json!(correct));
+        }
+        if let Some(hints) = value
+            .get_mut("spellingHints")
+            .and_then(Value::as_object_mut)
+        {
+            hints.retain(|_, word| {
+                edited
+                    .preferred_terms
+                    .iter()
+                    .any(|term| Some(term.as_str()) == word.as_str())
+            });
         }
         write_vocabulary(&mut value, &edited)?;
         let parent = self.parent_dir();
@@ -203,6 +269,31 @@ mod tests {
         let before = fs::read(&path).unwrap();
         store.update(|current| Ok(current.clone())).unwrap();
         assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn contextual_hints_do_not_replace_words_and_expire_with_the_preference() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = VocabularyStore::new(dir.path().join("vocabulary.json"));
+        let v = store
+            .remember(&super::super::learning::LearningRequest {
+                heard: "Solide".into(),
+                correct: "SOLEAD".into(),
+                prompt_only: true,
+                replace_existing: false,
+            })
+            .unwrap();
+        assert!(v.corrections.is_empty());
+        let hints = store.spelling_hints().unwrap();
+        assert!(hints[0].supported_by("Le client travaille chez solide."));
+        assert!(hints[0].supported_by("L’équipe Solide confirme."));
+        assert!(!hints[0].supported_by("Une base solide et des produits solides."));
+        assert!(!hints[0].supported_by("Solide, cette base."));
+        assert!(!hints[0].supported_by("Une équipe solide."));
+        let both = "Une base solide chez Solide.";
+        assert_eq!(&both[hints[0].suggestion(both).unwrap()], "Solide");
+        store.update(|_| Ok(Default::default())).unwrap();
+        assert!(store.spelling_hints().unwrap().is_empty());
     }
 
     #[test]

@@ -6,6 +6,89 @@ use regex::{Regex, RegexBuilder};
 use std::{borrow::Cow, collections::BTreeMap, path::Path};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
+/// A user-confirmed spelling alternative. It never rewrites raw speech.
+#[derive(Clone, Debug)]
+pub struct SpellingHint {
+    pub heard: String,
+    pub preferred: String,
+    pattern: Regex,
+}
+
+impl SpellingHint {
+    fn new(heard: &str, preferred: &str) -> Option<Self> {
+        if [heard, preferred]
+            .iter()
+            .any(|s| s.trim().is_empty() || s.len() > 96 || s.chars().any(char::is_control))
+        {
+            return None;
+        }
+        let pattern = RegexBuilder::new(&expression(heard))
+            .case_insensitive(true)
+            .build()
+            .ok()?;
+        Some(Self {
+            heard: heard.into(),
+            preferred: preferred.into(),
+            pattern,
+        })
+    }
+
+    /// A cue can propose a name. Capitalization alone cannot establish one.
+    pub fn supported_by(&self, line: &str) -> bool {
+        self.suggestion(line).is_some()
+    }
+
+    pub fn suggestion(&self, line: &str) -> Option<std::ops::Range<usize>> {
+        self.pattern
+            .find_iter(line)
+            .find(|m| {
+                let before = &line[..m.start()];
+                let after = &line[m.end()..];
+                if before.chars().next_back().is_some_and(word_character)
+                    || after.chars().next().is_some_and(word_character)
+                {
+                    return false;
+                }
+                let cue = before
+                    .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '«' | '"' | '“'))
+                    .rsplit(|c: char| !c.is_alphabetic())
+                    .next()
+                    .unwrap_or("")
+                    .to_lowercase();
+                cue == "chez"
+                    || (m.as_str().starts_with(char::is_uppercase)
+                        && matches!(
+                            cue.as_str(),
+                            "entreprise"
+                                | "société"
+                                | "groupe"
+                                | "équipe"
+                                | "projet"
+                                | "nommé"
+                                | "nommée"
+                                | "appelé"
+                                | "appelée"
+                                | "project"
+                                | "company"
+                                | "team"
+                                | "called"
+                                | "named"
+                        ))
+                    || after
+                        .trim_start()
+                        .split(|c: char| !word_character(c))
+                        .next()
+                        .is_some_and(|s| {
+                            matches!(
+                                s.to_lowercase().as_str(),
+                                "inc" | "ltd" | "sas" | "sarl" | "gmbh" | "llc"
+                            )
+                        })
+            })
+            .map(|m| m.range())
+    }
+}
+
 /// Resolve the library containing the session. A standalone copied notebook can
 /// still be opened when its collections are unavailable.
 pub fn session_library(session: &Path) -> Option<&Path> {
@@ -34,6 +117,23 @@ pub fn local_vocabulary() -> MatterVocabulary {
 pub struct Corrections(Vec<(Regex, String)>);
 
 impl Corrections {
+    /// One literal whole-word edit. A meeting edit can preserve capitalization
+    /// distinctions even though device-wide vocabulary rules ignore case.
+    pub fn spelling(heard: &str, correct: &str, match_case: bool) -> std::io::Result<Self> {
+        let request = learning::LearningRequest {
+            heard: heard.trim().to_owned(),
+            correct: correct.trim().to_owned(),
+            prompt_only: false,
+            replace_existing: false,
+        };
+        learning::merge(&MatterVocabulary::default(), std::slice::from_ref(&request))?;
+        let regex = RegexBuilder::new(&expression(&request.heard.nfc().collect::<String>()))
+            .case_insensitive(!match_case)
+            .build()
+            .map_err(std::io::Error::other)?;
+        Ok(Self(vec![(regex, request.correct)]))
+    }
+
     pub fn for_session(session: &Path, ids: &[String]) -> Self {
         let global = local_vocabulary();
         let collections = session_library(session)
@@ -76,6 +176,20 @@ impl Corrections {
                 })
                 .collect(),
         )
+    }
+
+    pub fn first_match(&self, line: &str) -> Option<std::ops::Range<usize>> {
+        let (pattern, _) = self.0.first()?;
+        pattern
+            .find_iter(line)
+            .find(|m| {
+                !line[..m.start()]
+                    .chars()
+                    .next_back()
+                    .is_some_and(word_character)
+                    && !line[m.end()..].chars().next().is_some_and(word_character)
+            })
+            .map(|m| m.range())
     }
 
     pub fn apply<'a>(&self, raw: &'a str) -> Cow<'a, str> {

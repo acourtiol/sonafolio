@@ -114,12 +114,7 @@ pub fn extract(before: &str, after: &str) -> Vec<SpellingCandidate> {
         if similarity < 0.45 {
             continue;
         }
-        let heard_lower = heard.to_lowercase();
-        let prompt_only = ambiguous_words().contains(&heard_lower.as_str())
-            || heard_units.len() <= 2
-            || (heard_units.len() <= 5
-                && heard.chars().all(|character| !character.is_uppercase())
-                && correct.chars().all(|character| !character.is_uppercase()));
+        let prompt_only = prefer_hint(&heard, &correct);
         let candidate = SpellingCandidate {
             heard,
             correct,
@@ -282,6 +277,20 @@ fn word_regex() -> &'static Regex {
     })
 }
 
+/// An acronym can sound like an ordinary word. Avoid promoting such a
+/// correction to a case-insensitive replacement across unrelated meetings.
+pub fn prefer_hint(heard: &str, correct: &str) -> bool {
+    let len = heard.encode_utf16().count();
+    ambiguous_words().contains(&heard.to_lowercase().as_str())
+        || len <= 2
+        || (correct.chars().any(char::is_uppercase)
+            && !correct.chars().any(char::is_lowercase)
+            && heard.chars().any(char::is_lowercase))
+        || (len <= 5
+            && !heard.chars().any(char::is_uppercase)
+            && !correct.chars().any(char::is_uppercase))
+}
+
 fn ambiguous_words() -> &'static [&'static str] {
     &[
         "a", "à", "on", "in", "to", "for", "the", "and", "or", "is", "was", "can", "may", "will",
@@ -401,6 +410,7 @@ mod tests {
                 prompt_only: false,
             }]
         );
+        assert!(prefer_hint("Solide", "SOLEAD"));
         let ambiguous = extract("A legal meeting", "À legal meeting");
         assert_eq!(ambiguous.len(), 1);
         assert!(ambiguous[0].prompt_only);
