@@ -49,6 +49,8 @@ def check_host(path, store_id):
         manifest = Path(directory) / "host.json"
         subprocess.run([path.resolve(), "--write-manifest", manifest], check=True, timeout=30)
         value = json.loads(manifest.read_bytes())
+        if path.suffix == ".AppImage" and value.get("path") != str(path.resolve()):
+            raise ValueError("Chrome registration points inside a temporary AppImage mount")
         allowed = {f"chrome-extension://{store_id}/"}
         origins = value["allowed_origins"]
         if (value.get("name") != "ai.sonafolio.meeting" or value.get("type") != "stdio"

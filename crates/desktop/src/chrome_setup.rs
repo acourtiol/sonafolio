@@ -157,7 +157,9 @@ impl Reader {
 }
 
 fn desktop_host() -> Option<PathBuf> {
-    std::env::current_exe().ok().filter(|path| path.is_file())
+    sonafolio_browser_bridge::host::desktop_executable()
+        .ok()
+        .filter(|path| path.is_file())
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]

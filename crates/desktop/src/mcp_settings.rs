@@ -446,7 +446,7 @@ impl Reader {
             return;
         };
         let locale = language(cx);
-        let executable = std::env::current_exe().ok();
+        let executable = sonafolio_browser_bridge::host::desktop_executable().ok();
         let Some(executable) = executable.filter(|path| path.is_file()) else {
             self.mcp_settings.notice = Some(locale.text("mcp-launcher-missing").into());
             cx.notify();

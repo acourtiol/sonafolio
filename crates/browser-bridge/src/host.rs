@@ -6,6 +6,27 @@ use std::{
     path::Path,
 };
 
+/// Persist the AppImage path, never the temporary FUSE mount or extracted binary.
+pub fn desktop_executable() -> io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    #[cfg(target_os = "linux")]
+    if let (Some(dir), Some(image)) = (std::env::var_os("APPDIR"), std::env::var_os("APPIMAGE")) {
+        let image = std::path::PathBuf::from(image);
+        if image.is_absolute()
+            && image.is_file()
+            && Path::new(&dir)
+                .join("usr/bin/sonafolio-desktop")
+                .canonicalize()
+                .as_ref()
+                .ok()
+                == Some(&exe)
+        {
+            return Ok(image);
+        }
+    }
+    Ok(exe)
+}
+
 /// Run before initializing the GUI, logging, or desktop updater.
 pub fn dispatch() -> bool {
     let Some(first) = std::env::args_os().nth(1) else {
@@ -26,7 +47,7 @@ fn host_main() {
             std::process::exit(2);
         }
         let result =
-            std::env::current_exe().and_then(|exe| write_host_manifest(&exe, Path::new(&args[1])));
+            desktop_executable().and_then(|exe| write_host_manifest(&exe, Path::new(&args[1])));
         if let Err(error) = result {
             eprintln!("Could not write native host manifest: {error}");
             std::process::exit(2);
@@ -129,7 +150,7 @@ fn companion(
                 )
             {
                 *launched = true;
-                let desktop = std::env::current_exe()?.canonicalize()?;
+                let desktop = desktop_executable()?.canonicalize()?;
                 if desktop.is_file() {
                     let child = std::process::Command::new(desktop)
                         .arg("--chrome-companion")
