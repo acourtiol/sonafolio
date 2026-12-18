@@ -559,10 +559,19 @@ exit 1
         use std::thread;
 
         let fixture = tempfile::tempdir().unwrap();
+        // The child announces itself, then waits for a signal sent only after
+        // cancellation. A slow test runner cannot let it finish before we cancel.
         let program = executable(
             fixture.path(),
             "fake-llama",
-            "cd -- \"$(dirname -- \"$0\")\"\n(sleep 1; touch engine-still-running) &\ntouch engine-ready\nwait\n",
+            r#"cd "${0%/*}" || exit 1
+(
+    : > engine-ready
+    while [ -f engine-ready ] && [ ! -f check-child ]; do sleep 0.05; done
+    : > engine-still-running
+) &
+wait
+"#,
         );
         let cancelled = AtomicBool::new(false);
         let (ready, orphan) = (
@@ -579,16 +588,18 @@ exit 1
                     |_| {},
                 )
             });
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while !ready.exists() && Instant::now() < deadline {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !ready.exists() && !result.is_finished() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(10));
             }
             cancelled.store(true, Ordering::Relaxed);
-            assert!(ready.exists());
-            assert!(matches!(
-                result.join().unwrap(),
-                Err(SummaryError::Cancelled)
-            ));
+            let outcome = result.join().unwrap().map(|_| ());
+            fs::write(fixture.path().join("check-child"), []).unwrap();
+            assert!(
+                ready.exists(),
+                "Engine child never became ready: {outcome:?}"
+            );
+            assert!(matches!(outcome, Err(SummaryError::Cancelled)));
         });
         thread::sleep(Duration::from_millis(1100));
         assert!(!orphan.exists(), "An engine child survived cancellation");
