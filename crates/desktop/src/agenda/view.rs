@@ -869,6 +869,21 @@ impl Reader {
                         },
                         cx,
                     ));
+                } else if let Some(id) = source.id.strip_prefix("drive:")
+                    && let Some(root) = self.agenda.source_root.as_deref()
+                    && let Some(url) = self
+                        .drive
+                        .links
+                        .get(&crate::drive::key(root, "event", &event.id))
+                        .and_then(|docs| docs.iter().find(|d| d.id == id))
+                        .and_then(|d| d.url())
+                {
+                    card = card.child(button(
+                        ("prep-drive", i),
+                        format!("[M{}] {}", i + 1, source.title),
+                        move |_, c| c.open_url(&url),
+                        cx,
+                    ));
                 } else if let Some(entry) =
                     self.agenda.source_list.iter().find(|e| e.id == source.id)
                 {
@@ -965,6 +980,14 @@ impl Reader {
                         .child(rows),
                 );
             }
+        }
+        if let Some(root) = &self.agenda.source_root {
+            panel = panel.child(self.drive.panel(
+                crate::drive::key(root, "event", &event.id),
+                false,
+                false,
+                cx,
+            ));
         }
         let candidates = self.agenda.sources_for(event);
         let previous_series_count = self.agenda.included_series_count(event);

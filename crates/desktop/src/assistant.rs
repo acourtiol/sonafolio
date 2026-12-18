@@ -22,6 +22,7 @@ use std::{
 
 pub(super) struct AssistantPanel {
     pub enabled: bool,
+    history_expanded: bool,
     history: Vec<crate::knowledge::Evidence>,
     source: Option<SummarySource>,
     language: Option<sonafolio_languages::Language>,
@@ -114,6 +115,7 @@ impl AssistantPanel {
     pub fn from_preferences(preferences: &Preferences) -> Self {
         Self {
             enabled: preferences.assistant_enabled.unwrap_or(true),
+            history_expanded: false,
             history: vec![],
             source: None,
             language: preferences
@@ -194,7 +196,12 @@ impl AssistantPanel {
         .searchable()
     }
 
-    pub fn render(&self, setup: &LocalSetup, cx: &mut Context<Reader>) -> impl IntoElement {
+    pub fn render(
+        &self,
+        setup: &LocalSetup,
+        drive: &crate::drive::Drive,
+        cx: &mut Context<Reader>,
+    ) -> impl IntoElement {
         let mut panel = div()
             .id("summary-panel")
             .flex()
@@ -311,12 +318,39 @@ impl AssistantPanel {
             }
         }
         panel = panel.child(actions);
-        if self.enabled && !self.history.is_empty() {
-            panel = panel.child(crate::knowledge::panel(
-                &self.history,
-                writable && !self.summaries.is_empty() && !self.generating(),
+        if writable
+            && let Some(root) = sonafolio_notebook::vocabulary::session_library(&source.path)
+        {
+            panel = panel.child(drive.panel(
+                crate::drive::key(root, "session", &source.id),
+                true,
+                !self.summaries.is_empty() && !self.generating(),
                 cx,
             ));
+        }
+        if self.enabled && !self.history.is_empty() {
+            let label = language(cx).text(if self.history_expanded {
+                "history-close"
+            } else {
+                "related-history"
+            });
+            panel = panel.child(crate::controls::action_row().child(button(
+                "history-expand",
+                format!("{label} ({})", self.history.len()),
+                |r, c| {
+                    r.assistant.history_expanded = !r.assistant.history_expanded;
+                    c.notify()
+                },
+                cx,
+            )));
+            if self.history_expanded {
+                panel = panel.child(crate::knowledge::panel(
+                    &self.history,
+                    drive,
+                    writable && !self.summaries.is_empty() && !self.generating(),
+                    cx,
+                ));
+            }
         }
         if writable {
             if !self.enabled {
@@ -371,7 +405,19 @@ impl AssistantPanel {
             Reader::copy_summary,
             cx,
         ));
-        if writable && self.summaries.get(self.selected).is_some() {
+        if writable && let Some(summary) = self.summaries.get(self.selected) {
+            let title = format!(
+                "{} · {}",
+                source.title,
+                language(cx).text("meeting-summary")
+            );
+            let text = summary.content_markdown.clone();
+            versions = versions.child(button(
+                "summary-doc",
+                language(cx).text("drive-create").into(),
+                move |r, c| r.create_doc(title.clone(), text.clone(), c),
+                cx,
+            ));
             versions = versions
                 .child(button(
                     "summary-correct",
@@ -662,6 +708,7 @@ impl Reader {
                     .as_ref()
                     .is_some_and(|s| Arc::ptr_eq(&s.transcript, &identity))
                 {
+                    r.assistant.history_expanded = hits.iter().any(|e| e.needs_review());
                     r.assistant.history = hits;
                     c.notify();
                 }
@@ -793,6 +840,7 @@ impl Reader {
                         reader.assistant.selected = summaries.len().saturating_sub(1);
                         reader.assistant.summaries = summaries;
                         reader.assistant.history.clear();
+                        reader.assistant.history_expanded = false;
                         reader.assistant.source = Some(source);
                         reader.find_history(cx);
                         reader.start_pending_summary(cx);
@@ -812,7 +860,7 @@ impl Reader {
 
     pub(super) fn start_pending_summary(&mut self, cx: &mut Context<Self>) {
         if self.assistant.generate_on_open && !self.local_setup.scanning() {
-            self.run_summary(true, cx);
+            self.run_summary(true, None, cx);
         }
     }
 
@@ -1023,10 +1071,15 @@ impl Reader {
     }
 
     fn generate_summary(&mut self, cx: &mut Context<Self>) {
-        self.run_summary(false, cx);
+        self.run_summary(false, None, cx);
     }
 
-    fn run_summary(&mut self, only_if_missing: bool, cx: &mut Context<Self>) {
+    pub(super) fn run_summary(
+        &mut self,
+        only_if_missing: bool,
+        reference: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.assistant.generate_on_open = false;
         if self.loading
             || self.assistant.generating()
@@ -1100,7 +1153,7 @@ impl Reader {
                             .unwrap_or_default();
                         let source_language =
                             (!source.language.is_empty()).then_some(source.language.as_str());
-                        SummaryGenerator::generate_and_append_with_preview(
+                        SummaryGenerator::generate_with_reference(
                             SummaryRequest {
                                 matter_ids: &source.matter_ids,
                                 session_id: &source.id,
@@ -1116,6 +1169,7 @@ impl Reader {
                             },
                             &assistant.runtime,
                             cancelled,
+                            reference.as_deref(),
                             |event| {
                                 let mut state =
                                     progress.lock().unwrap_or_else(|error| error.into_inner());

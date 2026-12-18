@@ -11,10 +11,20 @@ use std::{
 };
 
 fn terms(s: &str) -> impl Iterator<Item = String> + '_ {
-    s.split(|c:char| !c.is_alphanumeric()).map(str::to_lowercase).filter(|s| {
-        s.chars().count()>=3 && s.chars().any(char::is_alphabetic) &&
-        !"the and are our your you for that this have with from about then will would was been they their what how can just here there all should could has going let now yes but not get like need want meeting weekly update sync review team today agenda discussion des les avec réunion pour dans sur nous vous cette est une que qui pas sont plus tout comme aussi alors mais bien fait donc oui avoir était aux par va être point hebdo".split_whitespace().any(|w|w==s)
-    })
+    static STOP: std::sync::LazyLock<BTreeSet<&str>> = std::sync::LazyLock::new(|| {
+        concat!("the and are our your you for that this have with from about then will would was been they their ",
+        "what how can just here there all should could has going let now yes but not get like need want meeting ",
+        "weekly update sync review team today agenda discussion des les avec réunion pour dans sur nous vous cette ",
+        "est une que qui pas sont plus tout comme aussi alors mais bien fait donc oui avoir était aux par va être point hebdo")
+        .split_whitespace().collect()
+    });
+    s.split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .filter(|s| {
+            s.chars().count() >= 3
+                && s.chars().any(char::is_alphabetic)
+                && !STOP.contains(s.as_str())
+        })
 }
 
 fn query(title: &str, texts: impl Iterator<Item = impl AsRef<str>>) -> Vec<String> {
@@ -159,9 +169,14 @@ fn compare(old: &str, new: &str) -> Relation {
 pub(super) struct Evidence {
     pub listing: NotebookListing,
     at: Option<u64>,
-    text: String,
+    pub text: String,
     current: Option<(u64, String)>,
     relation: Relation,
+}
+impl Evidence {
+    pub fn needs_review(&self) -> bool {
+        self.relation != Relation::Related
+    }
 }
 pub(super) struct Search<'a> {
     pub root: &'a Path,
@@ -181,7 +196,10 @@ impl Search<'_> {
         let Ok(index) = LibraryIndex::open_read_only(self.root) else {
             return vec![];
         };
-        let mut ids = BTreeSet::new();
+        let mut ids = BTreeMap::new();
+        for book in &books {
+            *ids.entry(book.id.clone()).or_insert(0usize) += 1;
+        }
         books.retain(|n| {
             !n.archived
                 && n.id != self.exclude
@@ -189,7 +207,7 @@ impl Search<'_> {
                     .as_deref()
                     .and_then(|d| chrono::DateTime::parse_from_rfc3339(d).ok())
                     .is_some_and(|d| d.timestamp() < self.before)
-                && ids.insert(n.id.clone())
+                && ids.get(&n.id) == Some(&1)
         });
         let rows = || lines.iter().filter(|l| !l.marker);
         let keys = query(
@@ -230,12 +248,22 @@ impl Search<'_> {
             }
             let mut relation = Relation::Related;
             let mut current = None;
+            let has_status = words.iter().any(|w| {
+                matches!(
+                    w.as_str(),
+                    "approved"
+                        | "accepté"
+                        | "validé"
+                        | "confirmed"
+                        | "confirmé"
+                        | "rejected"
+                        | "refusé"
+                        | "cancelled"
+                        | "annulé"
+                )
+            });
             for row in rows() {
-                if !row.text.chars().any(|c| c.is_ascii_digit())
-                    && !h.text.to_lowercase().contains("approv")
-                    && !h.text.contains("valid")
-                    && !h.text.contains("reject")
-                {
+                if !row.text.chars().any(|c| c.is_ascii_digit()) && !has_status {
                     continue;
                 }
                 relation = compare(&h.text, &row.text);
@@ -263,7 +291,12 @@ impl Search<'_> {
 fn stamp(ms: u64) -> String {
     format!("{}:{:02}", ms / 60000, ms / 1000 % 60)
 }
-pub(super) fn panel(hits: &[Evidence], can_add: bool, cx: &mut Context<Reader>) -> Div {
+pub(super) fn panel(
+    hits: &[Evidence],
+    drive: &crate::drive::Drive,
+    can_add: bool,
+    cx: &mut Context<Reader>,
+) -> Div {
     let l = language(cx);
     let mut panel = div().flex().flex_col().gap_2().child(
         div()
@@ -310,14 +343,47 @@ pub(super) fn panel(hits: &[Evidence], can_add: bool, cx: &mut Context<Reader>) 
             move |r, c| r.open_tool_session_at(path.clone(), None, at, c),
             cx,
         ));
+        let quote = format!("{} · {label}\n{}", l.text("related-history"), e.text);
+        let reference = quote.clone();
+        actions = actions.child(button(
+            ("context-summary", i),
+            l.text("summary-context").into(),
+            move |r, c| r.run_summary(false, Some(reference.clone()), c),
+            cx,
+        ));
         if can_add {
-            let quote = format!("{} · {label}\n{}", l.text("related-history"), e.text);
             actions = actions.child(button(
                 ("include-prior", i),
                 l.text("history-include").into(),
                 move |r, c| r.append_reference(&quote, c),
                 cx,
             ));
+        }
+        if let Some(root) = sonafolio_notebook::vocabulary::session_library(&e.listing.path)
+            && let Some(files) = drive
+                .links
+                .get(&crate::drive::key(root, "session", &e.listing.id))
+        {
+            for (j, file) in files.iter().take(3).enumerate() {
+                if let Some(url) = file.url() {
+                    let reference = format!("{label} · {}\n{url}", file.name);
+                    let mut row = crate::controls::action_row().child(button(
+                        ("prior-drive", i * 3 + j),
+                        l.text("drive-open").into(),
+                        move |_, c| c.open_url(&url),
+                        cx,
+                    ));
+                    if can_add {
+                        row = row.child(button(
+                            ("prior-drive-link", i * 3 + j),
+                            l.text("drive-add-link").into(),
+                            move |r, c| r.append_reference(&reference, c),
+                            cx,
+                        ));
+                    }
+                    card = card.child(div().child(file.name.clone())).child(row);
+                }
+            }
         }
         panel = panel.child(card.child(actions.child(button(
             ("dismiss-prior", i),
@@ -355,4 +421,75 @@ mod tests {
             Relation::Proposal
         );
     }
+}
+
+#[cfg(test)]
+fn exercise_library(size: usize) {
+    use sonafolio_notebook::Notebook;
+    use std::fs;
+    let library = tempfile::tempdir().unwrap();
+    let root = library.path();
+    for i in 0..size {
+        let dir = root.join(format!("sessions/book{i}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("session.json"),format!(r#"{{"schemaVersion":4,"id":"book{i}","startedAtUtc":"2026-12-01T10:00:00Z","endedAtUtc":"2026-12-01T11:00:00Z","activeVersion":"v1","app":"Meet"}}"#)).unwrap();
+        fs::write(
+            dir.join("meta.json"),
+            r#"{"schemaVersion":2,"title":"Other team"}"#,
+        )
+        .unwrap();
+        let text = if i < 4 {
+            "Atlas budget 450 EUR"
+        } else {
+            "Quarterly team meeting"
+        };
+        fs::write(dir.join("transcript.jsonl"),format!(r#"{{"seq":1,"kind":"segment","source":"Local","startMs":1000,"endMs":2000,"text":"{text}"}}"#)).unwrap();
+    }
+    let mut books = Notebook::discover(root).unwrap();
+    let cancel = AtomicBool::new(false);
+    assert_eq!(books.len(), size);
+    let mut index = LibraryIndex::open(root).unwrap();
+    let report = index.reconcile(&books, &cancel).unwrap();
+    assert_eq!(report.failed, 0);
+    for b in &mut books {
+        if b.id == "book1" {
+            b.archived = true
+        }
+        if b.id == "book2" {
+            b.started_at_utc = Some("2027-01-01T00:00:00Z".into())
+        }
+    }
+    let started = std::time::Instant::now();
+    let hits = Search {
+        root,
+        before: 1800000000 - 2000000,
+        exclude: "book3",
+        semantic: None,
+        cancel: &cancel,
+    }
+    .find(
+        books,
+        "Weekly",
+        "",
+        &[TranscriptLine {
+            at_ms: 5000,
+            speaker: String::new(),
+            text: "Atlas budget 500 EUR".into(),
+            marker: false,
+        }],
+    );
+    eprintln!("{size} meetings, retrieval {:?}", started.elapsed());
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].listing.id, "book0");
+    assert_eq!(hits[0].relation, Relation::Check);
+    assert_eq!(hits[0].at, Some(1000));
+}
+#[test]
+fn cross_series_evidence_excludes_current_future_and_archived() {
+    exercise_library(8)
+}
+#[test]
+#[ignore = "local library retrieval benchmark"]
+fn benchmark_topic_retrieval() {
+    exercise_library(1000)
 }

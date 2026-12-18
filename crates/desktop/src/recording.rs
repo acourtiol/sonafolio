@@ -148,6 +148,7 @@ pub(super) struct RecordingPanel {
     keep_workspace: bool,
     setup_options: bool,
     saved_recording: Option<PathBuf>,
+    pub(crate) pending_event: Option<String>,
     pending_calendar_series_id: Option<String>,
     pub(super) library: Option<PathBuf>,
     title_input: Option<Entity<TextEntry>>,
@@ -2771,6 +2772,7 @@ impl Reader {
         self.recording.playback_scan = None;
         self.recording.app_scan = None;
         self.recording.pending_calendar_series_id = None;
+        self.recording.pending_event = None;
         self.recording.title_input = if let Some(draft) = &draft {
             Some(draft.title.clone())
         } else if matches!(
@@ -2863,6 +2865,7 @@ impl Reader {
         self.recording.playback_scan = None;
         self.recording.app_scan = None;
         self.recording.pending_calendar_series_id = None;
+        self.recording.pending_event = None;
         self.recording.visible = false;
         self.status.clear();
         cx.notify();
@@ -3381,6 +3384,7 @@ impl Reader {
             && speech.is_none()
             && self.recording.model_guide.choice != ModelChoice::AudioOnly;
         let requested = deferred || speech.is_some();
+        let event_id = self.recording.pending_event.take();
         let calendar_series_id = self.recording.pending_calendar_series_id.take();
         let mut options = RecordingOptions {
             library,
@@ -3440,6 +3444,19 @@ impl Reader {
                 match result {
                     Ok((active, call_target, automatic)) => {
                         reader.recording.last_recording_audio = selected_preference;
+                        if let Some(event) = event_id
+                            && let Some(root) = reader.local_recordings_path()
+                            && let Some(docs) = reader
+                                .drive
+                                .links
+                                .get(&crate::drive::key(&root, "event", &event))
+                                .cloned()
+                        {
+                            reader.drive.links.insert(
+                                crate::drive::key(&root, "session", active.session_id()),
+                                docs,
+                            );
+                        }
                         reader.recording.accepted_system_audio =
                             active.progress().remote.target == RemoteTarget::System;
                         reader.save_preferences();
@@ -3491,6 +3508,7 @@ impl Reader {
                         if origin == RecordingOrigin::Chrome {
                             reader.complete_chrome_start(cx);
                         }
+                        reader.recording.pending_event = event_id;
                         reader.recording.pending_calendar_series_id = calendar_series_id;
                         reader.recording.keep_workspace = false;
                         if reader.recording.meeting_audio.preference()

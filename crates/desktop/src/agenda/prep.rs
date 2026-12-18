@@ -352,6 +352,15 @@ impl Reader {
             return;
         };
         let mut sources = self.agenda.prep_sources_for(&event);
+        let documents = self
+            .drive
+            .links
+            .get(&crate::drive::key(&root, "event", &event.id))
+            .into_iter()
+            .flatten()
+            .filter(|d| !d.text.is_empty())
+            .map(|d| (d.id.clone(), d.name.clone(), d.text.clone()))
+            .collect::<Vec<_>>();
         let all = self.agenda.source_list.clone();
         let pinned = self.agenda.selected_sources.clone();
         let semantic = self.local_setup.semantic_configuration();
@@ -383,6 +392,7 @@ impl Reader {
                     cx,
                     |_| {},
                     move |cancel| {
+                        let mut matched = BTreeMap::new();
                         if use_library {
                             let now = Utc::now().timestamp();
                             let hits = crate::knowledge::Search {
@@ -406,13 +416,14 @@ impl Reader {
                                 if !sources.iter().any(|s| s.id == hit.listing.id)
                                     && at < MAX_SOURCES
                                 {
+                                    matched.insert(hit.listing.id.clone(), hit.text);
                                     sources.insert(at, hit.listing);
                                     sources.truncate(MAX_SOURCES);
                                     at += 1;
                                 }
                             }
                         }
-                        let brief = meeting_prep::generate_with_library(
+                        let brief = meeting_prep::generate_with_documents(
                             meeting_prep::Request {
                                 agenda: &event.description,
                                 invitation: &text,
@@ -424,6 +435,8 @@ impl Reader {
                             &engine.runtime,
                             cancel.clone(),
                             use_library.then_some(root.as_path()),
+                            &documents,
+                            &matched,
                         )?;
                         let saved = SavedBrief {
                             invitation_hash: fingerprint,
@@ -552,8 +565,11 @@ impl Reader {
         }
         let title = event.title.clone();
         let series_id = event.series_id.clone();
-        if self.open_calendar_recording(&title, &notes, series_id.as_deref(), cx) && quick {
-            self.start_prepared_quick_recording(cx);
+        if self.open_calendar_recording(&title, &notes, series_id.as_deref(), cx) {
+            self.recording.pending_event = Some(id.to_owned());
+            if quick {
+                self.start_prepared_quick_recording(cx);
+            }
         }
     }
 }

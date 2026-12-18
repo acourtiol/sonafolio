@@ -21,6 +21,7 @@ use std::{
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct Preferences {
+    pub drive_links: super::drive::Links,
     pub appearance: AppearanceSettings,
     pub app_updates: super::app_updates::Settings,
     pub runtime_updates: super::runtime_updates::Settings,
@@ -150,6 +151,7 @@ impl Reader {
 
     pub(super) fn current_preferences(&self) -> Preferences {
         let mut current = Preferences {
+            drive_links: self.drive.links.clone(),
             series_templates: self.series_templates.clone(),
             appearance: self.appearance,
             app_updates: self.app_updates.settings.clone(),

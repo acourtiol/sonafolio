@@ -17,6 +17,7 @@ mod credential_store;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod cuda_driver;
 mod diagnostics;
+mod drive;
 mod export_dialog;
 mod knowledge;
 mod launch_login;
@@ -211,6 +212,7 @@ struct Reader {
     speakers: speakers::SpeakerPanel,
     assistant: assistant::AssistantPanel,
     assistant_queue: assistant_queue::AssistantQueue,
+    drive: drive::Drive,
     listing_summaries: summary_list::ListingSummaries,
     local_setup: runtime_setup::LocalSetup,
     chat: Option<chat::ChatPanel>,
@@ -459,6 +461,7 @@ impl Reader {
             speakers: speakers::SpeakerPanel::new(preferences.automatic_speakers.unwrap_or(true)),
             assistant: assistant::AssistantPanel::from_preferences(&preferences),
             assistant_queue: Default::default(),
+            drive: drive::Drive::from_links(preferences.drive_links.clone()),
             listing_summaries: Default::default(),
             local_setup: runtime_setup::LocalSetup::from_preferences(&preferences),
             chat: None,
@@ -1098,7 +1101,7 @@ impl Render for Reader {
         } else if self.recording.visible {
             body = body.child(self.recording.render(self, width >= px(1010.), cx));
         } else if self.assistant.visible() {
-            body = body.child(self.assistant.render(&self.local_setup, cx));
+            body = body.child(self.assistant.render(&self.local_setup, &self.drive, cx));
         } else if let Some(extras) = &self.notebook_extras {
             body = body.child(extras.render(
                 self.notebook.as_ref(),

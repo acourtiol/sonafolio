@@ -10,6 +10,7 @@ pub(super) struct MinutesReview {
     book: Notebook,
     annotations: NotebookAnnotations,
     summary: String,
+    links: Vec<(String, String, bool)>,
     selection: Selection,
     pub(super) preview: Minutes,
     previous: Option<Uuid>,
@@ -22,6 +23,17 @@ pub(super) struct MinutesReview {
 }
 
 impl MinutesReview {
+    fn include_links(&mut self) {
+        for (name, url, selected) in &self.links {
+            if *selected && !self.preview.summary.contains(url) {
+                if !self.preview.summary.is_empty() {
+                    self.preview.summary.push_str("\n\n")
+                }
+                self.preview.summary.push_str(&format!("{name} · {url}"));
+            }
+        }
+    }
+
     pub(super) fn render(
         &self,
         format: ExportKind,
@@ -50,6 +62,25 @@ impl MinutesReview {
                 l.text("transcript-summary"),
                 self.selection.summary,
                 |r, cx| r.update_minutes(cx, |s| s.summary = !s.summary),
+                cx,
+            ));
+        }
+        for (i, (name, _, checked)) in self.links.iter().enumerate() {
+            panel = panel.child(crate::controls::checkbox(
+                ("minutes-drive", i),
+                format!("Drive · {name}"),
+                *checked,
+                move |r, c| {
+                    if let Some(link) = r
+                        .export_dialog
+                        .as_mut()
+                        .and_then(|d| d.minutes.as_mut())
+                        .and_then(|review| review.links.get_mut(i))
+                    {
+                        link.2 = !link.2;
+                        r.update_minutes(c, |_| {});
+                    }
+                },
                 cx,
             ));
         }
@@ -336,6 +367,12 @@ impl MinutesReview {
                         cx,
                     ))
                     .child(button(
+                        "minutes-doc",
+                        l.text("drive-create").into(),
+                        Reader::minutes_doc,
+                        cx,
+                    ))
+                    .child(button(
                         "minutes-email",
                         l.text(if self.confirm_clipboard {
                             "copy-open-email"
@@ -611,6 +648,16 @@ impl Reader {
             .clone()
             .or_else(|| self.snapshot.as_ref().map(|s| s.path().join("notebook")));
         let Some(path) = path else { return };
+        let links = sonafolio_notebook::vocabulary::session_library(&path)
+            .and_then(|root| {
+                self.drive
+                    .links
+                    .get(&crate::drive::key(root, "session", &book.id))
+            })
+            .into_iter()
+            .flatten()
+            .filter_map(|d| Some((d.name.clone(), d.url()?, false)))
+            .collect();
         if let Some(dialog) = &mut self.export_dialog {
             dialog.loading_minutes = true;
         }
@@ -665,6 +712,7 @@ impl Reader {
                                         == 1
                             });
                             dialog.minutes = Some(MinutesReview {
+                                links,
                                 draft,
                                 confirm_clipboard: false,
                                 correction: None,
@@ -757,6 +805,7 @@ impl Reader {
             for rule in &review.rules {
                 correct_preview(&mut review.preview, rule);
             }
+            review.include_links();
             review.confirm_clipboard = false;
         }
     }
@@ -775,6 +824,7 @@ impl Reader {
             for rule in &review.rules {
                 correct_preview(&mut review.preview, rule);
             }
+            review.include_links();
             self.status.clear();
             cx.notify();
         }
@@ -844,6 +894,23 @@ impl Reader {
             && self.local_path.as_ref().is_none_or(|path| {
                 Notebook::open_transcript(path).is_ok_and(|book| minutes.matches_transcript(&book))
             })
+    }
+
+    fn minutes_doc(&mut self, cx: &mut Context<Self>) {
+        let Some(review) = self.export_dialog.as_ref().and_then(|d| d.minutes.as_ref()) else {
+            return;
+        };
+        if !review.preview.has_content() {
+            return;
+        }
+        let locale = language(cx);
+        if !self.minutes_current(&review.preview) {
+            self.status = locale.text("minutes-outdated").into();
+            cx.notify();
+            return;
+        }
+        let text = review.preview.text(locale.is_french());
+        self.create_doc(review.preview.title.clone(), text, cx);
     }
 
     fn draft_reviewed_minutes_email(&mut self, cx: &mut Context<Self>) {
