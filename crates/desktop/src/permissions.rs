@@ -53,8 +53,6 @@ pub(super) fn panel(cx: &mut Context<Reader>, screen_only: bool) -> Option<AnyEl
     #[cfg(target_os = "macos")]
     {
         let locale = language(cx);
-        // SAFETY: both preflight functions take no arguments and return scalar values.
-        let screen = unsafe { CGPreflightScreenCaptureAccess() };
         let mut panel = div()
             .flex()
             .flex_col()
@@ -72,17 +70,15 @@ pub(super) fn panel(cx: &mut Context<Reader>, screen_only: bool) -> Option<AnyEl
                     .when(!screen_only, |row| {
                         row.child(crate::controls::help(
                             "mac-screen-info",
-                            locale.text(if screen {
-                                "mac-screen-ready"
-                            } else {
-                                "mac-screen-help"
-                            }),
+                            locale.text("mac-audio-help"),
                             cx,
                         ))
                     }),
             )
             .when(screen_only, |panel| {
-                panel.child(locale.text(if screen {
+                // Screen preflight only describes window capture, not audio taps.
+                // SAFETY: the preflight function takes no arguments and returns a Boolean.
+                panel.child(locale.text(if unsafe { CGPreflightScreenCaptureAccess() } {
                     "mac-screen-ready"
                 } else {
                     "mac-screen-help"

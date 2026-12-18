@@ -2057,6 +2057,7 @@ setup-audio-description = Choose sources and check retention before recording. Y
 file-exports-label = Export files
 
 mac-access-title = Permissions on this Mac
+mac-audio-help = For other voices, open Screen & System Audio Recording and check Sonafolio under System Audio Recording Only. For your own voice, check Microphone. Screen access is only needed to capture slides.
 mac-screen-ready = Sonafolio can capture a selected window.
 mac-screen-help = For native slides, choose Screen & System Audio Recording and enable Sonafolio. If missing, use + to add it from Finder. If macOS requests a restart, save your recording first. Chrome tab capture uses separate access.
 mac-screen = Screen & System Audio Recording

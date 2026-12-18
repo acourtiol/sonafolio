@@ -2057,6 +2057,7 @@ setup-audio-description = Choisissez les sources et vérifiez la conservation av
 file-exports-label = Exporter des fichiers
 
 mac-access-title = Autorisations sur ce Mac
+mac-audio-help = Pour entendre les autres, ouvrez Écran et audio du système et vérifiez que Sonafolio peut enregistrer l’audio du système seul. Pour votre voix, vérifiez Microphone. Seule la capture de diapositives nécessite l’accès à l’écran.
 mac-screen-ready = Sonafolio peut capturer une fenêtre sélectionnée.
 mac-screen-help = Pour les diapositives, ouvrez Enregistrement de l’écran et de l’audio du système et activez Sonafolio. Si nécessaire, utilisez + pour l’ajouter depuis le Finder. Enregistrez la réunion avant tout redémarrage demandé par macOS. Chrome gère séparément la capture des onglets.
 mac-screen = Écran et audio du système
