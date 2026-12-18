@@ -1108,20 +1108,72 @@ fn suggestions(
         let runtime = LocalSpeakers::discover()?;
         for (audio, ranges) in by_audio {
             let audio = confined_audio(&notebook.path, &audio)?;
-            for (cluster, vector) in runtime.embed_many(&audio, ranges, cancelled)? {
-                // Outside a roster the candidate pool can include unrelated speakers.
-                // Keep weaker matches behind the explicit search in People.
-                if let Some(person) = registry.suggest(&vector)
-                    && (scope == VoiceScope::All
-                        || !book.matter_ids.is_empty()
-                        || person.score >= 0.80)
-                {
+            let mut samples = BTreeMap::new();
+            let mut groups = Vec::new();
+            for (key, ranges) in ranges {
+                let mut ids = Vec::new();
+                for part in voice_windows(ranges) {
+                    let id = samples.len().to_string();
+                    samples.insert(id.clone(), part);
+                    ids.push(id);
+                }
+                groups.push((key, ids));
+            }
+            if samples.is_empty() {
+                continue;
+            }
+            let vectors = runtime.embed_many(&audio, samples, cancelled)?;
+            for (cluster, ids) in groups {
+                let votes = ids
+                    .iter()
+                    .map(|id| vectors.get(id).and_then(|v| registry.suggest(v)))
+                    .collect::<Vec<_>>();
+                let broad_search = scope == VoiceScope::Automatic && book.matter_ids.is_empty();
+                if let Some(person) = agreed_voice(votes, broad_search) {
                     matches.insert(cluster, person);
                 }
             }
         }
     }
     Ok(matches)
+}
+
+// The helper reads up to 30 seconds per sample. On long recordings,
+// compare early, middle and late speech rather than relying on the opening.
+fn voice_windows(mut ranges: Vec<TimeRange>) -> Vec<Vec<TimeRange>> {
+    ranges.sort_by_key(|r| r.start_ms);
+    let duration = |s: &[TimeRange]| {
+        s.iter()
+            .map(|r| r.end_ms.saturating_sub(r.start_ms))
+            .sum::<u64>()
+    };
+    if duration(&ranges) < 3_000 {
+        return vec![];
+    }
+    let third = ranges.len() / 3;
+    let parts = [
+        &ranges[..third],
+        &ranges[third..2 * third],
+        &ranges[2 * third..],
+    ];
+    if parts.iter().all(|p| duration(p) >= 8_000) {
+        parts.into_iter().map(|p| p.to_vec()).collect()
+    } else {
+        vec![ranges]
+    }
+}
+
+fn agreed_voice(votes: Vec<Option<VoiceSuggestion>>, broad: bool) -> Option<VoiceSuggestion> {
+    let required = votes.len() / 2 + 1;
+    let mut matched = votes.into_iter().flatten().collect::<Vec<_>>();
+    let first = matched.first()?;
+    if matched.iter().any(|v| v.person_id != first.person_id) {
+        return None;
+    }
+    if broad {
+        matched.retain(|v| v.score >= 0.80);
+    }
+    (matched.len() >= required).then(|| matched.remove(0))
 }
 
 fn roster_voice_ids(
@@ -1181,6 +1233,32 @@ fn voice_audio(book: &Notebook, key: &str) -> Option<VoiceAudio> {
             .filter(|[start, end]| start < end)
             .map(|&[start_ms, end_ms]| TimeRange { start_ms, end_ms })
             .collect::<Vec<_>>();
+        // Prefer sustained turns without other speakers or microphone bleed.
+        let mut other = book
+            .voice_ranges
+            .iter()
+            .filter(|(k, _)| k.as_str() != key)
+            .flat_map(|(_, times)| times.iter().copied())
+            .collect::<Vec<_>>();
+        other.sort_unstable();
+        let mut until = 0;
+        for r in &mut other {
+            until = until.max(r[1]);
+            r[1] = until;
+        }
+        let clean = ranges
+            .iter()
+            .copied()
+            .filter(|r| {
+                let at = other.partition_point(|x| x[0] < r.end_ms);
+                r.end_ms - r.start_ms >= 2_000 && (at == 0 || other[at - 1][1] <= r.start_ms)
+            })
+            .collect::<Vec<_>>();
+        let ranges = if clean.iter().map(|r| r.end_ms - r.start_ms).sum::<u64>() >= 10_000 {
+            clean
+        } else {
+            ranges
+        };
         if !ranges.is_empty() {
             return Some(VoiceAudio {
                 path: path.clone(),
@@ -1225,6 +1303,36 @@ pub(crate) fn profile_path() -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn voice_windows_require_consistent_evidence() {
+        let spans = (0..12)
+            .map(|i| TimeRange {
+                start_ms: i * 3000,
+                end_ms: i * 3000 + 2100,
+            })
+            .collect();
+        assert_eq!(voice_windows(spans).len(), 3);
+        assert!(
+            voice_windows(vec![TimeRange {
+                start_ms: 0,
+                end_ms: 1000
+            }])
+            .is_empty()
+        );
+        let vote = |name: &str, score| {
+            Some(VoiceSuggestion {
+                person_id: name.into(),
+                person_name: name.into(),
+                score,
+            })
+        };
+        assert!(agreed_voice(vec![vote("A", 0.9), None, vote("A", 0.83)], true).is_some());
+        assert!(
+            agreed_voice(vec![vote("A", 0.9), vote("B", 0.7), vote("A", 0.83)], true).is_none()
+        );
+        assert!(agreed_voice(vec![vote("A", 0.9), None, vote("A", 0.6)], true).is_none());
+    }
 
     #[test]
     fn personal_voice_evidence_has_priority_and_shared_accounts_have_no_personal_proposal() {
