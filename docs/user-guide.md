@@ -30,6 +30,18 @@ After saving, **Notes** shows your private notes alongside decisions, actions an
 | Ctrl+Shift+P | Pause or resume capture |
 | Ctrl+Shift+L | Collapse or expand the sidebar on a wide window |
 
+Additional shortcuts in the upcoming desktop version 1.2
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+Shift+M | Mute or unmute your microphone in Sonafolio |
+| Ctrl+Shift+R | Stop and save the recording |
+| Ctrl+Shift+K | Open the meeting companion |
+| Ctrl+1 through Ctrl+3 | Open Today, Agenda or Meetings in the main window |
+| Ctrl+1 through Ctrl+5 | Choose a tab in the desktop companion, from Notes to Ask |
+| Ctrl+Shift+I / Ctrl+Shift+E | Import / export |
+| F1 | Open this guide |
+
 On macOS use Command in place of Ctrl. The sidebar also collapses when you select the Sonafolio mark.
 
 ## Agenda and Calendar
@@ -127,6 +139,10 @@ On Linux, save a full backup ZIP and transfer it with the Drive website in your 
 ## Meeting companion
 
 Starting a desktop recording opens **Meeting companion** by default. Keep browsing your notebooks or Agenda in the main window. Closing the companion leaves capture running. Reopen it from the recording bar or tray. Move the window beside your call and use **Hide content** when sharing your display. The companion stays above ordinary windows on Mac and Windows. On Mac, click the Sonafolio status icon for recording controls or choose **Meeting companion** to bring it forward over a fullscreen call. Use **Show content** to return to your notes after hiding them. In **Notes**, select text and use the formatting toolbar for emphasis, headings, lists and checklists. On narrow windows, hover over a tab icon to see its name.
+
+In desktop version 1.2, the microphone button stays beside Pause and Stop. With Sonafolio focused, use **Ctrl+Shift+M** on Windows and Linux or **Command+Shift+M** on Mac. The desktop app also accepts **Alt+A** on Windows and Linux or **Command+Shift+A** on Mac. Outside text fields, **Ctrl+D** or **Command+D** works too. These shortcuts affect only the recording microphone. Meeting audio continues.
+
+To mute the recording when you mute the call, enable **Settings → Recording & presentations → Mute with meeting**. On Mac, allow Accessibility access for Teams, Zoom or Webex. On Windows the meeting app must report its microphone state to Windows. In the updated Chrome companion, enable **Meeting cues → Microphone and presentation cues** for the selected tab. Detection can lag or miss a change if controls are hidden or ambiguous. Check for the crossed-out microphone before speaking privately. Unmute in Sonafolio to record your voice again.
 
 Use **Notes**, **Prep**, **Transcript**, **Summary**, and **Ask** while the call is visible. The transcript and assistant run on your device. Summary catches up from captured speech and refreshes while you view it. Open a timestamp to see the source. Stop saves the meeting to your local library.
 
