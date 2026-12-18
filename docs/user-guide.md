@@ -112,6 +112,16 @@ Sonafolio can prepare a brief from a calendar event using related meetings and i
 
 **Related passages** and **Ask library** can search the current local library. In **Search meetings**, use **Import a document…** to add a text PDF, Word document (.docx), PowerPoint presentation (.pptx), Markdown, or plain-text file. Search results open the matching page. Select up to six pages for a question, then enter it under **Ask about selected pages**. You can select pages across different searches and open the source page beside each answer. This uses the local assistant. Use **Save this search** to rerun the same words and filters. Search indexes and models stay on this computer. Collection access limits which recordings external MCP tools can read.
 
+### Earlier meetings and Drive files in development builds
+
+These features are in development after 1.1.2. With local indexing enabled, Agenda can find earlier discussions even when the meeting title and series differ. To restrict the brief to handpicked notebooks, switch to manual selection. Check the original recording before relying on a flagged difference. A proposal may have changed, or the two speakers may have meant different things.
+
+In the summary, open **Earlier meetings** to check dates and excerpts. **Open source** jumps to the earlier recording. **Summarize with this source** creates a new draft and includes the reference. **Add to summary** appends the excerpt to a reviewed revision. Dismissing a suggestion hides it for this view.
+
+In Agenda or a summary, choose **Paste Drive link** to attach a link. Pasting grants no access to the contents. If your build offers **Attach from Drive**, use it to authorize a Google Doc, Slides presentation or plain text file. You can attach up to three files. Sonafolio reads up to 2 MB of text per file. After restarting, choose **Reload text** before preparing a new brief. A recording started from the event inherits its attachments.
+
+Choose **Create Google Doc** on a saved summary or in the minutes preview. Check any links you want to include in the minutes. The new document opens in your browser. Sharing the document does not grant access to the linked files.
+
 ## Share and move notebooks
 
 ### Send minutes

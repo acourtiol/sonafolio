@@ -17,7 +17,7 @@ This comparison uses publicly described workflows. Public feature pages do not e
 3. Put identically titled documents with different unique phrases in two libraries. Prepare a brief for an available event, follow its page citations, then switch libraries and repeat. Check that the first phrase is absent. Repeat with selected meetings only. Calendar refresh and optional Drive transfers require connectivity. Keep MCP read-only and scoped to the granted collection.
 4. Check the Chrome companion on real Meet and Teams calls in addition to the Chromium fixture. Check denial, tab closure and interruption during save. Test a new capture while a previous job is still waiting.
 
-The local assistant retrieves bounded excerpts for each brief. It does not update model weights. Document retrieval searches up to two title terms and returns at most three pages. For a generic title without usable terms, the agenda supplies search terms. Image-only Office slides need a text source. Generic titles can miss relevant context. Verify the sources before relying on any generated conclusion.
+The local assistant retrieves bounded excerpts for each brief. It does not update model weights. Document retrieval searches up to two terms from the title and agenda and returns at most three local pages. The local index also ranks earlier passages, with semantic search when configured. Automatic cross-series matches contribute the matching passage. The user can choose specific notebooks instead. Image-only Office slides need a text source. Generic titles can miss relevant context. Verify the sources before relying on any generated conclusion.
 
 ## Release evidence
 
