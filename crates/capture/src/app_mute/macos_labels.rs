@@ -5,7 +5,19 @@ pub(super) fn microphone_action_state(
     label: &str,
     mic_context: bool,
 ) -> Option<MeetingMicrophoneState> {
-    let label = normalize_label(label);
+    let normalized = normalize_label(label);
+    // Keep exact action matching when Teams or Zoom appends its shortcut.
+    let label = [
+        " (⌘⇧m)",
+        " (⇧⌘m)",
+        " (⌘⇧a)",
+        " (⇧⌘a)",
+        " (command+shift+m)",
+        " (command+shift+a)",
+    ]
+    .iter()
+    .find_map(|suffix| normalized.strip_suffix(suffix))
+    .unwrap_or(&normalized);
     let live_actions = [
         "mute",
         "mute mic",
@@ -48,12 +60,12 @@ pub(super) fn microphone_action_state(
         "rétablir le son de mon micro",
         "rétablir le son de mon microphone",
     ];
-    if !(mic_context || explicit_self_target(&label) || contains_mic_context(&label)) {
+    if !(mic_context || explicit_self_target(label) || contains_mic_context(label)) {
         return None;
     }
-    if live_actions.contains(&label.as_str()) {
+    if live_actions.contains(&label) {
         Some(MeetingMicrophoneState::Live)
-    } else if muted_actions.contains(&label.as_str()) {
+    } else if muted_actions.contains(&label) {
         Some(MeetingMicrophoneState::Muted)
     } else {
         None
@@ -105,6 +117,15 @@ mod tests {
             microphone_action_state("Réactiver mon micro", false),
             Some(MeetingMicrophoneState::Muted)
         );
+        assert_eq!(
+            microphone_action_state("Unmute (⇧⌘A)", true),
+            Some(MeetingMicrophoneState::Muted)
+        );
+        assert_eq!(
+            microphone_action_state("Mute microphone (⌘⇧M)", true),
+            Some(MeetingMicrophoneState::Live)
+        );
+        assert_eq!(microphone_action_state("Unmute (Jane)", true), None);
         assert_eq!(microphone_action_state("Muted", true), None);
         assert_eq!(microphone_action_state("Microphone is off", true), None);
         assert_eq!(microphone_action_state("Mute", false), None);

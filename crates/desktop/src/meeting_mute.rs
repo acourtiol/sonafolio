@@ -63,15 +63,20 @@ impl MuteComparison {
 
 pub(super) struct MeetingMuteReminder {
     pub enabled: bool,
+    pub auto_mute: bool,
+    // Preserve a manual unmute until the app reports another mute transition.
+    muted_app: Option<String>,
     access: MeetingMuteAccess,
     revision: u64,
     comparison: MuteComparison,
 }
 
 impl MeetingMuteReminder {
-    pub fn new(enabled: bool) -> Self {
+    pub fn new(enabled: bool, auto_mute: bool) -> Self {
         Self {
             enabled,
+            auto_mute,
+            muted_app: None,
             access: meeting_mute_access(),
             revision: 0,
             comparison: MuteComparison::default(),
@@ -79,8 +84,30 @@ impl MeetingMuteReminder {
     }
 
     pub fn reset(&mut self) {
+        self.muted_app = None;
+        self.invalidate_reading();
+    }
+
+    pub fn invalidate_reading(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.comparison.pending = None;
+    }
+
+    pub(super) fn observe(&mut self, reading: Option<MeetingAppMute>, local_muted: bool) -> bool {
+        let mute = if self.auto_mute
+            && let Some(signal) = &reading
+        {
+            let new_mute = app_muted(signal) && self.muted_app.as_ref() != Some(&signal.app);
+            self.muted_app = app_muted(signal).then(|| signal.app.clone());
+            new_mute && !local_muted
+        } else {
+            false
+        };
+        if self.enabled {
+            self.comparison
+                .observe(reading, local_muted, Instant::now());
+        }
+        mute
     }
 
     pub fn current(&self, muted: bool) -> Option<&MeetingAppMute> {
@@ -169,37 +196,42 @@ impl Reader {
             return;
         }
         cx.spawn(async move |reader, cx| {
+            let mut interval = POLL_INTERVAL;
             loop {
-                cx.background_executor().timer(POLL_INTERVAL).await;
+                cx.background_executor().timer(interval).await;
+                interval = POLL_INTERVAL;
                 let Ok(revision) = reader.update(cx, |reader, cx| {
                     if reader.settings_open {
                         reader.refresh_meeting_mute_access(meeting_mute_access(), cx);
                     }
-                    (reader.meeting_mute.enabled
+                    ((reader.meeting_mute.enabled || reader.meeting_mute.auto_mute)
+                        && !reader.chrome_owns_recording()
                         && matches!(
                             reader.meeting_mute.access,
                             MeetingMuteAccess::Available | MeetingMuteAccess::PerApplication
                         )
                         && reader.recording.microphone_for_meeting_reminder().is_some())
-                    .then_some(reader.meeting_mute.revision)
+                    .then_some((reader.meeting_mute.revision, reader.meeting_mute.auto_mute))
                 }) else {
                     break;
                 };
-                let Some(revision) = revision else {
+                let Some((revision, auto_mute)) = revision else {
                     continue;
                 };
+                if auto_mute {
+                    interval = Duration::from_millis(500);
+                }
                 let reading = cx.background_spawn(async { meeting_app_mute() }).await;
                 if reader
                     .update(cx, |reader, cx| {
                         if reader.meeting_mute.revision == revision
+                            && !reader.chrome_owns_recording()
                             && let Some(local_muted) =
                                 reader.recording.microphone_for_meeting_reminder()
                         {
-                            reader.meeting_mute.comparison.observe(
-                                reading,
-                                local_muted,
-                                Instant::now(),
-                            );
+                            if reader.meeting_mute.observe(reading, local_muted) {
+                                reader.set_recording_microphone(Some(true), cx);
+                            }
                             cx.notify();
                         }
                     })
@@ -224,9 +256,6 @@ impl Reader {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.meeting_mute.access == MeetingMuteAccess::Unsupported {
-            return None;
-        }
         let locale = language(cx);
         let heading = locale.text("meeting-microphone-reminder");
         let choices = crate::controls::switch(
@@ -257,9 +286,31 @@ impl Reader {
                     cx,
                 ),
             ));
-        if self.meeting_mute.enabled
-            && self.meeting_mute.access == MeetingMuteAccess::PermissionRequired
-        {
+        settings = settings.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(crate::controls::switch(
+                    "mute-with-meeting",
+                    locale.text("mute-with-meeting"),
+                    self.meeting_mute.auto_mute,
+                    |reader, enabled, cx| {
+                        reader.meeting_mute.auto_mute = enabled;
+                        reader.meeting_mute.reset();
+                        reader.save_preferences();
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(crate::controls::help(
+                    "auto-mute-help",
+                    locale.text("mute-with-meeting-help"),
+                    cx,
+                )),
+        );
+        let monitoring = self.meeting_mute.enabled || self.meeting_mute.auto_mute;
+        if monitoring && self.meeting_mute.access == MeetingMuteAccess::PermissionRequired {
             settings = settings
                 .child(
                     div()
@@ -275,9 +326,7 @@ impl Reader {
                     cx,
                 )));
         }
-        if self.meeting_mute.enabled
-            && self.meeting_mute.access == MeetingMuteAccess::PerApplication
-        {
+        if monitoring && self.meeting_mute.access == MeetingMuteAccess::PerApplication {
             settings = settings.child(div().text_sm().child(locale.text("mac-scoped-help")));
         }
         Some(settings.into_any_element())
@@ -293,6 +342,25 @@ mod tests {
             app: app.into(),
             state,
         }
+    }
+
+    #[test]
+    fn mute_is_opt_in_one_way_and_respects_manual_override() {
+        let muted = || Some(sample("Teams", MeetingMicrophoneState::Muted));
+        let live = || Some(sample("Teams", MeetingMicrophoneState::Live));
+        let mut monitor = MeetingMuteReminder::new(false, false);
+        assert!(!monitor.observe(muted(), false));
+        monitor.auto_mute = true;
+        assert!(monitor.observe(muted(), false));
+        monitor.invalidate_reading();
+        assert!(!monitor.observe(None, false));
+        assert!(!monitor.observe(muted(), false));
+        assert!(!monitor.observe(live(), true));
+        assert!(!monitor.observe(muted(), true));
+        assert!(!monitor.observe(live(), false));
+        assert!(monitor.observe(muted(), false));
+        monitor.reset();
+        assert!(monitor.observe(muted(), false));
     }
 
     #[test]

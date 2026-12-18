@@ -4310,7 +4310,7 @@ impl Reader {
                 return;
             }
         };
-        self.meeting_mute.reset();
+        self.meeting_mute.invalidate_reading();
         self.status.clear();
         self.recording.microphone_change = Some(cx.spawn(async move |reader, cx| {
             let result = cx

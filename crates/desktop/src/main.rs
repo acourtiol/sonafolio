@@ -453,6 +453,7 @@ impl Reader {
             ),
             meeting_mute: meeting_mute::MeetingMuteReminder::new(
                 preferences.meeting_mute_reminders.unwrap_or(true),
+                preferences.mute_with_meeting,
             ),
             speakers: speakers::SpeakerPanel::new(preferences.automatic_speakers.unwrap_or(true)),
             assistant: assistant::AssistantPanel::from_preferences(&preferences),
