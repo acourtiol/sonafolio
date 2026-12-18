@@ -2,23 +2,23 @@
 
 The [Sonafolio home page](https://sonafolio.acourtiol.com/) suggests an installer for your computer. Check the operating system and processor before downloading. You can also download it from [Sonafolio releases](https://github.com/acourtiol/sonafolio/releases). Sonafolio does not require an app account.
 
+## Version 1.2.0
+
 | Computer | Package |
 | --- | --- |
 | Mac with Apple silicon, macOS 15 or later | `Sonafolio-VERSION-macos-arm64.dmg` |
 | Windows 11, x64 | `Sonafolio-VERSION-windows-x64.exe` |
-| Ubuntu 24.04 or compatible x86-64 Linux | `sonafolio_VERSION_amd64.deb` |
-| Fedora 44 or compatible x86-64 Linux | `sonafolio-VERSION-1.x86_64.rpm` |
 | Windows 11, ARM64 | `Sonafolio-VERSION-windows-arm64.exe` |
-| Ubuntu 24.04 or compatible ARM64 Linux | `sonafolio_VERSION_arm64.deb` |
-| Fedora 44 or compatible ARM64 Linux | `sonafolio-VERSION-1.aarch64.rpm` |
+| Linux, x64 | `Sonafolio-VERSION-linux-x64.AppImage` |
+| Linux, ARM64 | `Sonafolio-VERSION-linux-arm64.AppImage` |
 
-See the [Code signing policy](https://sonafolio.acourtiol.com/privacy/#code-signing-policy) for details about Windows signatures and release approval.
+On Windows, check **Settings → System → About → System type**. Choose x64 for an Intel or AMD PC and ARM64 for a Snapdragon PC.
 
 ## App updates
 
-In version 1.1.2 or later, open **Settings → Downloads → App updates**. On Windows and Apple silicon, enable **Download updates automatically** to check daily while the app is open. An existing automatic schedule stays in effect. Sonafolio downloads a signed update while idle and shows a notice in the sidebar. Save your work and choose **Restart and apply** when ready. Active recordings and unsaved edits block restart.
+If you use 1.1.2 or earlier, download 1.2.0 from the website and install it once. Older versions look for a release with DEB and RPM packages and may report that you're up to date.
 
-If you use 1.0.0, install the new version once from the website. This enables future app updates and connects Sonafolio to the new source for runtime downloads. Linux uses your package manager for installation. Preview builds and unpackaged copies can use the release page.
+In 1.2.0, open **Settings → Downloads → App updates** to check your schedule. By default, Sonafolio checks daily and downloads verified updates while idle. Save your work before applying an update. Active recordings and unsaved edits block restart.
 
 ## macOS
 
@@ -40,16 +40,16 @@ Closing the app window keeps Sonafolio available in the notification area beside
 
 Sonafolio checks your NVIDIA driver and GPU memory before offering CUDA transcription. [CUDA requirements and other transcription engines](local-engines.md#transcription)
 
-## Ubuntu and Fedora
+## Linux
 
-Open the downloaded package with your software installer and confirm the installation. You can also install it from a terminal. Replace the filename with the name of the package you downloaded.
+Save the AppImage to a permanent folder. Allow it to run as a program in your file manager, then double-click it. In a terminal, use the commands below from that folder. Replace `VERSION` with the release number and `x64` with `arm64` on ARM machines.
 
 ```sh
-sudo apt install ./sonafolio_VERSION_amd64.deb
-sudo dnf install ./sonafolio-VERSION-1.x86_64.rpm
+chmod +x Sonafolio-VERSION-linux-x64.AppImage
+./Sonafolio-VERSION-linux-x64.AppImage
 ```
 
-These are standalone packages. They are not signed as an APT or RPM repository. Ask your IT team to review them if your organization requires installation from an approved package repository.
+The builds target Ubuntu 24.04 or compatible systems. If you move the file, refresh the Chrome companion and MCP registrations. Versions through 1.1.2 used DEB and RPM packages.
 
 With **Automatic** selected, Sonafolio records your microphone and the default audio monitor if PulseAudio or PipeWire-Pulse provides one. The Chrome companion can capture a meeting tab you select.
 

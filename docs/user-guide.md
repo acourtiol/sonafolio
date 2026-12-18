@@ -58,6 +58,8 @@ You can also choose **Use a calendar link** to subscribe with a private iCalenda
 
 ## Record
 
+For back-to-back calls, stop the first recording and choose **New recording** as soon as the microphone is free. Sonafolio finishes the previous transcript in the background. You can start the next meeting without skipping transcription. Let the app finish saving before shutting down your computer.
+
 Sonafolio can capture a microphone and system audio. On Linux, system audio uses the default PulseAudio or PipeWire-Pulse monitor. The recording setup lets you choose **Microphone only**, **System audio**, **Chrome meeting tab**, **Teams desktop**, or another app when that source is supported. Check the source before recording because system audio can include notifications and other apps.
 
 With live captions enabled, the recording screen and companion show provisional labels when the local voice matcher is available. The microphone uses your configured name. On the meeting track, several short voice samples can support the same label. If no single voice covers at least 60% of a caption, you see the audio source. Check names after the meeting, especially with overlapping speech or a shared microphone.
@@ -112,9 +114,9 @@ Sonafolio can prepare a brief from a calendar event using related meetings and i
 
 **Related passages** and **Ask library** can search the current local library. In **Search meetings**, use **Import a document…** to add a text PDF, Word document (.docx), PowerPoint presentation (.pptx), Markdown, or plain-text file. Search results open the matching page. Select up to six pages for a question, then enter it under **Ask about selected pages**. You can select pages across different searches and open the source page beside each answer. This uses the local assistant. Use **Save this search** to rerun the same words and filters. Search indexes and models stay on this computer. Collection access limits which recordings external MCP tools can read.
 
-### Earlier meetings and Drive files in development builds
+### Earlier meetings and Drive files
 
-These features are in development after 1.1.2. With local indexing enabled, Agenda can find earlier discussions even when the meeting title and series differ. To restrict the brief to handpicked notebooks, switch to manual selection. Check the original recording before relying on a flagged difference. A proposal may have changed, or the two speakers may have meant different things.
+With local indexing enabled, Agenda can find earlier discussions even when the meeting title and series differ. To restrict the brief to handpicked notebooks, switch to manual selection. Check the original recording before relying on a flagged difference. A proposal may have changed, or the two speakers may have meant different things.
 
 In the summary, open **Earlier meetings** to check dates and excerpts. **Open source** jumps to the earlier recording. **Summarize with this source** creates a new draft and includes the reference. **Add to summary** appends the excerpt to a reviewed revision. Dismissing a suggestion hides it for this view.
 

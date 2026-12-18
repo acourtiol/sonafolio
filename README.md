@@ -24,7 +24,7 @@ Recordings, transcripts, notes, and remembered voices stay on your computer by d
 
 Open **Settings → Connections** to connect Google Calendar. Sonafolio asks for read-only access to events on calendars you own. Agenda shows calls by default. Choose **All events** to see other appointments. You can also add a calendar link without signing in. [Calendar connection guide and release status](https://sonafolio.acourtiol.com/#calendar) · [Privacy policy](https://sonafolio.acourtiol.com/privacy/)
 
-On Windows and macOS, you can copy completed notebooks through a folder synced by Google Drive for desktop. On Linux, back up a notebook as a ZIP and move it through Drive in a browser. Sonafolio does not directly link a Google Drive account. [Drive instructions](https://sonafolio.acourtiol.com/#drive)
+On Windows and macOS, you can copy completed notebooks through a folder synced by Google Drive for desktop. On Linux, back up a notebook as a ZIP and move it through Drive in a browser. Starting with 1.2, you can attach a Drive link to a meeting or create a Google Doc from a summary or reviewed minutes. [Drive instructions](https://sonafolio.acourtiol.com/#drive)
 
 ## Downloads and integrations
 
