@@ -12,6 +12,8 @@ The [Sonafolio home page](https://sonafolio.acourtiol.com/) suggests an installe
 | Ubuntu 24.04 or compatible ARM64 Linux | `sonafolio_VERSION_arm64.deb` |
 | Fedora 44 or compatible ARM64 Linux | `sonafolio-VERSION-1.aarch64.rpm` |
 
+See the [Code signing policy](https://sonafolio.acourtiol.com/#code-signing-policy) for details about Windows signatures and release approval.
+
 ## App updates
 
 In version 1.1.2 or later, open **Settings → Downloads → App updates**. On Windows and Apple silicon, enable **Download updates automatically** to check daily while the app is open. An existing automatic schedule stays in effect. Sonafolio downloads a signed update while idle and shows a notice in the sidebar. Save your work and choose **Restart and apply** when ready. Active recordings and unsaved edits block restart.
