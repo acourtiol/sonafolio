@@ -277,7 +277,23 @@ impl Reader {
                         row = if updates.staged() {
                             row.child(button(
                                 "restart-update",
-                                locale.text("restart-and-apply").into(),
+                                locale
+                                    .text(
+                                        if updates
+                                            .staged
+                                            .as_ref()
+                                            .is_some_and(Offer::uses_native_installer)
+                                        {
+                                            if cfg!(windows) {
+                                                "open-windows-installer"
+                                            } else {
+                                                "replace-appimage"
+                                            }
+                                        } else {
+                                            "restart-and-apply"
+                                        },
+                                    )
+                                    .into(),
                                 Reader::apply_app_update,
                                 cx,
                             ))

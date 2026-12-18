@@ -30,6 +30,10 @@ class ReleaseTests(unittest.TestCase):
     def test_updater_requires_all_channels_and_matching_checksums(self):
         collect(self.input, self.dest, self.value)
         (self.dest / "SHA256SUMS.sigstore.json").write_text("bundle")
+        for name in ("releases.installers.json", "releases.installers.json.sig"):
+            (self.dest / name).write_bytes(name.encode())
+            with (self.dest / "SHA256SUMS").open("a") as sums:
+                sums.write(f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n")
         for channel in ("win-x64", "win-arm64", "osx-arm64"):
             for name in (f"releases.{channel}.json", f"releases.{channel}.json.sig",
                          f"SonafolioDesktop-{self.value}-{channel}-full.nupkg"):
@@ -39,7 +43,7 @@ class ReleaseTests(unittest.TestCase):
             if channel != "osx-arm64":
                 with self.assertRaises(ValueError):
                     publish.checked_files(self.dest, self.value)
-        self.assertEqual(len(publish.checked_files(self.dest, self.value)), 15)
+        self.assertEqual(len(publish.checked_files(self.dest, self.value)), 17)
         (self.dest / "releases.osx-arm64.json").write_text("tampered")
         with self.assertRaises(ValueError):
             publish.checked_files(self.dest, self.value)

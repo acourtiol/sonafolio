@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from assets import UPDATE_CHANNELS, version
+from assets import UPDATE_CHANNELS, installer_inputs, version
 
 
 def collect(source, dest, release):
@@ -17,6 +17,20 @@ def collect(source, dest, release):
     with tempfile.TemporaryDirectory() as work:
         pem = Path(work) / "key.pem"
         pem.write_text(key)
+        # MSIX and AppImage users receive the native package, not a Velopack archive.
+        pins = {}
+        for name in installer_inputs(release).values():
+            if name.endswith((".msixbundle", ".AppImage")):
+                path = dest / name
+                with path.open("rb") as stream:
+                    pins[name] = {"bytes": path.stat().st_size,
+                                  "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
+        native = dest / "releases.installers.json"
+        native.write_bytes(json.dumps(pins, sort_keys=True).encode())
+        subprocess.run([sys.executable, signer, "--key", pem, "--feed", native], check=True)
+        for path in (native, native.with_suffix(".json.sig")):
+            with (dest / "SHA256SUMS").open("a") as sums:
+                sums.write(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n")
         for channel in UPDATE_CHANNELS:
             feed, = source.rglob(f"releases.{channel}.json")
             name = f"SonafolioDesktop-{release}-{channel}-full.nupkg"

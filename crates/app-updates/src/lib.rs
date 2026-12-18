@@ -1,6 +1,6 @@
 //! Explicit, pinned application updates using Velopack for install discovery and apply.
 //!
-//! Feed access and package staging are opt-in. Applying is a separate explicit operation and
+//! Automatic downloads run while idle by default. Applying is a separate explicit operation and
 //! never exits the caller; the desktop decides when it is safe to close after the updater waits.
 
 use reqwest::{Client as HttpClient, Response, StatusCode};
@@ -25,6 +25,7 @@ use velopack::{
 };
 
 pub mod components;
+mod installers;
 pub mod runtimes;
 
 /// A validated stable GitHub release of the official desktop application.
@@ -227,10 +228,11 @@ pub fn latest_official_release() -> io::Result<Option<OfficialRelease>> {
 /// Only an installed official build with a pinned release key can self-update.
 pub fn self_update_supported() -> bool {
     UPDATE_KEY.is_some_and(expects_release_key)
-        && installed_locator()
-            .ok()
-            .flatten()
-            .is_some_and(|locator| can_stage(&locator))
+        && (installers::Target::detect().is_some()
+            || installed_locator()
+                .ok()
+                .flatten()
+                .is_some_and(|locator| can_stage(&locator)))
 }
 
 pub fn official_offer(
@@ -242,6 +244,9 @@ pub fn official_offer(
         return Err(invalid(
             "This installation cannot upgrade to the selected release.",
         ));
+    }
+    if let Some(target) = installers::Target::detect() {
+        return installers::check(target, &release.version, current, cancel);
     }
     let source = format!("{OFFICIAL_RELEASE_ROOT}/download/v{}", release.version);
     let result = check(&source, "", current, cancel)?;
@@ -288,9 +293,14 @@ pub struct Offer {
     channel: String,
     checked_current_version: String,
     asset: VelopackAsset,
+    installer: Option<installers::Installer>,
 }
 
 impl Offer {
+    pub fn uses_native_installer(&self) -> bool {
+        self.installer.is_some()
+    }
+
     pub fn version(&self) -> &str {
         &self.asset.Version
     }
@@ -438,6 +448,7 @@ pub fn check(
         channel: channel.to_owned(),
         checked_current_version: current.to_string(),
         asset,
+        installer: None,
     };
     let staged = install
         .as_ref()
@@ -451,6 +462,9 @@ pub fn check(
 }
 
 pub fn download(offer: &Offer, cancelled: &AtomicBool, received: &AtomicU64) -> io::Result<()> {
+    if let Some(installer) = &offer.installer {
+        return installer.download(offer, cancelled, received);
+    }
     validate_source(&offer.source, &offer.channel)?;
     validate_asset(&offer.asset)?;
     check_cancelled(cancelled)?;
@@ -547,6 +561,9 @@ pub fn download(offer: &Offer, cancelled: &AtomicBool, received: &AtomicU64) -> 
 
 /// Prepare the installed Velopack updater to run after this app exits; it does not exit here.
 pub fn apply(offer: &Offer, cancelled: &AtomicBool) -> io::Result<()> {
+    if let Some(installer) = &offer.installer {
+        return installer.apply(&offer.asset, cancelled);
+    }
     validate_source(&offer.source, &offer.channel)?;
     validate_asset(&offer.asset)?;
     check_cancelled(cancelled)?;
@@ -1137,6 +1154,11 @@ fn existing_package_matches(
 
 fn verify_file(path: &Path, asset: &VelopackAsset, cancelled: &AtomicBool) -> io::Result<()> {
     validate_asset(asset)?;
+    verify_bytes(path, asset, cancelled)
+}
+
+fn verify_bytes(path: &Path, asset: &VelopackAsset, cancelled: &AtomicBool) -> io::Result<()> {
+    check_cancelled(cancelled)?;
     let metadata = fs::metadata(path)?;
     if metadata.len() != asset.Size {
         return Err(invalid(

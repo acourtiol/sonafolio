@@ -20,6 +20,7 @@ def checked_files(directory, release_version):
     expected = {"SHA256SUMS", "SHA256SUMS.sigstore.json"}
     remaining = set(installer_inputs(release_version).values())
     if any(p.suffix == ".nupkg" or p.name.startswith("releases.") for p in files):
+        remaining.update(["releases.installers.json", "releases.installers.json.sig"])
         for channel in UPDATE_CHANNELS:
             remaining.update([f"SonafolioDesktop-{release_version}-{channel}-full.nupkg",
                               f"releases.{channel}.json", f"releases.{channel}.json.sig"])

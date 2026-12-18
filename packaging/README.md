@@ -145,6 +145,8 @@ Apply at [SignPath Foundation](https://signpath.org/apply). Configure a GitHub c
 
 Branch bundles are unsigned. Without a publisher, a rehearsal verifies the unsigned bundle inside the Sigstore checksum set. Release tags require SignPath and Windows SignTool verification. Before tagging, run a signed rehearsal, install it with App Installer on each architecture and check the existing recording library. A 1.1.2 client expects seven files, so the first upgrade to this layout requires a manual installation. On Linux, make the matching AppImage executable and launch it from a permanent path. Refresh Chrome and MCP registrations after moving it.
 
+The signed `releases.installers.json` feed binds each MSIX bundle and AppImage to its exact filename, byte count and SHA-256 digest. The app downloads the matching package while idle. Windows opens App Installer after the user confirms. Linux verifies the current AppImage against its original signed feed before replacing it on request. The user then opens the updated file. Keep the release assets for earlier versions available.
+
 
 On a clean install of each supported platform, record a synthetic meeting, review its transcript, restore a local backup, and test the update path. Confirm that an external MCP client cannot read an excluded collection. [Browser companion checks](../browser/chrome/tests/QUALIFICATION.md)
 
@@ -172,7 +174,7 @@ Sherpa qualifies live voice matching and diarization independently. Core ML on A
 
 The workflow uses standard GitHub-hosted runners. GitHub provides them free for public repositories. [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
-The default DMG carries a locally verifiable ad-hoc signature on its app. The public Windows bundle requires a trusted publisher signature. Linux users can verify the signed release checksums. The release job signs the Windows x64, Windows ARM64 and macOS ARM64 Velopack feeds with the repository's Ed25519 key. Each signature binds the channel filename and exact feed bytes. The release checksum bundle covers the four installers, three full packages, three feeds and three signatures. For a key rotation, ship a transition release before changing the pinned public key.
+The default DMG carries a locally verifiable ad-hoc signature on its app. The public Windows bundle requires a trusted publisher signature. Linux users can verify the signed release checksums. The release job signs the Windows x64, Windows ARM64 and macOS ARM64 Velopack feeds with the repository's Ed25519 key. Each signature binds the channel filename and exact feed bytes. The release checksum bundle covers the four installers, three full Velopack packages, four feeds and four signatures. For a key rotation, ship a transition release before changing the pinned public key.
 
 Dependabot checks Cargo and GitHub Actions weekly. The **Runtime publisher versions** workflow compares native build pins with publisher indexes every Monday and writes the results to the run summary. Desktop releases check the signed catalog according to the user's runtime update settings. Build-time pins stay reproducible until an updated archive and its compatibility have been verified.
 

@@ -35,6 +35,9 @@ image="$PWD/target/installers/Sonafolio-linux-$arch.AppImage"
 "$work/appimagetool-$ARCH.AppImage" --appimage-extract-and-run --runtime-file "$work/runtime-$ARCH" "$app" "$image"
 chmod +x "$image"
 export APPIMAGE_EXTRACT_AND_RUN=1
+if [[ -n "${SONAFOLIO_UPDATE_PUBLIC_KEY:-}" ]]; then
+  "$image" --verify-update-key "$SONAFOLIO_UPDATE_PUBLIC_KEY"
+fi
 python3 packaging/release/verify_mcp.py "$image"
 python3 packaging/release/chrome_store.py check-host "$image"
 if [[ "${SONAFOLIO_VERIFY_GOOGLE_OAUTH:-false}" == true ]]; then
