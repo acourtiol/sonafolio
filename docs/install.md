@@ -12,7 +12,7 @@ The [Sonafolio home page](https://sonafolio.acourtiol.com/) suggests an installe
 | Ubuntu 24.04 or compatible ARM64 Linux | `sonafolio_VERSION_arm64.deb` |
 | Fedora 44 or compatible ARM64 Linux | `sonafolio-VERSION-1.aarch64.rpm` |
 
-See the [Code signing policy](https://sonafolio.acourtiol.com/#code-signing-policy) for details about Windows signatures and release approval.
+See the [Code signing policy](https://sonafolio.acourtiol.com/privacy/#code-signing-policy) for details about Windows signatures and release approval.
 
 ## App updates
 

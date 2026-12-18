@@ -61,7 +61,7 @@ def main():
         notes = (f"Download the installer for your operating system. "
                  f"[Installation and first-launch instructions](https://github.com/{repo}/blob/{tag}/docs/install.md).\n\n"
                  "GitHub Actions signed SHA256SUMS using Sigstore. The accompanying bundle authenticates all four installers.\n\n"
-                 "[Code signing policy](https://sonafolio.acourtiol.com/#code-signing-policy)")
+                 "[Code signing policy](https://sonafolio.acourtiol.com/privacy/#code-signing-policy)")
         release = json.loads(gh("api", releases, "--method", "POST", "-f", f"tag_name={tag}",
                                 "-f", f"target_commitish={commit}", "-f", f"name=Sonafolio {tag}",
                                 "-f", f"body={notes}", "-F", "draft=true").stdout)

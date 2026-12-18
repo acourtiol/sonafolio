@@ -36,7 +36,7 @@ try {
         ) : (
           <p class="release-fallback"><a href="https://github.com/acourtiol/sonafolio/releases">Browse desktop releases</a>.</p>
         )}
-        <p class="download-proof"><a href="#code-signing-policy">Code signing policy</a> · SignPath Foundation</p>
+        <p class="download-proof"><a href="/privacy/#code-signing-policy">Windows code signing</a> · SignPath Foundation approval pending</p>
       </div>
       <figure class="hero-preview">
         <a class="screenshot" href="/screenshots/notebook.webp" aria-label="Open the notebook screenshot at full size">
@@ -96,16 +96,12 @@ try {
       </div>
       <p class="drive-note">A copy can include private notes, transcripts, slides, and retained media. Check the folder’s sharing settings and keep your active recording library on a local disk.</p>
     </section>
-    <section class="signing-policy" id="code-signing-policy" aria-labelledby="signing-title">
-      <h2 id="signing-title">Code signing policy</h2>
-      <p>Sonafolio plans to use the SignPath Foundation for Windows code signing once the Foundation approves the project. Versions through 1.1.2 have no SignPath signature.</p>
-      <p>Free code signing provided by <a href="https://about.signpath.io/">SignPath.io</a>, certificate by <a href="https://signpath.org/">SignPath Foundation</a>.</p>
-      <p><a href="https://github.com/acourtiol">Alexandre Courtiol</a> commits and reviews changes and approves releases. <a href="/privacy/">Privacy policy</a></p>
-    </section>
   </main>
 </SiteLayout>
 
 <script>
+  if (location.hash === "#code-signing-policy") location.replace("/privacy/#code-signing-policy");
+
   import { preferredInstaller } from "../installer.mjs";
 
   const setup = document.querySelector(".install-actions a");
