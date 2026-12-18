@@ -61,6 +61,9 @@ def main():
         highlights = ("Start your next call while the previous meeting finishes transcribing. "
                  "Review related discussions with timestamped references, attach Drive links and create Google Docs from summaries or minutes.\n\n"
                  if release_version == "1.2.0" else "")
+        if release_version == "1.2.1":
+            highlights = ("On Mac, automatic calendar refreshes and Drive backups now pause if Keychain needs your approval. "
+                          "To resume calendar sync, open Agenda and choose Refresh calendar.\n\n")
         notes = (highlights + "If you use 1.1.2 or earlier, install this version manually once. "
                  "Choose the Apple silicon DMG, the Windows Setup executable for your processor, or the Linux AppImage. "
                  f"[Installation and first-launch instructions](https://github.com/{repo}/blob/{tag}/docs/install.md).\n\n"

@@ -6345,7 +6345,7 @@ dependencies = [
 
 [[package]]
 name = "sonafolio-desktop"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "arboard",
  "ash",
