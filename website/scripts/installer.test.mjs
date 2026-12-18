@@ -27,9 +27,9 @@ test("prefer architecture hints and tolerate blocked APIs", async () => {
   assert.equal(await preferredInstaller({platform: "MacIntel", maxTouchPoints: 5}), null);
 });
 
-test("universal downloads cover Windows and both Linux architectures", async () => {
+test("native downloads distinguish x64 and ARM64 on Windows and Linux", async () => {
   for (const [userAgent, expected] of [
-    ["Windows NT 10.0; Win64; x64", "msixbundle"], ["Windows NT 10.0; ARM64", "msixbundle"],
+    ["Windows NT 10.0; Win64; x64", "exe"], ["Windows NT 10.0; ARM64", "exe-arm64"],
     ["Linux x86_64", "appimage"], ["Ubuntu; Linux aarch64", "appimage-arm64"],
     ["Linux armv7l", null], ["Android; Linux aarch64", null], ["Macintosh", "dmg"],
   ]) assert.equal(await preferredInstaller({ userAgent }, true), expected);

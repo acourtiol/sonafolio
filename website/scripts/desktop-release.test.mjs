@@ -20,7 +20,7 @@ function release(version) {
   );
   if (version.localeCompare("1.2.0", "en", { numeric: true }) >= 0) {
     names.splice(0, names.length, `Sonafolio-${version}-macos-arm64.dmg`,
-      `Sonafolio-${version}-windows.msixbundle`, `Sonafolio-${version}-linux-x64.AppImage`,
+      `Sonafolio-${version}-windows-x64.exe`, `Sonafolio-${version}-windows-arm64.exe`, `Sonafolio-${version}-linux-x64.AppImage`,
       `Sonafolio-${version}-linux-arm64.AppImage`, "SHA256SUMS", "SHA256SUMS.sigstore.json");
   }
   return {
@@ -108,9 +108,9 @@ test("require all seven installers starting with the ARM64 release", () => {
   }
 });
 
-test("1.2 requires the universal bundle and both AppImages", () => {
+test("1.2 requires both Windows installers and both AppImages", () => {
   const full = release("1.2.0");
-  assert.deepEqual(qualifyRelease(full).installers.map(i => i.format), ["dmg", "msixbundle", "appimage", "appimage-arm64"]);
+  assert.deepEqual(qualifyRelease(full).installers.map(i => i.format), ["dmg", "exe", "exe-arm64", "appimage", "appimage-arm64"]);
   for (const asset of full.assets) {
     assert.equal(qualifyRelease({ ...full, assets: full.assets.filter(a => a !== asset) }), null);
   }

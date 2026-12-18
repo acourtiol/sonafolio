@@ -31,8 +31,8 @@ import SiteLayout from "../layouts/SiteLayout.astro";
       <p>If you subscribe with a calendar link, Sonafolio stores the link in the credential vault and caches its events and briefs on your device. The protection of notebook and exported copies depends on the device or service where you store them.</p>
       <h3>Disconnect Calendar and remove your data</h3>
       <p>In <strong>Settings → Connections</strong>, disconnect Calendar to stop refreshes and clear its local credential and Agenda data. You can revoke account access in your <a href="https://myaccount.google.com/connections">Google Account connections</a>. Delete saved notebooks and exported or shared copies where you stored them.</p>
-      <h3 id="drive-documents">Drive attachments and Google Docs in development builds</h3>
-      <p>These features are not in version 1.1.2. You can paste a file link or use Google Picker to choose a file for one meeting. Sonafolio asks Google for access to files you choose or create with the app. It does not search your Drive. Calendar sign-in is separate.</p>
+      <h3 id="drive-documents">Drive attachments and Google Docs</h3>
+      <p>Starting with version 1.2.0, you can paste a file link to attach it to a meeting. Builds with Google Picker also let you select a file in your browser. Sonafolio asks Google for access to files you choose or create with the app. It does not search your Drive. Calendar sign-in is separate.</p>
       <p>Sonafolio keeps file names and IDs in local settings. It reads the text of selected documents on your computer and keeps that text in memory until you quit. A brief, summary or recording can retain excerpts and links. Unlinking a file leaves those copies in place. You can remove them from the notebook or delete the notebook.</p>
       <p>When you choose <strong>Create Google Doc</strong>, Sonafolio sends the title and selected summary or minutes to Google Drive. Review the text and links before you create the document. You control access and deletion in Drive. Sonafolio discards the temporary access token after each operation.</p>
       <h3>How Google’s Limited Use policy applies</h3>
@@ -43,12 +43,6 @@ import SiteLayout from "../layouts/SiteLayout.astro";
       <p>Recordings, transcripts, notes, slides, and saved voice data are stored on your device by default. Local transcription and preparation run on your computer. Disk protection depends on your operating system and storage settings.</p>
       <p>When you export a notebook, publish it to a shared folder, or approve access for an external tool, the copy can leave your computer. If you choose a Drive-synced folder, the Google Drive desktop client syncs the files and your Drive sharing settings govern access. An external tool may send material you authorize it to read to its provider.</p>
       <p>You can delete local notebooks and saved voices in the app. Manage copies in the locations where you stored or shared them. Sonafolio cannot remove a copy from a recipient’s device.</p>
-    </section>
-    <section id="code-signing-policy" aria-labelledby="signing-title">
-      <h2 id="signing-title">Code signing policy</h2>
-      <p>Sonafolio plans to use the SignPath Foundation for Windows code signing once the Foundation approves the project. Versions through 1.1.2 have no SignPath signature.</p>
-      <p>Free code signing provided by <a href="https://about.signpath.io/">SignPath.io</a>, certificate by <a href="https://signpath.org/">SignPath Foundation</a>.</p>
-      <p><a href="https://github.com/acourtiol">Alexandre Courtiol</a> commits and reviews changes and approves releases.</p>
     </section>
     <section>
       <h2>Website and support</h2>

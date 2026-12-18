@@ -36,7 +36,6 @@ try {
         ) : (
           <p class="release-fallback"><a href="https://github.com/acourtiol/sonafolio/releases">Browse desktop releases</a>.</p>
         )}
-        <p class="download-proof"><a href="/privacy/#code-signing-policy">Windows code signing</a> · SignPath Foundation approval pending</p>
       </div>
       <figure class="hero-preview">
         <a class="screenshot" href="/screenshots/notebook.webp" aria-label="Open the notebook screenshot at full size">
@@ -100,14 +99,13 @@ try {
 </SiteLayout>
 
 <script>
-  if (location.hash === "#code-signing-policy") location.replace("/privacy/#code-signing-policy");
 
   import { preferredInstaller } from "../installer.mjs";
 
   const setup = document.querySelector(".install-actions a");
   const list = document.querySelector("#installers");
   if (setup && list) {
-    preferredInstaller(navigator, list.querySelector('[data-format="msixbundle"]') !== null).then(format => {
+    preferredInstaller(navigator, list.querySelector('[data-format="appimage"]') !== null).then(format => {
       if (!format) return;
       const link = list.querySelector<HTMLAnchorElement>(`[data-format="${format}"]`);
       const linux = format === "linux" || format === "linux-arm64";
