@@ -312,7 +312,6 @@ pub(crate) fn help(id: &'static str, text: &'static str, cx: &gpui::App) -> impl
                 .hover(|s| s.bg(p.selected))
                 .focus_visible(|s| s.border_color(p.accent))
                 .child("?")
-                .tooltip(move |_, c| c.new(|_| crate::workspace::Tooltip(text.into())).into())
                 .into_any_element()
         })
         .content(move |_, _, _| {
