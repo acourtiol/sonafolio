@@ -43,7 +43,7 @@ while True:
             if phase != 'ready' and state.get('document') == request['document']:
                 reply.update(status='connected', ticket='fixture-control-ticket')
             else:
-                reply.update(status='ready', prep='Fixture agenda')
+                reply.update(status='ready', prep='Fixture agenda', active=control.get('active', False))
         elif kind == 'start':
             state.update(phase='recording', document=request['document'])
             reply.update(status='starting', ticket='fixture-control-ticket')

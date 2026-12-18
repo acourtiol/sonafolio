@@ -159,6 +159,13 @@ async function companion(targetId) {
 
 async function openMeetingPanel(targetId) {
   await cdp.call("Target.activateTarget", { targetId });
+  // Activating a new target can overlap the previous tab's side-panel teardown.
+  const sourceSession = await attach(targetId);
+  try {
+    await waitFor(sourceSession, "document.visibilityState === 'visible'", "meeting tab activation");
+  } finally {
+    await cdp.call("Target.detachFromTarget", { sessionId: sourceSession });
+  }
   const source = (await targets()).find(target => target.targetId === targetId);
   const tabs = (await cdp.call("Target.getTargets", { filter: [{ type: "tab", exclude: false }] })).targetInfos;
   const tab = tabs.find(tab => tab.url === source.url);
@@ -246,7 +253,12 @@ async function exerciseCompanion() {
   const settings = JSON.parse(await readFile(controlFile, "utf8"));
   delete settings.fault;
   await writeControl(settings);
-  assert.ok(await evaluate(panel.sessionId, "document.documentElement.scrollWidth <= innerWidth"), "live companion fits the side panel");
+  await evaluate(panel.sessionId, "document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))");
+  const layout = await evaluate(panel.sessionId, `({
+    width: innerWidth, content: document.documentElement.scrollWidth,
+    overflow: [...document.querySelectorAll("body *")].filter(el => el.getBoundingClientRect().right > innerWidth).map(el => [el.id || el.tagName, el.getBoundingClientRect().right]).slice(0, 10)
+  })`);
+  assert.ok(layout.content <= layout.width, "live companion fits the side panel " + JSON.stringify(layout));
   await evaluate(panel.sessionId, "document.getElementById('tab-notes').focus()");
   await cdp.call("Input.dispatchKeyEvent", {
     type: "rawKeyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39,
@@ -378,7 +390,7 @@ async function exercise(name, url, mode, termination, legacyPackets = false) {
   let firstPcmByte = 0;
   try { firstPcmByte = (await readFile(join(profile, name + ".pcm"))).length; } catch { }
   const runEvents = async () => (await events()).slice(firstEvent).filter(event => event.sessionId === name);
-  await control(name, false, legacyPackets);
+  await control(name, false, legacyPackets, { active: slidesSilent });
   const source = await callPage(url);
   const unrelated = audio ? await callPage("https://meet.google.com/zzz-yyyy-xxx?hz=880") : null;
   if (slidesSilent) {
@@ -407,8 +419,12 @@ async function exercise(name, url, mode, termination, legacyPackets = false) {
     assert.ok(frames.some(e => e.kind === 'pinned'));
     measurements.push({ name, frames: frames.length });
     await activatePanelControl(panel, "#stop");
-    await sleep(800);
+    await waitFor(sid, "!document.getElementById('open-notebook').hidden", "saved presentation");
     await cdp.call("Target.closeTarget", { targetId: source.targetId });
+    for (let attempt = 0; attempt < 50; attempt++) {
+      if (!(await targets()).some(t => t.targetId === panel.targetId || t.targetId === source.targetId)) break;
+      await sleep(100);
+    }
     return;
   }
   const capture = await companion(source.targetId);
