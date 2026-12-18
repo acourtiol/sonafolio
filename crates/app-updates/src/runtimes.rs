@@ -72,6 +72,8 @@ pub fn github_supported_components(platform: RuntimePlatform) -> Vec<&'static st
     [
         "assistant-cpu",
         "assistant-vulkan",
+        "assistant-hexagon",
+        "speech-hexagon",
         "assistant-opencl",
         "speech-opencl",
         "assistant-cuda",
@@ -252,11 +254,21 @@ impl GithubRuntimeProvider {
         cancelled: &AtomicBool,
     ) -> io::Result<Option<RuntimeUpdate>> {
         if catalog::enabled() && asset_spec(id, platform).is_some() {
-            let record = catalog::lookup(platform, id, cancelled)?;
+            let Some(record) = catalog::optional_record(platform, id, cancelled)? else {
+                if matches!(id, "assistant-hexagon" | "speech-hexagon") {
+                    return Ok(None);
+                }
+                return Err(invalid(
+                    "Component unavailable in the signed runtime catalog",
+                ));
+            };
             if current_revision.is_some_and(|r| r >= record.revision) {
                 return Ok(None);
             }
             return record.offer(platform, id).map(Some);
+        }
+        if matches!(id, "assistant-hexagon" | "speech-hexagon") {
+            return Ok(None);
         }
         self.discover_upstream(platform, id, current_revision, cancelled)
     }
@@ -956,6 +968,7 @@ struct Spec {
     entry: EntryPattern,
 }
 enum AssetPattern {
+    Hexagon(&'static str),
     MacRuntime(&'static str),
     SpeakerPack(&'static str),
     VersionedFastFlow,
@@ -983,6 +996,11 @@ enum EntryPattern {
 impl Spec {
     fn assets_for(&self, tag: &str) -> Vec<String> {
         match self.assets {
+            AssetPattern::Hexagon(component) => self
+                .revision_for(tag)
+                .map(|_| format!("sonafolio-{component}-hexagon-windows-arm64.zip"))
+                .into_iter()
+                .collect(),
             AssetPattern::SpeakerPack(platform) => self
                 .revision_for(tag)
                 .map(|_| format!("sonafolio-speakers-v1-{platform}.tar.gz"))
@@ -1064,8 +1082,11 @@ impl Spec {
     }
     fn revision_for(&self, tag: &str) -> Option<u64> {
         match self.assets {
-            AssetPattern::MacRuntime(_) | AssetPattern::SpeakerPack(_) => tag
+            AssetPattern::Hexagon(_)
+            | AssetPattern::MacRuntime(_)
+            | AssetPattern::SpeakerPack(_) => tag
                 .strip_prefix(match self.assets {
+                    AssetPattern::Hexagon(_) => "runtime-hexagon-v1-",
                     AssetPattern::SpeakerPack(_) => "runtime-speakers-v1-",
                     _ => "runtime-macos-v1-",
                 })?
@@ -1292,6 +1313,19 @@ fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
                     },
                 ),
                 entry: EntryPattern::Fixed("llama-server.exe"),
+            })
+        }
+        ("assistant-hexagon" | "speech-hexagon", RuntimePlatform::WindowsAarch64) => {
+            let (component, entry) = if id == "speech-hexagon" {
+                ("speech", "whisper-cli.exe")
+            } else {
+                ("assistant", "llama-server.exe")
+            };
+            Some(Spec {
+                owner: "acourtiol",
+                repo: PACK_REPO,
+                assets: AssetPattern::Hexagon(component),
+                entry: EntryPattern::Fixed(entry),
             })
         }
         ("assistant-opencl", RuntimePlatform::WindowsAarch64) => Some(Spec {
@@ -1608,7 +1642,8 @@ fn validate_update(u: &RuntimeUpdate) -> io::Result<()> {
             a.name == name
                 && (!matches!(
                     spec.assets,
-                    AssetPattern::MacRuntime(_)
+                    AssetPattern::Hexagon(_)
+                        | AssetPattern::MacRuntime(_)
                         | AssetPattern::SpeakerPack(_)
                         | AssetPattern::LlamaUnslothRocm(..)
                 ) || (a.url.host_str() == Some("github.com")
@@ -2210,6 +2245,23 @@ mod tests {
             assert_eq!(whisper.entry_for("b5907"), Some(PathBuf::from(entry)));
             assert!(asset_spec("speech-cuda", platform).is_none());
             assert!(asset_spec("speech-fastflowlm", platform).is_none());
+        }
+    }
+
+    #[test]
+    fn hexagon_packs_require_the_dedicated_arm64_channel() {
+        for component in ["speech", "assistant"] {
+            let id = format!("{component}-hexagon");
+            assert!(asset_spec(&id, RuntimePlatform::WindowsX86_64).is_none());
+            assert!(asset_spec(&id, RuntimePlatform::LinuxAarch64).is_none());
+            let recipe = asset_spec(&id, RuntimePlatform::WindowsAarch64).unwrap();
+            assert_eq!(recipe.repo, "sonafolio-runtimes");
+            assert!(recipe.assets_for("runtime-speakers-v1-1001").is_empty());
+            assert!(recipe.assets_for("runtime-hexagon-v1-0").is_empty());
+            assert_eq!(
+                recipe.assets_for("runtime-hexagon-v1-1"),
+                vec![format!("sonafolio-{component}-hexagon-windows-arm64.zip")]
+            );
         }
     }
 

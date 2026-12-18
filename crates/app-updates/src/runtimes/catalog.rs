@@ -241,6 +241,15 @@ pub(crate) fn lookup(
     id: &str,
     cancel: &AtomicBool,
 ) -> io::Result<Record> {
+    optional_record(platform, id, cancel)?
+        .ok_or_else(|| invalid("Component unavailable in the signed runtime catalog"))
+}
+
+pub(super) fn optional_record(
+    platform: RuntimePlatform,
+    id: &str,
+    cancel: &AtomicBool,
+) -> io::Result<Option<Record>> {
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     check_cancelled(cancel)?;
     if cache
@@ -253,11 +262,10 @@ pub(crate) fn lookup(
         )?;
         *cache = Some((Instant::now(), records));
     }
-    cache
+    Ok(cache
         .as_ref()
         .and_then(|(_, records)| records.get(&name(platform, id)))
-        .cloned()
-        .ok_or_else(|| invalid("Component unavailable in the signed runtime catalog"))
+        .cloned())
 }
 
 #[cfg(test)]
