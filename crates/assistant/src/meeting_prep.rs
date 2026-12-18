@@ -41,7 +41,7 @@ pub fn relevance(invite: &str, title: &str) -> usize {
         shared
     }
 }
-fn tokens(s: &str) -> BTreeSet<String> {
+pub(crate) fn tokens(s: &str) -> BTreeSet<String> {
     s.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|s| {
@@ -90,7 +90,7 @@ fn excerpt(value: &str, bytes: usize) -> String {
 
 // Prefer matching evidence over evenly spaced excerpts. Break ties in favor
 // of recent updates and restore chronology before passing them to the model.
-fn focus<'a>(
+pub(crate) fn focus<'a>(
     texts: impl Iterator<Item = &'a str>,
     query: &BTreeSet<String>,
     limit: usize,
