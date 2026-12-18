@@ -56,8 +56,7 @@ pub struct SpeakerAnalysisTrack {
 pub struct SpeakerSourceOverview {
     pub source: SpeakerSource,
     pub analyzed: bool,
-    /// .NET-compatible automatic-analysis guard: any existing diarisation, assignment, name,
-    /// or participant-owned cluster key makes this source an identity-bearing source.
+    /// Automatic analysis preserves existing assignments and a declared personal microphone.
     pub has_identity: bool,
     /// There is retained audio and at least one valid raw speech segment for this source.
     pub eligible: bool,
@@ -311,6 +310,12 @@ impl SpeakerAnalysis {
         validate_speakers(&speakers)?;
         let analyzed = string_set(speakers.get("diarisedSources"));
         let owned_keys = participant_cluster_keys(meta_before.as_deref())?;
+        // A personal microphone in a two-track call already has an identity.
+        // Leave shared rooms and microphone-only recordings open to diarization.
+        let personal_mic = speeches
+            .get(&SpeakerSource::Remote)
+            .is_some_and(|rows| !rows.is_empty())
+            && meta_before.as_deref().is_some_and(personal_microphone);
         let overview = [SpeakerSource::Local, SpeakerSource::Remote]
             .into_iter()
             .map(|source| {
@@ -319,7 +324,8 @@ impl SpeakerAnalysis {
                 SpeakerSourceOverview {
                     source,
                     analyzed: analyzed.contains(source.key()),
-                    has_identity: has_identity(&speakers, source, &owned_keys),
+                    has_identity: (source == SpeakerSource::Local && personal_mic)
+                        || has_identity(&speakers, source, &owned_keys),
                     eligible: has_audio && has_speech,
                     has_audio,
                     has_speech,
@@ -1300,6 +1306,18 @@ fn string_set(value: Option<&Value>) -> BTreeSet<String> {
         .collect()
 }
 
+fn personal_microphone(bytes: &[u8]) -> bool {
+    let Ok(meta) = serde_json::from_slice::<crate::Metadata>(bytes) else {
+        return false;
+    };
+    let mut local = meta.participants.iter().filter(|p| p.side == "Local");
+    meta.local_count.unwrap_or(1) == 1
+        && local
+            .next()
+            .is_some_and(|p| p.is_self && !p.name.trim().is_empty())
+        && local.next().is_none()
+}
+
 fn has_identity(speakers: &Value, source: SpeakerSource, owned_keys: &HashSet<String>) -> bool {
     let side = source.key();
     let prefix = format!("{side}:");
@@ -1461,6 +1479,17 @@ mod tests {
             "sha256": hex::encode(Sha256::digest(bytes))
         }));
         fs::write(manifest_path, manifest.to_string()).unwrap();
+    }
+
+    #[test]
+    fn personal_mic_requires_one_named_self_and_no_other_local_participants() {
+        let me = json!({"id":"p-self","name":"Alex","side":"Local","isSelf":true});
+        let guest = json!({"id":"guest","name":"Jay","side":"Local"});
+        let check = |value: Value| personal_microphone(&serde_json::to_vec(&value).unwrap());
+        assert!(check(json!({"participants":[me]})));
+        assert!(!check(json!({"participants":[guest]})));
+        assert!(!check(json!({"participants":[me,guest]})));
+        assert!(!check(json!({"participants":[me],"localCount":2})));
     }
 
     fn fixture(path: &Path) {
