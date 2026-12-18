@@ -242,11 +242,13 @@ impl Manager {
         if self.scan_requested {
             return Some(Work::Scan);
         }
-        if self.retry_after > time {
-            return None;
-        }
+        // A failed offer is removed from the queue. Its backoff must not
+        // postpone an unrelated verified download from the same scan.
         if authorized_offer {
             return Some(Work::Install);
+        }
+        if self.retry_after > time {
+            return None;
         }
         let due = self.settings.mode != Mode::Manual
             && time >= self.next_discovery
@@ -1378,6 +1380,10 @@ mod tests {
     fn one_offline_publisher_does_not_block_known_updates_or_spin() {
         let mut manager = Manager::new(Settings::default());
         let today = DAY * 10;
+        manager.retry_after = today + 300;
+        assert_eq!(manager.next_work(today, false), None);
+        assert_eq!(manager.next_work(today, true), Some(Work::Install));
+        manager.retry_after = 0;
         manager.next_discovery = today + 3600;
         assert_eq!(manager.next_work(today, true), Some(Work::Install));
         manager.settings.mode = Mode::Notify;
