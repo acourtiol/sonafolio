@@ -13,11 +13,18 @@
         "browser_download_url": "https://github.com/acourtiol/sonafolio/releases/download/v1.10.0/Sonafolio-1.10.0-macos-arm64.dmg"
       },
       {
-        "name": "Sonafolio-1.10.0-windows.msixbundle",
+        "name": "Sonafolio-1.10.0-windows-x64.exe",
         "state": "uploaded",
         "size": 12,
         "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
-        "browser_download_url": "https://github.com/acourtiol/sonafolio/releases/download/v1.10.0/Sonafolio-1.10.0-windows.msixbundle"
+        "browser_download_url": "https://github.com/acourtiol/sonafolio/releases/download/v1.10.0/Sonafolio-1.10.0-windows-x64.exe"
+      },
+      {
+        "name": "Sonafolio-1.10.0-windows-arm64.exe",
+        "state": "uploaded",
+        "size": 12,
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "browser_download_url": "https://github.com/acourtiol/sonafolio/releases/download/v1.10.0/Sonafolio-1.10.0-windows-arm64.exe"
       },
       {
         "name": "Sonafolio-1.10.0-linux-x64.AppImage",
@@ -56,11 +63,18 @@
         "browser_download_url": "https://github.com/acourtiol/sonafolio/releases/download/v1.9.0/Sonafolio-1.9.0-macos-arm64.dmg"
       },
       {
-        "name": "Sonafolio-1.9.0-windows.msixbundle",
+        "name": "Sonafolio-1.9.0-windows-x64.exe",
         "state": "uploaded",
         "size": 12,
         "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
-        "browser_download_url": "https://github.com/acourtiol/sonafolio/releases/download/v1.9.0/Sonafolio-1.9.0-windows.msixbundle"
+        "browser_download_url": "https://github.com/acourtiol/sonafolio/releases/download/v1.9.0/Sonafolio-1.9.0-windows-x64.exe"
+      },
+      {
+        "name": "Sonafolio-1.9.0-windows-arm64.exe",
+        "state": "uploaded",
+        "size": 12,
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "browser_download_url": "https://github.com/acourtiol/sonafolio/releases/download/v1.9.0/Sonafolio-1.9.0-windows-arm64.exe"
       },
       {
         "name": "Sonafolio-1.9.0-linux-x64.AppImage",
@@ -106,11 +120,18 @@
         "browser_download_url": "https://github.com/acourtiol/sonafolio/releases/download/v1.8.9/Sonafolio-1.8.9-macos-arm64.dmg"
       },
       {
-        "name": "Sonafolio-1.8.9-windows.msixbundle",
+        "name": "Sonafolio-1.8.9-windows-x64.exe",
         "state": "uploaded",
         "size": 12,
         "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
-        "browser_download_url": "https://github.com/acourtiol/sonafolio/releases/download/v1.8.9/Sonafolio-1.8.9-windows.msixbundle"
+        "browser_download_url": "https://github.com/acourtiol/sonafolio/releases/download/v1.8.9/Sonafolio-1.8.9-windows-x64.exe"
+      },
+      {
+        "name": "Sonafolio-1.8.9-windows-arm64.exe",
+        "state": "uploaded",
+        "size": 12,
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "browser_download_url": "https://github.com/acourtiol/sonafolio/releases/download/v1.8.9/Sonafolio-1.8.9-windows-arm64.exe"
       },
       {
         "name": "Sonafolio-1.8.9-linux-x64.AppImage",

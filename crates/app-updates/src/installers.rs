@@ -4,25 +4,10 @@ use super::*;
 const FEED: &str = "releases.installers.json";
 
 #[derive(Clone, Debug)]
-pub(super) enum Target {
-    #[cfg_attr(not(any(windows, test)), expect(dead_code))]
-    Windows(PathBuf),
-    #[cfg_attr(not(any(target_os = "linux", test)), expect(dead_code))]
-    AppImage(PathBuf),
-}
+pub(super) struct Target(PathBuf);
 
 impl Target {
     pub(super) fn detect() -> Option<Self> {
-        #[cfg(windows)]
-        {
-            let exe = std::env::current_exe().ok()?;
-            if exe.parent()?.join("AppxManifest.xml").is_file() {
-                let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-                if base.is_absolute() {
-                    return Some(Self::Windows(base.join("Sonafolio").join("updates")));
-                }
-            }
-        }
         #[cfg(target_os = "linux")]
         {
             let image = PathBuf::from(std::env::var_os("APPIMAGE")?);
@@ -33,36 +18,30 @@ impl Target {
                 && dir.join("usr/bin/sonafolio-desktop").canonicalize().ok()?
                     == std::env::current_exe().ok()?
             {
-                return Some(Self::AppImage(image));
+                return Some(Self(image));
             }
         }
         None
     }
     fn filename(&self, version: &str) -> String {
-        match self {
-            Self::Windows(_) => format!("Sonafolio-{version}-windows.msixbundle"),
-            Self::AppImage(_) => format!(
-                "Sonafolio-{version}-linux-{}.AppImage",
-                if cfg!(target_arch = "aarch64") {
-                    "arm64"
-                } else {
-                    "x64"
-                }
-            ),
-        }
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        };
+        format!("Sonafolio-{version}-linux-{arch}.AppImage")
     }
     fn destination(&self, asset: &VelopackAsset) -> PathBuf {
-        match self {
-            Self::Windows(dir) => dir.join(&asset.FileName),
-            Self::AppImage(path) => path.with_file_name(format!(".{}.download", asset.FileName)),
-        }
+        self.0
+            .with_file_name(format!(".{}.download", asset.FileName))
     }
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct Installer {
     target: Target,
-    original: Option<VelopackAsset>,
+    #[cfg_attr(not(any(target_os = "linux", all(test, unix))), allow(dead_code))]
+    original: VelopackAsset,
 }
 
 #[derive(Deserialize)]
@@ -119,15 +98,10 @@ pub(super) fn check(
 ) -> io::Result<Check> {
     let asset = pin(&target, &version.to_string(), cancel)?;
     // Never replace an unrelated file selected through an environment variable.
-    let original = if let Target::AppImage(path) = &target {
-        let old = pin(&target, current, cancel)?;
-        verify_bytes(path, &old, cancel)?;
-        Some(old)
-    } else {
-        None
-    };
+    let original = pin(&target, current, cancel)?;
+    verify_bytes(&target.0, &original, cancel)?;
     let path = target.destination(&asset);
-    if matches!(&target, Target::AppImage(current) if *current == path) {
+    if target.0 == path {
         return Err(invalid("The update path matches the running AppImage."));
     }
     reject_symlink_if_exists(&path)?;
@@ -180,19 +154,17 @@ impl Installer {
         let staged = self.target.destination(asset);
         reject_symlink_if_exists(&staged)?;
         verify_bytes(&staged, asset, cancel)?;
-        match (&self.target, &self.original) {
-            #[cfg(windows)]
-            (Target::Windows(_), None) => open::that_detached(staged),
-            #[cfg(any(target_os = "linux", all(test, unix)))]
-            (Target::AppImage(path), Some(original)) => {
-                use std::os::unix::fs::PermissionsExt;
-                reject_symlink_if_exists(path)?;
-                verify_bytes(path, original, cancel)?;
-                fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
-                fs::rename(staged, path)
-            }
-            _ => Err(invalid("Installer does not match this computer.")),
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = &self.target.0;
+            reject_symlink_if_exists(path)?;
+            verify_bytes(path, &self.original, cancel)?;
+            fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
+            fs::rename(staged, path)
         }
+        #[cfg(not(any(target_os = "linux", all(test, unix))))]
+        Err(invalid("Installer does not match this computer."))
     }
 }
 
@@ -204,7 +176,7 @@ mod tests {
     fn replace_only_an_unmodified_appimage_with_the_verified_download() {
         let root = tempfile::tempdir().unwrap();
         let image = root.path().join("Sonafolio.AppImage");
-        let target = Target::AppImage(image.clone());
+        let target = Target(image.clone());
         let build = |version, bytes: &[u8]| {
             let pins = serde_json::to_vec(&serde_json::json!({
                 (target.filename(version)):{"bytes":bytes.len(),"sha256":hex_lower(&Sha256::digest(bytes))}
@@ -214,10 +186,7 @@ mod tests {
         let next = build("1.3.0", b"new");
         let original = build("1.2.0", b"old");
         let stage = target.destination(&next);
-        let installer = Installer {
-            target,
-            original: Some(original),
-        };
+        let installer = Installer { target, original };
         let cancel = AtomicBool::new(false);
         fs::write(&image, b"old").unwrap();
         fs::write(&stage, b"bad").unwrap();
@@ -234,15 +203,22 @@ mod tests {
 
     #[test]
     fn exact_installer_version_architecture_and_digest_are_required() {
-        let app = Target::AppImage("Sonafolio.AppImage".into());
-        let win = Target::Windows("updates".into());
+        let app = Target("Sonafolio.AppImage".into());
         let pins = serde_json::to_vec(&serde_json::json!({
-            "Sonafolio-1.3.0-windows.msixbundle":{"bytes":32,"sha256":"ab".repeat(32)}
+            (app.filename("1.3.0")):{"bytes":32,"sha256":"ab".repeat(32)}
         }))
         .unwrap();
-        assert!(pinned_asset(&pins, &win, "1.3.0").is_ok());
-        assert!(pinned_asset(&pins, &win, "1.3.1").is_err());
-        assert!(pinned_asset(&pins, &app, "1.3.0").is_err());
-        assert!(pinned_asset(&pins, &win, "../").is_err());
+        assert!(pinned_asset(&pins, &app, "1.3.0").is_ok());
+        assert!(pinned_asset(&pins, &app, "1.3.1").is_err());
+        let other = if cfg!(target_arch = "aarch64") {
+            "x64"
+        } else {
+            "arm64"
+        };
+        let wrong=serde_json::to_vec(&serde_json::json!({
+            (format!("Sonafolio-1.3.0-linux-{other}.AppImage")):{"bytes":32,"sha256":"ab".repeat(32)}
+        })).unwrap();
+        assert!(pinned_asset(&wrong, &app, "1.3.0").is_err());
+        assert!(pinned_asset(&pins, &app, "../").is_err());
     }
 }

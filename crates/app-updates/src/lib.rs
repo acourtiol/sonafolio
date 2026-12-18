@@ -82,7 +82,8 @@ fn newest_compatible_release(body: &str) -> io::Result<Option<OfficialRelease>> 
             ];
             if version >= Version::new(1, 2, 0) {
                 names.extend([
-                    format!("Sonafolio-{version}-windows.msixbundle"),
+                    format!("Sonafolio-{version}-windows-x64.exe"),
+                    format!("Sonafolio-{version}-windows-arm64.exe"),
                     format!("Sonafolio-{version}-linux-x64.AppImage"),
                     format!("Sonafolio-{version}-linux-arm64.AppImage"),
                 ]);

@@ -6267,7 +6267,6 @@ dependencies = [
  "futures-util",
  "hex",
  "lzma-rust2",
- "open",
  "pep440_rs",
  "reqwest",
  "ring",

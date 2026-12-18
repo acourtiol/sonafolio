@@ -66,8 +66,7 @@ try {
     New-Item -ItemType Directory -Path $app -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $release 'sonafolio-desktop.exe') -Destination $app
 
-    # MSIX cannot run Velopack's machine-wide prerequisite installer. Stage
-    # the release CRT from this native build runner's Visual Studio redist.
+    # Include the matching Visual C++ runtime for this architecture.
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     $vs = & $vswhere -latest -products '*' -property installationPath
     if (!$vs) { throw 'Visual Studio redistributables are required.' }

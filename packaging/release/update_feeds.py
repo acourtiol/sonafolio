@@ -17,10 +17,10 @@ def collect(source, dest, release):
     with tempfile.TemporaryDirectory() as work:
         pem = Path(work) / "key.pem"
         pem.write_text(key)
-        # MSIX and AppImage users receive the native package, not a Velopack archive.
+        # Linux updates replace the verified AppImage. Windows and macOS use Velopack.
         pins = {}
         for name in installer_inputs(release).values():
-            if name.endswith((".msixbundle", ".AppImage")):
+            if name.endswith(".AppImage"):
                 path = dest / name
                 with path.open("rb") as stream:
                     pins[name] = {"bytes": path.stat().st_size,

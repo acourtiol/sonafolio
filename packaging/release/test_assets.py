@@ -21,7 +21,7 @@ class ReleaseTests(unittest.TestCase):
         self.input = self.root / "collected"
         self.input.mkdir()
         self.value = version()
-        self.names = ["Sonafolio-Windows.msixbundle", "Sonafolio-macOS-Apple-Silicon.dmg",
+        self.names = ["Sonafolio-Windows-Setup.exe", "Sonafolio-Windows-ARM64-Setup.exe", "Sonafolio-macOS-Apple-Silicon.dmg",
                       "Sonafolio-linux-x64.AppImage", "Sonafolio-linux-arm64.AppImage"]
         for name in self.names:
             (self.input / name).write_bytes(name.encode())
@@ -43,7 +43,7 @@ class ReleaseTests(unittest.TestCase):
             if channel != "osx-arm64":
                 with self.assertRaises(ValueError):
                     publish.checked_files(self.dest, self.value)
-        self.assertEqual(len(publish.checked_files(self.dest, self.value)), 17)
+        self.assertEqual(len(publish.checked_files(self.dest, self.value)), 18)
         (self.dest / "releases.osx-arm64.json").write_text("tampered")
         with self.assertRaises(ValueError):
             publish.checked_files(self.dest, self.value)
@@ -56,7 +56,7 @@ class ReleaseTests(unittest.TestCase):
     def test_complete_set_is_verified_after_upload(self):
         collect(self.input, self.dest, self.value)
         records = (self.dest / "SHA256SUMS").read_text().splitlines()
-        self.assertEqual(len(records), 4)
+        self.assertEqual(len(records), 5)
         for record in records:
             digest, name = record.split("  ")
             self.assertEqual(hashlib.sha256((self.dest / name).read_bytes()).hexdigest(), digest)
@@ -125,7 +125,7 @@ class ReleaseTests(unittest.TestCase):
     def test_signed_checksums_must_name_the_tagged_version_installers(self):
         collect(self.input, self.dest, self.value)
         (self.dest / "SHA256SUMS.sigstore.json").write_text("test bundle")
-        self.assertEqual(len(publish.checked_files(self.dest, self.value)), 6)
+        self.assertEqual(len(publish.checked_files(self.dest, self.value)), 7)
         with self.assertRaisesRegex(ValueError, "Unexpected installer in checksums"):
             publish.checked_files(self.dest, "0.0.0")
 

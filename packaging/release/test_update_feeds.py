@@ -44,8 +44,7 @@ class InstallerFeedTests(unittest.TestCase):
                             "-inkey", "/dev/stdin", "-in", payload, "-sigfile", feed.with_suffix(".json.sig")],
                            input=public, check=True)
             pins = json.loads(feed.read_bytes())
-            self.assertEqual(set(pins), {"Sonafolio-1.2.0-windows.msixbundle",
-                                         "Sonafolio-1.2.0-linux-x64.AppImage",
+            self.assertEqual(set(pins), {"Sonafolio-1.2.0-linux-x64.AppImage",
                                          "Sonafolio-1.2.0-linux-arm64.AppImage"})
             for name, pin in pins.items():
                 self.assertEqual(pin, {"bytes": len(name), "sha256": hashlib.sha256(name.encode()).hexdigest()})

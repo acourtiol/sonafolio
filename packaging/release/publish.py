@@ -58,10 +58,14 @@ def main():
     if release is not None and release.get("prerelease"):
         raise ValueError(f"{tag} already names a prerelease. Verify the release before publishing.")
     if release is None:
-        notes = (f"Download the installer for your operating system. "
+        highlights = ("Start your next call while the previous meeting finishes transcribing. "
+                 "Review related discussions with timestamped references, attach Drive links and create Google Docs from summaries or minutes.\n\n"
+                 if release_version == "1.2.0" else "")
+        notes = (highlights + "If you use 1.1.2 or earlier, install this version manually once. "
+                 "Choose the Apple silicon DMG, the Windows Setup executable for your processor, or the Linux AppImage. "
                  f"[Installation and first-launch instructions](https://github.com/{repo}/blob/{tag}/docs/install.md).\n\n"
-                 "GitHub Actions signed SHA256SUMS using Sigstore. The accompanying bundle authenticates all four installers.\n\n"
-                 "[Code signing policy](https://sonafolio.acourtiol.com/privacy/#code-signing-policy)")
+                 "GitHub Actions signed SHA256SUMS with Sigstore. Use it to verify the five installers. "
+                 "The Windows installers have no Authenticode signature.")
         release = json.loads(gh("api", releases, "--method", "POST", "-f", f"tag_name={tag}",
                                 "-f", f"target_commitish={commit}", "-f", f"name=Sonafolio {tag}",
                                 "-f", f"body={notes}", "-F", "draft=true").stdout)
