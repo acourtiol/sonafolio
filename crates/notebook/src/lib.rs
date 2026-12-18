@@ -28,6 +28,7 @@ pub use annotations::{
 pub use correction::{
     PartSpeakerEdit, TextChange, TranscriptEdit, TranscriptPartEdit, TranscriptSelection,
     apply_transcript_edit, apply_transcript_edits, change_transcript_text,
+    correct_meeting_spelling,
 };
 pub use integrity::{
     IntegrityReport, SealUpdate, prepare_seal_updates, recover_seal_updates, refresh_seals,

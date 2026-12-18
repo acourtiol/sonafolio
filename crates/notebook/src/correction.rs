@@ -388,6 +388,101 @@ pub fn apply_transcript_edits<'a>(
     pins: impl IntoIterator<Item = SpeakerEdit<'a>>,
 ) -> io::Result<TextChange> {
     let _lock = lock_session(session)?;
+    apply_locked(session, version, batch, pins, None)
+}
+
+/// Correct the active transcript projection and append a revision of the
+/// selected recap (or the latest for this transcript). Keep source evidence.
+pub fn correct_meeting_spelling(
+    session: &Path,
+    version: &str,
+    draft_id: Option<&str>,
+    rule: &crate::vocabulary::Corrections,
+) -> io::Result<TextChange> {
+    let _lock = lock_session(session)?;
+    crate::recover_seal_updates(session)?;
+    let book = Notebook::open_version(session, version)?;
+    let replacements: Vec<_> = book
+        .transcript
+        .iter()
+        .filter(|row| !row.marker)
+        .filter_map(|row| {
+            let text = rule.apply(&row.text);
+            (text != row.text).then(|| (row, text.into_owned()))
+        })
+        .collect();
+    let edits = replacements.iter().map(|(row, text)| {
+        if row.insertion_id.is_some() {
+            TranscriptEdit::UpdateInsertion {
+                expected: row,
+                text,
+                start_ms: row.start_ms,
+                participant_id: row.speaker_participant_id.as_deref(),
+            }
+        } else {
+            TranscriptEdit::SetText {
+                expected: row,
+                text: Some(text),
+            }
+        }
+    });
+    let relative = PathBuf::from("notebook/notebook.json");
+    let previous = read_if_present(&session.join(&relative))?;
+    let mut notes = Notebook::read_annotations(session)?;
+    let source = notes
+        .drafts
+        .iter()
+        .rev()
+        .find(|d| d.version_id == version && draft_id.is_none_or(|id| id == d.id));
+    if draft_id.is_some() && source.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "The selected recap changed. Reopen this meeting.",
+        ));
+    }
+    let mut revision = None;
+    if let Some(source) = source {
+        let text = rule.apply(&source.text);
+        if text != source.text {
+            let mut draft = source.clone();
+            draft.id = uuid::Uuid::new_v4().to_string();
+            draft.created_utc = now_utc()?;
+            draft.text = text.into_owned();
+            draft
+                .extra
+                .insert("sonafolioRevisedFrom".into(), json!(source.id));
+            crate::annotations::validate_draft(&draft)?;
+            notes.drafts.push(draft);
+            revision = Some(EditFile::stage(
+                session,
+                relative,
+                serde_json::to_vec_pretty(&notes).map_err(io::Error::other)?,
+                previous.as_deref(),
+            )?);
+        }
+    }
+    if replacements.is_empty() {
+        let changed = revision.is_some();
+        if let Some(mut file) = revision {
+            file.commit()?;
+        }
+        return Ok(TextChange {
+            notebook: book,
+            changed,
+            warning: None,
+            selection: None,
+        });
+    }
+    apply_locked(session, version, edits, [], revision)
+}
+
+fn apply_locked<'a>(
+    session: &Path,
+    version: &str,
+    batch: impl IntoIterator<Item = TranscriptEdit<'a>>,
+    pins: impl IntoIterator<Item = SpeakerEdit<'a>>,
+    recap: Option<EditFile<'_>>,
+) -> io::Result<TextChange> {
     crate::recover_seal_updates(session)?;
     if !portable_component(version) {
         return Err(invalid("Invalid transcript version."));
@@ -527,6 +622,17 @@ pub fn apply_transcript_edits<'a>(
                 .with_replay(&file.proposed)
         })
         .collect::<io::Result<_>>()?;
+    // Annotations are private, unsealed data. Publish them in the same
+    // rollback group without adding them to the transcript manifest.
+    if let Some(file) = recap {
+        if read_if_present(&file.path)?.as_deref() != file.original {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "The recap changed while saving.",
+            ));
+        }
+        sidecars.push(file);
+    }
     crate::prepare_seal_updates(session, &updates)?;
     if let Err(error) = publish_sidecars(&mut sidecars) {
         let _ = crate::recover_seal_updates(session);
@@ -798,6 +904,52 @@ mod tests {
             r#"{"seq":1,"kind":"segment","source":"Local","startMs":100,"endMs":900,"text":"machine text"}"#,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn meeting_spelling_preserves_sources_and_only_changes_whole_words_of_the_selected_case() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        basic_session(path);
+        let source = r#"{"seq":1,"kind":"segment","source":"Local","startMs":100,"endMs":900,"text":"Solide, solide et solides."}"#;
+        fs::write(path.join("transcript.jsonl"), source).unwrap();
+        let draft = crate::NotebookDraft {
+            id: uuid::Uuid::new_v4().to_string(),
+            version_id: "v1".into(),
+            created_utc: now_utc().unwrap(),
+            input_hash: "a".repeat(64),
+            model: "local".into(),
+            backend: "cpu".into(),
+            text: "Solide and Thilium [00:01]".into(),
+            ..Default::default()
+        };
+        Notebook::append_draft(path, &draft).unwrap();
+        let fix = crate::vocabulary::Corrections::spelling("Solide", "SOLEAD", true).unwrap();
+        let updated = correct_meeting_spelling(path, "v1", Some(&draft.id), &fix).unwrap();
+        assert_eq!(
+            updated.notebook.transcript[0].text,
+            "SOLEAD, solide et solides."
+        );
+        assert_eq!(
+            fs::read_to_string(path.join("transcript.jsonl")).unwrap(),
+            source
+        );
+        let fix = crate::vocabulary::Corrections::spelling("thilium", "Tealium", false).unwrap();
+        assert!(
+            correct_meeting_spelling(path, "v1", None, &fix)
+                .unwrap()
+                .changed
+        );
+        assert!(
+            !correct_meeting_spelling(path, "v1", None, &fix)
+                .unwrap()
+                .changed
+        );
+        let versions = Notebook::read_annotations(path).unwrap().drafts;
+        assert_eq!(versions.len(), 3);
+        assert_eq!(versions[0].text, draft.text);
+        assert_eq!(versions[2].text, "SOLEAD and Tealium [00:01]");
+        assert_ne!(versions[2].id, versions[1].id);
     }
 
     #[test]

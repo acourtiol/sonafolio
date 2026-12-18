@@ -631,7 +631,7 @@ fn validate_schema(annotations: &NotebookAnnotations) -> io::Result<()> {
     Ok(())
 }
 
-fn validate_draft(draft: &NotebookDraft) -> io::Result<()> {
+pub(crate) fn validate_draft(draft: &NotebookDraft) -> io::Result<()> {
     let invalid_draft = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid notebook draft.");
     if Uuid::parse_str(&draft.id).is_err()
         || draft.version_id.trim().is_empty()
