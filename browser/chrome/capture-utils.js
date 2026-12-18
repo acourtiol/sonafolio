@@ -162,7 +162,17 @@ export function meetingCue(showIndicator, includeHints, modeLabel, includeSpeake
   }
   if (!includeHints) return { inCall, hint: null, speaker };
   const hints = [];
-  if (labels.some(label => /turn on microphone|unmute|activer le micro|rétablir le son/i.test(label))) hints.push("Microphone appears muted / Micro coupé");
+  // Match a single self-control, never a participant action or a substring
+  // (for example, "activer" is also part of "désactiver").
+  const microphone = [];
+  if (inCall) for (const button of controls) {
+    if (button.closest('[data-participant-id],[data-tid="participant-tile"],[role="log"],[role="listbox"],[role="complementary"],[data-tid*="roster" i]')) continue;
+    const label = button.getAttribute("aria-label").replace(/\s*\([^()]*\)\s*$/u, "").trim();
+    if (/^(?:turn on microphone|unmute(?: my)? (?:microphone|mic|audio)|(?:ré)?activer (?:le|mon) micro(?:phone)?)$/iu.test(label)) microphone.push(true);
+    if (/^(?:turn off microphone|mute(?: my)? (?:microphone|mic|audio)|(?:désactiver|couper) (?:le|mon) micro(?:phone)?)$/iu.test(label)) microphone.push(false);
+  }
+  const meetingMuted = microphone.length === 1 ? microphone[0] : undefined;
+  if (meetingMuted) hints.push("Microphone appears muted / Micro coupé");
   if (labels.some(label => /stop presenting|stop sharing|arrêter la présentation|arrêter le partage/i.test(label))) hints.push("Presentation controls visible / Présentation visible");
-  return { inCall, hint: hints.join(" · ").slice(0, 180) || null, speaker };
+  return { inCall, meetingMuted, hint: hints.join(" · ").slice(0, 180) || null, speaker };
 }

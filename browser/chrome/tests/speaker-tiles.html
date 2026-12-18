@@ -107,6 +107,15 @@
     results.push({ fixture: fixture.id, expected: fixture.dataset.name || null, observed: observed.speaker,
       inCall: observed.inCall, expectedInCall: !fixture.hasAttribute("data-lobby") });
   }
+  for (const [label, expected] of [["Turn on microphone (⌘ + d)", true], ["Désactiver le micro", false],
+      ["Activer le micro", true], ["Unmute Jane", undefined], ["Mute microphone", false]]) {
+    call.innerHTML = '<button aria-label="Leave call">Leave</button><button>Mic</button>';
+    call.lastChild.setAttribute("aria-label", label);
+    if (meetingCue(false, true, "", false).meetingMuted !== expected) throw Error(label);
+    if (meetingCue(false, false, "", false).meetingMuted !== undefined) throw Error("Opt-out");
+    call.insertAdjacentHTML("beforeend", '<button aria-label="Turn off microphone">Mic</button>');
+    if (expected !== undefined && meetingCue(false, true, "", false).meetingMuted !== undefined) throw Error("Ambiguous controls");
+  }
   call.replaceChildren();
   document.querySelector("#results").textContent = JSON.stringify(results);
 </script>

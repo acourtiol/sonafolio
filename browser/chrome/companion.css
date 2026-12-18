@@ -14,7 +14,7 @@ header p { margin: .15rem 0; }
 #recording-status[data-state="paused"]::before { background: var(--warning, #89452e); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning, #89452e) 18%, transparent); }
 #audio-status, .source-status { color: var(--muted); font-size: .8rem; }
 #controls { flex-wrap: wrap; gap: .35rem; }
-#stop { color: var(--danger, #a02634); border-color: currentColor; }
+#microphone[data-icon="mic-off"], #stop { color: var(--danger, #a02634); border-color: currentColor; }
 #controls button, #privacy { min-height: 2.25rem; padding: .3rem .55rem; font-size: .84rem; }
 .action-icon { display: inline-flex; width: 1.05rem; height: 1.05rem; margin-inline-end: .25rem; vertical-align: middle; }
 .action-icon svg { width: 100%; height: 100%; }

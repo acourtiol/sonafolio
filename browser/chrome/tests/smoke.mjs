@@ -253,6 +253,10 @@ async function exerciseCompanion() {
   }, panel.sessionId);
   await waitFor(panel.sessionId, "document.getElementById('tab-prep').getAttribute('aria-selected') === 'true'", "keyboard navigation to Prep");
   await activatePanelControl(panel, "#tab-notes");
+  await activatePanelControl(panel, "#microphone");
+  await waitFor(panel.sessionId, "document.getElementById('microphone').dataset.icon === 'mic-off'", "microphone muted");
+  await evaluate(panel.sessionId, "document.dispatchEvent(new KeyboardEvent('keydown', {key:'M', ctrlKey:true, shiftKey:true}))");
+  await waitFor(panel.sessionId, "document.getElementById('microphone').dataset.icon === 'mic'", "microphone restored via shortcut");
   await control("companion-silent", false, false, { durableNotes: true });
   await evaluate(panel.sessionId, `(()=>{const note=document.getElementById('note');note.value='Fixture private note';note.dispatchEvent(new Event('input'));})()`);
   await waitFor(panel.sessionId, "!document.getElementById('capture-input-status').hidden && document.getElementById('capture-input-status').textContent.includes('Meeting audio · Quiet')", "separate microphone and meeting audio status");

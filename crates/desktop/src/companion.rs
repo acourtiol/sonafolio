@@ -507,7 +507,27 @@ impl Reader {
                 };
                 connection.bound_once = true;
                 self.close_companion(cx);
-                json!({"ok": true, "companion": 1, "status": "bind", "approval": ticket})
+                json!({"ok": true, "companion": 1, "status": "bind", "approval": ticket, "meetingMute": true})
+            }
+            // Cues are observations only. A live or ambiguous control can never
+            // reopen the recording microphone, even after a manual mute.
+            Command::MeetingMute { muted } if connection.bound_once => {
+                if let Some(local) = self.recording.microphone_for_meeting_reminder() {
+                    let signal = muted.map(|muted| sonafolio_recorder::MeetingAppMute {
+                        app: sonafolio_browser_bridge::provider_for(&request.url)
+                            .unwrap_or("Chrome")
+                            .into(),
+                        state: if muted {
+                            sonafolio_recorder::MeetingMicrophoneState::Muted
+                        } else {
+                            sonafolio_recorder::MeetingMicrophoneState::Live
+                        },
+                    });
+                    if self.meeting_mute.observe(signal, local) {
+                        self.set_recording_microphone(Some(true), cx);
+                    }
+                }
+                ok("connected")
             }
             Command::Snapshot { cursor, summary } => {
                 connection.last_summary_view = summary.then(Instant::now);
@@ -522,6 +542,8 @@ impl Reader {
                 let live = &self.companion.live;
                 let mut reply = json!({
                     "ok": true, "companion": 1, "status": if progress.phase == Phase::Paused { "paused" } else { "recording" },
+                    "micMuted": progress.microphone_muted,
+                    "micPending": progress.microphone_mute_pending || self.recording.microphone_change.is_some(),
                     "elapsed": progress.elapsed.as_millis() as u64,
                     "notes": notes, "revision": revision, "rows": rows, "cursor": next,
                     "prep": self.companion.selected_prep.clone()
@@ -580,6 +602,13 @@ impl Reader {
                 } else {
                     error("ask-unavailable")
                 }
+            }
+            Command::Microphone { muted }
+                if connection.controls_recording(Some(recording.session_id()), true)
+                    && matches!(progress.phase, Phase::Recording | Phase::Paused) =>
+            {
+                self.set_recording_microphone(Some(muted), cx);
+                ok("connected")
             }
             Command::Pause if progress.phase == Phase::Recording => {
                 connection.startup_deadline = None;

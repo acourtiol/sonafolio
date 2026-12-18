@@ -28,6 +28,9 @@ pub enum Command {
         cursor: [usize; 2],
         summary: bool,
     },
+    MeetingMute {
+        muted: Option<bool>,
+    },
     Notes {
         before: String,
         after: String,
@@ -35,6 +38,9 @@ pub enum Command {
     },
     Ask {
         question: String,
+    },
+    Microphone {
+        muted: bool,
     },
     Pause,
     Resume,
@@ -66,6 +72,16 @@ impl Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn microphone_requests_require_an_explicit_state() {
+        let request = |payload| serde_json::from_str::<Command>(payload);
+        assert!(request(r#"{"kind":"microphone"}"#).is_err());
+        assert!(matches!(
+            request(r#"{"kind":"microphone","muted":true}"#),
+            Ok(Command::Microphone { muted: true })
+        ));
+    }
+
     #[test]
     fn validates_version_profile_document_and_meeting_route() {
         let mut request = Request {

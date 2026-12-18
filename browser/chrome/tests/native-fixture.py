@@ -55,7 +55,8 @@ while True:
             state['phase'] = 'ready'
             reply['status'] = 'detached'
         elif kind == 'snapshot' and phase != 'saved':
-            reply.update(notes=state['notes'], elapsed=12_000, revision=state['revision'],
+            reply.update(micMuted=state.get('micMuted', False), micPending=False,
+                         notes=state['notes'], elapsed=12_000, revision=state['revision'],
                          rows=([{'atMs': 1000, 'endMs': 1500, 'mic': False, 'text': 'Synthetic speech'}]
                                if request['cursor'] == [0, 0] else []), cursor=[0, 1],
                          prep='Fixture agenda', recap=[{'text': 'Synthetic recap', 'at_ms': 1000}], through=1500,
@@ -73,6 +74,8 @@ while True:
                 reply.update(ok=False, status='bridge-busy')
             else:
                 state['phase'] = 'saved'
+        elif kind == 'microphone':
+            state['micMuted'] = request['muted']
         elif kind == 'pause':
             state['phase'] = 'paused'
         elif kind == 'resume':

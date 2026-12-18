@@ -185,6 +185,9 @@ async function panelCommand(session, message) {
     }
     case "open-setup":
       return command(session, message.kind, { destination: message.destination });
+    case "microphone":
+      if (typeof message.muted !== "boolean") return { ok: false, status: "unsupported-command" };
+      return command(session, "microphone", { muted: message.muted });
     case "pause":
     case "stop":
       if (capturing === session) await release(session, "capture-ended", false);
@@ -306,6 +309,7 @@ async function start(session, message) {
       throw new Error("tab-changed");
     }
     session.binding = bound;
+    session.supportsMeetingMute = approval.meetingMute === true;
     const audio = options.audio ? await captureCommand(session, "audio-start", {}, 5000) : {};
     if (options.audio && !audio.ok) throw new Error(mediaReplyStatus(audio));
     if (!current()) throw new Error("tab-changed");
@@ -340,6 +344,11 @@ async function heartbeat(session) {
     if (!reply.ok) return await release(session, mediaReplyStatus(reply));
     const meeting = await cue(session, true);
     if (!current()) return;
+    // Continue following the bound call if the user closes the side panel.
+    if (session.hints && session.supportsMeetingMute) {
+      await command(session, "meeting-mute", { muted: meeting?.meetingMuted ?? null });
+      if (!current()) return;
+    }
     session.missingControls = meeting?.inCall ? 0 : (session.missingControls || 0) + 1;
     if (session.missingControls >= 3) return await retire(session, "call-ended");
     if (meeting?.hint && meeting.hint !== session.lastHint) {

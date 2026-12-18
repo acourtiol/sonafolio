@@ -70,7 +70,8 @@ test("French companion keeps capture controls and notes usable at narrow widths"
         button.setAttribute("aria-selected", String(tab.id === "notes"));
         byId(tab.id + "-panel").hidden = tab.id !== "notes";
       }
-      for (const id of ["stop","pause"]) byId(id).insertAdjacentHTML("afterbegin", '<span class="action-icon"></span>');
+      byId("microphone").hidden = false;
+      for (const id of ["stop","pause","microphone"]) byId(id).insertAdjacentHTML("afterbegin", '<span class="action-icon"></span>');
       const results = document.createElement("pre");
       results.id = "results";
       results.textContent = JSON.stringify({

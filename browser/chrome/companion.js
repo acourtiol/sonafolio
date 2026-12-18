@@ -415,6 +415,14 @@ async function poll() {
     ui.auto.checked = !!reply.autoSlides;
     ui.pin.disabled = ui.auto.disabled = !reply.cropConfirmed;
     phase = reply.status;
+    // Older desktop versions do not expose microphone controls.
+    ui.microphone.hidden = typeof reply.micMuted !== "boolean";
+    if (!ui.microphone.hidden) {
+      ui.microphone.disabled = !!reply.micPending || changingMic;
+      updateMediaControl(ui.microphone, reply.micMuted ? "mic-off" : "mic",
+        reply.micMuted ? tr("Unmute in Sonafolio", "Réactiver le micro dans Sonafolio")
+          : tr("Mute in Sonafolio", "Couper le micro dans Sonafolio"));
+    }
     mediaActive = !!reply.capturing;
     captureMode = reply.mode || captureMode;
     if (reply.media) updateText(ui["audio-status"], status(reply.media));
@@ -701,6 +709,30 @@ ui.trust.addEventListener("click", async () => {
   ui["setup-status"].textContent = status("trust-required");
 });
 ui.legacy.addEventListener("click", () => void call("legacy"));
+let changingMic = false;
+ui.microphone.addEventListener("click", async () => {
+  if (changingMic || ui.controls.hidden || ui.microphone.hidden || ui.microphone.disabled) return;
+  changingMic = ui.microphone.disabled = true;
+  try {
+    const reply = await call("microphone", { muted: ui.microphone.dataset.icon === "mic" });
+    if (!reply.ok) updateText(ui["setup-status"], status(reply.status));
+  } finally {
+    changingMic = false;
+    await poll();
+  }
+});
+
+// Keep shortcuts scoped to the side panel. Never intercept the meeting tab.
+document.addEventListener("keydown", event => {
+  if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey
+      || !event.shiftKey || event.ctrlKey === event.metaKey || ui.controls.hidden) return;
+  const key = event.key.toLowerCase();
+  const control = key === "m" ? ui.microphone : key === "p" ? ui.pause : null;
+  if (!control || control.hidden || control.disabled) return;
+  event.preventDefault();
+  control.click();
+});
+
 ui.pause.addEventListener("click", async () => {
   const resume = phase === "paused";
   ui.pause.disabled = true;
