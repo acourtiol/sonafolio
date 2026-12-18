@@ -4,11 +4,12 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <name>Sonafolio</name>
+  <developer id="com.acourtiol"><name>Alexandre Courtiol</name></developer>
   <summary>Record, transcribe and review meetings on your computer</summary>
   <description>
     <p>Sonafolio keeps recordings, transcripts and notes together on your computer. Search past meetings, check a quote against the audio or draft minutes with a local assistant.</p>
   </description>
-  <launchable type="desktop-id">sonafolio.desktop</launchable>
+  <launchable type="desktop-id">com.acourtiol.sonafolio.desktop</launchable>
   <url type="homepage">https://sonafolio.acourtiol.com/</url>
   <url type="bugtracker">https://github.com/acourtiol/sonafolio/issues</url>
   <screenshots>
