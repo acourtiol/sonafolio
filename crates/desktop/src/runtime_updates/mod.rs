@@ -877,6 +877,7 @@ impl Reader {
 
     fn runtime_idle(&self) -> bool {
         !self.recording.busy_with_audio()
+            && !self.recording.saving_recordings()
             && !self.assistant.generating()
             && !self.chat_working()
             && !self.related_search_working()

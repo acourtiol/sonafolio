@@ -160,7 +160,7 @@ impl Reader {
             cx.notify();
             return false;
         }
-        if !self.recording.busy_with_audio() {
+        if !self.recording.busy_with_audio() && !self.recording.saving_recordings() {
             return self.can_close_recording(cx);
         }
         self.quit_after_saving = true;

@@ -1086,6 +1086,7 @@ impl Render for Reader {
             .min_h_0()
             .flex()
             .flex_col()
+            .children(self.pending_recordings(cx))
             .children(self.render_chrome_pairing(cx))
             .children(self.render_companion_approval(cx));
         if let Some(draft) = &self.onboarding {

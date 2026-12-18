@@ -53,7 +53,7 @@ use std::{
     io,
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
@@ -222,7 +222,15 @@ enum Control {
     StopForShutdown(mpsc::SyncSender<()>),
 }
 
+/// Only published after inputs have closed and the private notes are on disk.
+/// Transcription, compression and publication may still be running.
+pub struct StagedCapture {
+    pub notes: String,
+    pub formatting: Option<sonafolio_notebook::RichNotes>,
+}
+
 pub struct Recording {
+    staged: Arc<OnceLock<StagedCapture>>,
     control: Sender<Control>,
     worker: Option<JoinHandle<io::Result<FinishedRecording>>>,
     state: Arc<Mutex<Progress>>,
@@ -239,6 +247,7 @@ pub struct Recording {
 }
 
 struct WorkerState {
+    staged: Arc<OnceLock<StagedCapture>>,
     progress: Arc<Mutex<Progress>>,
     cancelled: Arc<AtomicBool>,
     pending_mutes: Arc<AtomicUsize>,
@@ -307,6 +316,8 @@ impl Recording {
         } else {
             (None, None)
         };
+        let staged = Arc::new(OnceLock::new());
+        let worker_staged = staged.clone();
         let commands = control.clone();
         let worker = thread::Builder::new()
             .name("sonafolio-recorder".into())
@@ -319,6 +330,7 @@ impl Recording {
                     worker_code,
                     live,
                     WorkerState {
+                        staged: worker_staged,
                         progress: input_state,
                         cancelled: input_cancellation,
                         pending_mutes: worker_pending_mutes,
@@ -329,6 +341,7 @@ impl Recording {
             })?;
         match readiness.recv() {
             Ok(Ok((title, session_id))) => Ok(Self {
+                staged,
                 control,
                 worker: Some(worker),
                 state,
@@ -656,6 +669,10 @@ impl Recording {
         self.control
             .send(control)
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "Recording worker has finished"))
+    }
+
+    pub fn staged_capture(&self) -> Option<&StagedCapture> {
+        self.staged.get()
     }
 
     pub fn is_finished(&self) -> bool {
@@ -1433,6 +1450,12 @@ fn run(
         elapsed,
         options.speech.as_ref(),
         cancelled,
+        |notes, formatting| {
+            let _ = worker.staged.set(StagedCapture {
+                notes: notes.to_owned(),
+                formatting: formatting.cloned(),
+            });
+        },
         || update(state, |progress| progress.phase = Phase::Transcribing),
         || update(state, |progress| progress.phase = Phase::Finalizing),
     );
@@ -1863,6 +1886,7 @@ mod mute_boundary_tests {
     fn pending_mute_receives_a_terminal_reply_and_later_requests_are_rejected() {
         let (control, controls) = mpsc::channel();
         let recording = Recording {
+            staged: Default::default(),
             control,
             worker: None,
             state: Arc::new(Mutex::new(Progress {

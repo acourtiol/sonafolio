@@ -129,13 +129,14 @@ impl Diagnostics {
         }
     }
 
-    pub(super) fn recording_ended(&mut self, transcription_incomplete: Option<bool>) {
+    pub(super) fn recording_ended(&mut self) {
         self.recording_state = None;
-        if let Some(transcription_incomplete) = transcription_incomplete {
-            self.push(Event::RecordingSaved {
-                transcription_incomplete,
-            });
-        }
+    }
+
+    pub(super) fn recording_saved(&mut self, transcription_incomplete: bool) {
+        self.push(Event::RecordingSaved {
+            transcription_incomplete,
+        });
     }
 
     pub(super) fn recovery_finished(&mut self, report: &io::Result<RecoveryReport>) {

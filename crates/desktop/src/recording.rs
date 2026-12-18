@@ -140,11 +140,22 @@ pub(super) fn recording_folder_warning(
     ))
 }
 
+// Jobs remain registered through notebook publication, even after the
+// worker has been handed to the background executor for joining.
+#[derive(Default)]
+struct PendingSave {
+    title: String,
+    worker: Option<Recording>,
+    cancelled: bool,
+}
+
 #[derive(Default)]
 pub(super) struct RecordingPanel {
     pub visible: bool,
     starting: bool,
     stopping: bool,
+    saving: BTreeMap<String, PendingSave>,
+    latest_session: Option<String>,
     keep_workspace: bool,
     setup_options: bool,
     saved_recording: Option<PathBuf>,
@@ -296,6 +307,37 @@ fn quick_scope_allowed(target: RemoteTarget, accepted_system_audio: bool) -> boo
 #[cfg(test)]
 mod quick_start_tests {
     use super::*;
+
+    #[test]
+    fn pending_saves_do_not_own_the_capture_slot_or_replace_a_later_meeting() {
+        let mut panel = RecordingPanel {
+            latest_session: Some("one".into()),
+            ..Default::default()
+        };
+        panel.saving.insert("one".into(), PendingSave::default());
+        assert!(panel.saving_recordings());
+        assert!(!panel.busy_with_audio());
+        assert!(matches!(
+            panel.assistant_wait(),
+            Some(Waiting::SavingRecording)
+        ));
+        panel.visible = true;
+        assert!(panel.is_configuring());
+        assert!(!panel.current_completion("one"));
+        panel.visible = false;
+        panel.starting = true;
+        assert!(!panel.current_completion("one"));
+        panel.starting = false;
+        panel.latest_session = Some("two".into());
+        panel.saving.insert("two".into(), PendingSave::default());
+        panel.saving.remove("two");
+        assert!(panel.current_completion("two"));
+        assert!(!panel.current_completion("one"));
+        assert!(panel.saving_session("one"));
+        panel.saving.remove("one");
+        assert!(!panel.saving_recordings());
+        assert!(panel.assistant_wait().is_none());
+    }
 
     #[test]
     fn quick_start_requires_previous_system_audio_acceptance() {
@@ -592,8 +634,20 @@ impl RecordingPanel {
         self.active.is_some() || self.starting || self.stopping
     }
 
+    pub(super) fn saving_recordings(&self) -> bool {
+        !self.saving.is_empty()
+    }
+
+    pub(super) fn saving_session(&self, id: &str) -> bool {
+        self.saving.contains_key(id)
+    }
+
+    fn current_completion(&self, id: &str) -> bool {
+        self.latest_session.as_deref() == Some(id) && !self.busy_with_audio() && !self.visible
+    }
+
     pub(super) fn assistant_wait(&self) -> Option<Waiting> {
-        if self.stopping {
+        if self.stopping || self.saving_recordings() {
             Some(Waiting::SavingRecording)
         } else {
             self.busy_with_audio().then_some(Waiting::Recording)
@@ -3413,6 +3467,7 @@ impl Reader {
         self.status.clear();
         self.recording.keep_workspace =
             self.assistant.visible() || self.chat_visible() || self.notebook_extras.is_some();
+        self.quit_after_saving = false;
         self.recording.starting = true;
         self.assistant_queue.interrupt_for_recording();
         self.pause_slide_recognition_for_recording();
@@ -3470,6 +3525,8 @@ impl Reader {
                         reader.live_options = false;
                         reader.live_text = false;
                         reader.live_scroll = Default::default();
+                        reader.recording.latest_session = Some(active.session_id().to_owned());
+                        reader.recording.saved_recording = None;
                         reader.recording.active = Some(active);
                         if let Some(pad) = &reader.recording.notepad {
                             pad.set_recording_layout(true, cx);
@@ -3565,7 +3622,9 @@ impl Reader {
                     reader.sync_reported_audio_source(cx);
                     reader.recording.teams_slides.poll_preview(cx);
                     cx.notify();
-                    reader.recording.active.as_ref().map(Recording::is_finished)
+                    reader.recording.active.as_ref().map(|recording| {
+                        recording.staged_capture().is_some() || recording.is_finished()
+                    })
                 }) else {
                     return;
                 };
@@ -3575,7 +3634,7 @@ impl Reader {
                     None => return,
                 }
             }
-            let Ok(Some((active, cancelled))) = reader.update(cx, |reader, cx| {
+            let Ok(Some((id, keep_workspace))) = reader.update(cx, |reader, cx| {
                 reader.end_meeting_watch(cx);
                 reader.meeting_mute.reset();
                 reader.recording.stopping = true;
@@ -3597,13 +3656,62 @@ impl Reader {
                 }
                 cx.notify();
                 reader.remember_companion_note_receipt();
-                reader
-                    .recording
-                    .active
-                    .take()
-                    .map(|active| (active, reader.recording.transcription_cancelled))
+                let active = reader.recording.active.take()?;
+                let id = active.session_id().to_owned();
+                let keep_workspace = std::mem::take(&mut reader.recording.keep_workspace);
+                if let Some(staged) = active.staged_capture() {
+                    reader.finish_capture_notes(&staged.notes, staged.formatting.as_ref(), cx);
+                    reader.park_companion(&id, &staged.notes);
+                } else {
+                    // Capture failed before staging. Keep the private recovery draft.
+                    reader.preserve_capture_draft(cx);
+                }
+                reader.recording.deferred = false;
+                reader.recording.stopping = false;
+                reader.recording.visible = false;
+                reader.diagnostics.recording_ended();
+                reader.recording.saving.insert(
+                    id.clone(),
+                    PendingSave {
+                        title: active.title().to_owned(),
+                        worker: Some(active),
+                        cancelled: reader.recording.transcription_cancelled,
+                    },
+                );
+                Some((id, keep_workspace))
             }) else {
                 return;
+            };
+            // Each monitor only polls its own worker from here on. It cannot
+            // take or stop the next call, even if saves finish out of order.
+            let mut last_phase = None;
+            let (active, cancelled) = loop {
+                let Ok(poll) = reader.update(cx, |reader, cx| {
+                    let job = reader.recording.saving.get_mut(&id)?;
+                    let worker = job.worker.as_ref()?;
+                    let done = worker.is_finished();
+                    let phase = worker.progress().phase;
+                    if last_phase != Some(phase) {
+                        last_phase = Some(phase);
+                        cx.notify();
+                    }
+                    Some(if done {
+                        job.worker.take().map(|worker| (worker, job.cancelled))
+                    } else {
+                        None
+                    })
+                }) else {
+                    return;
+                };
+                match poll {
+                    Some(Some(done)) => break done,
+                    Some(None) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(300))
+                            .await
+                    }
+                    None => return,
+                }
             };
             let result = cx
                 .background_spawn(async move {
@@ -3629,22 +3737,17 @@ impl Reader {
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
-                reader.recording.stopping = false;
-                let keep_workspace = std::mem::take(&mut reader.recording.keep_workspace);
+                reader.recording.saving.remove(&id);
+                let current = reader.recording.current_completion(&id);
+                if result.is_err() {
+                    reader.forget_failed_companion(&id);
+                }
                 match result {
                     Ok((path, notebook, notice, empty, queued)) => {
-                        reader.recording.deferred = false;
-                        reader.mark_companion_saved(&notebook.id, &notebook.notes);
                         reader.refresh_drive_backup_jobs(cx);
-                        reader.finish_capture_notes(
-                            &notebook.notes,
-                            notebook.notes_rich.as_ref(),
-                            cx,
-                        );
                         reader
                             .diagnostics
-                            .recording_ended(Some(empty || notice.is_some()));
-                        reader.recording.visible = false;
+                            .recording_saved(empty || notice.is_some());
                         if !queued
                             && (!requested
                                 || cancelled
@@ -3654,43 +3757,44 @@ impl Reader {
                             reader.queue_recording_speakers(&path, &notebook, cx);
                             reader.queue_automatic_recap(&path, &notebook, cx);
                         }
-                        if keep_workspace {
-                            reader.recording.saved_recording = Some(path);
-                            if reader.notebook.is_none()
-                                && reader.tools.is_none()
-                                && reader.local_library.is_some()
-                            {
-                                reader.return_to_local_library(cx);
+                        if current {
+                            if keep_workspace {
+                                reader.recording.saved_recording = Some(path);
+                                if reader.notebook.is_none()
+                                    && reader.tools.is_none()
+                                    && reader.local_library.is_some()
+                                {
+                                    reader.return_to_local_library(cx);
+                                }
+                            } else {
+                                reader.recording.saved_recording = None;
+                                reader
+                                    .show(Ok(OpenedFolder::Notebook(path, Box::new(notebook))), cx);
                             }
-                        } else {
-                            reader.recording.saved_recording = None;
-                            reader.show(Ok(OpenedFolder::Notebook(path, Box::new(notebook))), cx);
+                            reader.status = notice.unwrap_or_else(|| {
+                                language(cx)
+                                    .text(if queued {
+                                        "capture-queued"
+                                    } else if empty {
+                                        "capture-empty"
+                                    } else {
+                                        "recording-saved"
+                                    })
+                                    .into()
+                            });
                         }
-                        reader.status = notice.unwrap_or_else(|| {
-                            language(cx)
-                                .text(if queued {
-                                    "capture-queued"
-                                } else if empty {
-                                    "capture-empty"
-                                } else {
-                                    "recording-saved"
-                                })
-                                .into()
-                        });
                     }
                     Err(error)
                         if error.get_ref().is_some_and(|cause| {
                             cause.is::<sonafolio_recorder::ProvisionalCaptureDiscarded>()
                         }) =>
                     {
-                        reader.recording.visible = false;
-                        reader.status = language(cx).text("could-not-start-recording").into();
-                        reader.preserve_capture_draft(cx);
-                        reader.diagnostics.recording_ended(None);
+                        if current {
+                            reader.status = language(cx).text("could-not-start-recording").into();
+                        }
                         reader.continue_speaker_detection(cx);
                     }
                     Err(error) => {
-                        reader.diagnostics.recording_ended(None);
                         reader.note_io_error(crate::diagnostics::Operation::SaveRecording, &error);
                         reader.status = error.to_string();
                         reader.continue_speaker_detection(cx);
@@ -4399,6 +4503,58 @@ impl Reader {
 
     pub(super) fn recording_is_saving(&self) -> bool {
         self.recording.stopping
+            || (!self.recording.busy_with_audio()
+                && self
+                    .recording
+                    .latest_session
+                    .as_ref()
+                    .is_some_and(|id| self.recording.saving_session(id)))
+    }
+
+    pub(super) fn pending_recordings(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if !self.recording.saving_recordings() {
+            return None;
+        }
+        let mut panel = div().flex().flex_col().gap_1();
+        let l = language(cx);
+        for (id, job) in &self.recording.saving {
+            let transcribing = job
+                .worker
+                .as_ref()
+                .is_some_and(|worker| worker.progress().phase == Phase::Transcribing)
+                && !job.cancelled;
+            let name = &job.title;
+            let phase = l.text(if transcribing {
+                "transcribing"
+            } else {
+                "saving"
+            });
+            let mut row = crate::controls::action_row()
+                .child(div().text_sm().child(format!("{phase} · {name}")));
+            if transcribing
+                && job.worker.as_ref().is_some_and(|worker| {
+                    worker.audio_retention() != AudioRetention::TranscriptOnly
+                })
+            {
+                let session = id.clone();
+                row = row.child(button(
+                    gpui::SharedString::from(format!("skip-transcription-{id}")),
+                    l.text("skip-remaining-transcription").into(),
+                    move |r, c| {
+                        if let Some(job) = r.recording.saving.get_mut(&session)
+                            && let Some(worker) = &job.worker
+                        {
+                            job.cancelled = true;
+                            worker.cancel_transcription();
+                            c.notify()
+                        }
+                    },
+                    cx,
+                ));
+            }
+            panel = panel.child(row);
+        }
+        Some(panel)
     }
 
     pub(super) fn can_open_saved_recording(&self) -> bool {
@@ -4522,6 +4678,11 @@ impl Reader {
     }
 
     pub(super) fn can_close_recording(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.recording.saving_recordings() && !self.recording.busy_with_audio() {
+            self.status = language(cx).text("saving").into();
+            cx.notify();
+            return false;
+        }
         if self.recording.engines.installing() || self.local_setup.installing() {
             self.status = language(cx)
                 .text("finish-or-cancel-engine-installation-before-closing")

@@ -407,6 +407,15 @@ impl Reader {
             .as_ref()
             .is_some_and(&authorized)
         {
+            if let Some(connection) = self.companion.saved_connection.as_ref()
+                && connection
+                    .session
+                    .as_deref()
+                    .is_some_and(|id| self.recording.saving_session(id))
+                && !matches!(request.command, Command::Detach)
+            {
+                return connection.note_receipt(ok("saving"));
+            }
             match request.command {
                 Command::Detach => {
                     self.companion.saved_connection = None;
@@ -725,7 +734,19 @@ impl Reader {
         }
     }
 
-    pub(super) fn mark_companion_saved(&mut self, id: &str, notes: &str) {
+    pub(super) fn forget_failed_companion(&mut self, id: &str) {
+        if self
+            .companion
+            .saved_connection
+            .as_ref()
+            .and_then(|c| c.session.as_deref())
+            == Some(id)
+        {
+            self.companion.saved_connection = None;
+        }
+    }
+
+    pub(super) fn park_companion(&mut self, id: &str, notes: &str) {
         if let Some(connection) = &mut self.companion.connection
             && connection.session.as_deref() == Some(id)
             && let Some((revision, submitted)) = &connection.last_submitted_note

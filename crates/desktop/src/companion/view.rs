@@ -683,6 +683,7 @@ impl Render for CompanionWindow {
         let chrome_controls = reader.chrome_owns_recording();
         let saved = reader.can_open_saved_recording();
         let saving = reader.recording_is_saving();
+        let can_start = phase.is_none() && !reader.recording.busy_with_audio();
         let live = matches!(phase, Some(Phase::Recording | Phase::Paused)) && !saving;
         let label = match phase {
             Some(Phase::Transcribing) => "transcribing",
@@ -880,10 +881,11 @@ impl Render for CompanionWindow {
                     });
                 },
             ));
-        } else if phase.is_none() && !saving {
+        }
+        if can_start {
             controls = controls.child(Self::action(
                 "companion-start",
-                l.text("open-recording"),
+                l.text("main-new-recording"),
                 cx,
                 |v, _, c| {
                     let _ = v.reader.update(c, |r, c| {

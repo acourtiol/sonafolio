@@ -905,7 +905,14 @@ impl SessionWriter {
         cancelled: &AtomicBool,
         ready_to_transcribe: impl FnOnce(),
     ) -> io::Result<crate::FinishedRecording> {
-        self.finish_with_progress(elapsed, speech, cancelled, ready_to_transcribe, || {})
+        self.finish_with_progress(
+            elapsed,
+            speech,
+            cancelled,
+            |_, _| {},
+            ready_to_transcribe,
+            || {},
+        )
     }
 
     pub(crate) fn finish_with_progress(
@@ -913,6 +920,7 @@ impl SessionWriter {
         elapsed: Duration,
         speech: Option<&Configuration>,
         cancelled: &AtomicBool,
+        staged: impl FnOnce(&str, Option<&RichNotes>),
         ready_to_transcribe: impl FnOnce(),
         ready_to_save: impl FnOnce(),
     ) -> io::Result<crate::FinishedRecording> {
@@ -921,6 +929,7 @@ impl SessionWriter {
             elapsed,
             speech,
             cancelled,
+            staged,
             ready_to_transcribe,
             ready_to_save,
         )
@@ -940,6 +949,7 @@ impl SessionWriter {
         elapsed: Duration,
         speech: Option<&Configuration>,
         cancelled: &AtomicBool,
+        staged: impl FnOnce(&str, Option<&RichNotes>),
         ready_to_transcribe: impl FnOnce(),
         ready_to_save: impl FnOnce(),
     ) -> io::Result<crate::FinishedRecording> {
@@ -976,6 +986,7 @@ impl SessionWriter {
         if self.imported_source.is_none() {
             let _ = self.checkpoint(elapsed)?;
         }
+        staged(&self.notes, self.notes_rich.as_ref());
         let total_samples = samples_at(elapsed)
             .max(self.local.samples)
             .max(self.remote.as_ref().map_or(0, |track| track.samples));
@@ -2081,6 +2092,78 @@ mod tests {
         if let Some(expected) = std::env::var_os("SONAFOLIO_TEST_EXPECT_BACKEND") {
             assert_eq!(provenance["backend"], expected.to_string_lossy().as_ref());
         }
+    }
+
+    #[test]
+    fn next_call_can_finish_while_the_first_is_still_transcribing() {
+        let root = tempfile::tempdir().unwrap();
+        let recording = |notes: &str| {
+            let mut writer = SessionWriter::new(root.path(), false, vec![]).unwrap();
+            writer.notes = notes.into();
+            writer
+                .append(
+                    packet(AudioSource::Microphone, 0, 16_000, 160),
+                    Duration::ZERO,
+                )
+                .unwrap();
+            writer
+        };
+        let first = recording("First private notes");
+        let stage = first.stage.clone();
+        let config = Configuration {
+            executable: root.path().join("missing-whisper"),
+            model: root.path().join("weights.bin"),
+            language: None,
+            prompt: None,
+            runtime: sonafolio_speech::Runtime::WhisperCpp { cpu_only: true },
+            fallbacks: vec![],
+            timeout: Duration::from_secs(2),
+        };
+        let (ready, wait) = std::sync::mpsc::channel();
+        let (resume, gate) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            first.finish_with_progress(
+                Duration::from_millis(30),
+                Some(&config),
+                &AtomicBool::new(false),
+                |notes, _| {
+                    assert_eq!(notes, "First private notes");
+                    assert_eq!(Notebook::read_annotations(&stage).unwrap().notes, notes);
+                },
+                || {
+                    ready.send(()).unwrap();
+                    gate.recv_timeout(Duration::from_secs(30)).unwrap();
+                },
+                || {},
+            )
+        });
+        wait.recv_timeout(Duration::from_secs(30)).unwrap();
+        let second = recording("Second private notes")
+            .finish(
+                Duration::from_millis(30),
+                None,
+                &AtomicBool::new(false),
+                || {},
+            )
+            .unwrap();
+        assert_eq!(
+            Notebook::open(&second.path).unwrap().notes,
+            "Second private notes"
+        );
+        assert_eq!(Notebook::discover(root.path()).unwrap().len(), 1);
+        resume.send(()).unwrap();
+        let first = worker.join().unwrap().unwrap();
+        assert_ne!(first.path, second.path);
+        assert!(first.speech_failure.is_some());
+        assert_eq!(
+            Notebook::open(&first.path).unwrap().notes,
+            "First private notes"
+        );
+        assert_eq!(
+            Notebook::open(&second.path).unwrap().notes,
+            "Second private notes"
+        );
+        assert_eq!(Notebook::discover(root.path()).unwrap().len(), 2);
     }
 
     #[test]
