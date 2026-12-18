@@ -34,7 +34,7 @@ concurrency:
 
 jobs:
   preflight:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - if: github.ref_type == 'tag'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,7 +55,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm, macos-15, ubuntu-latest, ubuntu-24.04-arm]
+        os: [windows-latest, windows-11-arm, macos-15, ubuntu-26.04, ubuntu-26.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,7 +104,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y desktop-file-utils cmake pkg-config libasound2-dev libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-xkb-dev libxrandr-dev libxi-dev libxfixes-dev
+          sudo apt-get install -y appstream desktop-file-utils cmake pkg-config libasound2-dev libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-xkb-dev libxrandr-dev libxi-dev libxfixes-dev
           docker pull ubuntu:24.04
           image=$(docker image inspect --format '{{.Id}}' ubuntu:24.04)
           echo "SONAFOLIO_LINUX_BUILD_IMAGE=$image" >> "$GITHUB_ENV"
@@ -240,7 +240,7 @@ jobs:
     name: Sign and verify installers
     if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.rehearse_release)
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       id-token: write
@@ -311,7 +311,7 @@ jobs:
     name: Publish the verified installer set
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     steps:
@@ -341,7 +341,7 @@ jobs:
     name: Refresh the public download page
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: publish
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       actions: write
     steps:
