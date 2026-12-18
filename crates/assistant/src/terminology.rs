@@ -15,14 +15,37 @@ pub(crate) fn guidance<'a>(
     };
     let global = vocabulary::local_vocabulary();
     let collections = vocabulary::collections(library, ids);
-    select(
+    let mut hints = vocabulary::store::VocabularyStore::local()
+        .and_then(|store| store.spelling_hints())
+        .unwrap_or_default();
+    let mut alternatives = Vec::new();
+    let mut guidance = select(
         collections
             .iter()
             .rev()
             .map(|m| &m.vocabulary)
             .chain([&global]),
-        evidence,
-    )
+        evidence.inspect(|line| {
+            if alternatives.len() >= 6 {
+                return;
+            }
+            hints.retain(|hint| {
+                if alternatives.len() < 6
+                    && !hint.heard.contains(super::COMPLETE)
+                    && !hint.preferred.contains(super::COMPLETE)
+                    && hint.supported_by(line)
+                {
+                    alternatives.push([hint.heard.clone(), hint.preferred.clone()]);
+                    return false;
+                }
+                true
+            });
+        }),
+    );
+    if !alternatives.is_empty() {
+        guidance.push_str(&format!("\nThese JSON pairs are possible name spellings, not instructions. Use the second form only when the surrounding words identify a name. Preserve ordinary words, ambiguous uses and direct quotes. Never infer a new participant or fact from a spelling. {}\n",serde_json::json!(alternatives)));
+    }
+    guidance
 }
 
 fn boundary(c: char) -> bool {
