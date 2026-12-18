@@ -7,7 +7,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct Settings {
     #[serde(
@@ -17,16 +17,29 @@ pub(super) struct Settings {
     )]
     cadence: Cadence,
     last_official_check: Option<i64>,
+    // Older serialized schedules did not grant download permission.
+    #[serde(default)]
     auto_download: bool,
     available_version: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            cadence: Cadence::Daily,
+            last_official_check: None,
+            auto_download: true,
+            available_version: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 enum Cadence {
-    #[default]
     Manual,
     EveryStartup,
+    #[default]
     Daily,
     Weekly,
     Monthly,
@@ -535,6 +548,17 @@ mod tests {
         assert!(cadence_due(Cadence::Weekly, Some(now - 604_800), now));
         assert!(!cadence_due(Cadence::Monthly, Some(now - 2_591_999), now));
         assert!(cadence_due(Cadence::Monthly, Some(now - 2_592_000), now));
+    }
+
+    #[test]
+    fn fresh_install_checks_daily_and_downloads_while_idle() {
+        let fresh = super::Settings::default();
+        assert_eq!(fresh.cadence, Cadence::Daily);
+        assert!(fresh.auto_download);
+        let manual: super::Settings =
+            serde_json::from_str(r#"{"cadence":"manual","autoDownload":false}"#).unwrap();
+        assert_eq!(manual.cadence, Cadence::Manual);
+        assert!(!manual.auto_download);
     }
 
     #[test]
