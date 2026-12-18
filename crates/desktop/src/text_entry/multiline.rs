@@ -171,7 +171,8 @@ impl MultilineTextInput {
             RichNotes::default()
         };
         Self {
-            focus_handle,
+            // GPUI takes tab eligibility from the tracked handle.
+            focus_handle: focus_handle.tab_stop(true),
             content,
             max_utf16: None,
             preferred_height: None,
@@ -1609,7 +1610,6 @@ impl Render for MultilineTextInput {
                 "MultilineTextInput"
             })
             .track_focus(&self.focus_handle)
-            .tab_stop(true)
             .on_a11y_action(gpui::AccessibleAction::Focus, move |_, window, cx| {
                 window.focus(&focus, cx)
             })

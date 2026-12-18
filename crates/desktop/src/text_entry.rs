@@ -72,20 +72,7 @@ pub struct TextEntry {
 
 impl TextEntry {
     pub fn new(focus_handle: FocusHandle, placeholder: impl Into<String>) -> Self {
-        Self {
-            focus_handle,
-            content: String::new(),
-            placeholder: placeholder.into(),
-            placeholder_key: None,
-            masked: false,
-            selected_range: 0..0,
-            selection_reversed: false,
-            marked_range: None,
-            last_layout: None,
-            last_bounds: None,
-            scroll: px(0.),
-            is_selecting: false,
-        }
+        Self::with_value(focus_handle, placeholder, "")
     }
 
     pub fn password(focus_handle: FocusHandle, key: &'static str) -> Self {
@@ -118,7 +105,8 @@ impl TextEntry {
         let content = single_line(&value.into());
         let cursor = content.len();
         Self {
-            focus_handle,
+            // GPUI takes tab eligibility from the tracked handle.
+            focus_handle: focus_handle.tab_stop(true),
             content,
             placeholder: placeholder.into(),
             placeholder_key: None,
@@ -718,7 +706,6 @@ impl Render for TextEntry {
             .flex()
             .key_context("TextInput")
             .track_focus(&self.focus_handle)
-            .tab_stop(true)
             .on_a11y_action(gpui::AccessibleAction::Focus, move |_, window, cx| {
                 window.focus(&focus, cx);
             })
