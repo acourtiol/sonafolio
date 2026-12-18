@@ -22,6 +22,7 @@ use std::{
 
 pub(super) struct AssistantPanel {
     pub enabled: bool,
+    history: Vec<crate::knowledge::Evidence>,
     source: Option<SummarySource>,
     language: Option<sonafolio_languages::Language>,
     summaries: Vec<SummaryVersion>,
@@ -59,6 +60,7 @@ struct SummarySource {
     title: String,
     version: String,
     language: String,
+    started: Option<String>,
     transcript: Arc<[TranscriptLine]>,
 }
 
@@ -73,6 +75,7 @@ impl SummarySource {
             version: book.active_version.clone(),
             language: book.language.clone(),
             matter_ids: book.matter_ids.clone(),
+            started: book.started_at_utc.clone(),
             transcript: book
                 .transcript
                 .iter()
@@ -111,6 +114,7 @@ impl AssistantPanel {
     pub fn from_preferences(preferences: &Preferences) -> Self {
         Self {
             enabled: preferences.assistant_enabled.unwrap_or(true),
+            history: vec![],
             source: None,
             language: preferences
                 .summary_language
@@ -147,6 +151,7 @@ impl AssistantPanel {
 
     pub fn close_view(&mut self) {
         self.correction = None;
+        self.history.clear();
         self.source = None;
         self.job = None;
         self.review = None;
@@ -306,6 +311,13 @@ impl AssistantPanel {
             }
         }
         panel = panel.child(actions);
+        if self.enabled && !self.history.is_empty() {
+            panel = panel.child(crate::knowledge::panel(
+                &self.history,
+                writable && !self.summaries.is_empty() && !self.generating(),
+                cx,
+            ));
+        }
         if writable {
             if !self.enabled {
                 panel = panel.child(disabled_notice(cx));
@@ -599,6 +611,112 @@ impl Reader {
         cx.notify();
     }
 
+    fn find_history(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self
+            .assistant
+            .source
+            .clone()
+            .filter(|s| s.writable && self.assistant.enabled)
+        else {
+            return;
+        };
+        let Some(root) = self.local_recordings_path() else {
+            return;
+        };
+        if sonafolio_notebook::vocabulary::session_library(&source.path) != Some(root.as_path()) {
+            return;
+        }
+        let Some(before) = source
+            .started
+            .as_deref()
+            .and_then(|d| chrono::DateTime::parse_from_rfc3339(d).ok())
+        else {
+            return;
+        };
+        let semantic = self.local_setup.semantic_configuration();
+        let identity = source.transcript.clone();
+        cx.spawn(async move |reader, cx| {
+            let hits = cx
+                .background_spawn(async move {
+                    if !sonafolio_library_index::indexing_enabled(&root).unwrap_or(false) {
+                        return vec![];
+                    }
+                    crate::knowledge::Search {
+                        root: &root,
+                        before: before.timestamp(),
+                        exclude: &source.id,
+                        semantic: semantic.as_ref(),
+                        cancel: &std::sync::atomic::AtomicBool::new(false),
+                    }
+                    .find(
+                        Notebook::discover(&root).unwrap_or_default(),
+                        &source.title,
+                        "",
+                        &source.transcript,
+                    )
+                })
+                .await;
+            _ = reader.update(cx, |r, c| {
+                if r.assistant
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| Arc::ptr_eq(&s.transcript, &identity))
+                {
+                    r.assistant.history = hits;
+                    c.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn dismiss_history(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.assistant.history.len() {
+            self.assistant.history.remove(i);
+            cx.notify()
+        }
+    }
+
+    pub(super) fn append_reference(&mut self, quote: &str, cx: &mut Context<Self>) {
+        if self.loading || self.assistant.generating() || self.assistant.reviewing() {
+            return;
+        }
+        let Some(source) = self.assistant.source.as_ref().filter(|s| s.writable) else {
+            return;
+        };
+        let Some(version) = self.assistant.summaries.get(self.assistant.selected) else {
+            return;
+        };
+        if version.content_markdown.contains(quote) {
+            return;
+        }
+        let path = source.path.clone();
+        let original = version.content_markdown.clone();
+        let id = version.id.clone();
+        let edited = format!("{original}\n\n{quote}");
+        self.loading = true;
+        cx.spawn(async move |reader, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    SummaryStore::save_review(&path, &id, &original, &edited)
+                })
+                .await;
+            _ = reader.update(cx, |r, c| {
+                r.loading = false;
+                match result {
+                    Ok(versions) => {
+                        r.assistant.selected = versions.len().saturating_sub(1);
+                        r.assistant.summaries = versions;
+                        r.status = language(c).text("reviewed-revision-saved").into();
+                    }
+                    Err(e) => r.status = assistant_error(&e, language(c)),
+                }
+                c.notify();
+            });
+        })
+        .detach();
+    }
+
     fn copy_summary(&mut self, cx: &mut Context<Self>) {
         let Some(summary) = self.assistant.summaries.get(self.assistant.selected) else {
             return;
@@ -674,7 +792,9 @@ impl Reader {
                             generate && source.writable && summaries.is_empty();
                         reader.assistant.selected = summaries.len().saturating_sub(1);
                         reader.assistant.summaries = summaries;
+                        reader.assistant.history.clear();
                         reader.assistant.source = Some(source);
+                        reader.find_history(cx);
                         reader.start_pending_summary(cx);
                     }
                     Err(error) => {

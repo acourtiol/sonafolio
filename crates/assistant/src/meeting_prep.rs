@@ -262,7 +262,7 @@ pub fn generate_with_library(
     let mut pages = Vec::new();
     let title = request.invitation.lines().next().unwrap_or_default();
     let mut query = tokens(title);
-    if query.is_empty() {
+    {
         let agenda = request
             .agenda
             .split_whitespace()
@@ -270,7 +270,7 @@ pub fn generate_with_library(
             .take(64)
             .collect::<Vec<_>>()
             .join(" ");
-        query = tokens(&excerpt(&agenda, 500));
+        query.extend(tokens(&excerpt(&agenda, 500)));
     }
     if let Some(root) = library {
         let mut terms: Vec<_> = query

@@ -351,7 +351,10 @@ impl Reader {
             cx.notify();
             return;
         };
-        let sources = self.agenda.prep_sources_for(&event);
+        let mut sources = self.agenda.prep_sources_for(&event);
+        let all = self.agenda.source_list.clone();
+        let pinned = self.agenda.selected_sources.clone();
+        let semantic = self.local_setup.semantic_configuration();
         let use_library = !self.agenda.manual_context;
         let output_language =
             self.assistant
@@ -380,6 +383,35 @@ impl Reader {
                     cx,
                     |_| {},
                     move |cancel| {
+                        if use_library {
+                            let now = Utc::now().timestamp();
+                            let hits = crate::knowledge::Search {
+                                root: &root,
+                                before: event_instant(&event, false).unwrap_or(now).min(now),
+                                exclude: "",
+                                semantic: semantic.as_ref(),
+                                cancel: &cancel,
+                            }
+                            .find(
+                                all,
+                                &event.title,
+                                &event.description,
+                                &[],
+                            );
+                            let mut at = sources
+                                .iter()
+                                .take_while(|s| pinned.contains(&s.id))
+                                .count();
+                            for hit in hits.into_iter().take(3) {
+                                if !sources.iter().any(|s| s.id == hit.listing.id)
+                                    && at < MAX_SOURCES
+                                {
+                                    sources.insert(at, hit.listing);
+                                    sources.truncate(MAX_SOURCES);
+                                    at += 1;
+                                }
+                            }
+                        }
                         let brief = meeting_prep::generate_with_library(
                             meeting_prep::Request {
                                 agenda: &event.description,

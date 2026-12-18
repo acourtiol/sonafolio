@@ -18,6 +18,7 @@ mod credential_store;
 mod cuda_driver;
 mod diagnostics;
 mod export_dialog;
+mod knowledge;
 mod launch_login;
 mod library_catalog;
 mod library_tools;
