@@ -21,7 +21,9 @@ use std::{
 };
 
 mod quick;
-pub(super) use quick::{QuickCorrection, remember_edit, remember_request, save_and_remember};
+pub(super) use quick::{
+    MeetingSpelling, QuickCorrection, remember_edit, remember_request, save_and_remember,
+};
 
 pub(super) struct SpellingReview {
     version: String,

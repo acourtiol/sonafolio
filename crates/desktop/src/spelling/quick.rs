@@ -30,22 +30,7 @@ impl QuickCorrection {
             .p_3()
             .rounded_md()
             .child(div().text_sm().child(l.text("quick-explain")))
-            .child(
-                div()
-                    .id("correct-spelling-inputs")
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .on_key_down(cx.listener(move |r, e: &gpui::KeyDownEvent, _, c| {
-                        if e.keystroke.key == "enter" {
-                            apply(r, c);
-                            c.stop_propagation();
-                        }
-                    }))
-                    .child(div().flex_1().min_w_0().child(self.from.clone()))
-                    .child("→")
-                    .child(div().flex_1().min_w_0().child(self.to.clone())),
-            )
+            .child(self.fields(apply, cx))
             .child(
                 div()
                     .flex()
@@ -61,28 +46,51 @@ impl QuickCorrection {
             )
     }
 
+    fn fields(
+        &self,
+        apply: fn(&mut Reader, &mut Context<Reader>),
+        cx: &mut Context<Reader>,
+    ) -> impl IntoElement {
+        div()
+            .id("correct-spelling-inputs")
+            .flex()
+            .gap_2()
+            .items_center()
+            .on_key_down(cx.listener(move |r, e: &gpui::KeyDownEvent, _, c| {
+                if e.keystroke.key == "enter" {
+                    apply(r, c);
+                    c.stop_propagation();
+                }
+            }))
+            .child(div().flex_1().min_w_0().child(self.from.clone()))
+            .child("→")
+            .child(div().flex_1().min_w_0().child(self.to.clone()))
+    }
+
     pub(crate) fn rule(
         &self,
         cx: &gpui::App,
     ) -> Result<(LearningRequest, vocabulary::Corrections), String> {
-        let request = LearningRequest {
-            heard: self.from.read(cx).value().trim().to_owned(),
-            correct: self.to.read(cx).value().trim().to_owned(),
-            prompt_only: false,
-            replace_existing: false,
-        };
-        let vocab = learning::merge(&MatterVocabulary::default(), std::slice::from_ref(&request))
-            .map_err(|_| {
-            language(cx)
-                .text("enter-a-spelling-and-its-correction-of")
-                .to_owned()
-        })?;
-        if request.heard == request.correct {
+        let heard = self.from.read(cx).value().trim().to_owned();
+        let correct = self.to.read(cx).value().trim().to_owned();
+        if heard == correct {
             return Err(language(cx).text("vocab-correction-required").into());
         }
+        let prompt_only = learning::prefer_hint(&heard, &correct);
+        let rule =
+            vocabulary::Corrections::spelling(&heard, &correct, prompt_only).map_err(|_| {
+                language(cx)
+                    .text("enter-a-spelling-and-its-correction-of")
+                    .to_owned()
+            })?;
         Ok((
-            request,
-            vocabulary::Corrections::with_global(Some(&vocab), &[]),
+            LearningRequest {
+                heard,
+                correct,
+                prompt_only,
+                replace_existing: false,
+            },
+            rule,
         ))
     }
 }
@@ -100,8 +108,7 @@ pub(crate) fn save_and_remember(
 }
 
 pub(crate) fn remember_request(request: &LearningRequest, l: Language) -> io::Result<String> {
-    VocabularyStore::local()?
-        .update(|current| learning::merge(current, std::slice::from_ref(request)))?;
+    VocabularyStore::local()?.remember(request)?;
     Ok(l.message(
         if request.prompt_only {
             "quick-priority"
@@ -165,6 +172,290 @@ pub(crate) fn remember_edit(before: &str, after: &str, l: Language) -> String {
     };
     remember_request(&request, l)
         .unwrap_or_else(|error| l.message("quick-error", &[("error", error.to_string())]))
+}
+
+pub(crate) struct MeetingSpelling {
+    fields: QuickCorrection,
+    draft: Option<String>,
+    match_case: bool,
+    remember: bool,
+    needs_focus: bool,
+    _watch: Subscription,
+    preview: Vec<String>,
+    match_count: usize,
+}
+
+impl MeetingSpelling {
+    pub(crate) fn render(&self, cx: &mut Context<Reader>) -> impl IntoElement {
+        let l = language(cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .items_start()
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(l.text("quick-correct")),
+            )
+            .child(div().text_sm().child(l.text("meeting-spelling-scope")))
+            .child(
+                div()
+                    .w_full()
+                    .child(self.fields.fields(Reader::apply_meeting_spelling, cx)),
+            )
+            .child(crate::controls::checkbox(
+                "spelling-case",
+                l.text("meeting-spelling-case"),
+                self.match_case,
+                |r, c| {
+                    if let Some(form) = &mut r.meeting_spelling {
+                        form.match_case = !form.match_case;
+                        r.preview_spelling(c);
+                        c.notify();
+                    }
+                },
+                cx,
+            ))
+            .when(
+                !self.fields.from.read(cx).value().trim().is_empty(),
+                |panel| {
+                    panel.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .text_sm()
+                            .text_color(colors(cx).muted)
+                            .child(l.message(
+                                "meeting-spelling-lines",
+                                &[("count", self.match_count.to_string())],
+                            ))
+                            .children(self.preview.iter().cloned().map(|text| div().child(text))),
+                    )
+                },
+            )
+            .child(crate::controls::checkbox(
+                "spelling-remember",
+                l.text("meeting-spelling-remember"),
+                self.remember,
+                |r, c| {
+                    if let Some(form) = &mut r.meeting_spelling {
+                        form.remember = !form.remember;
+                        c.notify();
+                    }
+                },
+                cx,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(workspace::primary(
+                        "meeting-spelling-apply",
+                        l.text(if self.remember { "quick-apply" } else { "save" })
+                            .into(),
+                        Reader::apply_meeting_spelling,
+                        cx,
+                    ))
+                    .child(button(
+                        "meeting-spelling-cancel",
+                        l.text("cancel").into(),
+                        |r, c| {
+                            if !r.loading {
+                                r.meeting_spelling = None;
+                                r.status.clear();
+                                c.notify();
+                            }
+                        },
+                        cx,
+                    )),
+            )
+    }
+}
+
+impl Reader {
+    pub(crate) fn open_meeting_spelling(&mut self, cx: &mut Context<Self>) {
+        if self.loading || self.editing_notebook() || self.local_path.is_none() {
+            return;
+        }
+        let fields = QuickCorrection::new(cx);
+        if self.notebook_tab == workspace::NotebookTab::Transcript {
+            let term = self.transcript_tools.search_term();
+            if !term.is_empty() {
+                fields.from.update(cx, |field, c| field.set_value(term, c));
+            }
+        }
+        let draft = self
+            .overview_preview
+            .as_ref()
+            .filter(|preview| {
+                Some(&preview.path) == self.local_path.as_ref()
+                    && self
+                        .notebook
+                        .as_ref()
+                        .is_some_and(|book| book.active_version == preview.version)
+            })
+            .and_then(|preview| preview.draft.as_ref())
+            .map(|draft| draft.id.clone());
+        let watch = cx.observe(&fields.from, |r, _, cx| r.preview_spelling(cx));
+        self.meeting_spelling = Some(MeetingSpelling {
+            _watch: watch,
+            preview: vec![],
+            match_count: 0,
+            fields,
+            draft,
+            match_case: true,
+            remember: true,
+            needs_focus: true,
+        });
+        self.status.clear();
+        self.preview_spelling(cx);
+        cx.notify();
+    }
+
+    fn preview_spelling(&mut self, cx: &mut Context<Self>) {
+        let (Some(book), Some(form)) = (&self.notebook, &mut self.meeting_spelling) else {
+            return;
+        };
+        let heard = form.fields.from.read(cx).value().trim();
+        form.preview.clear();
+        form.match_count = 0;
+        if let Ok(rule) = vocabulary::Corrections::spelling(heard, heard, form.match_case) {
+            for row in book.transcript.iter().filter(|r| !r.marker) {
+                let Some(range) = rule.first_match(&row.text) else {
+                    continue;
+                };
+                form.match_count += 1;
+                if form.preview.len() < 3 {
+                    let before = row.text[..range.start]
+                        .chars()
+                        .rev()
+                        .take(40)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect::<String>();
+                    let after = row.text[range.start..].chars().take(78).collect::<String>();
+                    form.preview.push(format!(
+                        "{}   {before}{after}",
+                        crate::timestamp(row.start_ms)
+                    ));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn focus_meeting_spelling(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::Focusable;
+        if let Some(form) = &mut self.meeting_spelling
+            && std::mem::take(&mut form.needs_focus)
+        {
+            let field = if form.fields.from.read(cx).value().is_empty() {
+                &form.fields.from
+            } else {
+                &form.fields.to
+            };
+            window.focus(&field.focus_handle(cx), cx);
+        }
+    }
+
+    fn apply_meeting_spelling(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        let (Some(form), Some(path), Some(book)) = (
+            &self.meeting_spelling,
+            self.local_path.clone(),
+            &self.notebook,
+        ) else {
+            return;
+        };
+        let locale = language(cx);
+        let (mut request, _) = match form.fields.rule(cx) {
+            Ok(pair) => pair,
+            Err(e) => {
+                self.status = e;
+                cx.notify();
+                return;
+            }
+        };
+        request.prompt_only = true;
+        let version = book.active_version.clone();
+        let draft = form.draft.clone();
+        let match_case = form.match_case;
+        let remember = form.remember;
+        self.loading = true;
+        cx.notify();
+        cx.spawn(async move |reader, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let rule = vocabulary::Corrections::spelling(
+                        &request.heard,
+                        &request.correct,
+                        match_case,
+                    )?;
+                    let mut change = sonafolio_notebook::correct_meeting_spelling(
+                        &path,
+                        &version,
+                        draft.as_deref(),
+                        &rule,
+                    )?;
+                    if !change.changed {
+                        return Ok::<_, io::Error>(None);
+                    }
+                    if change.selection.is_some()
+                        && let Err(error) = SummaryStore::mark_transcript_stale(&path, &version)
+                    {
+                        change.warning = Some(error.to_string());
+                    }
+                    let message = if remember {
+                        remember_request(&request, locale).unwrap_or_else(|e| {
+                            locale.message("quick-error", &[("error", e.to_string())])
+                        })
+                    } else {
+                        String::new()
+                    };
+                    Ok(Some((path, change, message)))
+                })
+                .await;
+            _ = reader.update(cx, |r, c| {
+                r.loading = false;
+                match result {
+                    Ok(None) => r.status = locale.text("meeting-spelling-missing").into(),
+                    Err(error) => r.status = error.to_string(),
+                    Ok(Some((path, change, message))) => {
+                        if r.local_path.as_ref() == Some(&path)
+                            && r.notebook.as_ref().is_some_and(|b| {
+                                b.active_version == change.notebook.active_version
+                                    && b.id == change.notebook.id
+                            })
+                        {
+                            r.meeting_spelling = None;
+                            r.recap_selection = None;
+                            r.overview_preview = None;
+                            r.refresh_minutes_projection(&change.notebook);
+                            r.notebook = Some(change.notebook);
+                            r.refresh_transcript_selection(c);
+                            r.load_spelling_hints(c);
+                            r.status = format!(
+                                "{} {message} {}",
+                                locale.text("meeting-spelling-saved"),
+                                change.warning.unwrap_or_default()
+                            );
+                        }
+                    }
+                }
+                c.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ pub(crate) struct OverviewPreview {
     pub(crate) path: PathBuf,
     pub(crate) version: String,
     summary: String,
-    draft: Option<sonafolio_notebook::NotebookDraft>,
+    pub(crate) draft: Option<sonafolio_notebook::NotebookDraft>,
     position: (usize, usize),
     pub(super) source_focus: Vec<gpui::FocusHandle>,
     pub(crate) moments: Vec<NotebookMoment>,
@@ -283,6 +283,12 @@ impl Reader {
                         .flex()
                         .flex_wrap()
                         .gap_2()
+                        .child(crate::button(
+                            "recap-correct-spelling",
+                            l.text("quick-correct").into(),
+                            Reader::open_meeting_spelling,
+                            cx,
+                        ))
                         .child(crate::button(
                             "prepare-from-recap",
                             l.text("share-minutes").into(),

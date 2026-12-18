@@ -419,6 +419,7 @@ impl Reader {
         if tab == NotebookTab::People {
             self.enter_people(cx);
         } else if tab == NotebookTab::Transcript {
+            self.load_spelling_hints(cx);
             self.find_saved_voices(cx);
         }
         cx.notify();

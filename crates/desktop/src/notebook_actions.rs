@@ -533,6 +533,9 @@ impl Reader {
         if let Some(batch) = &self.transcript_batch {
             return row.child(batch.render(self, book, cx));
         }
+        if let Some(form) = &self.meeting_spelling {
+            return row.child(div().w_full().child(form.render(cx)));
+        }
         if let Some(editor) = &self.correction_editor {
             return row.child(div().w_full().child(editor.render(book, false, cx)));
         }
@@ -694,7 +697,22 @@ impl Reader {
         .detach();
     }
 
-    fn edit_correction(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn review_spelling_suggestion(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.editing_notebook() || self.loading {
+            return;
+        }
+        self.select(index, cx);
+        let Some((version, row)) = self.editable_row() else {
+            return;
+        };
+        let Some((_, proposed)) = self.transcript_tools.spelling_suggestion(&row) else {
+            return;
+        };
+        let input = new_input(cx, language(cx).text("transcript-text").into(), proposed);
+        self.show_line_editor(version, input, EditTarget::Text(row), cx);
+    }
+
+    pub(crate) fn edit_correction(&mut self, cx: &mut Context<Self>) {
         let Some((version, row)) = self.editable_row() else {
             return;
         };

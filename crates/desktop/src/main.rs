@@ -227,6 +227,7 @@ struct Reader {
     notes_editor: Option<notebook_actions::NotesEditor>,
     correction_editor: Option<notebook_actions::CorrectionEditor>,
     transcript_batch: Option<notebook_actions::TranscriptBatch>,
+    meeting_spelling: Option<spelling::MeetingSpelling>,
     spelling_review: Option<spelling::SpellingReview>,
     details_editor: Option<session_details::DetailsEditor>,
     trash_target: Option<trash_dialog::TrashTarget>,
@@ -478,6 +479,7 @@ impl Reader {
             notes_editor: None,
             correction_editor: None,
             transcript_batch: None,
+            meeting_spelling: None,
             spelling_review: None,
             details_editor: None,
             trash_target: None,
@@ -727,6 +729,7 @@ impl Reader {
         self.notes_editor = None;
         self.correction_editor = None;
         self.transcript_batch = None;
+        self.meeting_spelling = None;
         self.spelling_review = None;
         self.details_editor = None;
         self.playback = None;
@@ -748,6 +751,7 @@ impl Reader {
         self.notes_editor.is_some()
             || self.assistant.reviewing()
             || self.correction_editor.is_some()
+            || self.meeting_spelling.is_some()
             || self.spelling_review.is_some()
             || self.details_editor.is_some()
     }
@@ -1015,6 +1019,7 @@ impl Render for Reader {
             window.focus(&self.setting_focus, cx);
         }
         self.focus_correction(window, cx);
+        self.focus_meeting_spelling(window, cx);
         self.focus_voice_editor(window, cx);
         self.focus_search(window, cx);
         self.focus_details(window, cx);
@@ -1290,6 +1295,11 @@ impl Render for Reader {
                         };
                         let weak = entity.downgrade();
                         let click = weak.clone();
+                        let review = weak.clone();
+                        let suggestion = reader
+                            .local_path
+                            .as_ref()
+                            .and_then(|_| reader.transcript_tools.spelling_suggestion(row));
                         div()
                             .id(("transcript", index))
                             .role(Role::Button)
@@ -1313,6 +1323,24 @@ impl Render for Reader {
                             .border_color(palette.border)
                             .child(div().text_sm().text_color(palette.muted).child(title))
                             .child(div().child(row.text.clone()))
+                            .when_some(suggestion, |line, (label, _)| {
+                                line.child(
+                                    div()
+                                        .id(("review-word", index))
+                                        .role(Role::Button)
+                                        .aria_label(label.clone())
+                                        .text_sm()
+                                        .text_color(palette.accent)
+                                        .hover(|s| s.underline())
+                                        .child(label)
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            _ = review.update(cx, |r, c| {
+                                                r.review_spelling_suggestion(index, c)
+                                            });
+                                        }),
+                                )
+                            })
                             .when_some(cue, |line, cue| {
                                 line.child(div().text_sm().text_color(palette.muted).child(cue))
                             })

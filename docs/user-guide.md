@@ -102,6 +102,10 @@ Use **Import transcript** for timed SRT and WebVTT, text, Markdown, or supported
 
 ## Teach Sonafolio a spelling
 
+Choose **Correct spelling** in **Transcript** or beside the private recap. Enter the word you heard and its preferred spelling. If you already used **Find**, the search text fills the first field. Check the matching lines and choose **Correct & remember**. Sonafolio updates this transcript and the selected private recap, keeping the previous draft in history. If no draft is selected, it checks the latest draft for that transcript.
+
+**Match case** starts on. For example, changing “Solide” to “SOLEAD” leaves “une base solide” alone. The new name becomes a preferred spelling on this device. When the surrounding words suggest a name, Sonafolio can propose it in another transcript. Click the suggestion to review the line before saving. For a one-off correction, clear **Add the new spelling to preferred vocabulary** or use **Edit selected line**.
+
 Correct a word in a transcript line, notes or a summary review and choose **Save & remember**. Sonafolio saves the edit and looks for a single spelling change. Ambiguous words become spelling hints. Use the regular save action to keep an edit local to that document.
 
 For a saved summary or minutes preview, choose **Correct spelling**, enter the original and corrected words, and select **Correct & remember**. This creates a reviewed summary revision or changes the outgoing minutes preview and saves the spelling on this device. To change a direct quote, correct the source transcript. Check the preview before sharing.

@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 #[derive(Default)]
 pub(super) struct TranscriptTools {
     find: Option<Find>,
+    hints: Vec<sonafolio_notebook::vocabulary::SpellingHint>,
     clipboard_rows: Option<BTreeSet<usize>>,
     anchor: Option<usize>,
 }
@@ -31,6 +32,23 @@ struct Find {
 }
 
 impl TranscriptTools {
+    pub(super) fn spelling_suggestion(&self, row: &TranscriptRow) -> Option<(String, String)> {
+        if row.marker || row.split || row.insertion_id.is_some() || row.original_text.is_some() {
+            return None;
+        }
+        self.hints.iter().find_map(|hint| {
+            let range = hint.suggestion(&row.text)?;
+            let label = format!("{} → {} ?", &row.text[range.clone()], hint.preferred);
+            let mut text = row.text.clone();
+            text.replace_range(range, &hint.preferred);
+            Some((label, text))
+        })
+    }
+
+    pub(crate) fn search_term(&self) -> &str {
+        self.find.as_ref().map_or("", |find| find.query.trim())
+    }
+
     pub(super) fn selected(&self, index: usize) -> bool {
         self.clipboard_rows
             .as_ref()
@@ -55,6 +73,27 @@ impl Reader {
             find.needs_focus = false;
             window.focus(&find.input.focus_handle(cx), cx);
         }
+    }
+
+    pub(crate) fn load_spelling_hints(&mut self, cx: &mut Context<Self>) {
+        if self.local_path.is_none() {
+            return;
+        }
+        self.transcript_tools.hints.clear();
+        cx.spawn(async move |reader, cx| {
+            let hints = cx
+                .background_spawn(async {
+                    sonafolio_notebook::vocabulary::store::VocabularyStore::local()
+                        .and_then(|store| store.spelling_hints())
+                        .unwrap_or_default()
+                })
+                .await;
+            _ = reader.update(cx, |r, c| {
+                r.transcript_tools.hints = hints;
+                c.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn render_transcript_tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -94,6 +133,28 @@ impl Reader {
                 Reader::open_transcript_find,
                 cx,
             ));
+        }
+        if self.local_path.is_some() {
+            actions = actions.child(button(
+                "transcript-correct-spelling",
+                locale.text("quick-correct").into(),
+                Reader::open_meeting_spelling,
+                cx,
+            ));
+            if !self.transcript_options
+                && self
+                    .notebook
+                    .as_ref()
+                    .and_then(|b| b.transcript.get(self.selected))
+                    .is_some_and(|r| !r.marker)
+            {
+                actions = actions.child(button(
+                    "edit-current-line",
+                    locale.text("edit-selected-line").into(),
+                    Reader::edit_correction,
+                    cx,
+                ));
+            }
         }
         if can_copy && self.transcript_options {
             actions = actions
