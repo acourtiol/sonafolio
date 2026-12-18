@@ -884,3 +884,88 @@ fn conference_video_and_location_survive_calendar_parsing() {
         Some("https://teams.microsoft.com/meet/123")
     );
 }
+
+#[test]
+fn documents_use_only_selected_file_grants_and_never_serialize_content() {
+    let (listener, client, _) = test_server();
+    let pending = client
+        .begin_authorization(Scope::Documents, Duration::from_secs(30))
+        .unwrap();
+    let url = Url::parse(pending.authorization_url()).unwrap();
+    let query = url.query_pairs().collect::<HashMap<_, _>>();
+    assert_eq!(query["scope"], DOCUMENT_SCOPE);
+    assert_eq!(query["access_type"], "online");
+    let mut tokens = OAuthTokens {
+        access_token: "test".into(),
+        refresh_token: None,
+        expires_in_seconds: 300,
+        expires_at_unix: 0,
+        scopes: vec![Scope::Calendar],
+    };
+    assert!(matches!(
+        client.read_document(&tokens, "deck"),
+        Err(Error::ScopeMissing)
+    ));
+    tokens.scopes = vec![Scope::Documents];
+    assert!(client.read_document(&tokens, "../secrets").is_err());
+    let server = thread::spawn(move || {
+        for (path, body) in [
+            (
+                "/drive/v3/files/deck",
+                r#"{"id":"deck","name":"Slides","mimeType":"application/vnd.google-apps.presentation","trashed":false,"capabilities":{"canDownload":true}}"#,
+            ),
+            ("/drive/v3/files/deck/export", "private slide"),
+            ("/upload/drive/v3/files", r#"{"id":"summary"}"#),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = read_request(&mut socket);
+            assert_eq!(request_target(&request).split('?').next().unwrap(), path);
+            assert_eq!(
+                request_header(&request, "Authorization").unwrap(),
+                "Bearer test"
+            );
+            if path.starts_with("/upload") {
+                assert_eq!(request_query(&request, "uploadType").unwrap(), "multipart");
+                let text = std::str::from_utf8(request_body(&request)).unwrap();
+                assert!(text.contains("application/vnd.google-apps.document"));
+                assert!(text.contains("Réunion"));
+                assert!(!text.contains("private slide"));
+            }
+            respond(
+                &mut socket,
+                200,
+                &[("Content-Type", "application/json")],
+                body.as_bytes(),
+            );
+        }
+    });
+    let doc = client.read_document(&tokens, "deck").unwrap();
+    assert_eq!(doc.text, "private slide");
+    let settings = serde_json::to_string(&doc).unwrap();
+    assert!(!settings.contains("private slide"));
+    assert_eq!(
+        client
+            .create_document(&tokens, "Minutes", "Réunion")
+            .unwrap(),
+        "https://docs.google.com/document/d/summary/edit"
+    );
+    server.join().unwrap();
+}
+#[test]
+fn pasted_links_are_canonical_google_files() {
+    for bad in [
+        "https://docs.google.com.example.org/document/d/test",
+        "http://docs.google.com/document/d/test",
+        "https://docs.google.com/document/d/a%2Fb",
+        "https://drive.google.com/drive/folders/test",
+    ] {
+        assert!(DriveDocument::from_link(bad).is_none());
+    }
+    let deck =
+        DriveDocument::from_link("https://docs.google.com/presentation/d/demo_1/edit?usp=sharing")
+            .unwrap();
+    assert_eq!(
+        deck.url().unwrap(),
+        "https://drive.google.com/open?id=demo_1"
+    );
+}

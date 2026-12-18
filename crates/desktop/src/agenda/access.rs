@@ -80,7 +80,7 @@ impl InitialData {
                 backups.sort_by(|a, b| b.created_time.cmp(&a.created_time));
                 Ok(Self::Drive(backups))
             }
-            Scope::Profile => unreachable!("profile is onboarding-only"),
+            Scope::Profile | Scope::Documents => unreachable!("not a calendar or backup grant"),
         }
     }
 }
@@ -90,7 +90,7 @@ impl Cache {
         match scope {
             Scope::Calendar => self.calendar,
             Scope::Drive => self.drive,
-            Scope::Profile => None,
+            Scope::Profile | Scope::Documents => None,
         }
     }
     fn set_grant(&mut self, scope: Scope, conn: Option<Connection>) {
@@ -106,7 +106,7 @@ impl Cache {
                 }
                 self.drive = conn;
             }
-            Scope::Profile => {}
+            Scope::Profile | Scope::Documents => {}
         }
     }
 }
@@ -153,7 +153,7 @@ fn require_google_scope(scope: Scope) -> io::Result<()> {
     match scope {
         Scope::Calendar => Ok(()),
         Scope::Drive if super::DIRECT_DRIVE_AVAILABLE => Ok(()),
-        Scope::Drive | Scope::Profile => Err(io::Error::other(
+        Scope::Drive | Scope::Profile | Scope::Documents => Err(io::Error::other(
             "Only Google Calendar is available in this Sonafolio build.",
         )),
     }
@@ -504,7 +504,9 @@ impl Reader {
                                 r.agenda.backups = backups;
                                 r.refresh_drive_backup_jobs(c);
                             }
-                            Scope::Profile => unreachable!("profile is onboarding-only"),
+                            Scope::Profile | Scope::Documents => {
+                                unreachable!("not a calendar or backup grant")
+                            }
                         }
                     }
                     Err(e) => r.agenda.message(scope, authorization_message(&e, l)),

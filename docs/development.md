@@ -13,6 +13,14 @@ cargo test --locked --workspace
 
 Omit the session path to start without opening a notebook.
 
+## Google files
+
+Use the existing desktop OAuth client in the Google Cloud project. Enable the Drive API and add the [per-file permission](https://developers.google.com/workspace/drive/api/guides/api-specific-auth) `drive.file` to the consent screen. Creating a Doc uses Drive’s text import. It needs no separate Docs scope.
+
+For interactive selection, enable the [Google Picker API](https://developers.google.com/workspace/drive/picker/guides/overview) in the same project. Set `SONAFOLIO_GOOGLE_PICKER_KEY` in the build environment and the desktop release repository’s Actions secrets. Restrict the browser key to the Picker API. The compiled app exposes this key to the local browser page. Keep service account credentials out of the build. Without the key, users can paste a file link. Google still needs to grant the app access before it can read that file.
+
+Use a test account to pick a presentation from a shared drive. Check the citation in a brief, restart, reload the text and unlink the file. Create a Google Doc from the minutes preview and compare its content with the preview. Check that sharing permissions on the original presentation stayed unchanged.
+
 ## Windows
 
 Build on Windows with the Windows SDK shader compiler available to Cargo.

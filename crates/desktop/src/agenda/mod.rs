@@ -251,14 +251,14 @@ impl Agenda {
         match scope {
             Scope::Calendar => self.cache.calendar,
             Scope::Drive => self.cache.drive,
-            Scope::Profile => None,
+            Scope::Profile | Scope::Documents => None,
         }
     }
     fn operation(&mut self, scope: Scope) -> &mut Option<Operation> {
         match scope {
             Scope::Calendar => &mut self.calendar_op,
             Scope::Drive => &mut self.drive_op,
-            Scope::Profile => &mut self.drive_op,
+            Scope::Profile | Scope::Documents => &mut self.drive_op,
         }
     }
     fn begin(&mut self, scope: Scope, label: &str) -> Option<Arc<AtomicBool>> {
@@ -304,7 +304,7 @@ impl Agenda {
         match scope {
             Scope::Calendar => self.calendar_message = text,
             Scope::Drive => self.drive_message = text,
-            Scope::Profile => self.calendar_message = text,
+            Scope::Profile | Scope::Documents => self.calendar_message = text,
         }
     }
     fn meetings(&self) -> &[Meeting] {

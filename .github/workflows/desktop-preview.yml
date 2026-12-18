@@ -161,6 +161,7 @@ jobs:
       - if: runner.os != 'Linux'
         run: cargo +stable build --locked --release -p sonafolio-desktop -p sonafolio-speakers
         env:
+          SONAFOLIO_GOOGLE_PICKER_KEY: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_PICKER_KEY || '' }}
           SONAFOLIO_GOOGLE_CLIENT_ID: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID || '' }}
           SONAFOLIO_GOOGLE_CLIENT_SECRET: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET || '' }}
       - if: runner.os == 'Windows' && runner.arch == 'X64'
@@ -219,6 +220,7 @@ jobs:
         name: Build Linux binaries for Ubuntu 24.04 and later
         run: bash packaging/linux/build-release.sh
         env:
+          SONAFOLIO_GOOGLE_PICKER_KEY: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_PICKER_KEY || '' }}
           SONAFOLIO_GOOGLE_CLIENT_ID: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID || '' }}
           SONAFOLIO_GOOGLE_CLIENT_SECRET: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_CLIENT_SECRET || '' }}
       - if: env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && runner.os == 'Linux'

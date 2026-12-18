@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Sonafolio · Google Drive</title>
+<body><p>Choose a Google Doc, Slides presentation or text file for this meeting.</p>
+<script src="https://apis.google.com/js/api.js"></script>
+<script>
+gapi.load("picker", () => {
+  const config = /*CONFIG*/;
+  const types = "application/vnd.google-apps.document,application/vnd.google-apps.presentation,text/plain";
+  const view = new google.picker.DocsView().setIncludeFolders(true).setMimeTypes(types);
+  new google.picker.PickerBuilder()
+    .addView(view)
+    .addView(new google.picker.DocsView().setEnableDrives(true).setMimeTypes(types))
+    .setOAuthToken(config.access)
+    .setDeveloperKey(config.key)
+    .setAppId(config.app)
+    .setCallback(data => {
+      if (!["picked", "cancel"].includes(data.action)) return;
+      const target = new URL(location.href);
+      target.searchParams.set("code", data.action === "picked" ? "file-" + data.docs[0].id : "cancel");
+      location.replace(target);
+    }).build().setVisible(true);
+});
+</script></body></html>

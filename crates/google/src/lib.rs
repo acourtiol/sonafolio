@@ -23,6 +23,9 @@ use std::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use url::Url;
 
+mod documents;
+pub use documents::{DriveDocument, Picker};
+const DOCUMENT_SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 const AUTHORIZATION_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const REVOKE_ENDPOINT: &str = "https://oauth2.googleapis.com/revoke";
 const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
@@ -64,6 +67,7 @@ const DRIVE_FILE_FIELDS: &str =
 pub enum Scope {
     Calendar,
     Drive,
+    Documents,
     Profile,
 }
 
@@ -72,6 +76,7 @@ impl Scope {
         match self {
             Self::Calendar => CALENDAR_SCOPE,
             Self::Drive => DRIVE_SCOPE,
+            Self::Documents => DOCUMENT_SCOPE,
             Self::Profile => PROFILE_SCOPE,
         }
     }
@@ -398,7 +403,14 @@ impl GoogleClient {
             ("state", state.as_str()),
             ("code_challenge", challenge.as_str()),
             ("code_challenge_method", "S256"),
-            ("access_type", "offline"),
+            (
+                "access_type",
+                if scope == Scope::Documents {
+                    "online"
+                } else {
+                    "offline"
+                },
+            ),
             ("prompt", "select_account consent"),
             ("include_granted_scopes", "false"),
         ]);
@@ -1042,6 +1054,7 @@ impl GoogleClient {
                 .split_ascii_whitespace()
                 .filter_map(|scope| match scope {
                     CALENDAR_SCOPE => Some(Scope::Calendar),
+                    DOCUMENT_SCOPE => Some(Scope::Documents),
                     DRIVE_SCOPE | "https://www.googleapis.com/auth/drive.appfolder" => {
                         Some(Scope::Drive)
                     }
