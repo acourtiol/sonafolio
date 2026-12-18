@@ -18,6 +18,11 @@ function release(version) {
   if (!version.startsWith("0.") && version !== "1.0.0") names.push(
     `Sonafolio-${version}-windows-arm64.exe`, `sonafolio_${version}_arm64.deb`, `sonafolio-${version}-1.aarch64.rpm`,
   );
+  if (version.localeCompare("1.2.0", "en", { numeric: true }) >= 0) {
+    names.splice(0, names.length, `Sonafolio-${version}-macos-arm64.dmg`,
+      `Sonafolio-${version}-windows.msixbundle`, `Sonafolio-${version}-linux-x64.AppImage`,
+      `Sonafolio-${version}-linux-arm64.AppImage`, "SHA256SUMS", "SHA256SUMS.sigstore.json");
+  }
   return {
     tag_name: tag,
     html_url: `https://github.com/${repo}/releases/tag/${tag}`,
@@ -100,5 +105,13 @@ test("require all seven installers starting with the ARM64 release", () => {
     const asset = result.installers.find(item => item.format === format);
     assert.ok(asset.url.endsWith(asset.name));
     assert.equal(qualifyRelease({ ...full, assets: full.assets.filter(item => item.name !== asset.name) }), null);
+  }
+});
+
+test("1.2 requires the universal bundle and both AppImages", () => {
+  const full = release("1.2.0");
+  assert.deepEqual(qualifyRelease(full).installers.map(i => i.format), ["dmg", "msixbundle", "appimage", "appimage-arm64"]);
+  for (const asset of full.assets) {
+    assert.equal(qualifyRelease({ ...full, assets: full.assets.filter(a => a !== asset) }), null);
   }
 });

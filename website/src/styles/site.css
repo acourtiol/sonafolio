@@ -153,8 +153,19 @@ p { margin: .85rem 0 0; }
   border-radius: .8rem;
   background: var(--panel);
 }
-.download-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .3rem .8rem; }
-.download-heading h2 { font-size: 1.7rem; }
+.download-heading { display: flex; flex-wrap: wrap; gap: .3rem .8rem; cursor: pointer; align-items: center; }
+.download-heading::-webkit-details-marker { display: none; }
+.download-heading strong { margin-right: auto; }
+.download-heading::after {
+  content: "";
+  width: .5rem;
+  height: .5rem;
+  border: solid var(--accent);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) translate(-2px, -2px);
+}
+.download-panel[open] .download-heading::after { transform: rotate(225deg); }
+.download-heading:hover strong { color: var(--accent); }
 .download-heading > span, .download-options small, .download-proof, .release-fallback { color: var(--muted); font-size: .85rem; }
 .download-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; list-style: none; margin: .8rem 0 0; padding: 0; }
 .download-options a { display: grid; gap: .1rem; height: 100%; padding: .6rem; border: 1px solid var(--outline); border-radius: .55rem; background: var(--paper); text-decoration: none; }

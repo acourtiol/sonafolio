@@ -75,19 +75,29 @@ fn newest_compatible_release(body: &str) -> io::Result<Option<OfficialRelease>> 
                 return None;
             }
             let mut names = vec![
-                format!("Sonafolio-{version}-windows-x64.exe"),
                 format!("Sonafolio-{version}-macos-arm64.dmg"),
-                format!("sonafolio_{version}_amd64.deb"),
-                format!("sonafolio-{version}-1.x86_64.rpm"),
                 "SHA256SUMS".to_owned(),
                 "SHA256SUMS.sigstore.json".to_owned(),
             ];
-            if version >= Version::new(1, 1, 2) {
+            if version >= Version::new(1, 2, 0) {
                 names.extend([
-                    format!("Sonafolio-{version}-windows-arm64.exe"),
-                    format!("sonafolio_{version}_arm64.deb"),
-                    format!("sonafolio-{version}-1.aarch64.rpm"),
+                    format!("Sonafolio-{version}-windows.msixbundle"),
+                    format!("Sonafolio-{version}-linux-x64.AppImage"),
+                    format!("Sonafolio-{version}-linux-arm64.AppImage"),
                 ]);
+            } else {
+                names.extend([
+                    format!("Sonafolio-{version}-windows-x64.exe"),
+                    format!("sonafolio_{version}_amd64.deb"),
+                    format!("sonafolio-{version}-1.x86_64.rpm"),
+                ]);
+                if version >= Version::new(1, 1, 2) {
+                    names.extend([
+                        format!("Sonafolio-{version}-windows-arm64.exe"),
+                        format!("sonafolio_{version}_arm64.deb"),
+                        format!("sonafolio-{version}-1.aarch64.rpm"),
+                    ]);
+                }
             }
             let mut seen = std::collections::BTreeSet::new();
             if release

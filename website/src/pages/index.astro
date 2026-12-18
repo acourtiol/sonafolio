@@ -21,18 +21,18 @@ try {
           <a class="button" href="/docs/install/">Set up recording</a>
         </div>
         {desktopRelease.available ? (
-          <section class="download-panel" aria-labelledby="download-title">
-            <div class="download-heading">
-              <h2 id="download-title">Install Sonafolio</h2>
+          <details class="download-panel">
+            <summary class="download-heading">
+              <strong>All downloads</strong>
               <span>Version {desktopRelease.version}</span>
-            </div>
+            </summary>
             <ul class="download-options" id="installers">
               {desktopRelease.installers.map((installer) => (
                 <li><a href={installer.url} data-format={installer.format}><span>{installer.platform}</span><small>{installer.name}</small></a></li>
               ))}
             </ul>
             <p class="download-proof">Verify with <a href={desktopRelease.checksums}>SHA256SUMS</a> and its <a href={desktopRelease.signature}>Sigstore signature</a>.</p>
-          </section>
+          </details>
         ) : (
           <p class="release-fallback"><a href="https://github.com/acourtiol/sonafolio/releases">Browse desktop releases</a>.</p>
         )}
@@ -104,7 +104,7 @@ try {
   const setup = document.querySelector(".install-actions a");
   const list = document.querySelector("#installers");
   if (setup && list) {
-    preferredInstaller(navigator).then(format => {
+    preferredInstaller(navigator, list.querySelector('[data-format="msixbundle"]') !== null).then(format => {
       if (!format) return;
       const link = list.querySelector<HTMLAnchorElement>(`[data-format="${format}"]`);
       const linux = format === "linux" || format === "linux-arm64";
@@ -119,6 +119,10 @@ try {
       setup.classList.remove("button");
       setup.before(download);
       if (linux) {
+        download.addEventListener("click", () => {
+          const panel = list.closest("details");
+          if (panel) panel.open = true;
+        });
         for (const item of list.querySelectorAll("li")) {
           if (item.querySelector(packages)) item.classList.add("linux-option");
         }

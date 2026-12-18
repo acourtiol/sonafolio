@@ -14,13 +14,19 @@ export function qualifyRelease(release) {
   const version = release.tag_name.slice(1);
   const [major, minor, patch] = version.split(".").map(Number);
   const arm64 = major > 1 || (major === 1 && (minor > 1 || (minor === 1 && patch >= 2)));
-  const installers = [
+  const universal = major > 1 || (major === 1 && minor >= 2);
+  const installers = universal ? [
+    { platform: "macOS · Apple silicon", name: `Sonafolio-${version}-macos-arm64.dmg`, format: "dmg" },
+    { platform: "Windows 11 · x64 and ARM64", name: `Sonafolio-${version}-windows.msixbundle`, format: "msixbundle" },
+    { platform: "Linux · x64", name: `Sonafolio-${version}-linux-x64.AppImage`, format: "appimage" },
+    { platform: "Linux · ARM64", name: `Sonafolio-${version}-linux-arm64.AppImage`, format: "appimage-arm64" },
+  ] : [
     { platform: "Windows 11 · x64", name: `Sonafolio-${version}-windows-x64.exe`, format: "exe" },
     { platform: "macOS · Apple silicon", name: `Sonafolio-${version}-macos-arm64.dmg`, format: "dmg" },
     { platform: "Ubuntu 24.04 · x64", name: `sonafolio_${version}_amd64.deb`, format: "deb" },
     { platform: "Fedora 44 · x64", name: `sonafolio-${version}-1.x86_64.rpm`, format: "rpm" },
   ];
-  if (arm64) {
+  if (arm64 && !universal) {
     installers.splice(1, 0, { platform: "Windows 11 · ARM64", name: `Sonafolio-${version}-windows-arm64.exe`, format: "exe-arm64" });
     installers.push(
       { platform: "Ubuntu 24.04 · ARM64", name: `sonafolio_${version}_arm64.deb`, format: "deb-arm64" },
