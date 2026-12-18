@@ -434,6 +434,19 @@ impl SseAccumulator {
     }
 }
 
+// Recent llama.cpp releases print localhost even for an explicit IPv4 bind.
+// The client still connects only to the 127.0.0.1 endpoint it selected.
+pub(crate) fn ready_line(line: &str, port: u16) -> bool {
+    let Some((_, address)) = line.split_once("listening on http://") else {
+        return false;
+    };
+    let Some((host, reported_port)) = address.trim_end().trim_end_matches('/').split_once(':')
+    else {
+        return false;
+    };
+    matches!(host, "localhost" | "127.0.0.1") && reported_port.parse::<u16>() == Ok(port)
+}
+
 pub(crate) struct ChildGuard {
     pub(crate) child: Child,
 }
@@ -462,9 +475,7 @@ impl ChildGuard {
             }));
         }
         let diagnostic = read_tail(stderr, 64 * 1024).unwrap_or_default();
-        Ok(diagnostic
-            .lines()
-            .any(|line| line.contains(&format!("listening on http://127.0.0.1:{port}"))))
+        Ok(diagnostic.lines().any(|line| ready_line(line, port)))
     }
 
     pub(crate) fn stop(&mut self) {
@@ -488,6 +499,20 @@ pub(crate) fn attach_job(child: &Child) -> Option<std::os::windows::io::OwnedHan
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readiness_requires_the_selected_loopback_port() {
+        for host in ["localhost", "127.0.0.1"] {
+            let line = format!("I srv  server_on_li: listening on http://{host}:56409");
+            assert!(ready_line(&line, 56409));
+            assert!(!ready_line(&line, 5640));
+        }
+        assert!(!ready_line(
+            "listening on http://localhost.example:56409",
+            56409
+        ));
+        assert!(!ready_line("listening on http://0.0.0.0:56409", 56409));
+    }
 
     #[test]
     fn streams_only_content_and_requires_the_done_sentinel() {

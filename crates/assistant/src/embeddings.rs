@@ -9,7 +9,6 @@ use sonafolio_speech::{
     calibration::ProcessUsage, catalog::EmbeddingModel, managed_runtime::Compute,
 };
 use std::{
-    collections::VecDeque,
     env,
     ffi::OsString,
     fs,
@@ -192,7 +191,7 @@ impl Session {
         let gpu_devices = Arc::new(Mutex::new(Vec::new()));
         let stderr_reader = drain_server_stderr(
             stderr,
-            format!("listening on {origin}"),
+            port,
             ready.clone(),
             gpu_layers.clone(),
             gpu_devices.clone(),
@@ -470,16 +469,14 @@ impl Drop for Session {
 
 fn drain_server_stderr(
     mut stderr: std::process::ChildStderr,
-    marker: String,
+    port: u16,
     ready: Arc<AtomicBool>,
     gpu_layers: Arc<AtomicUsize>,
     gpu_devices: Arc<Mutex<Vec<String>>>,
 ) -> io::Result<thread::JoinHandle<()>> {
-    let marker = marker.into_bytes();
     thread::Builder::new()
         .name("sonafolio-embedding-server-log-drain".into())
         .spawn(move || {
-            let mut matcher = StreamMarker::new(marker);
             let mut line = Vec::with_capacity(256);
             let mut buffer = [0u8; 1024];
             loop {
@@ -502,13 +499,15 @@ fn drain_server_stderr(
                                         devices.push(device.to_owned());
                                     }
                                 }
+                                if std::str::from_utf8(&line)
+                                    .is_ok_and(|text| server::ready_line(text, port))
+                                {
+                                    ready.store(true, Ordering::Release);
+                                }
                                 line.clear();
                             } else if line.len() < 8192 {
                                 line.push(*byte);
                             }
-                        }
-                        if !ready.load(Ordering::Relaxed) && matcher.feed(&buffer[..count]) {
-                            ready.store(true, Ordering::Release);
                         }
                     }
                 }
@@ -559,36 +558,6 @@ fn parse_gpu_layers(line: &[u8]) -> Option<usize> {
     let (_, rest) = line.split_once("offloaded ")?;
     let (layers, _) = rest.split_once('/')?;
     layers.trim().parse().ok()
-}
-
-struct StreamMarker {
-    marker: Vec<u8>,
-    tail: VecDeque<u8>,
-}
-
-impl StreamMarker {
-    fn new(marker: Vec<u8>) -> Self {
-        Self {
-            marker,
-            tail: VecDeque::new(),
-        }
-    }
-
-    fn feed(&mut self, bytes: &[u8]) -> bool {
-        for byte in bytes {
-            if self.tail.len() == self.marker.len() {
-                self.tail.pop_front();
-            }
-            self.tail.push_back(*byte);
-            if self.tail.len() == self.marker.len()
-                && self.tail.iter().copied().eq(self.marker.iter().copied())
-            {
-                self.tail.clear();
-                return true;
-            }
-        }
-        false
-    }
 }
 
 fn validate_configuration(
@@ -818,15 +787,6 @@ mod tests {
         assert!(embedding_vectors_match(&[1.0, 0.0], &[1.0, 0.0001]));
         assert!(!embedding_vectors_match(&[1.0, 0.0], &[0.0, 1.0]));
         assert!(!embedding_vectors_match(&[1.0], &[1.0, 0.0]));
-    }
-
-    #[test]
-    fn readiness_marker_is_bounded_and_can_cross_read_boundaries() {
-        let mut marker = StreamMarker::new(b"listening on 127.0.0.1".to_vec());
-        assert!(!marker.feed(b"model metadata and diagnostics"));
-        assert!(!marker.feed(b"listening on 127.0."));
-        assert!(marker.feed(b"0.1"));
-        assert!(marker.tail.is_empty());
     }
 
     #[test]

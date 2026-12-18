@@ -497,6 +497,45 @@ fn local_whisper_model(cancel: &AtomicBool) -> io::Result<Option<std::path::Path
 
 #[cfg(test)]
 mod tests {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    #[ignore = "downloads the signed Metal assistant and runs a local model"]
+    fn online_metal_assistant_upgrade() {
+        use sonafolio_app_updates::runtimes::{GithubRuntimeProvider, RuntimePlatform};
+        let cancel = super::AtomicBool::new(false);
+        let root = tempfile::tempdir().unwrap();
+        let models = crate::preferences::preference_file()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("Models");
+        let model = sonafolio_speech::catalog::AssistantModel::ALL
+            .into_iter()
+            .filter(|model| model.path(&models).is_file())
+            .min_by_key(|model| model.bytes())
+            .unwrap();
+        let update = GithubRuntimeProvider
+            .discover(
+                RuntimePlatform::MacosAarch64,
+                "assistant-metal",
+                None,
+                &cancel,
+            )
+            .unwrap()
+            .unwrap();
+        GithubRuntimeProvider
+            .install(root.path(), &update, &cancel, |path| {
+                super::verify(
+                    "assistant-metal",
+                    path,
+                    Some(&(model.path(&models), model.sha256())),
+                    None,
+                    &cancel,
+                )
+            })
+            .unwrap();
+    }
+
     #[test]
     #[ignore = "downloads the published Sherpa-ONNX pack into a temporary directory"]
     fn online_speaker_upgrade() {
