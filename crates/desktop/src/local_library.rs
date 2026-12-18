@@ -974,7 +974,8 @@ impl Reader {
                         if slide.is_some() {
                             reader.notebook_tab = crate::workspace::NotebookTab::Presentations;
                         } else if selected.is_some() {
-                            reader.notebook_tab = crate::workspace::NotebookTab::Transcript;
+                            reader
+                                .select_notebook_tab(crate::workspace::NotebookTab::Transcript, cx);
                         }
                         if let Some(selected) = selected {
                             reader.selected = selected;

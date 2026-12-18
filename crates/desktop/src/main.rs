@@ -1273,7 +1273,15 @@ impl Render for Reader {
                             && row.speaker_participant_id.is_none()
                             && (row.cluster_key.is_none()
                                 || speakers::anonymous_speaker(row).is_some()))
-                        .then(|| book.meeting_cues.line(row.start_ms, row.end_ms))
+                        .then(|| {
+                            book.meeting_cues
+                                .line(row.start_ms, row.end_ms)
+                                .or_else(|| {
+                                    reader
+                                        .saved_voice_cue(row)
+                                        .map(sonafolio_notebook::speaker_hints::LineCue::SavedVoice)
+                                })
+                        })
                         .flatten()
                         .map(|cue| speakers::transcript_cue(cue, locale));
                         let description = match &cue {

@@ -32,7 +32,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VoiceScope {
-    Collection,
+    Automatic,
     All,
 }
 
@@ -587,8 +587,21 @@ impl Reader {
         .detach();
     }
 
-    pub(super) fn find_saved_voices(&mut self, cx: &mut Context<Self>) {
-        self.search_saved_voices(VoiceScope::Collection, cx);
+    pub(crate) fn saved_voice_cue(&self, row: &TranscriptRow) -> Option<&str> {
+        let key = row.cluster_key.as_ref()?;
+        self.speakers
+            .review
+            .suggestions
+            .get(key)
+            .map(|p| p.person_name.as_str())
+    }
+
+    fn showing_voice_cues(&self) -> bool {
+        self.speakers.open || self.notebook_tab == crate::workspace::NotebookTab::Transcript
+    }
+
+    pub(crate) fn find_saved_voices(&mut self, cx: &mut Context<Self>) {
+        self.search_saved_voices(VoiceScope::Automatic, cx);
     }
 
     pub(super) fn render_voice_search(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -631,7 +644,7 @@ impl Reader {
     }
 
     fn search_saved_voices(&mut self, scope: VoiceScope, cx: &mut Context<Self>) {
-        if !self.speakers.open
+        if !self.showing_voice_cues()
             || self.speakers.review.checked
             || self.speakers.review.matching.is_some()
             || self.recording.busy_with_audio()
@@ -672,7 +685,9 @@ impl Reader {
                     return;
                 }
                 reader.speakers.review.matching = None;
-                if reader.speakers.open && reader.speaker_notebook().as_ref() == Some(&visible) {
+                if reader.showing_voice_cues()
+                    && reader.speaker_notebook().as_ref() == Some(&visible)
+                {
                     reader.speakers.review.checked = true;
                     let locale = language(cx);
                     match result {
@@ -1061,7 +1076,7 @@ fn suggestions(
 ) -> io::Result<BTreeMap<String, VoiceSuggestion>> {
     let mut registry = profile_store()?.load()?;
     let book = Notebook::open_version(&notebook.path, &notebook.version)?;
-    if scope == VoiceScope::Collection {
+    if scope == VoiceScope::Automatic && !book.matter_ids.is_empty() {
         let roster = session_library(&notebook.path)
             .map(|root| collections(root, &book.matter_ids))
             .unwrap_or_default()
@@ -1094,7 +1109,13 @@ fn suggestions(
         for (audio, ranges) in by_audio {
             let audio = confined_audio(&notebook.path, &audio)?;
             for (cluster, vector) in runtime.embed_many(&audio, ranges, cancelled)? {
-                if let Some(person) = registry.suggest(&vector) {
+                // Outside a roster the candidate pool can include unrelated speakers.
+                // Keep weaker matches behind the explicit search in People.
+                if let Some(person) = registry.suggest(&vector)
+                    && (scope == VoiceScope::All
+                        || !book.matter_ids.is_empty()
+                        || person.score >= 0.80)
+                {
                     matches.insert(cluster, person);
                 }
             }

@@ -88,6 +88,10 @@ Open a completed notebook to read and correct the transcript. You can add or spl
 
 With automatic speaker detection enabled, Sonafolio analyzes retained speech tracks after transcription. This full pass can revise the provisional speaker groups. Automatic recaps wait for queued speaker analysis and slide text, then read the updated notebook. If a recognizer fails, the recap can use the remaining evidence. Select the languages you use in **Review this device's setup** and check the recommendations for live and final transcription.
 
+When you’re the only person listed on the microphone and the call has a separate meeting track, Sonafolio keeps the name you recorded with. If you shared the microphone, open **People** and run speaker detection on the microphone track. You can specify how many people spoke.
+
+The transcript shows possible matches from saved voices. In a collection, Sonafolio checks the roster first. Outside a collection, only strong matches appear automatically. Use **Search all saved voices** in **People** to check other candidates. Confirm the name before using it in a recap.
+
 Use **Session details** to change the title or description. Use **People** to listen to a speaker sample and review proposed names. Choose **Remember this voice** to use a name in future meetings. [Speaker name checks](voice-qualification.md)
 
 **Notebook moments** keeps decisions, actions, questions, and bookmarks alongside their source. Enter a date or a phrase such as “tomorrow” when you set an action’s deadline. Sonafolio interprets relative dates from the meeting date and shows the original wording. **Today → Your commitments** lists open actions assigned to you, including actions in meetings outside a collection. Turn on **Remind me about due commitments** on **Today** for a daily reminder while Sonafolio is open. In a recurring meeting’s Agenda details, **Open from earlier meetings** links to the original actions and questions.
