@@ -173,6 +173,7 @@ async function openMeetingPanel(targetId) {
   const worker = (await targets()).find(target => target.url === `chrome-extension://${id}/background.js`);
   assert.ok(worker, "The meeting extension worker is running");
   const workerSession = await attach(worker.targetId);
+  await waitFor(workerSession, "Boolean(globalThis.chrome?.tabs?.query && globalThis.chrome?.sidePanel)", "extension service worker APIs");
   const panelUrl = `chrome-extension://${id}/`;
   for (let i = 0; i < 50; i++) {
     const path = await evaluate(workerSession, `(async () => {
@@ -253,6 +254,7 @@ async function exerciseCompanion() {
   const settings = JSON.parse(await readFile(controlFile, "utf8"));
   delete settings.fault;
   await writeControl(settings);
+  await waitFor(panel.sessionId, "innerWidth > 0", "visible side-panel viewport");
   await evaluate(panel.sessionId, "document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))");
   const layout = await evaluate(panel.sessionId, `({
     width: innerWidth, content: document.documentElement.scrollWidth,
@@ -554,7 +556,7 @@ try {
     await run("reg.exe", ["add", registryKey, "/ve", "/t", "REG_SZ", "/d", hostManifest, "/f"]);
     registered = true;
   }
-  const chromeArgs = ["--enable-unsafe-extension-debugging", "--disable-background-networking", "--disable-component-update",
+  const chromeArgs = ["--window-size=1280,900", "--enable-unsafe-extension-debugging", "--disable-background-networking", "--disable-component-update",
     "--host-resolver-rules=MAP * ~NOTFOUND", "--disable-background-timer-throttling", "--disable-renderer-backgrounding"];
   if (!privatePulse) chromeArgs.push("--alsa-output-device=null");
   await ab(...(companionSilent || slidesSilent ? ["--headed"] : []), "--profile", profile, "--extension", extension, "--args", chromeArgs.join(","), "open", "about:blank");
