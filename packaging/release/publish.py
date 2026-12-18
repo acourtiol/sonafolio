@@ -59,7 +59,7 @@ def main():
     if release is None:
         notes = (f"Download the installer for your operating system. "
                  f"[Installation and first-launch instructions](https://github.com/{repo}/blob/{tag}/docs/install.md).\n\n"
-                 "GitHub Actions signed SHA256SUMS using Sigstore. The accompanying bundle authenticates all seven installers.")
+                 "GitHub Actions signed SHA256SUMS using Sigstore. The accompanying bundle authenticates all four installers.")
         release = json.loads(gh("api", releases, "--method", "POST", "-f", f"tag_name={tag}",
                                 "-f", f"target_commitish={commit}", "-f", f"name=Sonafolio {tag}",
                                 "-f", f"body={notes}", "-F", "draft=true").stdout)

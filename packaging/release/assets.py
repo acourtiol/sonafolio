@@ -1,4 +1,4 @@
-"""Validate the release version and collect the seven native installers."""
+"""Validate the release version and collect the four desktop installers."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -23,13 +23,10 @@ UPDATE_CHANNELS = ("win-x64", "win-arm64", "osx-arm64")
 
 def installer_inputs(value):
     return {
-        "Sonafolio-Windows-Setup.exe": f"Sonafolio-{value}-windows-x64.exe",
-        "Sonafolio-Windows-ARM64-Setup.exe": f"Sonafolio-{value}-windows-arm64.exe",
-        f"sonafolio_{value}_arm64.deb": f"sonafolio_{value}_arm64.deb",
-        f"sonafolio-{value}-1*.aarch64.rpm": f"sonafolio-{value}-1.aarch64.rpm",
+        "Sonafolio-Windows.msixbundle": f"Sonafolio-{value}-windows.msixbundle",
         "Sonafolio-macOS-Apple-Silicon.dmg": f"Sonafolio-{value}-macos-arm64.dmg",
-        f"sonafolio_{value}_amd64.deb": f"sonafolio_{value}_amd64.deb",
-        f"sonafolio-{value}-1*.x86_64.rpm": f"sonafolio-{value}-1.x86_64.rpm",
+        "Sonafolio-linux-x64.AppImage": f"Sonafolio-{value}-linux-x64.AppImage",
+        "Sonafolio-linux-arm64.AppImage": f"Sonafolio-{value}-linux-arm64.AppImage",
     }
 
 

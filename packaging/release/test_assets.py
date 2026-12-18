@@ -21,9 +21,8 @@ class ReleaseTests(unittest.TestCase):
         self.input = self.root / "collected"
         self.input.mkdir()
         self.value = version()
-        self.names = ["Sonafolio-Windows-ARM64-Setup.exe", f"sonafolio_{self.value}_arm64.deb",
-                      f"sonafolio-{self.value}-1.fc44.aarch64.rpm", "Sonafolio-Windows-Setup.exe", "Sonafolio-macOS-Apple-Silicon.dmg",
-                      f"sonafolio_{self.value}_amd64.deb", f"sonafolio-{self.value}-1.fc44.x86_64.rpm"]
+        self.names = ["Sonafolio-Windows.msixbundle", "Sonafolio-macOS-Apple-Silicon.dmg",
+                      "Sonafolio-linux-x64.AppImage", "Sonafolio-linux-arm64.AppImage"]
         for name in self.names:
             (self.input / name).write_bytes(name.encode())
         self.dest = self.root / "dist"
@@ -40,7 +39,7 @@ class ReleaseTests(unittest.TestCase):
             if channel != "osx-arm64":
                 with self.assertRaises(ValueError):
                     publish.checked_files(self.dest, self.value)
-        self.assertEqual(len(publish.checked_files(self.dest, self.value)), 18)
+        self.assertEqual(len(publish.checked_files(self.dest, self.value)), 15)
         (self.dest / "releases.osx-arm64.json").write_text("tampered")
         with self.assertRaises(ValueError):
             publish.checked_files(self.dest, self.value)
@@ -53,7 +52,7 @@ class ReleaseTests(unittest.TestCase):
     def test_complete_set_is_verified_after_upload(self):
         collect(self.input, self.dest, self.value)
         records = (self.dest / "SHA256SUMS").read_text().splitlines()
-        self.assertEqual(len(records), 7)
+        self.assertEqual(len(records), 4)
         for record in records:
             digest, name = record.split("  ")
             self.assertEqual(hashlib.sha256((self.dest / name).read_bytes()).hexdigest(), digest)
@@ -109,11 +108,11 @@ class ReleaseTests(unittest.TestCase):
     def test_missing_and_duplicate_formats_stop_publication(self):
         nested = self.input / "other"
         nested.mkdir()
-        exe = self.names[0]
-        (nested / exe).write_bytes(b"duplicate")
+        bundle = self.names[0]
+        (nested / bundle).write_bytes(b"duplicate")
         with self.assertRaises(ValueError):
             collect(self.input, self.dest, self.value)
-        (nested / exe).unlink()
+        (nested / bundle).unlink()
         (self.input / self.names[-1]).unlink()
         with self.assertRaises(ValueError):
             collect(self.input, self.dest, self.value)
@@ -122,7 +121,7 @@ class ReleaseTests(unittest.TestCase):
     def test_signed_checksums_must_name_the_tagged_version_installers(self):
         collect(self.input, self.dest, self.value)
         (self.dest / "SHA256SUMS.sigstore.json").write_text("test bundle")
-        self.assertEqual(len(publish.checked_files(self.dest, self.value)), 9)
+        self.assertEqual(len(publish.checked_files(self.dest, self.value)), 6)
         with self.assertRaisesRegex(ValueError, "Unexpected installer in checksums"):
             publish.checked_files(self.dest, "0.0.0")
 

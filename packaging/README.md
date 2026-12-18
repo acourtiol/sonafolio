@@ -137,7 +137,14 @@ Sonafolio uses Google Drive for desktop through a selected folder. On Linux, use
 
 Build each package on a runner with the matching operating system and processor. The desktop workflow covers Windows and Linux on x64 and ARM64, plus macOS on Apple silicon. Branch builds upload preview artifacts. Dispatch **Build and release Sonafolio** on `main` with **rehearse_release** enabled. Rehearsals and tags run the same release checks and produce the Sigstore-verified `signed-installers` artifact. The certificate identifies the workflow ref. Verify a successful rehearsal before tagging. A matching version tag publishes the verified installer set. Windows and macOS use the `SonafolioDesktop` package ID. A change of installation identity requires running the full installer.
 
-CI clean-installs Windows Setup in release runs and compares the installed binaries to the build. The Apple Silicon build targets macOS 15 and verifies the app and its native messaging mode inside the mounted DMG. The Linux binaries build in Ubuntu 24.04 for the package’s minimum glibc version, with clean Debian and RPM package installs and UI launch checks on Ubuntu 24.04 and Fedora. Each package check verifies the exact Chrome native-host allowlist.
+Starting with 1.2, the public installers are an Apple silicon DMG, a Windows MSIX bundle with x64 and ARM64 packages, and one AppImage per Linux architecture. The Windows builds also produce Velopack files for existing installations. CI runs MakeAppx on the two native payloads and unpacks the result to compare hashes. Linux builds target Ubuntu 24.04 or later. Each native AppImage runs the MCP handshake and Chrome host checks without a FUSE mount.
+
+### Windows signing
+
+Apply at [SignPath Foundation](https://signpath.org/apply). Configure a GitHub connector and a signing policy for the release workflow. The artifact configuration must sign the outer `Sonafolio-Windows.msixbundle` with Authenticode and a timestamp. Use the exact certificate subject as the repository variable `MSIX_PUBLISHER`. Set `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT` and `SIGNPATH_POLICY` to the organization ID and project and policy slugs. Store the submitter token in the Actions secret `SIGNPATH_API_TOKEN`. Restrict signing to the trusted workflow, main rehearsals and protected release tags in SignPath.
+
+Branch bundles are unsigned. Without a publisher, a rehearsal verifies the unsigned bundle inside the Sigstore checksum set. Release tags require SignPath and Windows SignTool verification. Before tagging, run a signed rehearsal, install it with App Installer on each architecture and check the existing recording library. A 1.1.2 client expects seven files, so the first upgrade to this layout requires a manual installation. On Linux, make the matching AppImage executable and launch it from a permanent path. Refresh Chrome and MCP registrations after moving it.
+
 
 On a clean install of each supported platform, record a synthetic meeting, review its transcript, restore a local backup, and test the update path. Confirm that an external MCP client cannot read an excluded collection. [Browser companion checks](../browser/chrome/tests/QUALIFICATION.md)
 
@@ -147,7 +154,7 @@ On Windows, run slide recognition with English and French images from the instal
 
 1. Prepare the version in the desktop Cargo manifest and lockfile. Keep the Chrome manifest version independent so the companion and desktop can receive updates separately.
 2. After Google approves Calendar access, run a signed rehearsal from `main` and qualify the installers with the production OAuth client. Enable `SONAFOLIO_GOOGLE_OAUTH_APPROVED` in the protected release environment after those checks pass.
-3. Tag the qualified commit `v1.0.0` for the first desktop release. Use the matching version tag for later releases. The workflow publishes the Windows EXE, macOS DMG, DEB and RPM with the signed checksums, then dispatches Pages. The Pages job waits for the complete installer set before refreshing the download links.
+3. Tag the qualified commit `v1.0.0` for the first desktop release. Use the matching version tag for later releases. The workflow publishes the Windows bundle, macOS DMG and both AppImages with the signed checksums, then dispatches Pages. The Pages job waits for the complete installer set before refreshing the download links.
 4. Configure the Chrome Web Store publishing identity and run the read-only access check from `main`. Use a matching `chrome-v1.0.0` tag for the first official companion update. Google reviews the submission before publishing it. Verify the Store listing and the native host connection from an installed desktop build. [Chrome Store release steps](../browser/chrome/STORE.md)
 
 ### Qualify local inference backends
@@ -165,7 +172,7 @@ Sherpa qualifies live voice matching and diarization independently. Core ML on A
 
 The workflow uses standard GitHub-hosted runners. GitHub provides them free for public repositories. [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
-The default DMG carries a locally verifiable ad-hoc signature on its app. Windows Setup and the Linux packages use the signed release checksums for origin verification. Account-backed Developer ID and Authenticode identities are optional for downstream distributors with their own credentials. The release job signs the Windows x64, Windows ARM64 and macOS ARM64 Velopack feeds with the repository's Ed25519 key. Each signature binds the channel filename and exact feed bytes. The release checksum bundle covers the seven installers, three full packages, three feeds and three signatures. For a key rotation, ship a transition release before changing the pinned public key.
+The default DMG carries a locally verifiable ad-hoc signature on its app. The public Windows bundle requires a trusted publisher signature. Linux users can verify the signed release checksums. The release job signs the Windows x64, Windows ARM64 and macOS ARM64 Velopack feeds with the repository's Ed25519 key. Each signature binds the channel filename and exact feed bytes. The release checksum bundle covers the four installers, three full packages, three feeds and three signatures. For a key rotation, ship a transition release before changing the pinned public key.
 
 Dependabot checks Cargo and GitHub Actions weekly. The **Runtime publisher versions** workflow compares native build pins with publisher indexes every Monday and writes the results to the run summary. Desktop releases check the signed catalog according to the user's runtime update settings. Build-time pins stay reproducible until an updated archive and its compatibility have been verified.
 
