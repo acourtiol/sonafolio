@@ -833,21 +833,19 @@ impl Reader {
             }
             panel = panel.child(list);
         }
-        panel
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .when(!any, |row| row.child(locale.text("no-saved-voices")))
-                    .child(button(
-                        "forget-all-voices",
-                        locale.text("forget-all-voice-data").into(),
-                        |reader, cx| reader.request_voice_deletion(VoiceDeletion::All, cx),
-                        cx,
-                    )),
-            )
-            .child(self.render_qualified_settings(cx))
+        panel.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .when(!any, |row| row.child(locale.text("no-saved-voices")))
+                .child(button(
+                    "forget-all-voices",
+                    locale.text("forget-all-voice-data").into(),
+                    |reader, cx| reader.request_voice_deletion(VoiceDeletion::All, cx),
+                    cx,
+                )),
+        )
     }
 
     pub(crate) fn open_voice_settings(&mut self, cx: &mut Context<Self>) {
@@ -863,7 +861,6 @@ impl Reader {
                 match result {
                     Ok(registry) => {
                         reader.speakers.review.profiles = Some(registry);
-                        reader.check_voice_evaluation(cx);
                     }
                     Err(error) => {
                         reader.status = language(cx).message(

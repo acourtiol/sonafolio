@@ -5,7 +5,7 @@ use crate::{
     button,
     preferences::preference_file,
 };
-use gpui::{Context, PathPromptOptions, Role, div, prelude::*};
+use gpui::{Context, Role, div, prelude::*};
 use sonafolio_notebook::{QualifiedSpeakerName, SpeakerNameReview, SpeakerSource, TextChange};
 use sonafolio_speakers::{
     Analysis, EMBEDDING_METHOD, LocalSpeakers, TimeRange, overlapping_speech,
@@ -16,26 +16,17 @@ use sonafolio_speakers::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
+    io,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
 };
 
 #[derive(Default)]
 pub(super) struct Panel {
-    evaluation: Option<Evaluation>,
+    evaluation: Option<Arc<Report>>,
     check: Option<Arc<()>>,
     requested: bool,
     pub outcome: Option<Outcome>,
-}
-
-enum Evaluation {
-    Missing,
-    Ready(Arc<Report>),
-    Rejected(Report, Rejection),
-    Changed(Report),
-    Unavailable(Report),
-    Error,
 }
 
 pub(super) enum Outcome {
@@ -65,7 +56,7 @@ impl Panel {
     pub fn take_request(&mut self) -> Option<Arc<Report>> {
         self.outcome = None;
         if std::mem::take(&mut self.requested)
-            && let Some(Evaluation::Ready(report)) = &self.evaluation
+            && let Some(report) = &self.evaluation
         {
             return Some(Arc::clone(report));
         }
@@ -268,23 +259,16 @@ fn current_report(expected: &Report) -> io::Result<Report> {
         .ok_or_else(qualification_changed)
 }
 
-fn check_evaluation() -> io::Result<Evaluation> {
+fn check_evaluation() -> io::Result<Option<Arc<Report>>> {
     let Some(report) = load_report(&report_path()?)? else {
-        return Ok(Evaluation::Missing);
+        return Ok(None);
     };
-    if let Some(reason) = report.rejection() {
-        return Ok(Evaluation::Rejected(report, reason));
+    if report.rejection().is_some() {
+        return Ok(None);
     }
-    let hash = LocalSpeakers::discover().and_then(|runtime| runtime.embedding_model_sha256());
-    let Ok(hash) = hash else {
-        return Ok(Evaluation::Unavailable(report));
-    };
+    let hash = LocalSpeakers::discover()?.embedding_model_sha256()?;
     let registry = profile_store()?.load()?;
-    if Policy::new(report.clone(), registry, &hash, EMBEDDING_METHOD).is_some() {
-        Ok(Evaluation::Ready(Arc::new(report)))
-    } else {
-        Ok(Evaluation::Changed(report))
-    }
+    Ok(Policy::new(report.clone(), registry, &hash, EMBEDDING_METHOD).map(|_| Arc::new(report)))
 }
 
 fn rejection_label(reason: Rejection, locale: Language) -> &'static str {
@@ -297,49 +281,6 @@ fn rejection_label(reason: Rejection, locale: Language) -> &'static str {
         }
         Rejection::MetricsBelowPolicy => locale.text("the-measured-accuracy-did-not-meet-the"),
     }
-}
-
-fn detail(status: Option<&Evaluation>, locale: Language) -> String {
-    let (heading, report) = match status {
-        None => (locale.text("checking-speaker-name-evaluation"), None),
-        Some(Evaluation::Missing) => (
-            locale.text("evaluate-a-labelled-dataset-to-enable-reviewed"),
-            None,
-        ),
-        Some(Evaluation::Ready(report)) => (
-            locale.text("evaluation-passed-for-the-current-model-and"),
-            Some(report.as_ref()),
-        ),
-        Some(Evaluation::Rejected(report, reason)) => {
-            (rejection_label(*reason, locale), Some(report))
-        }
-        Some(Evaluation::Changed(report)) => (
-            locale.text("evaluate-again-for-the-current-speaker-model"),
-            Some(report),
-        ),
-        Some(Evaluation::Unavailable(report)) => (
-            locale.text("the-local-speaker-engine-is-required-to"),
-            Some(report),
-        ),
-        Some(Evaluation::Error) => (
-            locale.text("the-speaker-name-evaluation-could-not-be"),
-            None,
-        ),
-    };
-    let Some(report) = report else {
-        return heading.to_owned();
-    };
-    let precision = format!("{:.1}", report.precision() * 100.0);
-    let recall = format!("{:.1}", report.recall() * 100.0);
-    let decimal_separator = locale.text("decimal-separator");
-    locale.message(
-        "speaker-evaluation-scores",
-        &[
-            ("heading", heading.to_owned()),
-            ("precision", precision.replace('.', decimal_separator)),
-            ("recall", recall.replace('.', decimal_separator)),
-        ],
-    )
 }
 
 impl Reader {
@@ -358,146 +299,9 @@ impl Reader {
                     .is_some_and(|current| Arc::ptr_eq(current, &check))
                 {
                     panel.check = None;
-                    panel.evaluation = Some(result.unwrap_or(Evaluation::Error));
+                    panel.evaluation = result.ok().flatten();
                     cx.notify();
                 }
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn render_qualified_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel = &self.speakers.qualification;
-        let locale = language(cx);
-        let message = detail(panel.evaluation.as_ref(), locale);
-        div()
-            .id("speaker-name-evaluation")
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .id("speaker-evaluation-heading")
-                    .role(Role::Heading)
-                    .aria_level(4)
-                    .aria_label(locale.text("speaker-name-evaluation"))
-                    .child(locale.text("speaker-name-evaluation")),
-            )
-            .child(
-                div()
-                    .id("speaker-evaluation-status")
-                    .role(Role::Status)
-                    .aria_label(message.clone())
-                    .child(message),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .child(locale.text("use-a-labelled-json-file-with-recordings")),
-            )
-            .child(
-                crate::controls::action_row()
-                    .child(button(
-                        "evaluate-labelled-voices",
-                        locale.text("evaluate-labelled-voices").into(),
-                        Self::choose_voice_evaluation,
-                        cx,
-                    ))
-                    .when(
-                        panel
-                            .evaluation
-                            .as_ref()
-                            .is_some_and(|value| !matches!(value, Evaluation::Missing)),
-                        |actions| {
-                            actions.child(button(
-                                "clear-voice-evaluation",
-                                locale.text("clear-evaluation").into(),
-                                Self::clear_voice_evaluation,
-                                cx,
-                            ))
-                        },
-                    ),
-            )
-    }
-
-    fn choose_voice_evaluation(&mut self, cx: &mut Context<Self>) {
-        if self.loading || !self.settings_open {
-            return;
-        }
-        let locale = language(cx);
-        let choice = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(locale.text("choose-a-labelled-voice-dataset").into()),
-        });
-        self.loading = true;
-        self.status.clear();
-        cx.notify();
-        cx.spawn(async move |reader, cx| {
-            let result = match choice.await {
-                Ok(Ok(Some(paths))) => {
-                    if let Some(path) = paths.into_iter().next() {
-                        cx.background_spawn(async move {
-                            let report = evaluate_file(&path)?;
-                            profile_store()?
-                                .with_registry(|_| save_report(&report, &report_path()?))?;
-                            Ok(true)
-                        })
-                        .await
-                    } else {
-                        Ok(false)
-                    }
-                }
-                Ok(Ok(None)) => Ok(false),
-                _ => Err(io::Error::other("The voice dataset could not be opened.")),
-            };
-            _ = reader.update(cx, |reader, cx| {
-                reader.loading = false;
-                match result {
-                    Ok(true) => {
-                        reader.speakers.qualification.reset_review();
-                        reader.check_voice_evaluation(cx);
-                    }
-                    Ok(false) => {}
-                    Err(error) => {
-                        reader.status = locale.message(
-                            "could-not-evaluate-these-voices",
-                            &[("error", error.to_string())],
-                        );
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn clear_voice_evaluation(&mut self, cx: &mut Context<Self>) {
-        if self.loading || !self.settings_open {
-            return;
-        }
-        self.loading = true;
-        self.status.clear();
-        cx.notify();
-        cx.spawn(async move |reader, cx| {
-            let result = cx
-                .background_spawn(async {
-                    profile_store()?.with_registry(|_| match fs::remove_file(report_path()?) {
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                        result => result,
-                    })
-                })
-                .await;
-            _ = reader.update(cx, |reader, cx| {
-                reader.loading = false;
-                if result.is_ok() {
-                    reader.speakers.qualification.reset_review();
-                    reader.check_voice_evaluation(cx);
-                } else {
-                    reader.status = language(cx).text("could-not-clear-the-evaluation").into();
-                }
-                cx.notify();
             });
         })
         .detach();
@@ -506,26 +310,23 @@ impl Reader {
     pub(super) fn render_qualified_option(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = &self.speakers.qualification;
         let locale = language(cx);
-        div().flex().when(
-            matches!(panel.evaluation, Some(Evaluation::Ready(_))),
-            |row| {
-                row.child(button(
-                    "propose-qualified-voice-names",
-                    if panel.requested {
-                        locale.text("propose-evaluated-names-for-this-run")
-                    } else {
-                        locale.text("qualification-propose-evaluated-names-for-this-run")
-                    }
-                    .into(),
-                    |reader, cx| {
-                        let panel = &mut reader.speakers.qualification;
-                        panel.requested = !panel.requested;
-                        cx.notify();
-                    },
-                    cx,
-                ))
-            },
-        )
+        div().flex().when(panel.evaluation.is_some(), |row| {
+            row.child(button(
+                "propose-qualified-voice-names",
+                if panel.requested {
+                    locale.text("propose-evaluated-names-for-this-run")
+                } else {
+                    locale.text("qualification-propose-evaluated-names-for-this-run")
+                }
+                .into(),
+                |reader, cx| {
+                    let panel = &mut reader.speakers.qualification;
+                    panel.requested = !panel.requested;
+                    cx.notify();
+                },
+                cx,
+            ))
+        })
     }
 
     pub(super) fn render_qualified_review(&self, cx: &mut Context<Self>) -> impl IntoElement {
