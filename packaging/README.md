@@ -37,8 +37,9 @@ python3 packaging/build-whisper.py --backend cpu --output target/release/runtime
 Windows and x86-64 Linux setup download the Whisper CPU build from ggml.org.
 Unsloth publishes matched Whisper server and GGML builds for Vulkan and ROCm on
 both platforms and for CUDA on Linux. Windows uses ggml.org's CUDA CLI build.
-The Windows installer provisions the Visual C++ runtime required by the
-publisher binaries. The portable ZIP needs that runtime on the host.
+Each Windows package includes the matching Visual C++ runtime beside the
+desktop executable. Separate publisher tools may still need the system
+[Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
 
 ## Runtime updates
 

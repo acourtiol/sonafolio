@@ -66,6 +66,17 @@ try {
     New-Item -ItemType Directory -Path $app -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $release 'sonafolio-desktop.exe') -Destination $app
 
+    # MSIX cannot run Velopack's machine-wide prerequisite installer. Stage
+    # the release CRT from this native build runner's Visual Studio redist.
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    $vs = & $vswhere -latest -products '*' -property installationPath
+    if (!$vs) { throw 'Visual Studio redistributables are required.' }
+    $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\$Architecture\Microsoft.VC*.CRT\vcruntime140.dll" |
+        Sort-Object { [version]$_.VersionInfo.FileVersionRaw } -Descending | Select-Object -First 1
+    if (!$crt) { throw "Missing Visual C++ release CRT for $Architecture" }
+    Assert-NativeExecutable $crt.FullName
+    Copy-Item -Path "$($crt.DirectoryName)\*.dll" -Destination $app
+
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../assets/fonts/LICENSE-DejaVu.txt') -Destination $app
     Copy-Item -Path (Join-Path $PSScriptRoot '../../assets/brand/OFL-*.txt') -Destination $app
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\LICENSE') -Destination (Join-Path $app 'LICENSE')
