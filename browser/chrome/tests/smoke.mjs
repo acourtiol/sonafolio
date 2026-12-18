@@ -167,13 +167,21 @@ async function openMeetingPanel(targetId) {
     await cdp.call("Target.detachFromTarget", { sessionId: sourceSession });
   }
   const source = (await targets()).find(target => target.targetId === targetId);
+  // Chrome can list the unpacked extension before installing its action listener.
+  // Wait for that listener before sending the synthetic toolbar click.
+  const workerUrl = `chrome-extension://${id}/background.js`;
+  let worker;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    worker = (await targets()).find(t => t.type === "service_worker" && t.url === workerUrl);
+    if (worker) break;
+    await sleep(100);
+  }
+  assert.ok(worker, "The meeting extension worker is running");
+  const workerSession = await attach(worker.targetId);
+  await waitFor(workerSession, "Boolean(globalThis.chrome?.sidePanel && globalThis.chrome?.action?.onClicked?.hasListeners())", "extension toolbar listener");
   const tabs = (await cdp.call("Target.getTargets", { filter: [{ type: "tab", exclude: false }] })).targetInfos;
   const tab = tabs.find(tab => tab.url === source.url);
   await cdp.call("Extensions.triggerAction", { id, targetId: tab?.targetId ?? targetId });
-  const worker = (await targets()).find(target => target.url === `chrome-extension://${id}/background.js`);
-  assert.ok(worker, "The meeting extension worker is running");
-  const workerSession = await attach(worker.targetId);
-  await waitFor(workerSession, "Boolean(globalThis.chrome?.tabs?.query && globalThis.chrome?.sidePanel)", "extension service worker APIs");
   const panelUrl = `chrome-extension://${id}/`;
   for (let i = 0; i < 50; i++) {
     const path = await evaluate(workerSession, `(async () => {
