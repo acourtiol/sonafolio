@@ -49,13 +49,15 @@ jobs:
 
   build:
     needs: preflight
-    environment: ${{ (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.rehearse_release)) && 'google-oauth-release' || 'desktop-ci' }}
+    environment:
+      name: ${{ (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.rehearse_release)) && 'production' || 'desktop-ci' }}
+      deployment: false
     env:
       SONAFOLIO_GOOGLE_EXPECTED_CLIENT_ID: ${{ vars.SONAFOLIO_GOOGLE_EXPECTED_CLIENT_ID }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm, macos-15, ubuntu-26.04, ubuntu-26.04-arm]
+        os: [windows-latest, windows-11-arm, macos-26, ubuntu-26.04, ubuntu-26.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -311,6 +313,7 @@ jobs:
     name: Publish the verified installer set
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: release
+    environment: production
     runs-on: ubuntu-26.04
     permissions:
       contents: write
