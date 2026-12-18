@@ -36,9 +36,79 @@ pub(super) type MenuState = (
     bool,
 );
 actions!(sonafolio, [QuitApp]);
+pub(super) fn shortcut_label(label: &str, keys: &str) -> String {
+    let modifier = if cfg!(target_os = "macos") {
+        "⌘"
+    } else {
+        "Ctrl"
+    };
+    format!("{label}  ({modifier}+{keys})")
+}
+
 pub(super) fn bind(cx: &mut App) {
-    let mac = cfg!(target_os = "macos");
-    cx.bind_keys([
+    cx.bind_keys(bindings(cfg!(target_os = "macos")));
+}
+
+fn bindings(mac: bool) -> Vec<KeyBinding> {
+    let digits = if mac {
+        ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5"]
+    } else {
+        ["ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5"]
+    };
+    let mut keys = Vec::new();
+    for (key, cmd) in digits.into_iter().zip([Today, Agenda, Library]) {
+        keys.push(KeyBinding::new(key, cmd, Some("Notebook")));
+    }
+    for (i, key) in digits.into_iter().enumerate() {
+        keys.push(KeyBinding::new(
+            key,
+            companion::SelectTab(i),
+            Some("MeetingCompanion"),
+        ));
+    }
+    let recording = Some("RecordingControls || MeetingCompanion");
+    keys.extend([
+        KeyBinding::new(
+            if mac { "cmd-shift-p" } else { "ctrl-shift-p" },
+            PauseCapture,
+            recording,
+        ),
+        KeyBinding::new("f1", Guide, None),
+        KeyBinding::new(
+            if mac { "cmd-shift-i" } else { "ctrl-shift-i" },
+            Import,
+            Some("Notebook"),
+        ),
+        KeyBinding::new(
+            if mac { "cmd-shift-e" } else { "ctrl-shift-e" },
+            Export,
+            Some("Notebook"),
+        ),
+        KeyBinding::new(
+            if mac { "cmd-shift-k" } else { "ctrl-shift-k" },
+            Companion,
+            Some("Notebook"),
+        ),
+        KeyBinding::new(
+            if mac { "cmd-shift-r" } else { "ctrl-shift-r" },
+            Stop,
+            recording,
+        ),
+        KeyBinding::new(
+            if mac { "cmd-shift-a" } else { "alt-a" },
+            ToggleRecordingMicrophone,
+            recording,
+        ),
+        KeyBinding::new(
+            if mac { "cmd-d" } else { "ctrl-d" },
+            ToggleRecordingMicrophone,
+            Some("(RecordingControls || MeetingCompanion) && !TextInput && !MultilineTextInput"),
+        ),
+        KeyBinding::new(
+            if mac { "cmd-shift-m" } else { "ctrl-shift-m" },
+            ToggleRecordingMicrophone,
+            recording,
+        ),
         KeyBinding::new(if mac { "cmd-," } else { "ctrl-," }, Settings, None),
         KeyBinding::new(if mac { "cmd-q" } else { "ctrl-q" }, QuitApp, None),
         KeyBinding::new(
@@ -49,6 +119,7 @@ pub(super) fn bind(cx: &mut App) {
         KeyBinding::new(if mac { "cmd-m" } else { "ctrl-m" }, Minimize, None),
         KeyBinding::new(if mac { "ctrl-cmd-f" } else { "f11" }, Fullscreen, None),
     ]);
+    keys
 }
 impl Reader {
     fn menu_blocked(&self) -> bool {
@@ -82,7 +153,8 @@ impl Reader {
                     self.stop_recording(c)
                 }
             }
-            Companion => self.open_companion(c),
+            Companion if !self.chrome_owns_recording() => self.open_companion(c),
+            Companion => {}
             _ if self.menu_blocked() => {}
             Settings => {
                 if !self.settings_open {
@@ -97,6 +169,8 @@ impl Reader {
             Agenda => self.navigate(Destination::Agenda, c),
             Library => self.open_meetings(c),
             Record => self.navigate(Destination::Record, c),
+            Import if self.recording.busy_with_audio() => {}
+            Export if self.notebook.is_none() => {}
             Import => self.show_import_setup(c),
             Export => self.show_export(c),
             Diagnostics => {
@@ -234,6 +308,24 @@ impl Reader {
             .border_color(p.border);
         for (i, menu) in self.menus(c).into_iter().enumerate() {
             let focus = window.focused(c);
+            // Resolve shortcuts while focus is still in the underlying workspace.
+            let shortcuts: Vec<_> = menu
+                .items
+                .iter()
+                .map(|item| match item {
+                    Item::Action { action, .. } => window
+                        .highest_precedence_binding_for_action(action.as_ref())
+                        .map(|binding| {
+                            binding
+                                .keystrokes()
+                                .iter()
+                                .map(|key| key.display(c.platform_info().os).to_string())
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        }),
+                    _ => None,
+                })
+                .collect();
             bar = bar.child(
                 gpui_base::Popover::new(("menu", i))
                     .trigger_with(move |_, _, _| {
@@ -276,7 +368,16 @@ impl Reader {
                                         .text_color(if disabled { p.muted } else { p.text })
                                         .hover(|s| s.bg(p.selected))
                                         .focus_visible(|s| s.bg(p.selected))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_3()
                                         .child(name)
+                                        .when_some(shortcuts[j].clone(), |b, shortcut| {
+                                            b.child(
+                                                div().text_xs().text_color(p.muted).child(shortcut),
+                                            )
+                                        })
                                         .on_click(cx.listener(move |state, _, w, c| {
                                             state.dismiss(w, c);
                                             if let Some(handle) = &target {
@@ -292,5 +393,22 @@ impl Reader {
             );
         }
         Some(bar.into_any_element())
+    }
+}
+
+#[test]
+fn shortcuts_resolve_in_the_intended_windows() {
+    for mac in [true, false] {
+        let keys = bindings(mac);
+        let matches = |context: &str| {
+            let contexts = [gpui::KeyContext::parse(context).unwrap()];
+            keys.iter()
+                .filter(|key| key.predicate().is_none_or(|p| p.eval(&contexts)))
+                .filter(|key| key.action().as_any().is::<ToggleRecordingMicrophone>())
+                .count()
+        };
+        assert_eq!(matches("Notebook"), 0);
+        assert_eq!(matches("Notebook RecordingControls"), 3);
+        assert_eq!(matches("MeetingCompanion"), 3);
     }
 }

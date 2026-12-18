@@ -1918,15 +1918,6 @@ fn main() {
             ),
             KeyBinding::new(
                 if cfg!(target_os = "macos") {
-                    "cmd-shift-p"
-                } else {
-                    "ctrl-shift-p"
-                },
-                PauseCapture,
-                Some("RecordingControls"),
-            ),
-            KeyBinding::new(
-                if cfg!(target_os = "macos") {
                     "cmd-shift-l"
                 } else {
                     "ctrl-shift-l"
@@ -1971,15 +1962,6 @@ fn main() {
                 },
                 CopyTranscriptCitation,
                 Some("TranscriptReview && !TextInput"),
-            ),
-            KeyBinding::new(
-                if cfg!(target_os = "macos") {
-                    "cmd-shift-m"
-                } else {
-                    "ctrl-shift-m"
-                },
-                ToggleRecordingMicrophone,
-                Some("RecordingControls"),
             ),
             KeyBinding::new(
                 "enter",

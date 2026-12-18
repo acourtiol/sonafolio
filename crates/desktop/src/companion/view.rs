@@ -41,7 +41,7 @@ pub(super) struct CompanionWindow {
     reader: WeakEntity<Reader>,
     tab: Tab,
     tab_focus: [gpui::FocusHandle; 5],
-    capture_options: bool,
+    focus: gpui::FocusHandle,
     hidden: bool,
     expanded_size: Option<gpui::Size<gpui::Pixels>>,
     #[cfg(target_os = "macos")]
@@ -375,7 +375,9 @@ impl Reader {
                     if let Some(entity) = reader.upgrade() {
                         cx.observe(&entity, |_, _, cx| cx.notify()).detach();
                     }
-                    Self::new_companion_window(reader, initial_tab, cx)
+                    let view = Self::new_companion_window(reader, initial_tab, cx);
+                    window.focus(&view.focus, cx);
+                    view
                 })
             },
         );
@@ -432,7 +434,7 @@ impl Reader {
             reader,
             tab,
             tab_focus: std::array::from_fn(|_| cx.focus_handle()),
-            capture_options: false,
+            focus: cx.focus_handle(),
             hidden: false,
             expanded_size: None,
             #[cfg(target_os = "macos")]
@@ -462,7 +464,7 @@ impl CompanionWindow {
         if hidden == self.hidden {
             return;
         }
-        self.capture_options = false;
+        window.focus(&self.focus, cx);
         if hidden {
             self.hidden = true;
             self.collapse(window);
@@ -568,7 +570,7 @@ impl CompanionWindow {
                 Self::action_button("companion-mute", label, cx, |view, _, cx| {
                     let _ = view.reader.update(cx, Reader::toggle_recording_microphone);
                 }),
-                label.into(),
+                crate::menus::shortcut_label(label, "Shift+M"),
                 cx,
             )
             .disabled(progress.microphone_mute_pending)
@@ -613,6 +615,44 @@ impl Render for CompanionWindow {
             .flex_col()
             .gap_2()
             .p_3()
+            .track_focus(&self.focus)
+            .key_context("MeetingCompanion")
+            .on_action(
+                cx.listener(|v, _: &crate::ToggleRecordingMicrophone, _, c| {
+                    let _ = v.reader.update(c, Reader::toggle_recording_microphone);
+                }),
+            )
+            .on_action(cx.listener(|v, _: &crate::PauseCapture, _, c| {
+                let _ = v.reader.update(c, Reader::pause_or_resume);
+            }))
+            .on_action(cx.listener(|v, cmd: &crate::menus::Command, w, c| {
+                if *cmd == crate::menus::Command::Stop {
+                    let _ = v.reader.update(c, |reader, c| {
+                        if reader.recording.has_recording_controls() {
+                            reader.stop_from_companion(c);
+                        }
+                    });
+                } else if matches!(
+                    cmd,
+                    crate::menus::Command::Guide
+                        | crate::menus::Command::Minimize
+                        | crate::menus::Command::Fullscreen
+                ) {
+                    let _ = v
+                        .reader
+                        .update(c, |reader, c| reader.menu_command(cmd, w, c));
+                } else {
+                    c.propagate();
+                }
+            }))
+            .on_action(cx.listener(|v, action: &super::SelectTab, w, c| {
+                if !v.hidden
+                    && let Some(tab) = ui::definition().tabs.get(action.0)
+                {
+                    v.select(tab.id, c);
+                    w.focus(&v.tab_focus[action.0], c);
+                }
+            }))
             .when(!transparent, |panel| panel.bg(p.background))
             .text_color(p.text);
         let Some(reader) = self.reader.upgrade() else {
@@ -807,6 +847,9 @@ impl Render for CompanionWindow {
         }
         let mut controls = div().flex().flex_wrap().items_center().gap_2();
         if live {
+            if let Some(progress) = &progress {
+                controls = controls.child(Self::microphone_control(progress, l, cx));
+            }
             let paused = phase == Some(Phase::Paused);
             let pause_label = l.text(if paused { "resume" } else { "pause" });
             let stop_label = l.text("stop-and-save");
@@ -815,14 +858,14 @@ impl Render for CompanionWindow {
                     Self::action_button("companion-pause", pause_label, cx, |v, _, c| {
                         let _ = v.reader.update(c, Reader::pause_or_resume);
                     }),
-                    pause_label.into(),
+                    crate::menus::shortcut_label(pause_label, "Shift+P"),
                     cx,
                 ))
                 .child(MediaIcon::Stop.render(
                     Self::action_button("companion-stop", stop_label, cx, |v, _, c| {
                         let _ = v.reader.update(c, Reader::stop_from_companion);
                     }),
-                    stop_label.into(),
+                    crate::menus::shortcut_label(stop_label, "Shift+R"),
                     cx,
                 ));
         } else if saved {
@@ -868,41 +911,22 @@ impl Render for CompanionWindow {
                 .child(privacy_label),
             );
         }
-        let mut options = None;
-        if self.hidden && live {
-            if let Some(progress) = &progress {
-                controls = controls.child(Self::microphone_control(progress, l, cx));
-            }
-        } else if live {
+        if live && !self.hidden {
+            let label = l.text("advanced-recording-settings");
             controls = controls.child(
-                Self::action(
-                    "companion-capture-options",
-                    l.text("source-options"),
+                Self::action_button(
+                    "companion-open-capture-details",
+                    label,
                     cx,
                     |view, _, cx| {
-                        view.capture_options = !view.capture_options;
-                        cx.notify();
+                        let _ = view.reader.update(cx, Reader::show_recording_details);
                     },
                 )
-                .aria_expanded(self.capture_options),
+                .size(px(36.))
+                .justify_center()
+                .child(glyph(crate::workspace::icon!("settings"), 17., p.text))
+                .tooltip(move |_, c| c.new(|_| crate::workspace::Tooltip(label.into())).into()),
             );
-            if self.capture_options {
-                let mut options_row = div().flex().flex_wrap().items_center().gap_2();
-                if let Some(progress) = &progress {
-                    options_row = options_row.child(Self::microphone_control(progress, l, cx));
-                }
-                if !self.hidden {
-                    options_row = options_row.child(Self::action(
-                        "companion-open-capture-details",
-                        l.text("advanced-recording-settings"),
-                        cx,
-                        |view, _, cx| {
-                            let _ = view.reader.update(cx, Reader::show_recording_details);
-                        },
-                    ));
-                }
-                options = Some(options_row);
-            }
         }
         if let Some(progress) = &progress {
             if progress.low_disk_space {
@@ -939,7 +963,6 @@ impl Render for CompanionWindow {
         panel = panel.child(
             header
                 .child(controls)
-                .children(options)
                 .children(alerts)
                 .children(meters)
                 .p_3()
@@ -970,8 +993,10 @@ impl Render for CompanionWindow {
                 Language::FRENCH => definition.label.fr.as_str(),
                 _ => l.text(tab.label()),
             };
-            let tooltip = label.to_owned();
-            let narrow = window.viewport_size().width < px(380.);
+            let tooltip = crate::menus::shortcut_label(label, &(i + 1).to_string());
+            let width = window.viewport_size().width;
+            let show_label = width >= px(if l == Language::ENGLISH { 410. } else { 516. })
+                || (tab == self.tab && width >= px(310.));
             tabs = tabs.child(
                 Self::action_button(tab.label(), label, cx, move |v, _, c| v.select(tab, c))
                     .role(gpui::Role::Tab)
@@ -1000,12 +1025,13 @@ impl Render for CompanionWindow {
                     .tooltip(move |_, c| {
                         c.new(|_| crate::workspace::Tooltip(tooltip.clone())).into()
                     })
-                    .when(narrow, |b| {
-                        b.flex_1()
-                            .child(glyph(ui::icon(&definition.icon), 16., p.accent))
-                    })
-                    .when(!narrow, |b| {
-                        b.child(div().truncate().child(label.to_owned()))
+                    .child(glyph(
+                        ui::icon(&definition.icon),
+                        16.,
+                        if tab == self.tab { p.accent } else { p.muted },
+                    ))
+                    .when(show_label, |b| {
+                        b.child(div().min_w_0().truncate().child(label.to_owned()))
                     })
                     .font_weight(if tab == self.tab {
                         gpui::FontWeight::SEMIBOLD

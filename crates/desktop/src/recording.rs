@@ -190,7 +190,7 @@ pub(super) struct RecordingPanel {
     transcription_cancelled: bool,
     pub(super) teams_slides: crate::teams_slides::TeamsSlidesPanel,
     pub(super) speaker_cues: crate::live_speakers::SpeakerCuePanel,
-    microphone_change: Option<Task<()>>,
+    pub(super) microphone_change: Option<Task<()>>,
     moment_text: Option<Entity<MultilineTextInput>>,
     more_markers: bool,
     notepad: Option<notepad::CapturePad>,
@@ -1328,7 +1328,10 @@ impl RecordingPanel {
                 } else {
                     buttons = buttons.child(media_action(
                         "capture-mute-mic",
-                        microphone_button(progress.microphone_muted, locale),
+                        crate::menus::shortcut_label(
+                            microphone_button(progress.microphone_muted, locale),
+                            "Shift+M",
+                        ),
                         MediaIcon::microphone(progress.microphone_muted),
                         Reader::toggle_recording_microphone,
                         cx,

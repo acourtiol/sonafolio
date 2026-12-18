@@ -25,6 +25,10 @@ pub(crate) mod transcript;
 pub(crate) mod ui;
 mod view;
 
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(no_json)]
+pub(super) struct SelectTab(pub usize);
+
 type Message = (Envelope, Instant, mpsc::SyncSender<Value>);
 
 pub(super) fn listen() -> (Option<desktop_ipc::Service>, mpsc::Receiver<Message>) {

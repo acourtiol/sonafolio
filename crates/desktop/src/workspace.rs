@@ -389,6 +389,27 @@ impl Destination {
 }
 
 impl Reader {
+    fn quick_microphone(&self, cx: &mut Context<Self>) -> Option<gpui_base::Button> {
+        if self.recording.visible || !self.recording.has_recording_controls() {
+            return None;
+        }
+        let progress = self.recording.active.as_ref()?.progress();
+        let label =
+            crate::recording_indicator::microphone_button(progress.microphone_muted, language(cx));
+        Some(
+            media_action(
+                "quick-microphone",
+                crate::menus::shortcut_label(label, "Shift+M"),
+                MediaIcon::microphone(progress.microphone_muted),
+                Reader::toggle_recording_microphone,
+                cx,
+            )
+            .disabled(
+                progress.microphone_mute_pending || self.recording.microphone_change.is_some(),
+            ),
+        )
+    }
+
     pub(super) fn select_notebook_tab(&mut self, tab: NotebookTab, cx: &mut Context<Self>) {
         if self.notebook_tab == NotebookTab::People && tab != NotebookTab::People {
             self.leave_people();
@@ -498,7 +519,11 @@ impl Reader {
                     && !self.nav_menu_open
                     && (!self.recording.busy_with_audio() || self.recording.live_recording()),
                 |header| {
-                    let label = Destination::Record.title(l);
+                    let label = if self.recording.live_recording() {
+                        l.text("return-to-recording")
+                    } else {
+                        Destination::Record.title(l)
+                    };
                     header.child(div().flex_1()).child(
                         action(
                             "mobile-record",
@@ -521,6 +546,7 @@ impl Reader {
                     )
                 },
             )
+            .children(self.quick_microphone(cx))
             .when(can_navigate, |s| {
                 s.child(
                     action(
@@ -744,8 +770,12 @@ impl Reader {
                     );
                 }
             }
-            let label = d.title(l);
             let is_record = d == Destination::Record;
+            let label = if is_record && self.recording.live_recording() {
+                l.text("return-to-recording")
+            } else {
+                d.title(l)
+            };
             let current = active == d && can_navigate;
             let available = can_navigate
                 && (d != Destination::Record
@@ -768,6 +798,9 @@ impl Reader {
                     },
                 ))
                 .when(!compact, |s| s.child(div().flex_1().min_w_0().child(label)));
+            if is_record && let Some(mic) = self.quick_microphone(cx) {
+                rail = rail.child(div().flex().justify_center().mb_1().child(mic));
+            }
             if available {
                 rail = rail.child(
                     action(
