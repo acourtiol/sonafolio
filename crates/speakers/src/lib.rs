@@ -1,6 +1,7 @@
 //! Runs local speaker analysis in an isolated helper process.
 
 mod backend;
+mod consolidation;
 mod live_voice;
 pub mod profiles;
 pub mod qualification;
@@ -346,7 +347,21 @@ impl LocalSpeakers {
         progress: impl FnMut(u8),
     ) -> io::Result<Analysis> {
         match self.run(audio, Job::Analyze { count }, cancelled, progress)? {
-            Response::Analysis(analysis) => Ok(analysis),
+            Response::Analysis(mut analysis) => {
+                if count.is_none()
+                    && let Some(samples) = consolidation::samples(&analysis)
+                {
+                    match self.embed_many(audio, samples, cancelled) {
+                        Ok(vectors) => consolidation::consolidate(&mut analysis, &vectors),
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                            return Err(error);
+                        }
+                        // A failed second pass must not discard the original detection.
+                        Err(_) => {}
+                    }
+                }
+                Ok(analysis)
+            }
             _ => Err(invalid("Expected a speaker analysis result.")),
         }
     }
