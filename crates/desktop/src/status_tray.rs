@@ -51,6 +51,10 @@ mod native {
             // muda lends an NSMenu owned by menu. It stays alive in Self.
             let native = unsafe { &*menu.ns_menu().cast::<objc2_app_kit::NSMenu>() };
             item.setMenu(Some(native));
+            // AppKit routes secondary clicks to the button's contextual menu.
+            // SAFETY: both references use the same live NSMenu on the main thread.
+            unsafe { button.setMenu(Some(native)) };
+
             Ok(Self {
                 item,
                 button,
@@ -78,6 +82,8 @@ mod native {
     #[cfg(target_os = "macos")]
     impl Drop for TrayIcon {
         fn drop(&mut self) {
+            // SAFETY: detach both menus before dropping the owning Menu.
+            unsafe { self.button.setMenu(None) };
             self.item.setMenu(None);
             objc2_app_kit::NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
         }
@@ -116,7 +122,7 @@ mod native {
                 let (phase, _, locale, _) =
                     self.state.unwrap_or((None, None, Language::ENGLISH, None));
                 self._icon
-                    .set_tooltip(Some(format!("Sonafolio · {}", phase_label(phase, locale))))
+                    .set_tooltip(Some(format!("Sonafolio: {}", phase_label(phase, locale))))
                     .is_ok()
             }
             #[cfg(not(windows))]
@@ -127,7 +133,7 @@ mod native {
 
         pub fn new() -> Result<Self, String> {
             let status =
-                MenuItem::with_id("sonafolio.tray.status", "Sonafolio · Ready", false, None);
+                MenuItem::with_id("sonafolio.tray.status", "Sonafolio: Ready", false, None);
             let open = MenuItem::with_id(OPEN, "Open Sonafolio", true, None);
             let companion = MenuItem::with_id(COMPANION, "Meeting companion", true, None);
             let start = MenuItem::with_id(START, "Start recording", true, None);
@@ -193,10 +199,10 @@ mod native {
             let previous_phase = self.state.map(|(phase, _, _, _)| phase);
             self.state = Some((phase, muted, locale, elapsed));
             let clock = elapsed
-                .map(|s| format!(" · {}:{:02}", s / 60, s % 60))
+                .map(|s| format!(", {}:{:02}", s / 60, s % 60))
                 .unwrap_or_default();
             self.status
-                .set_text(format!("Sonafolio · {}{clock}", phase_label(phase, locale)));
+                .set_text(format!("Sonafolio: {}{clock}", phase_label(phase, locale)));
             if previous.is_some_and(|(p, m, l, _)| (p, m, l) == (phase, muted, locale)) {
                 return;
             }
@@ -227,7 +233,7 @@ mod native {
             self.stop
                 .set_enabled(action_allowed(TrayAction::Stop, phase));
 
-            let tooltip = format!("Sonafolio · {}", phase_label(phase, locale));
+            let tooltip = format!("Sonafolio: {}", phase_label(phase, locale));
             #[cfg(target_os = "macos")]
             {
                 self._icon
