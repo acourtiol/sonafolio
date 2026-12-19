@@ -441,7 +441,7 @@ impl SessionWriter {
         let title = title.unwrap_or_else(|| {
             let local = started.to_offset(clock_metadata.offset);
             format!(
-                "Recording · {} {:02}:{:02}",
+                "Recording {} {:02}:{:02}",
                 local.date(),
                 local.hour(),
                 local.minute()

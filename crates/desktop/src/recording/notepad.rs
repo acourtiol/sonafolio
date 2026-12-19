@@ -309,12 +309,20 @@ fn is_generated_recording_title(
         return false;
     };
     let local = started.with_timezone(&offset);
-    let regular = format!("Recording · {}", local.format("%Y-%m-%d %H:%M"));
+    // Older versions separated the date with a middle dot. Check the original
+    // spelling without modifying a title the user may have chosen.
+    let Some(date) = title
+        .strip_prefix("Recording · ")
+        .or_else(|| title.strip_prefix("Recording "))
+    else {
+        return false;
+    };
+    let regular = local.format("%Y-%m-%d %H:%M").to_string();
     let recovered_title = format!(
-        "Recording · {} UTC",
+        "{} UTC",
         started.with_timezone(&chrono::Utc).format("%Y-%m-%d %H:%M")
     );
-    title == regular || (recovered && title == recovered_title)
+    date == regular || (recovered && date == recovered_title)
 }
 
 impl Drop for CapturePad {
@@ -626,23 +634,6 @@ mod tests {
             60,
             false
         ));
-        assert!(!is_generated_recording_title(
-            id, "Planning", start, 60, false
-        ));
-        assert!(!is_generated_recording_title(
-            "calendar-import",
-            "Recording · 2026-12-03 10:00",
-            start,
-            60,
-            false
-        ));
-        assert!(!is_generated_recording_title(
-            id,
-            "Recording · 2026-12-03 09:00 UTC",
-            start,
-            60,
-            false
-        ));
         assert!(is_generated_recording_title(
             id,
             "Recording · 2026-12-03 09:00 UTC",
@@ -650,9 +641,40 @@ mod tests {
             60,
             true
         ));
+        assert!(is_generated_recording_title(
+            id,
+            "Recording 2026-12-03 10:00",
+            start,
+            60,
+            false
+        ));
+        assert!(!is_generated_recording_title(
+            id, "Planning", start, 60, false
+        ));
+        assert!(!is_generated_recording_title(
+            "calendar-import",
+            "Recording 2026-12-03 10:00",
+            start,
+            60,
+            false
+        ));
         assert!(!is_generated_recording_title(
             id,
-            "Recording · 2026-12-03 10:00",
+            "Recording 2026-12-03 09:00 UTC",
+            start,
+            60,
+            false
+        ));
+        assert!(is_generated_recording_title(
+            id,
+            "Recording 2026-12-03 09:00 UTC",
+            start,
+            60,
+            true
+        ));
+        assert!(!is_generated_recording_title(
+            id,
+            "Recording 2026-12-03 10:00",
             None,
             60,
             false

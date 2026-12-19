@@ -631,7 +631,7 @@ fn rebuild_stage(
 
     let source_meta = stage.join("meta.json");
     let metadata: Value = read_optional_json(&source_meta)?.unwrap_or_else(|| {
-        json!({"schemaVersion":2,"title":format!("Recording · {} {:02}:{:02} UTC", start.date(), start.hour(), start.minute()),"medium":"Other","matterIds":[]})
+        json!({"schemaVersion":2,"title":format!("Recording {} {:02}:{:02} UTC", start.date(), start.hour(), start.minute()),"medium":"Other","matterIds":[]})
     });
     let meta: Meta = serde_json::from_value(metadata.clone()).map_err(io::Error::other)?;
     let title = if meta.title.is_empty() {
