@@ -20,6 +20,11 @@ try {
         <div class="install-actions">
           <a class="button" href="/docs/install/">Set up recording</a>
         </div>
+        <aside class="install-notice" aria-label="Installation warnings">
+          <p>Apple hasn’t notarized Sonafolio. Windows lists the installer’s publisher as unknown. Check the download before you open it.</p>
+          <a href="/docs/install/#macos">Mac opening instructions</a>
+          <a href="/docs/install/#windows">Windows security prompts</a>
+        </aside>
         {desktopRelease.available ? (
           <details class="download-panel">
             <summary class="download-heading">
@@ -107,6 +112,15 @@ try {
   if (setup && list) {
     preferredInstaller(navigator, list.querySelector('[data-format="appimage"]') !== null).then(format => {
       if (!format) return;
+      const note = document.querySelector(".install-notice p");
+      if (note && format !== "dmg" && !format.startsWith("exe")) {
+        note.textContent = "Installing on another computer? Check the first-launch instructions for Mac and Windows.";
+      }
+      if (note && format === "dmg") {
+        note.textContent = "Apple hasn’t notarized Sonafolio. Your Mac may block the first launch or ask for recording permissions again after an update.";
+      } else if (note && format.startsWith("exe")) {
+        note.textContent = "The Windows installer is unsigned. SmartScreen may show “Windows protected your PC” when you open it.";
+      }
       const link = list.querySelector<HTMLAnchorElement>(`[data-format="${format}"]`);
       const linux = format === "linux" || format === "linux-arm64";
       const suffix = format === "linux-arm64" ? "-arm64" : "";

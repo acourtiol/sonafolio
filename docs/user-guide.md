@@ -6,9 +6,9 @@ For installation, first-launch prompts, and platform-specific requirements, see 
 
 Choose **New recording** to create a private notepad, add a title, check the selected audio source, and start recording. Give Sonafolio access to your microphone or system audio when your operating system asks.
 
-After setup, Sonafolio downloads recommended tools and models for this computer. This can take several gigabytes. Check progress and retry downloads in **Settings → Downloads**. Automatic mode also fills in missing recommendations after an upgrade when the app is idle. You can still open recording setup while downloads run. Choose **Advanced options** to review individual downloads, languages, and recording sources. The **Test microphone** check shows input levels and does not save audio.
+After setup, Sonafolio downloads recommended tools and models for this computer. This can take several gigabytes. Check progress and retry downloads in **Settings → Downloads**. Automatic mode also fills in missing recommendations after an upgrade when the app is idle. You can still open recording setup while downloads run. In 1.2.1, open **Advanced options** to review the files and audio source. If your setup screen shows **Download details** and **Which audio will I record?**, use those controls instead. The **Test microphone** check shows input levels and does not save audio.
 
-Choose **Transcription language** in recording setup or advanced onboarding. Use **Detect language** when the language is uncertain or the meeting switches languages. For a fixed language, Sonafolio selects a compatible model. Whisper Large-v3 and Turbo offer up to 100 languages. Parakeet detects speech automatically within its 25-language coverage.
+Choose **Transcription language** in recording setup or during first use. Choose automatic detection if the meeting switches languages. For a fixed language, Sonafolio selects a compatible model. Whisper Large-v3 and Turbo offer up to 100 languages. Parakeet detects speech automatically within its 25-language coverage.
 
 Use **Output language** in the assistant panel to choose the language of a summary or recap. **Follow transcript language** is the default. Writing quality depends on the selected assistant model and language.
 
@@ -30,7 +30,7 @@ After saving, **Notes** shows your private notes alongside decisions, actions an
 | Ctrl+Shift+P | Pause or resume capture |
 | Ctrl+Shift+L | Collapse or expand the sidebar on a wide window |
 
-Additional shortcuts in the upcoming desktop version 1.2
+Additional shortcuts in version 1.2 and later
 
 | Shortcut | Action |
 | --- | --- |

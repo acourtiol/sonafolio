@@ -290,8 +290,9 @@ figcaption {
 
   .hero-copy { display: contents; }
   .hero { row-gap: 0; }
-  .hero-preview { grid-row: 4; margin-top: 2rem; }
-  .hero .download-panel, .hero .release-fallback { grid-row: 5; }
+  .hero .install-notice { grid-row: 4; }
+  .hero-preview { grid-row: 5; margin-top: 2rem; }
+  .hero .download-panel, .hero .release-fallback { grid-row: 6; }
   .hero-preview { max-width: 44rem; }
   .calendar .screenshot { max-width: 35rem; }
 }
@@ -327,5 +328,8 @@ figcaption {
   to { opacity: 1; transform: none; }
 }
 
+.install-notice { font-size: .9rem; line-height: 1.5; color: var(--muted); margin-block: .85rem; max-width: 55ch; }
+.install-notice p { margin: 0 0 .25rem; }
+.install-notice a { display: inline-block; margin-inline-end: .85rem; padding-block: .2rem; }
 .install-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1rem; }
 .download-options .linux-option { order: -1; }
