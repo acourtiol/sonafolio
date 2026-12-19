@@ -64,6 +64,10 @@ def main():
         if release_version == "1.2.1":
             highlights = ("On Mac, automatic calendar refreshes and Drive backups now pause if Keychain needs your approval. "
                           "To resume calendar sync, open Agenda and choose Refresh calendar.\n\n")
+        if release_version == "1.2.2":
+            highlights = ("Choose how quickly you want words to appear during a call and review download sizes before setup. "
+                          "French controls now wrap in narrow windows. On Apple silicon, automatic setup downloads Whisper Metal only. "
+                          "Right-click the Mac menu bar icon to open recording controls or quit Sonafolio.\n\n")
         notes = (highlights + "If you use 1.1.2 or earlier, install this version manually once. "
                  "Choose the Apple silicon DMG, the Windows Setup executable for your processor, or the Linux AppImage. "
                  f"[Installation and first-launch instructions](https://github.com/{repo}/blob/{tag}/docs/install.md).\n\n"
