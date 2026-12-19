@@ -85,7 +85,7 @@ export function meetingCue(showIndicator, includeHints, modeLabel, includeSpeake
   if (showIndicator && !badge) {
     badge = document.createElement("div");
     badge.id = "sonafolio-capture-indicator";
-    badge.textContent = "Sonafolio · " + modeLabel;
+    badge.textContent = "Sonafolio — " + modeLabel;
     badge.setAttribute("role", "status");
     Object.assign(badge.style, {
       position: "fixed", top: "8px", right: "8px", zIndex: "2147483647",
@@ -174,5 +174,5 @@ export function meetingCue(showIndicator, includeHints, modeLabel, includeSpeake
   const meetingMuted = microphone.length === 1 ? microphone[0] : undefined;
   if (meetingMuted) hints.push("Microphone appears muted / Micro coupé");
   if (labels.some(label => /stop presenting|stop sharing|arrêter la présentation|arrêter le partage/i.test(label))) hints.push("Presentation controls visible / Présentation visible");
-  return { inCall, meetingMuted, hint: hints.join(" · ").slice(0, 180) || null, speaker };
+  return { inCall, meetingMuted, hint: hints.join(", ").slice(0, 180) || null, speaker };
 }

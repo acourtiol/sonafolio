@@ -23,7 +23,12 @@ header p { margin: .15rem 0; }
 .media-control .action-icon { width: 1.3rem; height: 1.3rem; margin: 0; }
 .media-control:has(> .action-icon) .media-label { display: none; }
 button, select, input, textarea { font: inherit; }
-button { min-height: 2.25rem; padding: .4rem .65rem; cursor: pointer; }
+button { min-height: 2.25rem; max-width: 100%; padding: .4rem .65rem; cursor: pointer; font-size: .875rem; font-weight: 550; line-height: 1.35; overflow-wrap: anywhere; }
+#setup-actions, #start-form, #start-form > *, .header-actions > *, .row > * { min-width: 0; max-width: 100%; }
+#capture-input-status, #caption-status, #summary-status { white-space: pre-line; overflow-wrap: anywhere; }
+#capture-input-status { padding-block-start: .45rem; border-top: 1px solid var(--line); line-height: 1.55; }
+#elapsed { font-size: 1rem; font-weight: 650; }
+#source-name { font-size: .8125rem; overflow-wrap: anywhere; }
 button:disabled { cursor: default; }
 :focus-visible { outline: 3px solid var(--action); outline-offset: 2px; }
 #setup, [role=tabpanel], #slides, #cues { padding: .9rem 1rem; }
@@ -34,7 +39,7 @@ button:disabled { cursor: default; }
 #setup-actions { gap: .45rem; }
 #setup p:empty { display: none; }
 :is(#setup-status, #note-status, #answer-status):empty { margin-block: 0; }
-#start-form { display: grid; gap: .45rem; }
+#start-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; }
 #start-form > * { margin-block: .1rem; }
 #start-form label { font-weight: 650; }
 #start-form select { width: 100%; }
@@ -64,7 +69,9 @@ button:disabled { cursor: default; }
   header:has(#controls:not([hidden])) .header-actions { position: sticky; bottom: 0; background: var(--sidebar, var(--canvas)); }
 }
 #transcript { list-style: none; padding: 0 .2rem 0 0; max-height: 57vh; overflow-y: auto; overscroll-behavior: contain; margin: .3rem 0; }
-#transcript li { padding: .45rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.transcript-heading { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: .25rem .75rem; margin-block-end: .25rem; font-size: .875rem; }
+.transcript-heading strong { font-weight: 650; min-width: 0; }
+#transcript li { font-size: .9375rem; line-height: 1.55; padding: .65rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 #transcript time, #caption-status { color: var(--muted); font-size: .86rem; }
 #recap, #answer { padding-inline-start: 1.15rem; }
 #recap li, #answer li { margin-block: .55rem; overflow-wrap: anywhere; }

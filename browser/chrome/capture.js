@@ -10,7 +10,7 @@ function localized(pair) {
 }
 if (french && document.documentElement) {
   document.documentElement.lang = "fr";
-  document.title = "Sonafolio · Onglet de réunion";
+  document.title = "Sonafolio — Onglet de réunion";
   for (const element of document.querySelectorAll("[data-fr]")) element.textContent = element.dataset.fr;
   ui.preview.setAttribute("aria-label", "Aperçu de la présentation");
 }

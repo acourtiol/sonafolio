@@ -439,12 +439,12 @@ async function poll() {
         listening: tr("Listening", "En écoute"),
         waiting: tr("Waiting for audio", "En attente de son"),
       })[state] ?? tr("Unknown", "Inconnu");
-      const message = tr("Microphone", "Micro") + " · " + label(states[0])
-        + "  |  " + tr("Meeting audio", "Son de la réunion") + " · " + label(states[1])
-        + (states[1] === "quiet" && mediaActive && captureMode !== "slides" && phase === "recording"
-          ? tr(". Can you hear the meeting? Check tab playback.", ". Entendez-vous la réunion ? Vérifiez le son de l’onglet.")
-          : "");
-      if (audio.textContent !== message) audio.textContent = message;
+      const mic = tr("Microphone: ", "Micro : ") + label(states[0]);
+      const meeting = tr("Meeting audio: ", "Son de la réunion : ") + label(states[1]);
+      const hint = states[1] === "quiet" && mediaActive && captureMode !== "slides" && phase === "recording"
+        ? tr("Can you hear the meeting? Check tab playback.", "Entendez-vous la réunion ? Vérifiez le son de l’onglet.")
+        : "";
+      updateText(audio, [mic, meeting, hint].filter(Boolean).join("\n"));
     }
     if (phase === "saved" || phase === "saving") {
       updateRecordingStatus(phase === "saved" ? tr("Recording saved", "Enregistrement sauvegardé") : tr("Saving…", "Enregistrement…"));
@@ -463,7 +463,7 @@ async function poll() {
     disableUnavailableTabs(false);
     updateRecordingStatus(phase === "paused" ? tr("Paused", "En pause") : tr("Recording", "Enregistrement"), reply.elapsed);
     const captionStatus = reply.captionsFellBehind ? "live-captions-fell-behind" : reply.captionStatus;
-    updateText(ui["caption-status"], [status(captionStatus), status(reply.speakerStatus)].filter(Boolean).join(" · "));
+    updateText(ui["caption-status"], [status(captionStatus), status(reply.speakerStatus)].filter(Boolean).join("\n"));
     ui.prep.textContent = reply.prep || tr("Choose a meeting in Agenda to see its preparation.", "Choisissez une réunion dans l’ordre du jour.");
     cursor = reply.cursor;
     appendTranscript(reply.rows, reply.speakerSpans, reply.micName);
@@ -533,8 +533,13 @@ function appendTranscript(rows, spans = [], micName = null) {
       ? micName === null ? tr("Microphone", "Micro") : micName || tr("You", "Vous")
       : typeof row.speaker === "number" ? tr("Person ", "Personne ") + row.speaker
         : row.speaker || tr("Meeting", "Réunion");
-    label.textContent = clock(row.starts[0]) + " · " + speaker;
-    entry.append(label, document.createElement("br"), document.createTextNode(row.text));
+    label.textContent = clock(row.starts[0]);
+    const heading = document.createElement("div");
+    heading.className = "transcript-heading";
+    const name = document.createElement("strong");
+    name.textContent = speaker;
+    heading.append(name, label);
+    entry.append(heading, document.createTextNode(row.text));
     for (const at of row.starts) {
       if (!transcriptAnchors.has(at)) transcriptAnchors.set(at, entry);
     }
@@ -592,7 +597,7 @@ function renderAssistant(reply, captionStatus) {
   const captionWarning = ["capture-deferred", "caption-gaps", "live-captions-fell-behind"].includes(captionStatus)
     ? status(captionStatus) : "";
   updateText(ui["summary-status"], [time, status(reply.ai || (!time ? "waiting" : "")),
-    captionWarning].filter(Boolean).join(" · "));
+    captionWarning].filter(Boolean).join("\n"));
   if (reply.ai || reply.answered || reply.question) questionPending = !!reply.question || reply.ai === "companion-thinking";
   updateText(ui["answer-status"], status(reply.ai || answerStatus)
     || (reply.answered && !reply.answer.length ? tr("The captured speech does not answer this question.", "La transcription disponible ne permet pas de répondre.") : ""));
