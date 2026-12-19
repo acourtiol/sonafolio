@@ -29,7 +29,7 @@ impl MinutesReview {
                 if !self.preview.summary.is_empty() {
                     self.preview.summary.push_str("\n\n")
                 }
-                self.preview.summary.push_str(&format!("{name} · {url}"));
+                self.preview.summary.push_str(&format!("{name}, {url}"));
             }
         }
     }
@@ -68,7 +68,7 @@ impl MinutesReview {
         for (i, (name, _, checked)) in self.links.iter().enumerate() {
             panel = panel.child(crate::controls::checkbox(
                 ("minutes-drive", i),
-                format!("Drive · {name}"),
+                format!("{name} (Drive)"),
                 *checked,
                 move |r, c| {
                     if let Some(link) = r
@@ -169,7 +169,7 @@ impl MinutesReview {
             let id = entry.id.clone();
             panel = panel.child(crate::controls::checkbox(
                 ("minutes-moment", i),
-                format!("{} · {}", elapsed_stamp(entry.elapsed_ms), entry.text),
+                format!("{}, {}", elapsed_stamp(entry.elapsed_ms), entry.text),
                 self.selection.moments.contains(&id),
                 move |r, cx| r.update_minutes(cx, |s| toggle(&mut s.moments, &id)),
                 cx,
@@ -186,7 +186,7 @@ impl MinutesReview {
             panel = panel.child(crate::controls::checkbox(
                 ("minutes-slide", i),
                 format!(
-                    "{} · {}",
+                    "{}, {}",
                     l.text("slide-text-2"),
                     elapsed_stamp(slide.elapsed_ms)
                 ),
@@ -223,7 +223,7 @@ impl MinutesReview {
                 quotes = quotes.child(crate::controls::checkbox(
                     ("minutes-quote", i),
                     format!(
-                        "{} · {} · {} · “{excerpt}”",
+                        "{}, {}, {}, “{excerpt}”",
                         l.text("transcript-quote"),
                         elapsed_stamp(row.start_ms),
                         row.label,
@@ -272,7 +272,7 @@ impl MinutesReview {
                             palette.warning
                         })
                         .child(format!(
-                            "{} · {} {} · {} {} · {} {}",
+                            "{}, {} {}, {} {}, {} {}",
                             l.text(if self.preview.selected_notes.is_empty() {
                                 "private-excluded"
                             } else {

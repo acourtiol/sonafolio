@@ -27,7 +27,21 @@ impl Reader {
             .flex()
             .flex_col()
             .items_start()
-            .gap_1()
+            .gap_2()
+            .child(
+                crate::controls::action_row()
+                    .child(
+                        div()
+                            .text_size(gpui::px(16.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(crate::controls::help(
+                        "chrome-capture-help",
+                        locale.text("optional-capture-only-the-meet-or-teams"),
+                        cx,
+                    )),
+            )
             .child(
                 crate::controls::action_row()
                     .child(
@@ -56,12 +70,6 @@ impl Reader {
                             cx,
                         ))
                     }),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(crate::appearance::colors(cx).muted)
-                    .child(locale.text("optional-capture-only-the-meet-or-teams")),
             );
         let panel = match &self.chrome_setup {
             ChromeSetup::Idle => panel,

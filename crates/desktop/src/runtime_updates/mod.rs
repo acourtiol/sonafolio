@@ -216,7 +216,7 @@ enum Work {
 }
 
 impl Manager {
-    fn should_plan(&self) -> bool {
+    pub(super) fn should_plan(&self) -> bool {
         !self.planned && self.settings.mode == Mode::Automatic && !self.settings.setup_paused
     }
 
@@ -336,7 +336,7 @@ fn installed(root: &Path, id: &str) -> io::Result<Option<(u64, Installed)>> {
             .as_str()
             .filter(|s| s.len() < 32 && s.bytes().all(|c| c.is_ascii_digit() || c == b'.'))
     {
-        version = format!("{sdk} · {version}");
+        version = format!("{sdk}, {version}");
     }
     Ok(Some((
         revision,
@@ -526,7 +526,7 @@ fn discover(
         match offer {
             Ok(Some(offer)) => result.offers.push(offer),
             Ok(None) => (),
-            Err(e) => result.errors.push(format!("{id} · {e}")),
+            Err(e) => result.errors.push(format!("{id}, {e}")),
         }
     }
     result
@@ -676,7 +676,7 @@ impl Reader {
             .insert(id.to_owned());
         self.runtime_updates
             .errors
-            .retain(|error| !error.starts_with(&format!("{id} ·")));
+            .retain(|error| !error.starts_with(&format!("{id},")));
         self.runtime_updates.retry_after = 0;
         self.runtime_updates.scan_requested = true;
         self.start_runtime_updates(cx);
@@ -859,7 +859,7 @@ impl Reader {
                         reader.scan_models(cx);
                         reader.save_preferences();
                     }
-                    Err(e) => updates.errors.push(format!("{id} · {e}")),
+                    Err(e) => updates.errors.push(format!("{id}, {e}")),
                 }
                 cx.notify();
             });
@@ -1231,7 +1231,7 @@ impl Reader {
                         updates.approved_offers.remove(offer.id());
                         updates.requested_components.insert(offer.id().into());
                         updates.errors.push(format!(
-                            "{} · {} · {e}",
+                            "{}, {}, {e}",
                             offer.id(),
                             view::phase_label(phase, crate::appearance::language(cx))
                         ));

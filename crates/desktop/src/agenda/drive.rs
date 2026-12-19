@@ -352,7 +352,7 @@ impl Reader {
                     .bg(p.surface)
                     .child(div().min_w_0().flex_1().child(b.name.clone()).child(
                         div().text_sm().text_color(p.muted).child(format!(
-                            "{} · {:.1} MiB",
+                            "{}, {:.1} MiB",
                             b.created_time.get(..10).unwrap_or(&b.created_time),
                             b.size as f64 / 1048576.0
                         )),

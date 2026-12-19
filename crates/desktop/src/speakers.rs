@@ -379,7 +379,7 @@ impl Reader {
                         move |reader, cx| reader.toggle_speaker_sample(seq, part, &cluster, cx),
                         cx,
                     )
-                    .aria_label(format!("{sample} · {label}")),
+                    .aria_label(format!("{sample}, {label}")),
                 );
             }
             let item = div()

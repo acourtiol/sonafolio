@@ -87,10 +87,10 @@ impl Reader {
         {
             let revision = offer.revision();
             if !self.runtime_updates.offer_is_authorized(&id, revision) {
-                let size = format!("{:.1} MB", offer.bytes() as f64 / 1_000_000.0);
+                let size = crate::model_guide::size_label(offer.bytes(), locale);
                 return button(
                     gpui::SharedString::from(format!("install-component-{id}")),
-                    format!("{} · {} · {size}", locale.text("install"), name(&id)),
+                    format!("{} {} ({size})", locale.text("install"), name(&id)),
                     move |reader, cx| {
                         reader
                             .runtime_updates
@@ -114,7 +114,7 @@ impl Reader {
         {
             return button(
                 gpui::SharedString::from(format!("find-component-download-{id}")),
-                format!("{} · {}", locale.text("find-runtime-download"), name(&id)),
+                format!("{} ({})", locale.text("find-runtime-download"), name(&id)),
                 move |reader, cx| reader.review_runtime_component(&id, cx),
                 cx,
             )
@@ -247,7 +247,7 @@ impl Reader {
                 div()
                     .id(("recent-download", index))
                     .role(Role::Group)
-                    .aria_label(format!("{} · {outcome}", item.item))
+                    .aria_label(format!("{}, {outcome}", item.item))
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -317,12 +317,8 @@ impl Reader {
         let updates = &self.runtime_updates;
         let heading = locale.text("local-runtime-updates");
         let p = colors(cx);
-        let mut section =
-            div()
-                .id("runtime-updates")
-                .flex()
-                .flex_col()
-                .gap_4()
+        let mut section = div().id("runtime-updates").flex().flex_col().gap_4().child(
+            crate::controls::action_row()
                 .child(
                     div()
                         .id("runtime-updates-heading")
@@ -333,9 +329,12 @@ impl Reader {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(heading),
                 )
-                .child(div().text_sm().text_color(p.muted).child(
+                .child(crate::controls::help(
+                    "runtime-origin",
                     locale.text("download-compatible-engines-directly-from-their-publishers"),
-                ));
+                    cx,
+                )),
+        );
         let policies = crate::controls::select(
             "runtime-update-policy",
             locale.text("update-policy"),
@@ -417,7 +416,7 @@ impl Reader {
         section = section.child(actions);
         for offer in &updates.offers {
             let size = format!(
-                "{} · {:.1} MB",
+                "{}, {:.1} MB",
                 offer.version(),
                 offer.bytes() as f64 / 1_000_000.0
             );
@@ -486,24 +485,39 @@ impl Reader {
         }
         if updates.installed_history_open {
             for (index, item) in updates.installed.iter().enumerate() {
-                let mut row =
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .items_center()
-                        .child(div().text_sm().child(format!(
-                            "{} · {} · {:.1} MB",
-                            if item.id == "speech-cpu"
-                                && updates.installed.iter().any(|i| i.id == "speech-metal")
-                            {
-                                locale.text("whisper-cpu-alternative")
-                            } else {
-                                name(&item.id)
-                            },
-                            item.version,
-                            item.bytes as f64 / 1e6
-                        )));
+                let label = if item.id == "speech-cpu"
+                    && updates.installed.iter().any(|i| i.id == "speech-metal")
+                {
+                    locale.text("whisper-cpu-alternative")
+                } else {
+                    name(&item.id)
+                };
+                let mut row = crate::controls::action_row()
+                    .justify_between()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(crate::appearance::colors(cx).border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .max_w_full()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(label.to_owned()),
+                            )
+                            .child(crate::controls::metadata(
+                                vec![
+                                    item.version.to_string(),
+                                    crate::model_guide::size_label(item.bytes, locale),
+                                ],
+                                cx,
+                            )),
+                    );
                 if updates.job.is_none() && self.runtime_idle() {
                     let id = item.id.clone();
                     let revision = item.revision;
@@ -542,7 +556,7 @@ impl Reader {
             let error = updates
                 .errors
                 .iter()
-                .find_map(|error| error.strip_prefix(&format!("{id} · ")));
+                .find_map(|error| error.strip_prefix(&format!("{id}, ")));
             let message = error.unwrap_or_else(|| {
                 if updates.job.is_some() || updates.scan_requested {
                     locale.text("checking-publishers")
@@ -561,7 +575,7 @@ impl Reader {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(format!("{} · {message}", name(&id)))
+                    .child(format!("{}, {message}", name(&id)))
                     .when(updates.job.is_none() && !updates.scan_requested, |row| {
                         row.child(button(
                             gpui::SharedString::from(format!("retry-component-{id}")),
@@ -576,7 +590,7 @@ impl Reader {
             if !updates
                 .requested_components
                 .iter()
-                .any(|id| error.starts_with(&format!("{id} · ")))
+                .any(|id| error.starts_with(&format!("{id}, ")))
             {
                 section = section.child(div().text_sm().child(error.clone()));
             }
@@ -631,7 +645,7 @@ pub(crate) fn transfer_status(
     if let InstallProgress::Downloading { received, total } = phase {
         (
             format!(
-                "{label} · {:.1} / {:.1} MB",
+                "{label}, {:.1} / {:.1} MB",
                 received as f64 / 1_000_000.,
                 total as f64 / 1_000_000.
             ),

@@ -139,7 +139,7 @@ impl Drive {
         for (i, d) in docs.iter().enumerate() {
             let Some(url) = d.url() else { continue };
             let mut row = crate::controls::action_row();
-            let link = format!("{} · {url}", d.name);
+            let link = format!("{}, {url}", d.name);
             row = row.child(button(
                 ("drive-open", i),
                 l.text("drive-open").into(),
@@ -191,7 +191,7 @@ impl Drive {
             } else if summary {
                 let excerpt = d.text.chars().take(360).collect::<String>();
                 panel = panel.child(div().text_sm().child(excerpt.clone()));
-                let citation = format!("{} · {}\n{excerpt}", d.name, d.url().unwrap_or_default());
+                let citation = format!("{}, {}\n{excerpt}", d.name, d.url().unwrap_or_default());
                 let reference = citation.clone();
                 panel = panel.child(button(
                     ("drive-reference", i),

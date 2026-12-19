@@ -43,20 +43,28 @@ pub(super) struct Onboarding {
     openvino_recommended: bool,
     estimated_device: Option<String>,
     advanced: bool,
+    background: bool,
+    show_downloads: bool,
     step: Step,
     name: Option<String>,
     name_input: Option<gpui::Entity<crate::text_entry::TextEntry>>,
     name_subscription: Option<gpui::Subscription>,
 }
 
-impl Onboarding {
-    fn setup_label(bytes: u64, locale: Language) -> String {
-        if bytes == 0 {
-            return locale.text("continue").into();
-        }
-        let label = locale.text("download-and-continue");
-        format!("{label} · {}", size_label(bytes, locale))
-    }
+fn setup_row(label: impl Into<gpui::SharedString>, value: String, cx: &gpui::App) -> gpui::Div {
+    crate::controls::action_row()
+        .w_full()
+        .justify_between()
+        .py_1()
+        .border_t_1()
+        .border_color(colors(cx).border)
+        .child(div().min_w_0().max_w_full().text_sm().child(label.into()))
+        .child(
+            div()
+                .text_sm()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(value),
+        )
 }
 
 pub(super) fn first_run() -> bool {
@@ -95,11 +103,99 @@ impl Reader {
 
         let l = language(cx);
         let p = colors(cx);
+        let section = || {
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .pt_4()
+                .border_t_1()
+                .border_color(p.border)
+        };
+        let mut setup = section()
+            .child(crate::controls::section_title(
+                "setup-download-heading",
+                l.text("setup-local"),
+            ))
+            .child(div().text_sm().text_color(p.muted).child(
+                match (draft.estimated_bytes, &draft.estimated_device) {
+                    (Some(0), _) if draft.stages.iter().all(Option::is_none) => {
+                        l.text("local-processing-setup").to_owned()
+                    }
+                    (Some(0), _) => l.text("your-local-setup-is-ready").to_owned(),
+                    (Some(_), Some(device)) => {
+                        l.message("recommended-for", &[("device", device.to_owned())])
+                    }
+                    (Some(_), None) => l.text("recommended-for-this-device").to_owned(),
+                    (None, _) => l.text("checking-this-device").to_owned(),
+                },
+            ))
+            .children(self.recording.model_guide.render_hardware_warning(
+                "onboarding-hardware-warning",
+                true,
+                cx,
+            ));
+        if let Some(bytes) = draft.estimated_bytes.filter(|bytes| *bytes > 0) {
+            setup = setup
+                .child(
+                    crate::controls::action_row()
+                        .justify_between()
+                        .child(crate::controls::disclosure(
+                            "setup-details",
+                            l.text("setup-files"),
+                            draft.show_downloads,
+                            |r, c| {
+                                if let Some(d) = &mut r.onboarding {
+                                    d.show_downloads = !d.show_downloads;
+                                    c.notify();
+                                }
+                            },
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .text_size(gpui::px(19.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(size_label(bytes, l)),
+                        ),
+                )
+                .when(draft.show_downloads, |view| {
+                    view.child(self.onboarding_download_details(draft, l, cx))
+                });
+            let mut timing = gpui_base::RadioGroup::new("setup-timing")
+                .aria_label(l.text("setup-files"))
+                .axis(gpui::Axis::Vertical)
+                .flex()
+                .flex_col()
+                .items_start();
+            let later = if self.runtime_updates.should_plan() {
+                "setup-background"
+            } else {
+                "setup-defer"
+            };
+            for (background, key) in [(false, "setup-now"), (true, later)] {
+                timing = timing.child(crate::controls::radio(
+                    key,
+                    l.text(key),
+                    draft.background == background,
+                    move |r, c| {
+                        if let Some(d) = &mut r.onboarding {
+                            d.background = background;
+                            c.notify();
+                        }
+                    },
+                    cx,
+                ));
+            }
+            setup = setup.child(timing);
+        }
+        let defer = draft.estimated_bytes.is_none()
+            || (draft.background && draft.estimated_bytes != Some(0));
         let body = div()
             .w_full()
-            .max_w(gpui::px(640.))
+            .max_w(gpui::px(660.))
             .mx_auto()
-            .pt_4()
+            .pb_8()
             .flex()
             .flex_col()
             .flex_shrink_0()
@@ -109,142 +205,108 @@ impl Reader {
                 l.text("set-up-sonafolio"),
             ))
             .child(
-                div()
-                    .text_color(p.muted)
-                    .child(l.text("let-participants-know-before-you-record")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .gap_2()
-                    .items_start()
-                    .child(crate::workspace::primary(
+                crate::controls::action_row()
+                    .child(crate::button(
                         "welcome-audio-now",
                         l.text("record-audio-now").into(),
                         Reader::onboarding_audio_now,
                         cx,
                     ))
-                    .child(
-                        div()
-                            .text_sm()
-                            .w_full()
-                            .text_color(p.muted)
-                            .child(l.text("setup-audio-description")),
-                    ),
-            )
-            .child(self.onboarding_speech_language(draft, cx))
-            .child(crate::controls::switch(
-                "onboarding-refine-after-recording",
-                l.text("refine-after-recording"),
-                draft.refine_after_recording,
-                |reader, checked, cx| {
-                    if let Some(draft) = &mut reader.onboarding {
-                        draft.refine_after_recording = checked;
-                        reader.save_preferences();
-                        reader.continue_onboarding_setup(cx);
-                        cx.notify();
-                    }
-                },
-                cx,
-            ))
-            .when(draft.refine_after_recording, |body| {
-                body.child(div().text_sm().child(l.text("refine-after-recording-help")))
-            })
-            .child(
-                div()
-                    .py_4()
-                    .border_t_1()
-                    .border_color(p.border)
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(match (draft.estimated_bytes, &draft.estimated_device) {
-                        (Some(0), _) if draft.stages.iter().all(Option::is_none) => {
-                            l.text("local-processing-setup").into()
-                        }
-                        (Some(0), _) => l.text("your-local-setup-is-ready").into(),
-                        (Some(_), Some(device)) => {
-                            l.message("recommended-for", &[("device", (device).to_string())])
-                        }
-                        (Some(_), None) => l.text("recommended-for-this-device").into(),
-                        (None, _) => l.text("checking-this-device").into(),
-                    })
-                    .children(self.recording.model_guide.render_hardware_warning(
-                        "onboarding-hardware-warning",
-                        true,
+                    .child(crate::controls::help(
+                        "setup-record-help",
+                        l.text("setup-audio-description"),
                         cx,
                     ))
-                    .when(draft.estimated_fastflowlm_runtime.is_some(), |card| {
-                        card.child(
-                            div()
-                                .text_sm()
-                                .text_color(p.muted)
-                                .child(l.text("uses-fastflowlm-on-the-amd-xdna2-npu")),
-                        )
-                    })
-                    .when_some(draft.estimated_bytes, |card, bytes| {
-                        card.child(self.onboarding_download_details(draft, bytes, l))
-                    })
                     .child(
                         div()
                             .text_sm()
                             .text_color(p.muted)
-                            .child(l.text("local-transcription-and-an-assistant-for-meeting")),
+                            .child(l.text("let-participants-know-before-you-record")),
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .when_some(draft.estimated_bytes, |actions, bytes| {
-                        actions.child(crate::button(
-                            "welcome-local-setup",
-                            Onboarding::setup_label(bytes, l),
-                            Reader::confirm_onboarding_setup,
-                            cx,
-                        ))
-                    })
-                    .when(draft.estimated_bytes != Some(0), |actions| {
-                        actions.child(secondary_button(
-                            "welcome-continue",
-                            l.text("setup-background").into(),
-                            Reader::finish_onboarding,
-                            cx,
-                        ))
+                section()
+                    .child(crate::controls::section_title(
+                        "setup-speech-heading",
+                        l.text("transcription"),
+                    ))
+                    .child(self.onboarding_speech_language(draft, cx))
+                    .child(self.onboarding_priority(draft, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .min_w_0()
+                            .child(crate::controls::switch(
+                                "onboarding-refine-after-recording",
+                                l.text("refine-after-recording"),
+                                draft.refine_after_recording,
+                                |reader, checked, cx| {
+                                    if let Some(draft) = &mut reader.onboarding {
+                                        draft.refine_after_recording = checked;
+                                        reader.save_preferences();
+                                        reader.continue_onboarding_setup(cx);
+                                        cx.notify();
+                                    }
+                                },
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_sm()
+                                    .text_color(p.muted)
+                                    .child(l.text("refine-after-recording-help")),
+                            ),
+                    )
+                    .child(crate::controls::disclosure(
+                        "welcome-advanced-toggle",
+                        l.text("setup-source"),
+                        draft.advanced,
+                        |reader, cx| {
+                            if let Some(draft) = &mut reader.onboarding {
+                                draft.advanced = !draft.advanced;
+                                cx.notify();
+                            }
+                        },
+                        cx,
+                    ))
+                    .when(draft.advanced, |body| {
+                        body.child(self.onboarding_advanced(draft, cx))
                     }),
             )
+            .child(setup)
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
+                crate::controls::action_row()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(p.border)
+                    .justify_between()
                     .child(secondary_button(
                         "welcome-connections",
                         l.text("connections-and-name").into(),
                         |reader, cx| reader.go_to_setup_step(Step::Connections, cx),
                         cx,
                     ))
-                    .child(
-                        secondary_button(
-                            "welcome-advanced-toggle",
-                            l.text("advanced-options").into(),
-                            |reader, cx| {
-                                if let Some(draft) = &mut reader.onboarding {
-                                    draft.advanced = !draft.advanced;
-                                    cx.notify();
-                                }
-                            },
-                            cx,
-                        )
-                        .aria_expanded(draft.advanced),
-                    ),
-            )
-            .when(draft.advanced, |body| {
-                body.child(self.onboarding_advanced(draft, cx))
-            });
+                    .child(crate::workspace::primary(
+                        "welcome-local-setup",
+                        l.text(if draft.estimated_bytes.is_none() {
+                            "setup-skip-scan"
+                        } else {
+                            "continue"
+                        })
+                        .into(),
+                        move |reader, cx| {
+                            if defer {
+                                reader.finish_onboarding(cx)
+                            } else {
+                                reader.confirm_onboarding_setup(cx)
+                            }
+                        },
+                        cx,
+                    )),
+            );
 
         div()
             .id("onboarding")
@@ -324,35 +386,54 @@ impl Reader {
         }
     }
 
-    fn onboarding_advanced(&self, draft: &Onboarding, cx: &mut Context<Self>) -> gpui::Div {
+    fn onboarding_priority(&self, draft: &Onboarding, cx: &mut Context<Self>) -> gpui::Div {
         let l = language(cx);
         let priority = l.text("transcription-preference");
+        let mut choices = gpui_base::RadioGroup::new("welcome-priority")
+            .aria_label(priority)
+            .axis(gpui::Axis::Horizontal)
+            .flex()
+            .flex_wrap()
+            .gap_1();
+        for (choice, key) in [
+            (Priority::Balanced, "balanced"),
+            (Priority::Speed, "faster"),
+            (Priority::Detail, "more-detail"),
+        ] {
+            choices = choices.child(crate::controls::radio(
+                key,
+                l.text(key),
+                draft.priority == choice,
+                move |reader, cx| {
+                    if let Some(draft) = &mut reader.onboarding {
+                        draft.priority = choice;
+                        reader.start_onboarding_setup(cx);
+                        reader.save_preferences();
+                    }
+                },
+                cx,
+            ));
+        }
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(field(
-                priority,
-                select(
-                    "welcome-priority",
-                    priority,
-                    Some(draft.priority),
-                    vec![
-                        (Priority::Balanced, l.text("balanced").into(), true),
-                        (Priority::Speed, l.text("faster").into(), true),
-                        (Priority::Detail, l.text("more-detail").into(), true),
-                    ],
-                    None,
-                    |reader, choice, cx| {
-                        if let Some(draft) = &mut reader.onboarding {
-                            draft.priority = choice;
-                            reader.start_onboarding_setup(cx);
-                            reader.save_preferences();
-                        }
-                    },
-                    cx,
-                ),
-            ))
+            .child(field(priority, choices))
+            .child(div().text_sm().text_color(colors(cx).muted).child(l.text(
+                match draft.priority {
+                    Priority::Speed => "setup-speed-help",
+                    Priority::Detail => "setup-detail-help",
+                    Priority::Balanced => "setup-balanced-help",
+                },
+            )))
+    }
+
+    fn onboarding_advanced(&self, draft: &Onboarding, cx: &mut Context<Self>) -> gpui::Div {
+        let l = language(cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
             .child(render_audio_preference(
                 "welcome-meeting-audio",
                 draft.meeting_audio,
@@ -381,25 +462,14 @@ impl Reader {
     fn onboarding_download_details(
         &self,
         draft: &Onboarding,
-        bytes: u64,
         l: Language,
+        cx: &gpui::App,
     ) -> gpui::Div {
-        let mut details = div().text_sm().flex().flex_col().gap_1().child(l.message(
-            "estimated-download",
-            &[("value1", (size_label(bytes, l)).to_string())],
-        ));
-        if draft.estimated_fastflowlm_runtime.is_some() {
-            details = details.child(l.text("amd-xdna2-npu-fastflowlm-and-local-whisper"));
-        }
+        let mut details = div().flex().flex_col().gap_1();
         for (stage, model) in draft.stages.iter().enumerate() {
             let Some(model) = model else {
                 continue;
             };
-            let name = model
-                .path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or(model.family.label());
             let label = if stage == 0 {
                 l.text("during-the-meeting")
             } else {
@@ -423,28 +493,25 @@ impl Reader {
                         )
                     },
                 );
-            details = details
-                .child(format!(
-                    "{label} · {} · {name} · {detail}",
-                    family_label(model.family, l),
-                ))
-                .child(crate::model_guide::family_description(model.family, l));
+            details = details.child(setup_row(
+                format!("{label} ({})", family_label(model.family, l)),
+                detail,
+                cx,
+            ));
         }
-        if draft.advanced {
-            for (id, bytes) in &draft.estimated_packs {
-                details = details.child(format!(
-                    "{} · {}",
-                    crate::runtime_updates::view::name(id),
-                    size_label(*bytes, l)
-                ));
-            }
-            for resource in &draft.estimated_resources {
-                details = details.child(format!(
-                    "{} · {}",
-                    resource.label(l),
-                    size_label(resource.bytes(), l),
-                ));
-            }
+        for (id, bytes) in &draft.estimated_packs {
+            details = details.child(setup_row(
+                crate::runtime_updates::view::name(id),
+                size_label(*bytes, l),
+                cx,
+            ));
+        }
+        for resource in &draft.estimated_resources {
+            details = details.child(setup_row(
+                resource.label(l),
+                size_label(resource.bytes(), l),
+                cx,
+            ));
         }
         details
     }
@@ -669,6 +736,12 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_sizes_use_the_language_of_the_setup_screen() {
+        assert_eq!(size_label(7_800_000_000, Language::FRENCH), "7,8 Go");
+        assert_eq!(size_label(7_800_000_000, Language::ENGLISH), "7.8 GB");
+    }
 
     #[test]
     fn fastflowlm_setup_counts_the_runtime_and_turbo_model() {

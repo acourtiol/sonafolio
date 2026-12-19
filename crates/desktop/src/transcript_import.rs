@@ -82,6 +82,9 @@ impl TranscriptImport {
                     .id("transcript-import-title")
                     .role(Role::Heading)
                     .aria_level(3)
+                    .text_size(gpui::px(16.))
+                    .line_height(gpui::px(22.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(locale.text("import-transcript")),
             )
             .child(locale.text("srt-webvtt-text-markdown-granola-csv-and"))
@@ -132,6 +135,9 @@ impl TranscriptImport {
                     .id("transcript-import-preview-title")
                     .role(Role::Heading)
                     .aria_level(3)
+                    .text_size(gpui::px(16.))
+                    .line_height(gpui::px(22.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(if matches!(preview, ImportPreview::Batch(_)) {
                         locale.text("transcript-import-batch-completed")
                     } else {

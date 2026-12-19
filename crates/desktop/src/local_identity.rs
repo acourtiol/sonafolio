@@ -20,6 +20,9 @@ impl Reader {
                     .id("local-identity-heading")
                     .role(Role::Heading)
                     .aria_level(3)
+                    .text_size(gpui::px(16.))
+                    .line_height(gpui::px(22.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .aria_label(title)
                     .child(title),
             )
@@ -57,15 +60,30 @@ impl Reader {
         if !self.local_identity.name.trim().is_empty() {
             let mut identity = self.local_identity.name.clone();
             if let Some(role) = &self.local_identity.role {
-                identity.push_str(" · ");
+                identity.push_str(", ");
                 identity.push_str(role);
             }
             section = section.child(
                 div()
                     .id("local-identity-saved")
                     .role(Role::Status)
-                    .aria_label(identity.clone())
-                    .child(identity),
+                    .aria_label(identity)
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(self.local_identity.name.clone()),
+                    )
+                    .when_some(self.local_identity.role.clone(), |section, role| {
+                        section.child(
+                            div()
+                                .text_sm()
+                                .text_color(crate::appearance::colors(cx).muted)
+                                .child(role),
+                        )
+                    }),
             );
         }
         section.child(div().flex().child(button(

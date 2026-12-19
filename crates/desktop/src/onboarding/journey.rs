@@ -149,7 +149,8 @@ impl Reader {
             .flex_col()
             .gap_3()
             .w_full()
-            .max_w(px(680.))
+            .max_w(px(660.))
+            .flex_shrink_0()
             .mx_auto()
             .pt_4()
             .child(workspace::heading(
@@ -159,7 +160,9 @@ impl Reader {
             .child(self.google_connection_card(Scope::Calendar, true, cx));
         let help = l.text("used-for-your-speaker-label-and-assigned");
         let name = div()
-            .pt_2()
+            .pt_4()
+            .border_t_1()
+            .border_color(p.border)
             .flex()
             .flex_col()
             .gap_1()
@@ -170,7 +173,7 @@ impl Reader {
             )
             .children(draft.name_input.clone())
             .child(div().text_sm().text_color(p.muted).child(help));
-        let next = workspace::primary(
+        let next = crate::back_button(
             "setup-device",
             l.text("back-to-setup").into(),
             |r, c| r.go_to_setup_step(Step::Device, c),

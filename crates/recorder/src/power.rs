@@ -57,7 +57,7 @@ pub(crate) fn sleep_gap(started: SystemTime, resumed: SystemTime) -> String {
         .duration_since(started)
         .unwrap_or_default()
         .as_secs();
-    format!("System sleep gap · {seconds} seconds. Recording was paused for sleep.")
+    format!("Recording paused for {seconds} seconds while the computer slept.")
 }
 
 #[cfg(test)]

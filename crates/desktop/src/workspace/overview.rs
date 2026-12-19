@@ -248,7 +248,7 @@ impl Reader {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(15.))
                         .child(format!(
-                            "{} {}/{} · {}",
+                            "{} {}/{}, {}",
                             l.text("private-recap-draft"),
                             preview.position.0,
                             preview.position.1,
@@ -345,7 +345,7 @@ impl Reader {
                         .child(
                             super::action(
                                 ("overview-source", index),
-                                format!("{} · {kind}", timestamp(at)),
+                                format!("{}, {kind}", timestamp(at)),
                                 move |reader, cx| {
                                     if !reader.loading {
                                         reader.open_moment_transcript(at, cx);
@@ -363,7 +363,7 @@ impl Reader {
                             .text_color(p.accent)
                             .hover(|s| s.underline())
                             .focus_visible(|s| s.underline())
-                            .child(format!("{} · {kind}", timestamp(at))),
+                            .child(format!("{}, {kind}", timestamp(at))),
                         )
                         .child(div().w_full().child(moment.text.clone()))
                         .when_some(moment.owner(), |row, owner| {
@@ -521,7 +521,7 @@ impl Reader {
             };
             let book = self.notebook.as_ref().unwrap();
             let source = &book.transcript[index];
-            let label = format!("{} · {}", timestamp(at), l.text("preview-source"));
+            let label = format!("{}, {}", timestamp(at), l.text("preview-source"));
             let expanded = self.recap_source == Some(i);
             let focus = preview.source_focus[i].clone();
             let prompt = format!("{} “{}”", l.text("verify-question"), point.trim());
@@ -565,7 +565,7 @@ impl Reader {
                     excerpt = excerpt.child(
                         div()
                             .text_color(if j == index { p.text } else { p.muted })
-                            .child(format!("{} · {}", row.label, row.text)),
+                            .child(format!("{}, {}", row.label, row.text)),
                     );
                 }
                 let at = source.start_ms;
@@ -692,7 +692,7 @@ impl Reader {
                     .gap_2()
                     .child(super::super::button(
                         ("meeting-timeline-source", index),
-                        format!("{} · {category}", timestamp(at)),
+                        format!("{}, {category}", timestamp(at)),
                         move |r, cx| match source {
                             TimelineSource::Moment(_) => r.open_moment_transcript(at, cx),
                             TimelineSource::Speech(row) => r.focus_transcript_row(row, cx),
@@ -726,7 +726,7 @@ impl Reader {
 
 fn decision_copy(title: &str, moment: &NotebookMoment, l: Language) -> String {
     format!(
-        "{}\n{} · {}\n{}",
+        "{}\n{}, {}\n{}",
         title.trim(),
         l.text("decision"),
         timestamp(moment.elapsed_ms),
@@ -782,11 +782,11 @@ mod tests {
         let moment = NotebookMoment::new(4_434, MomentKind::Decision, "Ship Thursday").unwrap();
         assert_eq!(
             decision_copy(" Planning ", &moment, Language::ENGLISH),
-            "Planning\nDecision · 00:00:04\nShip Thursday"
+            "Planning\nDecision, 00:00:04\nShip Thursday"
         );
         assert_eq!(
             decision_copy("Planning", &moment, Language::FRENCH),
-            "Planning\nDécision · 00:00:04\nShip Thursday"
+            "Planning\nDécision, 00:00:04\nShip Thursday"
         );
     }
 

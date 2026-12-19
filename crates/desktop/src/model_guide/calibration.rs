@@ -609,6 +609,9 @@ impl ModelGuide {
                     .id("speech-calibration-heading")
                     .role(Role::Heading)
                     .aria_level(3)
+                    .text_size(gpui::px(16.))
+                    .line_height(gpui::px(22.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(locale.text("test-transcription-on-this-computer")),
             );
         let captions = &self.calibration;
@@ -718,7 +721,7 @@ impl ModelGuide {
                             } else {
                                 locale.text("timing-result")
                             };
-                            let label = format!("{label} · {live}");
+                            let label = format!("{label}, {live}");
                             div()
                                 .id(("speech-calibration-result", index))
                                 .role(Role::Group)
@@ -1113,7 +1116,7 @@ fn run_targets(
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
             Err(error) => {
                 first_failure.get_or_insert_with(|| {
-                    Diagnostic::Engine(format!("{} · {error}", target.model.family.label()))
+                    Diagnostic::Engine(format!("{}, {error}", target.model.family.label()))
                 });
             }
         }

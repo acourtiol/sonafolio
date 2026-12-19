@@ -616,6 +616,9 @@ impl LocalSetup {
                     .id("semantic-search-heading")
                     .role(Role::Heading)
                     .aria_level(3)
+                    .text_size(gpui::px(16.))
+                    .line_height(gpui::px(22.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .aria_label(title)
                     .child(title),
             )
@@ -676,7 +679,7 @@ impl LocalSetup {
                 };
                 (
                     Some(model),
-                    format!("{} · {detail}", model.label()).into(),
+                    format!("{}, {detail}", model.label()).into(),
                     true,
                 )
             }))
@@ -1097,6 +1100,9 @@ impl LocalSetup {
                 .id("assistant-setup-heading")
                 .role(Role::Heading)
                 .aria_level(3)
+                .text_size(gpui::px(16.))
+                .line_height(gpui::px(22.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(locale.text("local-assistant")),
         );
         if self.scanning && !self.ready() {
@@ -1266,7 +1272,7 @@ impl LocalSetup {
             };
             (
                 Some(model),
-                format!("{} · {detail}", model.label()).into(),
+                format!("{}, {detail}", model.label()).into(),
                 true,
             )
         }));
@@ -1366,7 +1372,7 @@ impl LocalSetup {
                         .id("local-download-failure")
                         .role(Role::Status)
                         .text_sm()
-                        .child(format!("{} · {error}", resource.label(l))),
+                        .child(format!("{}, {error}", resource.label(l))),
                 )
                 .child(button(
                     "retry-local-download",
@@ -1575,7 +1581,7 @@ fn backend_label(backend: Compute, locale: Language) -> &'static str {
         Compute::Cuda => "CUDA (NVIDIA)",
         Compute::Metal => "Metal (Apple Silicon)",
         Compute::CoreMl => "Core ML",
-        Compute::FastFlowLmNpu => "AMD XDNA2 NPU · FastFlowLM",
+        Compute::FastFlowLmNpu => "AMD XDNA2 NPU, FastFlowLM",
         Compute::OpenVinoNpu => "Intel OpenVINO NPU",
         Compute::OpenVinoGpu => "OpenVINO GPU",
     }
@@ -1683,7 +1689,7 @@ impl Reader {
         if self.local_setup.semantic_configuration().is_some() {
             ready.push(locale.text("semantic-search"));
         }
-        let readiness = format!("{} · {}", locale.text("ready-now"), ready.join(", "));
+        let readiness = format!("{}, {}", locale.text("ready-now"), ready.join(", "));
         Some(
             div()
                 .flex()

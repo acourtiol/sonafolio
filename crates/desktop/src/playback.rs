@@ -197,6 +197,10 @@ impl Playback {
         self.is_playing() && self.position() >= self.duration
     }
 
+    pub(super) fn output_device(&self) -> Option<DeviceId> {
+        self.output.clone()
+    }
+
     pub fn output_lost(&self) -> bool {
         self.disconnected.load(Ordering::Acquire)
     }

@@ -171,6 +171,9 @@ impl TeamsSlidesPanel {
                     .id("teams-slides-heading")
                     .role(Role::Heading)
                     .aria_level(3)
+                    .text_size(gpui::px(16.))
+                    .line_height(gpui::px(22.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .aria_label(heading)
                     .child(heading),
             );
@@ -201,7 +204,7 @@ impl TeamsSlidesPanel {
                     choices = choices.child(button(
                         ("teams-window", index),
                         format!(
-                            "{} · {}",
+                            "{}, {}",
                             if meeting_window(&window) {
                                 format!(
                                     "{} {}",
@@ -243,7 +246,7 @@ impl TeamsSlidesPanel {
             }
             Picker::Prepared { title, .. } => {
                 panel = panel
-                    .child(div().child(format!("{} · {}", locale.text("selected-window"), title)))
+                    .child(div().child(format!("{}, {}", locale.text("selected-window"), title)))
                     .child(
                         div()
                             .text_sm()
@@ -542,7 +545,7 @@ impl Reader {
     }
 
     fn select_presentation_window(&mut self, target: CaptureWindow, cx: &mut Context<Self>) {
-        let title = format!("{} · {}", target.application(), target.title());
+        let title = format!("{}, {}", target.application(), target.title());
         if self
             .recording
             .active

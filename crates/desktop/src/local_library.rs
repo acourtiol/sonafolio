@@ -84,7 +84,7 @@ impl LocalLibrary {
                     .reference
                     .filter(|reference| !reference.trim().is_empty())
                 {
-                    Some(reference) => format!("{} · {reference}", entry.name),
+                    Some(reference) => format!("{}, {reference}", entry.name),
                     None => entry.name,
                 };
                 (entry.id, name)
@@ -565,12 +565,7 @@ impl Reader {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(item.title.clone()),
                 )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(palette.muted)
-                        .child(listing_details(item, locale).join("  ·  ")),
-                );
+                .child(crate::controls::metadata(listing_details(item, locale), cx));
             if !item.tags.is_empty() {
                 description = description.child(
                     div().text_xs().text_color(palette.muted).child(
@@ -1039,6 +1034,9 @@ impl LocalLibrary {
                     .id("local-review-heading")
                     .role(Role::Heading)
                     .aria_level(3)
+                    .text_size(gpui::px(16.))
+                    .line_height(gpui::px(22.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(locale.text("needs-review")),
             );
         for (index, item) in self.review_queue.iter().take(20).enumerate() {
@@ -1072,7 +1070,7 @@ impl LocalLibrary {
                     .flex_wrap()
                     .gap_2()
                     .items_center()
-                    .child(div().child(format!("{} · {reason}", listing.title)))
+                    .child(div().child(format!("{}, {reason}", listing.title)))
                     .child(button(
                         ("open-review-item", index),
                         if minutes {

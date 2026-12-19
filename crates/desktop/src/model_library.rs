@@ -690,7 +690,11 @@ impl Reader {
             .items_start()
             .gap_1()
             .text_sm()
-            .child(labels.join(" · "));
+            .children(
+                labels
+                    .into_iter()
+                    .map(|label| div().text_size(px(13.)).child(label)),
+            );
         if self.can_change_downloads() {
             if !row.installed && self.model_offer_bytes(model).is_some() {
                 let download = locale.text("download");
@@ -733,7 +737,7 @@ impl Reader {
                         },
                         cx,
                     )
-                    .accessibility_label(format!("{update} · {name}")),
+                    .accessibility_label(format!("{update}, {name}")),
                 );
             }
             if row.managed.is_some() {
@@ -751,7 +755,7 @@ impl Reader {
                         },
                         cx,
                     )
-                    .accessibility_label(format!("{remove} · {name}")),
+                    .accessibility_label(format!("{remove}, {name}")),
                 );
             }
         }

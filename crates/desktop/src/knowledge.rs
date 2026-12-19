@@ -307,7 +307,7 @@ pub(super) fn panel(
         let path = e.listing.path.clone();
         let at = e.at;
         let label = format!(
-            "{} · {} {}",
+            "{}, {} {}",
             e.listing.title,
             e.listing
                 .started_at_utc
@@ -333,7 +333,7 @@ pub(super) fn panel(
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("{kind} · {}", stamp(*ms))),
+                        .child(format!("{kind}, {}", stamp(*ms))),
                 )
                 .child(text.clone());
         }
@@ -343,7 +343,7 @@ pub(super) fn panel(
             move |r, c| r.open_tool_session_at(path.clone(), None, at, c),
             cx,
         ));
-        let quote = format!("{} · {label}\n{}", l.text("related-history"), e.text);
+        let quote = format!("{}, {label}\n{}", l.text("related-history"), e.text);
         let reference = quote.clone();
         actions = actions.child(button(
             ("context-summary", i),
@@ -366,7 +366,7 @@ pub(super) fn panel(
         {
             for (j, file) in files.iter().take(3).enumerate() {
                 if let Some(url) = file.url() {
-                    let reference = format!("{label} · {}\n{url}", file.name);
+                    let reference = format!("{label}, {}\n{url}", file.name);
                     let mut row = crate::controls::action_row().child(button(
                         ("prior-drive", i * 3 + j),
                         l.text("drive-open").into(),

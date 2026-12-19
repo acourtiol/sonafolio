@@ -151,12 +151,12 @@ impl CorrectionEditor {
         match &self.target {
             EditTarget::Text(row) => {
                 panel = panel
-                    .child(format!("{} · {}", timestamp(row.start_ms), row.label))
+                    .child(format!("{}, {}", timestamp(row.start_ms), row.label))
                     .when_some(row.original_text.clone(), |panel, original| {
                         panel.child(
                             div()
                                 .text_sm()
-                                .child(format!("{} · {original}", locale.text("original"))),
+                                .child(format!("{}, {original}", locale.text("original"))),
                         )
                     })
                     .child(self.input.clone());
@@ -255,7 +255,7 @@ impl CorrectionEditor {
             } => {
                 let targets = scope.rows(row, turn, matching);
                 panel = panel.child(format!(
-                    "{} · {} · {}",
+                    "{}, {}, {}",
                     locale.text("change-speaker"),
                     row.label,
                     timestamp(row.start_ms)
@@ -1272,12 +1272,12 @@ impl Reader {
                         let issues = report
                             .changed
                             .into_iter()
-                            .map(|file| format!("{} · {file}", locale.text("changed")))
+                            .map(|file| format!("{}, {file}", locale.text("changed")))
                             .chain(
                                 report
                                     .missing
                                     .into_iter()
-                                    .map(|file| format!("{} · {file}", locale.text("missing"))),
+                                    .map(|file| format!("{}, {file}", locale.text("missing"))),
                             )
                             .collect::<Vec<_>>()
                             .join("\n");

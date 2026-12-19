@@ -228,6 +228,9 @@ impl AssistantPanel {
                     .id("summary-notebook")
                     .role(Role::Heading)
                     .aria_level(3)
+                    .text_size(gpui::px(16.))
+                    .line_height(gpui::px(22.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .aria_label(source.title.clone())
                     .child(source.title.clone()),
             );
@@ -386,7 +389,7 @@ impl AssistantPanel {
             versions = versions.child(button(
                 ("summary-version", index),
                 format!(
-                    "{} · {date} · {}",
+                    "{}, {date}, {}",
                     summary.id, summary.source_transcript_version
                 ),
                 move |reader, cx| {
@@ -406,11 +409,7 @@ impl AssistantPanel {
             cx,
         ));
         if writable && let Some(summary) = self.summaries.get(self.selected) {
-            let title = format!(
-                "{} · {}",
-                source.title,
-                language(cx).text("meeting-summary")
-            );
+            let title = format!("{}, {}", source.title, language(cx).text("meeting-summary"));
             let text = summary.content_markdown.clone();
             versions = versions.child(button(
                 "summary-doc",

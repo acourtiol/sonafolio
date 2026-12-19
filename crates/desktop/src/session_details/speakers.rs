@@ -98,6 +98,9 @@ impl SpeakerEditor {
                 .id("notebook-speakers-heading")
                 .role(Role::Heading)
                 .aria_level(3)
+                .text_size(gpui::px(16.))
+                .line_height(gpui::px(22.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .aria_label(title)
                 .child(title),
         );
@@ -254,7 +257,7 @@ impl SpeakerEditor {
             let mut choices = div().flex().flex_wrap().gap_2();
             for (index, pick) in available.into_iter().enumerate() {
                 let person = pick.person.clone();
-                let label = format!("{} · {}", person.name, pick.collection);
+                let label = format!("{}, {}", person.name, pick.collection);
                 choices = choices.child(button(
                     ("add-notebook-roster", index),
                     label,
@@ -302,7 +305,7 @@ fn participant_label(person: &Participant, unnamed: usize, locale: Language) -> 
         person.name.clone()
     };
     if let Some(role) = person.role.as_deref().filter(|role| !role.is_empty()) {
-        label.push_str(" · ");
+        label.push_str(", ");
         label.push_str(role);
     }
     if person.is_self {

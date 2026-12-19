@@ -1262,7 +1262,7 @@ impl Render for Reader {
                         let locale = language(cx);
                         let label = speakers::speaker_label(row, locale);
                         let title = if row.timing_unavailable {
-                            format!("{} · {label}", locale.text("time-unavailable"))
+                            format!("{}, {label}", locale.text("time-unavailable"))
                         } else {
                             match transcript_timestamp(
                                 book,
@@ -1720,6 +1720,8 @@ where
     workspace::action(id, label.clone(), activate, cx)
         .flex()
         .w(width)
+        .flex_shrink_0()
+        .min_w_0()
         .min_h(px(if secondary { 30. } else { 36. }))
         .max_w_full()
         .items_center()
@@ -1751,7 +1753,7 @@ where
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child("←")
         })
-        .child(label)
+        .child(controls::action_label(label))
 }
 
 fn timestamp(ms: u64) -> String {

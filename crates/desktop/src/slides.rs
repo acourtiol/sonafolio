@@ -65,7 +65,7 @@ impl Reader {
             .overflow_y_scroll();
         for (frame_index, frame) in slides.iter().enumerate() {
             let frame_label = format!(
-                "{} · {}{}",
+                "{}, {}{}",
                 timestamp(frame.elapsed_ms),
                 frame.provider,
                 if frame_index == index {
@@ -93,7 +93,7 @@ impl Reader {
         }
 
         let label = format!(
-            "{} · {} · {} / {}{}",
+            "{}, {}, {} / {}{}",
             timestamp(slide.elapsed_ms),
             slide.provider,
             index + 1,

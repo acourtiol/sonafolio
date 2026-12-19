@@ -259,6 +259,9 @@ impl Reader {
                     .id("shared-notebook-settings-heading")
                     .role(Role::Heading)
                     .aria_level(3)
+                    .text_size(gpui::px(16.))
+                    .line_height(gpui::px(22.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(locale.text("shared-notebooks")),
             )
             .when_some(self.shared_folder.as_ref(), |panel, folder| {
@@ -553,7 +556,7 @@ pub(super) fn render_revision_feedback(
             .and_then(chrono::DateTime::from_timestamp_millis)
             .map(|time| {
                 time.with_timezone(&chrono::Local)
-                    .format("%Y-%m-%d · %H:%M")
+                    .format("%Y-%m-%d, %H:%M")
                     .to_string()
             });
         list = list.child(div().text_sm().child(item.text.clone()).when_some(
@@ -580,6 +583,9 @@ pub(super) fn render_revision_feedback(
                 .id("shared-revision-feedback-heading")
                 .role(Role::Heading)
                 .aria_level(3)
+                .text_size(gpui::px(16.))
+                .line_height(gpui::px(22.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(locale.text("revision-feedback")),
         )
         .child(
@@ -615,7 +621,7 @@ fn shared_folder_path(label: &str, path: &Path) -> impl IntoElement {
     div()
         .id("shared-folder-path")
         .role(Role::Status)
-        .aria_label(format!("{label} · {path}"))
+        .aria_label(format!("{label}, {path}"))
         .flex()
         .flex_col()
         .gap_1()

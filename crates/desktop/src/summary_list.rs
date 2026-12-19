@@ -107,7 +107,7 @@ impl Reader {
             }
             SummaryStatus::Missing => (locale.text("generate-summary").into(), true),
         };
-        let accessible = format!("{label} · {}", listing.title);
+        let accessible = format!("{label}, {}", listing.title);
         let path = listing.path.clone();
         Some(
             button(

@@ -465,7 +465,7 @@ impl NotebookExtras {
                 .items_center()
                 .child(button(
                     ("jump-moment", index),
-                    format!("{} · {kind}", timestamp(at)),
+                    format!("{}, {kind}", timestamp(at)),
                     move |reader, cx| reader.open_moment_transcript(at, cx),
                     cx,
                 ));
@@ -620,7 +620,7 @@ impl NotebookExtras {
                         choices = choices.child(button(
                             ("link-earlier-decision", candidate_index),
                             format!(
-                                "{} · {} · {}",
+                                "{}, {}, {}",
                                 candidate.title,
                                 timestamp(candidate.moment.elapsed_ms),
                                 candidate.moment.text
@@ -750,7 +750,7 @@ impl NotebookExtras {
             if self.series.is_some() {
                 if let Some(book) = book {
                     panel = panel.child(div().text_sm().child(format!(
-                        "{} · {}",
+                        "{}, {}",
                         locale.text("meeting-series-title"),
                         book.title
                     )));
@@ -759,7 +759,7 @@ impl NotebookExtras {
                 if let Some(saved) = self.series_template {
                     actions = actions
                         .child(format!(
-                            "{} · {}",
+                            "{}, {}",
                             locale.text("series-default"),
                             template_label(saved, locale)
                         ))
@@ -782,9 +782,9 @@ impl NotebookExtras {
                 if self.recap_template == RecapTemplate::Default && !self.headings.is_empty() {
                     panel = panel
                         .child(div().text_sm().child(format!(
-                            "{} · {}",
+                            "{}, {}",
                             locale.text("previous-outline"),
-                            self.headings.join(" · ")
+                            self.headings.join(", ")
                         )))
                         .child(crate::controls::checkbox(
                             "skip-outline",
@@ -886,7 +886,7 @@ impl NotebookExtras {
                                 .gap_1()
                                 .child(point.clone())
                                 .child(div().text_sm().child(format!(
-                                    "{} · {} · {}",
+                                    "{}, {}, {}",
                                     timestamp(at),
                                     source.label,
                                     source.text

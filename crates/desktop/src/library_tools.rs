@@ -375,6 +375,9 @@ impl Reader {
                     .id("exact-search-heading")
                     .role(Role::Heading)
                     .aria_level(3)
+                    .text_size(gpui::px(16.))
+                    .line_height(gpui::px(22.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(language(cx).text("exact-matches")),
             );
         }
@@ -391,7 +394,7 @@ impl Reader {
                     .border_t_1()
                     .border_color(crate::appearance::colors(cx).border)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(format!("{} · {count} {unit}", result.session.title,)),
+                    .child(format!("{}, {count} {unit}", result.session.title,)),
             );
             for (hit_index, hit) in result.hits.iter().enumerate() {
                 let timestamp = hit
@@ -400,7 +403,7 @@ impl Reader {
                     .unwrap_or_else(|| language(cx).text("time-unavailable").into());
                 let label = if hit.slide_id.is_some() {
                     format!(
-                        "{timestamp} · {}\n{}",
+                        "{timestamp}, {}\n{}",
                         language(cx).text("slide"),
                         hit.snippet
                     )
@@ -412,7 +415,7 @@ impl Reader {
                     } else {
                         ""
                     };
-                    format!("{timestamp} · {}{origin}\n{}", hit.speaker, hit.snippet)
+                    format!("{timestamp}, {}{origin}\n{}", hit.speaker, hit.snippet)
                 };
                 hits_view = hits_view.child(button(
                     ("search-hit", result_index * 100_000 + hit_index),
@@ -442,6 +445,9 @@ impl Reader {
                     .id("related-search-heading")
                     .role(Role::Heading)
                     .aria_level(3)
+                    .text_size(gpui::px(16.))
+                    .line_height(gpui::px(22.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .aria_label(heading)
                     .child(heading),
             );
@@ -516,7 +522,7 @@ impl Reader {
                 section = section.child(div().text_base().child(result.title.clone()));
                 for (offset, hit) in result.hits.iter().enumerate() {
                     let label = format!(
-                        "{} · {}\n{}",
+                        "{}, {}\n{}",
                         hit.start_ms
                             .map(timestamp)
                             .unwrap_or_else(|| language(cx).text("time-unavailable").into()),
@@ -655,7 +661,7 @@ impl Reader {
                                 let locale = language(cx);
                                 let count = tool.results.len();
                                 let matches = locale.count("library-match-count", count);
-                                tool.message = format!("{matches} · {scope}");
+                                tool.message = format!("{matches}, {scope}");
                                 if skipped > 0 {
                                     tool.message.push_str(&locale.message(
                                         "unreadable",
@@ -665,7 +671,7 @@ impl Reader {
                                 match documents {
                                     Ok(documents) => tool.documents = documents,
                                     Err(error) => {
-                                        tool.message.push_str(" · ");
+                                        tool.message.push_str(", ");
                                         tool.message.push_str(&locale.message(
                                             "could-not-search-documents",
                                             &[("error", error.to_string())],
@@ -954,7 +960,7 @@ pub(super) fn session_label(
         .as_deref()
         .and_then(|value| value.get(..10))
     {
-        label.push_str(&format!(" · {date}"));
+        label.push_str(&format!(", {date}"));
     }
     if session.archived {
         label.push_str(locale.text("library-tools-value-3"));

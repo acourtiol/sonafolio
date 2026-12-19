@@ -74,7 +74,7 @@ pub(super) fn invitation(event: &Meeting, l: Language) -> String {
     let mut parts = vec![event.title.clone(), event_time(event, l)];
     if !event.attendees.is_empty() {
         parts.push(format!(
-            "{} · {}",
+            "{}, {}",
             l.text("guests"),
             event.attendees.join(", ")
         ));

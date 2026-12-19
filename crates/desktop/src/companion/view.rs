@@ -108,7 +108,7 @@ impl Reader {
                     .as_ref()
                     .and_then(|(conn, _)| {
                         sonafolio_browser_bridge::meeting_identity(&conn.url)
-                            .map(|id| format!("{} · {}", id, conn.mode))
+                            .map(|id| format!("{}, {}", id, conn.mode))
                     })
             })
             .flatten();
@@ -528,10 +528,12 @@ impl CompanionWindow {
         let text = text.into();
         Self::action_button(id, &text, cx, callback)
             .w(crate::workspace::action_width(&text, false))
+            .min_w_0()
+            .flex_shrink_0()
             .justify_center()
             .text_sm()
             .font_weight(gpui::FontWeight::MEDIUM)
-            .child(text)
+            .child(crate::controls::action_label(text))
     }
 
     fn action_button(
@@ -581,7 +583,23 @@ impl CompanionWindow {
             .iter()
             .enumerate()
             .map(|(index, item)| {
-                let mut row = div().text_sm().child(item.text.clone());
+                let mut row = div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .items_start()
+                    .border_b_1()
+                    .border_color(colors(cx).border)
+                    .pb_2()
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(px(15.))
+                            .line_height(px(23.))
+                            .child(item.text.clone()),
+                    );
                 if let Some(at) = item.at_ms {
                     row = row.child(Self::action(
                         format!("companion-citation-{index}"),
@@ -731,7 +749,8 @@ impl Render for CompanionWindow {
                 })
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(16.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(timestamp(progress.elapsed.as_millis() as u64)),
                 )
                 .when(!self.hidden, |status| {
@@ -1063,7 +1082,7 @@ impl Render for CompanionWindow {
                     body = body
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(16.))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(l.text("companion-private-notes")),
                         )
@@ -1106,8 +1125,18 @@ impl Render for CompanionWindow {
                     .flex_wrap()
                     .gap_1()
                     .items_center()
-                    .child(div().text_sm().child(l.text(captions)))
-                    .child(Self::action(
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .w_full()
+                            .text_sm()
+                            .text_color(p.muted)
+                            .child(l.text(captions)),
+                    );
+                if !self.follow || self.timestamp.is_some() {
+                    controls = controls.child(Self::action(
                         "companion-live",
                         l.text("companion-live"),
                         cx,
@@ -1119,6 +1148,7 @@ impl Render for CompanionWindow {
                             c.notify();
                         },
                     ));
+                }
                 if start > 0 {
                     controls = controls.child(Self::action(
                         "companion-earlier",
@@ -1146,7 +1176,13 @@ impl Render for CompanionWindow {
                     ));
                 }
                 if let Some(status) = speaker_status {
-                    controls = controls.child(div().text_sm().child(l.text(status)));
+                    controls = controls.child(
+                        div()
+                            .w_full()
+                            .text_sm()
+                            .text_color(p.muted)
+                            .child(l.text(status)),
+                    );
                 }
                 let mut list = div()
                     .id("companion-caption-list")
@@ -1165,14 +1201,7 @@ impl Render for CompanionWindow {
                         self.scroll.scroll_to_item(index);
                         self.scroll_to_citation = false;
                     }
-                    let speaker = row.label(l);
-                    list = list.child(
-                        div()
-                            .text_sm()
-                            .when(cited, |row| row.bg(p.selected))
-                            .child(format!("{} · {speaker}", timestamp(row.starts[0])))
-                            .child(div().child(row.text.clone())),
-                    );
+                    list = list.child(row.render_line(l, cited, cx));
                 }
                 if self.follow {
                     self.scroll.scroll_to_bottom();
@@ -1180,16 +1209,27 @@ impl Render for CompanionWindow {
                 body = body.child(controls).child(list);
             }
             Tab::Summary => {
-                body = body.child(l.text(captions));
+                body = body.child(
+                    div()
+                        .w_full()
+                        .text_sm()
+                        .text_color(p.muted)
+                        .child(l.text(captions)),
+                );
                 if recap.is_empty() {
                     body = body.child(l.text(status.unwrap_or("companion-waiting")));
                 } else {
                     body = body
-                        .child(format!(
-                            "{} {}",
-                            l.text("companion-through"),
-                            timestamp(through)
-                        ))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(format!(
+                                    "{} {}",
+                                    l.text("companion-through"),
+                                    timestamp(through)
+                                )),
+                        )
                         .children(self.items(&recap, cx));
                 }
             }

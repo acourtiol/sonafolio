@@ -605,7 +605,7 @@ impl Reader {
             }
             let overlap = *start < until || events.get(i + 1).is_some_and(|e| e.0 < *end);
             until = until.max(*end);
-            let mut meta = format!(
+            let time = format!(
                 "{} – {}",
                 at.format("%H:%M"),
                 date(*end).format(if date(*end).date_naive() == at.date_naive() {
@@ -614,11 +614,13 @@ impl Reader {
                     "%d/%m %H:%M"
                 })
             );
+            let mut details = vec![time];
             if let Some(name) = provider {
-                meta.push_str(&format!(" · {name}"))
+                details.push(name.to_string());
             }
+            let mut meta = details.join(", ");
             if overlap {
-                meta.push_str(&format!(" · {}", l.text("schedule-overlap")))
+                meta.push_str(&format!(", {}", l.text("schedule-overlap")));
             }
             let title = display_title(m, l);
             let id = m.id.clone();
@@ -634,10 +636,17 @@ impl Reader {
                         .child(title.clone()),
                 )
                 .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(p.muted)
-                        .child(meta.clone()),
+                    crate::controls::action_row()
+                        .child(crate::controls::metadata(details, cx))
+                        .when(overlap, |line| {
+                            line.child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.warning)
+                                    .child(l.text("schedule-overlap")),
+                            )
+                        }),
                 );
             let mut row = div()
                 .flex()
@@ -801,7 +810,7 @@ impl Reader {
                     .child(event_time(event, l)),
             );
         if !event.attendees.is_empty() {
-            panel = panel.child(div().text_sm().child(event.attendees.join(" · ")));
+            panel = panel.child(div().text_sm().child(event.attendees.join(", ")));
         }
         if !event.description.trim().is_empty() {
             panel = panel.child(div().child(event.description.clone()));
@@ -925,7 +934,7 @@ impl Reader {
             for (index, (source, moment)) in items.take(10).enumerate() {
                 let path = source.path.clone();
                 let at = moment.elapsed_ms;
-                let origin = format!("{} · {}", source.title, crate::timestamp(at));
+                let origin = format!("{}, {}", source.title, crate::timestamp(at));
                 let kind = if moment.kind == "Action" {
                     l.text("timeline-action")
                 } else {
@@ -939,13 +948,13 @@ impl Reader {
                         l.message("commitment-due-date", &[("date", date.to_string())])
                     }))
                     .collect::<Vec<_>>()
-                    .join(" · ");
+                    .join(", ");
                 rows = rows.child(
                     div()
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(format!("{kind} · {}", moment.text))
+                        .child(format!("{kind}, {}", moment.text))
                         .when(!metadata.is_empty(), |row| {
                             row.child(div().text_sm().text_color(p.muted).child(metadata))
                         })
@@ -1065,7 +1074,7 @@ impl Reader {
                     let id = source.id.clone();
                     let checked = self.agenda.selected_sources.contains(&id);
                     let label = format!(
-                        "{} · {}",
+                        "{}, {}",
                         if checked {
                             l.text("included")
                         } else {

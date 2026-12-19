@@ -93,7 +93,7 @@ impl VoiceBackfill {
                 .skip(from)
                 .take(PAGE_SIZE)
             {
-                let mut label = format!("{} · {}", candidate.person_name, candidate.title);
+                let mut label = format!("{}, {}", candidate.person_name, candidate.title);
                 if candidate.name_match_only {
                     label.push_str(locale.text("backfill-value"));
                 }

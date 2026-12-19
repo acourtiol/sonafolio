@@ -110,7 +110,7 @@ impl PeopleEditor {
         for (index, member) in matter.roster.iter().enumerate() {
             let id = member.id.clone();
             let label = match &member.role {
-                Some(role) if !role.is_empty() => format!("{} · {role}", member.name),
+                Some(role) if !role.is_empty() => format!("{}, {role}", member.name),
                 _ => member.name.clone(),
             };
             panel = panel.child(button(

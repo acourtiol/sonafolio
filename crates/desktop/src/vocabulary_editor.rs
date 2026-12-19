@@ -240,7 +240,7 @@ impl VocabularyEditor {
                 });
                 let star = crate::workspace::action(
                     ("vocab-star", index),
-                    format!("{label} · {term}"),
+                    format!("{label}, {term}"),
                     move |r, c| {
                         if let Some(editor) = r.vocabulary_editor_mut() {
                             set_preferred(&mut editor.vocabulary, index, !preferred);

@@ -698,7 +698,7 @@ impl RecordingPanel {
             .and_then(|devices| devices.default.as_ref())
             .map_or_else(
                 || default.to_owned(),
-                |device| format!("{default} · {}", device.name),
+                |device| format!("{default}, {}", device.name),
             );
         let mut options = vec![(None, system_default.into(), true)];
         if let Some(inventory) = inventory {
@@ -1144,11 +1144,11 @@ impl RecordingPanel {
                         .map(|choice| {
                             let process = &choice.process;
                             let label = format!(
-                                "{}{} · {} {}",
+                                "{}{}, {} {}",
                                 process.name,
                                 choice
                                     .window_title()
-                                    .map_or_else(String::new, |title| format!(" · {title}")),
+                                    .map_or_else(String::new, |title| format!(", {title}")),
                                 locale.text("process"),
                                 process.pid,
                             );
@@ -1530,7 +1530,7 @@ impl RecordingPanel {
                     .aria_expanded(self.show_legacy_pairing),
                 );
                 if self.show_legacy_pairing {
-                    let pairing_label = format!("{} · {code}", locale.text("chrome-pairing-code"));
+                    let pairing_label = format!("{}, {code}", locale.text("chrome-pairing-code"));
                     panel = panel.child(
                         div()
                             .flex()
@@ -2362,20 +2362,7 @@ fn render_captions(
         .take(80)
         .rev()
     {
-        let source = caption.label(locale);
-        panel = panel.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(palette.muted)
-                        .child(format!("{} · {source}", timestamp(caption.starts[0]))),
-                )
-                .child(caption.text),
-        );
+        panel = panel.child(caption.render_line(locale, false, cx));
     }
     panel
 }
@@ -2500,10 +2487,9 @@ impl Reader {
             .bg(colors(cx).surface)
             .border_1()
             .border_color(colors(cx).border)
-            .child(div().text_sm().child(elapsed.map_or_else(
-                || phase.to_owned(),
-                |elapsed| format!("{phase} · {elapsed}"),
-            )));
+            .child(div().text_sm().child(
+                elapsed.map_or_else(|| phase.to_owned(), |elapsed| format!("{phase}, {elapsed}")),
+            ));
         if self.recording.has_recording_controls() {
             bar = bar
                 .when(self.chrome_owns_recording(), |bar| {
@@ -4530,7 +4516,7 @@ impl Reader {
                 "saving"
             });
             let mut row = crate::controls::action_row()
-                .child(div().text_sm().child(format!("{phase} · {name}")));
+                .child(div().text_sm().child(format!("{phase}, {name}")));
             if transcribing
                 && job.worker.as_ref().is_some_and(|worker| {
                     worker.audio_retention() != AudioRetention::TranscriptOnly

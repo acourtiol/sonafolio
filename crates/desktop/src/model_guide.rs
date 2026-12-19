@@ -139,7 +139,7 @@ impl Scan {
             &calibration_inputs.drivers,
         );
         let device_label = format!(
-            "{} · {} GB RAM",
+            "{}, {} GB RAM",
             system
                 .cpus()
                 .first()
@@ -673,7 +673,7 @@ impl ModelGuide {
                         .id("speech-model-download-failure")
                         .role(Role::Status)
                         .text_sm()
-                        .child(format!("{} · {error}", family_label(model.family, l))),
+                        .child(format!("{}, {error}", family_label(model.family, l))),
                 )
                 .child(button(
                     "retry-speech-model-download",
@@ -701,7 +701,7 @@ impl ModelGuide {
             )
         } else {
             format!(
-                "{} {} · {} / {}",
+                "{} {}, {} / {}",
                 locale.text("downloading-2"),
                 family_label(download.family, locale),
                 size_label(received, locale),
@@ -757,10 +757,7 @@ impl ModelGuide {
                     let label = if available {
                         name.to_owned()
                     } else {
-                        format!(
-                            "{name} · {}",
-                            self.unavailable_family_reason(family, locale)
-                        )
+                        format!("{name}, {}", self.unavailable_family_reason(family, locale))
                     };
                     (ModelChoice::Family(family), label.into(), available)
                 }),
@@ -820,7 +817,7 @@ impl ModelGuide {
                         || self.model_status(locale).to_owned(),
                         |model| {
                             format!(
-                                "{} · {}",
+                                "{}, {}",
                                 locale.text("recommended-2"),
                                 family_label(model.family, locale)
                             )
@@ -829,7 +826,7 @@ impl ModelGuide {
                 },
                 |model| {
                     format!(
-                        "{} · {}",
+                        "{}, {}",
                         if self.measured(None, live).is_some() {
                             locale.text("selected-using-a-local-test")
                         } else {
@@ -843,7 +840,7 @@ impl ModelGuide {
                 family_label(family, locale).to_owned()
             }
             ModelChoice::Family(family) => format!(
-                "{} · {}",
+                "{}, {}",
                 family_label(family, locale),
                 if self.scan.is_none() {
                     locale.text("checking-availability")
@@ -945,7 +942,7 @@ impl ModelGuide {
             view = view.child(button(
                 "speech-recommended-download",
                 format!(
-                    "{} {} · {}",
+                    "{} {}, {}",
                     locale.text("download"),
                     family_label(model.family, locale),
                     size_label(bytes, locale)
@@ -977,7 +974,7 @@ impl ModelGuide {
             } else {
                 locale.text("model-files-needed")
             };
-            let heading = format!("{} · {status}", family_label(family, locale));
+            let heading = format!("{}, {status}", family_label(family, locale));
             let description = family_description(family, locale);
             let mut item = div()
                 .id(("speech-family-status", index))
@@ -995,11 +992,7 @@ impl ModelGuide {
             {
                 item = item.child(button(
                     ("speech-download-family", index),
-                    format!(
-                        "{} · {}",
-                        locale.text("download"),
-                        size_label(bytes, locale)
-                    ),
+                    format!("{}, {}", locale.text("download"), size_label(bytes, locale)),
                     move |reader, cx| reader.start_model_download(Some(family), live, cx),
                     cx,
                 ));
@@ -1167,7 +1160,13 @@ pub(super) fn family_description(family: Family, locale: Language) -> &'static s
 
 pub(super) fn size_label(bytes: u64, locale: Language) -> String {
     if bytes >= 1_000_000_000 {
-        format!("{:.1} {}", bytes as f64 / 1e9, locale.text("gb"))
+        let value = format!("{:.1}", bytes as f64 / 1e9);
+        let value = if locale == Language::FRENCH {
+            value.replace('.', ",")
+        } else {
+            value
+        };
+        format!("{value} {}", locale.text("gb"))
     } else if bytes >= 1_000_000 {
         format!("{:.0} {}", bytes as f64 / 1e6, locale.text("mb"))
     } else if bytes >= 1_000 {

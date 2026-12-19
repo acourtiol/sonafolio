@@ -123,7 +123,7 @@ impl ExportDialog {
                 .children(tracks.iter().copied().enumerate().map(|(index, track)| {
                     button(
                         ("export-track", index),
-                        format!("{} · .{}", locale.text(track.label), track.extension),
+                        format!("{}, .{}", locale.text(track.label), track.extension),
                         move |reader, cx| reader.save_export_with_track(Some(track), cx),
                         cx,
                     )
@@ -159,7 +159,7 @@ impl ExportDialog {
                 ExportKind::Html => "HTML",
                 ExportKind::SessionArchive => locale.text("session-archive"),
             };
-            (kind, format!("{name} · .{}", kind.extension()).into(), true)
+            (kind, format!("{name}, .{}", kind.extension()).into(), true)
         })
         .collect();
         panel = panel.child(crate::controls::select(
@@ -460,6 +460,9 @@ impl Reader {
                 .id("export-filename-settings")
                 .role(Role::Heading)
                 .aria_level(3)
+                .text_size(gpui::px(16.))
+                .line_height(gpui::px(22.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .aria_label(title)
                 .child(title),
         );

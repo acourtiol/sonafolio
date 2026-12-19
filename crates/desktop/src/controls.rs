@@ -11,10 +11,10 @@ pub(super) fn meeting_languages() -> Vec<(sonafolio_languages::Language, SharedS
         .into_iter()
         .map(|language| {
             let label = if language.name == language.native_name {
-                format!("{} · {}", language.name, language.code)
+                format!("{} ({})", language.name, language.code)
             } else {
                 format!(
-                    "{} · {} · {}",
+                    "{} / {} ({})",
                     language.name, language.native_name, language.code
                 )
             };
@@ -23,9 +23,68 @@ pub(super) fn meeting_languages() -> Vec<(sonafolio_languages::Language, SharedS
         .collect()
 }
 
+/// Let the label wrap inside the padded control, including translated labels.
+pub(super) fn action_label(text: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .min_w_0()
+        .max_w_full()
+        .flex_shrink(1.)
+        .whitespace_normal()
+        .text_center()
+        .text_size(px(14.))
+        .line_height(px(19.))
+        .child(text.into())
+}
+
+pub(super) fn metadata(values: Vec<String>, cx: &gpui::App) -> gpui::Div {
+    let p = colors(cx);
+    div()
+        .flex()
+        .min_w_0()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .text_color(p.muted)
+        .text_size(px(13.))
+        .line_height(px(18.))
+        .children(
+            values
+                .into_iter()
+                .filter(|v| !v.is_empty())
+                .enumerate()
+                .map(|(index, value)| {
+                    div()
+                        .min_w_0()
+                        .max_w_full()
+                        .when(index > 0, |item| {
+                            item.pl_2().border_l_1().border_color(p.border)
+                        })
+                        .child(value)
+                }),
+        )
+}
+
+pub(super) fn section_title(id: &'static str, text: &'static str) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(gpui::Role::Heading)
+        .aria_level(3)
+        .aria_label(text)
+        .text_size(px(19.))
+        .line_height(px(25.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(text)
+}
+
 /// Keep related actions on one baseline and wrap them on narrow windows.
 pub(super) fn action_row() -> gpui::Div {
-    div().flex().flex_wrap().items_center().gap_2()
+    div()
+        .min_w_0()
+        .max_w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
 }
 
 pub(super) fn field(label: impl Into<SharedString>, control: impl IntoElement) -> gpui::Div {
@@ -67,6 +126,9 @@ where
             let _ = reader.update(cx, |reader, cx| on_change(reader, checked, cx));
         })
         .flex()
+        .min_w_0()
+        .max_w_full()
+        .flex_shrink_0()
         .items_center()
         .gap_2()
         .min_h(px(32.))
@@ -105,7 +167,7 @@ where
                     palette.muted
                 })),
         )
-        .child(label)
+        .child(div().min_w_0().whitespace_normal().child(label))
 }
 
 pub(super) fn checkbox(
@@ -179,6 +241,10 @@ pub(super) fn radio(
         .flex()
         .items_center()
         .gap_2()
+        .min_h(px(34.))
+        .min_w_0()
+        .max_w_full()
+        .flex_shrink_0()
         .px_2()
         .py_1()
         .rounded_md()
@@ -202,7 +268,7 @@ pub(super) fn radio(
                     indicator.child(div().size(px(8.)).rounded_full().bg(p.accent))
                 }),
         )
-        .child(label)
+        .child(div().min_w_0().whitespace_normal().child(label))
 }
 
 pub(super) fn disclosure<F>(
@@ -233,7 +299,14 @@ where
         .bg(p.surface)
         .hover(|style| style.bg(p.selected))
         .focus_visible(|style| style.border_color(p.accent))
-        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(label))
+        .child(
+            div()
+                .min_w_0()
+                .whitespace_normal()
+                .text_sm()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(label),
+        )
         .child(
             div()
                 .w(px(14.))

@@ -299,13 +299,7 @@ impl Reader {
                         .font_weight(FontWeight::MEDIUM)
                         .child(item.title.clone()),
                 )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_sm()
-                        .text_color(p.muted)
-                        .child(details.join("  ·  ")),
-                )
+                .child(crate::controls::metadata(details, cx))
                 .child(glyph(icon!("arrow"), 15., p.muted)),
             );
         }

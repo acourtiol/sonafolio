@@ -323,6 +323,8 @@ where
         .flex()
         .min_h(px(36.))
         .w(action_width(&label, false))
+        .min_w_0()
+        .flex_shrink_0()
         .max_w_full()
         .items_center()
         .justify_center()
@@ -335,7 +337,7 @@ where
         .text_color(p.on_accent)
         .hover(|s| s.bg(p.accent_hover))
         .focus_visible(|s| s.border_2().border_color(p.text))
-        .child(label)
+        .child(crate::controls::action_label(label))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -506,6 +508,7 @@ impl Reader {
         let can_navigate = self.workspace_navigation_available(navigating);
         let header = div()
             .flex()
+            .flex_wrap()
             .gap_2()
             .items_center()
             .justify_between()
@@ -544,8 +547,10 @@ impl Reader {
                         .text_color(p.on_accent)
                         .text_sm()
                         .focus_visible(|s| s.border_1().border_color(bright))
+                        .min_h(px(34.))
+                        .max_w_full()
                         .child(glyph(Destination::Record.icon(), 15., p.on_accent))
-                        .child(label),
+                        .child(crate::controls::action_label(label)),
                     )
                 },
             )
@@ -568,6 +573,7 @@ impl Reader {
                     .border_color(p.border)
                     .focus_visible(|s| s.border_color(bright))
                     .text_sm()
+                    .min_h(px(34.))
                     .child(if self.nav_menu_open {
                         l.text("close-menu")
                     } else {
@@ -1141,34 +1147,35 @@ impl Reader {
                     .as_ref()
                     .filter(|_| !book.audio.is_empty()),
                 |s, outputs| {
-                    let mut options = div().flex().flex_wrap().gap_2().child(crate::button(
-                        "default-playback-output",
-                        l.text("system-default").into(),
-                        |r, c| r.select_playback_output(None, c),
-                        cx,
-                    ));
-                    for (idx, (name, id)) in outputs.iter().enumerate() {
-                        let id = id.clone();
-                        options = options.child(crate::button(
-                            ("playback-output", idx),
-                            name.clone(),
-                            move |r, c| r.select_playback_output(Some(id.clone()), c),
+                    let label = l.text("playback-outputs");
+                    let mut items = vec![(None, l.text("system-default").into(), true)];
+                    items.extend(
+                        outputs
+                            .iter()
+                            .map(|(name, id)| (Some(id.clone()), name.clone().into(), true)),
+                    );
+                    let options = crate::controls::field(
+                        label,
+                        crate::controls::select(
+                            "playback-output",
+                            label,
+                            Some(
+                                self.playback
+                                    .as_ref()
+                                    .and_then(|playback| playback.output_device()),
+                            ),
+                            items,
+                            None,
+                            Reader::select_playback_output,
                             cx,
-                        ));
-                    }
+                        ),
+                    );
                     s.child(options)
                 },
             )
             .when(
                 !meta.is_empty() && (!narrow || self.notebook_tab == NotebookTab::Notes),
-                |s| {
-                    s.child(
-                        div()
-                            .text_sm()
-                            .text_color(p.muted)
-                            .child(meta.join("  ·  ")),
-                    )
-                },
+                |s| s.child(crate::controls::metadata(meta, cx)),
             )
             .when(!self.editing_notebook(), |s| s.child(tabs))
     }

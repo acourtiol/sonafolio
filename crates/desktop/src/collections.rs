@@ -189,7 +189,7 @@ impl CollectionTool {
             if let Some(reference) = &collection.reference
                 && !reference.is_empty()
             {
-                label.push_str(&format!(" · {reference}"));
+                label.push_str(&format!(", {reference}"));
             }
             let count = collection.session_count;
             let unit = if count == 1 {
@@ -197,7 +197,7 @@ impl CollectionTool {
             } else {
                 language(cx).text("recordings")
             };
-            label.push_str(&format!(" · {count} {unit}"));
+            label.push_str(&format!(", {count} {unit}"));
             if collection.archived {
                 label.push_str(language(cx).text("value"));
             }
@@ -369,7 +369,7 @@ impl CollectionTool {
             content = content.child(div().text_base().child(language(cx).text("people")));
             for member in &selected.matter.roster {
                 let label = match member.role.as_deref().filter(|role| !role.is_empty()) {
-                    Some(role) => format!("{} · {role}", member.name),
+                    Some(role) => format!("{}, {role}", member.name),
                     None => member.name.clone(),
                 };
                 content = content.child(div().text_sm().child(label));
@@ -412,7 +412,7 @@ impl CollectionTool {
             } else {
                 language(cx).text("add")
             };
-            let label = format!("{action} · {}", session_label(listing, language(cx)));
+            let label = format!("{action}, {}", session_label(listing, language(cx)));
             list = list.child(button(
                 ("collection-recording", index),
                 label,

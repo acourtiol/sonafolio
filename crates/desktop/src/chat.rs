@@ -1097,9 +1097,9 @@ impl ChatPanel {
                     .bg(colors(cx).surface)
                     .child(div().text_lg().child(evidence.book.title.clone()))
                     .child(div().text_sm().child(format!(
-                        "{}{} · {}",
+                        "{}{}, {}",
                         evidence.source_label,
-                        location.map_or_else(String::new, |time| format!(" · {time}")),
+                        location.map_or_else(String::new, |time| format!(", {time}")),
                         super::notebook_actions::version_label(
                             &evidence.book.active_version,
                             language(cx)
@@ -1478,7 +1478,7 @@ fn render_line(line: &AnswerLine, key: String, cx: &mut Context<Reader>) -> impl
             } else {
                 timestamp(reference.start_ms)
             };
-            let time = format!("Source · {location}");
+            let time = format!("Source {location}");
             citations = citations.child(button(
                 gpui::SharedString::from(format!("chat-evidence-{key}-{index}")),
                 time,

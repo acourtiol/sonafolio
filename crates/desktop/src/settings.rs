@@ -470,6 +470,8 @@ impl Reader {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .flex_wrap()
+                    .gap_2()
                     .child(crate::workspace::heading("settings-heading", title))
                     .child(crate::back_button(
                         "close-settings",
@@ -552,7 +554,7 @@ impl Reader {
                         index = index.child(
                             crate::workspace::action(
                                 ("meeting-setting", i),
-                                format!("{} · {} · {}", label, value, locale.text(hint)),
+                                format!("{}, {}, {}", label, value, locale.text(hint)),
                                 move |r, c| {
                                     r.last_setting = i;
                                     r.meeting_setting = Some(setting);
@@ -714,6 +716,7 @@ impl Reader {
                 .child(
                     group()
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
                         .child(crate::controls::switch(
                             "refine-after-recording",
@@ -772,7 +775,7 @@ impl Reader {
                 .child(group().child(self.render_library_catalog(cx)))
                 .child(group().child(self.render_diagnostics(cx))),
             Section::Connections => body
-                .child(group().child(self.google_connections(cx)))
+                .child(self.google_connections(cx))
                 .child(group().child(self.render_mcp_settings(cx)))
                 .when_some(self.render_chrome_setup(cx), |panel, chrome| {
                     panel.child(group().child(chrome))

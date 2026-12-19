@@ -170,7 +170,7 @@ impl FollowUp {
                 let at = moment.elapsed_ms;
                 let owner = moment
                     .owner()
-                    .map(|name| format!(" · {name}"))
+                    .map(|name| format!(", {name}"))
                     .unwrap_or_default();
                 let path = meeting.path.clone();
                 let selected_path = meeting.path.clone();
@@ -205,7 +205,7 @@ impl FollowUp {
                         ))
                         .child(button(
                             ("follow-up-source", index),
-                            format!("{} · {name}{owner}", elapsed_stamp(at)),
+                            format!("{}, {name}{owner}", elapsed_stamp(at)),
                             move |r, cx| r.open_tool_session_at(path.clone(), None, Some(at), cx),
                             cx,
                         ))
@@ -244,6 +244,9 @@ impl FollowUp {
                     .id("follow-up-review-heading")
                     .role(gpui::Role::Heading)
                     .aria_level(3)
+                    .text_size(gpui::px(16.))
+                    .line_height(gpui::px(22.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .aria_label(heading)
                     .child(heading),
             );
@@ -275,7 +278,7 @@ impl FollowUp {
                 .id(("follow-up-reviewed-moment", index))
                 .role(gpui::Role::Group)
                 .aria_label(format!(
-                    "{} · {}",
+                    "{}, {}",
                     clip_data.title(),
                     meeting_identity(
                         clip_data.session_id(),
@@ -296,7 +299,7 @@ impl FollowUp {
                         .text_sm()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .child(format!(
-                            "{} · {}",
+                            "{}, {}",
                             elapsed_stamp(clip_data.elapsed_ms()),
                             clip_data.kind()
                         )),
@@ -327,7 +330,7 @@ impl FollowUp {
                         .text_sm()
                         .text_color(crate::appearance::colors(cx).muted)
                         .child(format!(
-                            "{} · {}: {}",
+                            "{}, {}: {}",
                             elapsed_stamp(line.elapsed_ms()),
                             line.speaker(),
                             line.text()
@@ -419,7 +422,7 @@ fn meeting_identity(
         .file_name()
         .and_then(|name| name.to_str())
         .filter(|name| *name != session_id)
-        .map(|name| format!(" · {name}"))
+        .map(|name| format!(", {name}"))
         .unwrap_or_default();
     match date {
         Some(date) => locale.message(

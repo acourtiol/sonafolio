@@ -14,6 +14,51 @@ pub(crate) struct Paragraph {
 }
 
 impl Paragraph {
+    pub(crate) fn render_line(
+        &self,
+        locale: crate::localization::Language,
+        cited: bool,
+        cx: &gpui::App,
+    ) -> gpui::Div {
+        use gpui::{div, prelude::*, px};
+        let p = crate::appearance::colors(cx);
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .w_full()
+            .gap_1()
+            .py_2()
+            .border_b_1()
+            .border_color(p.border)
+            .when(cited, |row| row.bg(p.selected))
+            .child(
+                crate::controls::action_row()
+                    .justify_between()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w_full()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(self.label(locale)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(p.muted)
+                            .child(crate::timestamp(self.starts[0])),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(15.))
+                    .line_height(px(23.))
+                    .child(self.text.clone()),
+            )
+    }
+
     pub(crate) fn label(&self, l: crate::localization::Language) -> String {
         match &self.speaker {
             Some(sonafolio_recorder::LiveSpeaker::Person(number)) => {

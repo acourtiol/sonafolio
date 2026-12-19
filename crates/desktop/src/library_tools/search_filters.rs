@@ -60,7 +60,7 @@ impl Filters {
                 parts.push(format!("{prefix} {value}"));
             }
         }
-        parts.join(" · ")
+        parts.join(", ")
     }
 
     pub fn new(cx: &mut Context<Reader>) -> Self {
@@ -84,7 +84,7 @@ impl Filters {
             .child(button(
                 "toggle-search-filters",
                 format!(
-                    "{} · {}",
+                    "{}, {}",
                     if self.visible {
                         locale.text("hide-filters")
                     } else {
@@ -101,7 +101,7 @@ impl Filters {
         let mut collection_options = vec![(None, locale.text("all-collections").into(), true)];
         collection_options.extend(self.collections.iter().flatten().map(|collection| {
             let label = match &collection.reference {
-                Some(reference) => format!("{} · {reference}", collection.name),
+                Some(reference) => format!("{}, {reference}", collection.name),
                 None => collection.name.clone(),
             };
             (Some(collection.id.clone()), label.into(), true)

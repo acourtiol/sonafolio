@@ -153,7 +153,7 @@ impl PendingEdit {
                 },
             ),
         };
-        (format!("{} · {action}", timestamp(at)), preview)
+        (format!("{}, {action}", timestamp(at)), preview)
     }
 }
 
@@ -221,6 +221,9 @@ impl TranscriptBatch {
                 .id("batch-edit-heading")
                 .role(Role::Heading)
                 .aria_level(3)
+                .text_size(gpui::px(16.))
+                .line_height(gpui::px(22.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .aria_label(title)
                 .child(title),
         );
@@ -285,7 +288,7 @@ impl TranscriptBatch {
         for (index, edit) in self.edits.iter().enumerate() {
             let (label, preview) = edit.summary(locale);
             let accessibility = match preview {
-                Some(preview) => format!("{label} · {}", short_preview(preview)),
+                Some(preview) => format!("{label}, {}", short_preview(preview)),
                 None => label,
             };
             pending = pending.child(

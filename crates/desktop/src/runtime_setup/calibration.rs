@@ -576,7 +576,7 @@ impl Reader {
                     _ => locale.text("verifying-the-model"),
                 }
             };
-            let text = format!("{} · {phase}", run.model.label());
+            let text = format!("{}, {phase}", run.model.label());
             return panel
                 .child(
                     div()
@@ -691,6 +691,9 @@ impl Reader {
                         .id(id)
                         .role(Role::Heading)
                         .aria_level(3)
+                        .text_size(gpui::px(16.))
+                        .line_height(gpui::px(22.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .aria_label(title.clone())
                         .child(title),
                 )
@@ -925,7 +928,7 @@ fn describe(result: &Measurement, locale: Language) -> String {
         format!("{:.1} s", result.inference_ms as f64 / 1000.0)
     };
     let backend = result.backend.to_ascii_uppercase();
-    let mut text = format!("{task} · {backend} · {inference}");
+    let mut text = format!("{task}, {backend}, {inference}");
     if let Some(load) = result.load_ms {
         let seconds = load as f64 / 1000.0;
         text.push_str(&locale.message("s", &[("seconds", format!("{:.1}", seconds))]));
@@ -935,7 +938,7 @@ fn describe(result: &Measurement, locale: Language) -> String {
         text.push_str(&locale.message("calibration-value", &[("size", (size).to_string())]));
     }
     if let Some(peak) = result.peak_gpu_bytes {
-        text.push_str(&format!(" · GPU {}", size_label(peak, locale)));
+        text.push_str(&format!(", GPU {}", size_label(peak, locale)));
     } else if let Some(buffers) = result.gpu_buffer_bytes {
         let size = size_label(buffers, locale);
         text.push_str(&locale.message("calibration-value-2", &[("size", (size).to_string())]));
