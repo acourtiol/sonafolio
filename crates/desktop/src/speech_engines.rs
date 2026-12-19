@@ -512,12 +512,21 @@ impl SpeechEngines {
     }
 
     pub fn suggested_runtime_pack_ids(&self) -> Vec<String> {
+        // Decide before filtering installed engines. An installed Metal engine
+        // must not turn CPU into the next automatic download.
+        if sonafolio_speech::supports_mlx() {
+            return apple_speech_pack(self.preference)
+                .filter(|backend| self.engine(*backend).is_none())
+                .and_then(|backend| runtime_update_id(backend, &self.graphics))
+                .filter(|id| crate::runtime_updates::active_path(id).is_none())
+                .into_iter()
+                .collect();
+        }
         let mut candidates = Vec::new();
         if cfg!(all(
             any(windows, target_os = "linux"),
             any(target_arch = "x86_64", target_arch = "aarch64")
-        )) || sonafolio_speech::supports_mlx()
-        {
+        )) {
             candidates.push(Compute::Cpu);
         }
         if cfg!(all(
@@ -544,14 +553,6 @@ impl SpeechEngines {
             && self.rocm_runtime_id().is_some()
         {
             candidates.push(Compute::Rocm);
-        }
-        if sonafolio_speech::supports_mlx() {
-            if matches!(self.preference, Compute::Automatic | Compute::Metal) {
-                candidates.push(Compute::Metal);
-            }
-            if self.preference == Compute::CoreMl {
-                candidates.push(Compute::CoreMl);
-            }
         }
         if self.amd_npu_present {
             candidates.push(Compute::FastFlowLmNpu);
@@ -775,6 +776,9 @@ impl SpeechEngines {
                 .id("transcription-engines-heading")
                 .role(Role::Heading)
                 .aria_level(3)
+                .text_size(gpui::px(16.))
+                .line_height(gpui::px(22.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(locale.text("transcription-engines")),
         );
         if self.installing() {
@@ -946,7 +950,7 @@ fn backend_label(backend: Compute, locale: Language) -> &'static str {
         Compute::Metal => "Metal",
         Compute::CoreMl => locale.text("core-ml-encoder-metal-enabled-decoder"),
 
-        Compute::FastFlowLmNpu => "AMD XDNA2 NPU · FastFlowLM",
+        Compute::FastFlowLmNpu => "AMD XDNA2 NPU, FastFlowLM",
         Compute::OpenVinoNpu => "Intel OpenVINO NPU",
         Compute::OpenVinoGpu => "OpenVINO GPU",
     }
@@ -1230,6 +1234,14 @@ fn needs_cuda_download(preference: Compute, budget: Option<u64>, installed: bool
     matches!(preference, Compute::Automatic | Compute::Cuda)
         && budget.is_some_and(|bytes| bytes >= 4 * GIB)
         && !installed
+}
+
+fn apple_speech_pack(preference: Compute) -> Option<Compute> {
+    match preference {
+        Compute::Automatic | Compute::Metal => Some(Compute::Metal),
+        Compute::Cpu | Compute::CoreMl => Some(preference),
+        _ => None,
+    }
 }
 
 fn automatic_order(
@@ -1550,6 +1562,15 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn apple_setup_selects_only_one_whisper_backend() {
+        assert_eq!(apple_speech_pack(Compute::Automatic), Some(Compute::Metal));
+        for backend in [Compute::Metal, Compute::CoreMl, Compute::Cpu] {
+            assert_eq!(apple_speech_pack(backend), Some(backend));
+        }
+        assert_eq!(apple_speech_pack(Compute::Cuda), None);
+    }
+
     use super::*;
 
     #[test]

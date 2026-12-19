@@ -749,7 +749,7 @@ impl Reader {
                 .engines
                 .suggested_runtime_pack_ids()
                 .iter()
-                .any(|id| id == "speech-cpu")
+                .any(|id| matches!(id.as_str(), "speech-cpu" | "speech-metal" | "speech-coreml"))
         {
             self.runtime_updates.scan_requested = true;
         }
@@ -1026,16 +1026,6 @@ impl Reader {
             return;
         };
         let mut ids: BTreeSet<_> = self.local_setup.updatable_packages().into_iter().collect();
-        if self.runtime_updates.settings.recommended
-            && self
-                .recording
-                .engines
-                .suggested_runtime_pack_ids()
-                .iter()
-                .any(|id| id == "speech-cpu")
-        {
-            ids.insert("speech-cpu".into());
-        }
         if self.runtime_updates.settings.recommended {
             ids.extend(self.recommended_components().into_iter().map(str::to_owned));
         }
