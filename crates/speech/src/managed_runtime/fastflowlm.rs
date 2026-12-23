@@ -53,44 +53,44 @@ const EXECUTABLE: &str = if cfg!(all(target_os = "linux", target_arch = "x86_64"
 } else {
     "flm.exe"
 };
-pub const VERSION: &str = "1.0.16";
+pub const VERSION: &str = "1.0.17";
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-const ARCHIVE: &str = "fastflowlm_1.0.16_windows_amd64.zip";
+const ARCHIVE: &str = "fastflowlm_1.0.17_windows_amd64.zip";
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const ARCHIVE: &str = "fastflowlm_1.0.16_linux.tar.gz";
+const ARCHIVE: &str = "fastflowlm_1.0.17_linux.tar.gz";
 #[cfg(not(any(
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64")
 )))]
-const ARCHIVE: &str = "fastflowlm_1.0.16_windows_amd64.zip";
+const ARCHIVE: &str = "fastflowlm_1.0.17_windows_amd64.zip";
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-const ARCHIVE_BYTES: u64 = 53_490_949;
+const ARCHIVE_BYTES: u64 = 67_482_834;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const ARCHIVE_BYTES: u64 = 63_685_268;
+const ARCHIVE_BYTES: u64 = 79_314_981;
 #[cfg(not(any(
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64")
 )))]
-const ARCHIVE_BYTES: u64 = 53_490_949;
+const ARCHIVE_BYTES: u64 = 67_482_834;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-const ARCHIVE_SHA256: &str = "a0cdc96e75818cf73d3f38cf05133b949d37ddf665cd5a0378b2ae51872a6338";
+const ARCHIVE_SHA256: &str = "1cfa27b8663189ec5f3e51fef097b007dc8401fed9a3e6db4c1a86eb9b6f7ec5";
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const ARCHIVE_SHA256: &str = "84fb349604eef0eb73f6eebad7ae168cf109f8e14b1dfb4fa44bd6fdd012b1d9";
+const ARCHIVE_SHA256: &str = "476fb9b4c6ad3c24f318424fb8769ba1fac0da155e4239d31928c1c013b27045";
 #[cfg(not(any(
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64")
 )))]
-const ARCHIVE_SHA256: &str = "a0cdc96e75818cf73d3f38cf05133b949d37ddf665cd5a0378b2ae51872a6338";
+const ARCHIVE_SHA256: &str = "1cfa27b8663189ec5f3e51fef097b007dc8401fed9a3e6db4c1a86eb9b6f7ec5";
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-const ARCHIVE_URL: &str = "https://github.com/ROCm/FastFlowLM/releases/download/v1.0.16/fastflowlm_1.0.16_windows_amd64.zip";
+const ARCHIVE_URL: &str = "https://github.com/ROCm/FastFlowLM/releases/download/v1.0.17/fastflowlm_1.0.17_windows_amd64.zip";
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const ARCHIVE_URL: &str =
-    "https://github.com/ROCm/FastFlowLM/releases/download/v1.0.16/fastflowlm_1.0.16_linux.tar.gz";
+    "https://github.com/ROCm/FastFlowLM/releases/download/v1.0.17/fastflowlm_1.0.17_linux.tar.gz";
 #[cfg(not(any(
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64")
 )))]
-const ARCHIVE_URL: &str = "https://github.com/ROCm/FastFlowLM/releases/download/v1.0.16/fastflowlm_1.0.16_windows_amd64.zip";
+const ARCHIVE_URL: &str = "https://github.com/ROCm/FastFlowLM/releases/download/v1.0.17/fastflowlm_1.0.17_windows_amd64.zip";
 pub const MODEL_REVISION: &str = "611f2e150c4d61fc52780c17cd2f1d2c1675fd74";
 const MODEL_NAME: &str = "Whisper-V3-Turbo-NPU2";
 const MODEL_BYTES: u64 = 653_190_847;
@@ -380,31 +380,45 @@ pub fn model_is_available(root: &Path) -> bool {
     model_marked_ready(root)
 }
 
-const PREVIOUS_VERSION: &str = "1.0.14";
+// A previously verified installation stays usable until its replacement is ready.
+const PREVIOUS: &[(&str, &str, &str)] = &[
+    (
+        "1.0.16",
+        "84fb349604eef0eb73f6eebad7ae168cf109f8e14b1dfb4fa44bd6fdd012b1d9",
+        "a0cdc96e75818cf73d3f38cf05133b949d37ddf665cd5a0378b2ae51872a6338",
+    ),
+    (
+        "1.0.14",
+        "5b72ad4292e7348d6aa7170c26527aa5a5ea87a49557dd19290fadd4fbf3291c",
+        "c92d73f831a03e724cc9a3f2f7bd3d3baefb90ea1c0dd24823335fbb451fba3f",
+    ),
+];
 
 pub fn installed_version(root: &Path) -> &'static str {
-    let current = runtime_dir(root, &ASSET);
-    if std::fs::symlink_metadata(current).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-        && base_dir(root)
-            .join(format!("runtime-{PREVIOUS_VERSION}"))
-            .is_dir()
+    if std::fs::symlink_metadata(runtime_dir(root, &ASSET))
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
     {
-        PREVIOUS_VERSION
-    } else {
-        VERSION
+        for &(version, _, _) in PREVIOUS {
+            if base_dir(root).join(format!("runtime-{version}")).is_dir() {
+                return version;
+            }
+        }
     }
+    VERSION
 }
 
 fn pinned_runtime(directory: &Path, receipt: &InstallManifest) -> bool {
-    let previous_hash = if cfg!(target_os = "linux") {
-        "5b72ad4292e7348d6aa7170c26527aa5a5ea87a49557dd19290fadd4fbf3291c"
-    } else {
-        "c92d73f831a03e724cc9a3f2f7bd3d3baefb90ea1c0dd24823335fbb451fba3f"
-    };
     (receipt.version == VERSION && receipt.archive_sha256 == ARCHIVE_SHA256)
-        || (receipt.version == PREVIOUS_VERSION
-            && receipt.archive_sha256 == previous_hash
-            && directory.ends_with("runtime-1.0.14"))
+        || PREVIOUS.iter().any(|&(version, linux, windows)| {
+            receipt.version == version
+                && receipt.archive_sha256
+                    == if cfg!(target_os = "linux") {
+                        linux
+                    } else {
+                        windows
+                    }
+                && directory.ends_with(format!("runtime-{version}"))
+        })
 }
 
 /// Return the executable only when the runtime binary and install receipt still
@@ -2516,7 +2530,7 @@ mod tests {
         fs::write(&npu, b"npu plugin").unwrap();
         fs::write(&xclbin, b"whisper NPU image").unwrap();
         let receipt = UpdatedRuntimeReceipt {
-            version: "1.0.16".into(),
+            version: "1.0.17".into(),
             model_revision: MODEL_REVISION.into(),
             files: collect_runtime_files(directory.path(), &AtomicBool::new(false)).unwrap(),
         };
@@ -2557,11 +2571,11 @@ mod tests {
     #[test]
     fn runtime_and_model_are_independently_pinned_and_estimated() {
         assert_eq!(ASSET.backend, Compute::FastFlowLmNpu);
-        assert_eq!(ASSET.version, "1.0.16");
+        assert_eq!(ASSET.version, "1.0.17");
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            assert_eq!(ASSET.bytes, 716_876_115);
+            assert_eq!(ASSET.bytes, 732_505_828);
         } else {
-            assert_eq!(ASSET.bytes, 706_681_796);
+            assert_eq!(ASSET.bytes, 720_673_681);
         }
         assert_eq!(MODEL_REVISION, "611f2e150c4d61fc52780c17cd2f1d2c1675fd74");
         assert_eq!(

@@ -747,9 +747,9 @@ mod tests {
     fn fastflowlm_setup_counts_the_runtime_and_turbo_model() {
         let flm = &sonafolio_speech::managed_runtime::fastflowlm::ASSET;
         let expected = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            716_876_115
+            732_505_828
         } else {
-            706_681_796
+            720_673_681
         };
         assert_eq!(Resource::WhisperRuntime(flm).bytes(), expected);
     }
