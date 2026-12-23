@@ -98,7 +98,7 @@ pub fn has_automatic_draft(session_dir: &Path, version_id: &str) -> Result<bool,
     }))
 }
 
-fn generate_and_append_inner(
+pub(super) fn generate_and_append_inner(
     request: DraftRequest<'_>,
     runtime: &SummaryRuntime,
     cancel: Arc<AtomicBool>,
@@ -337,7 +337,7 @@ fn prepare(
     } else {
         notes
     };
-    let evidence_budget = budget - notes.len();
+    let evidence_budget = budget.saturating_sub(notes.len());
     let lines: Vec<_> = lines
         .into_iter()
         .map(|(at_ms, marked, line)| {
@@ -355,7 +355,13 @@ fn prepare(
         (0..lines.len()).collect()
     } else {
         excerpted = true;
-        let count = lines.len().min((evidence_budget / 100).clamp(1, 64));
+        // Estimate a useful excerpt length without letting one large slide crowd out speech.
+        let typical = lines
+            .iter()
+            .map(|(line, _, _)| (line.len() + 1).min(256))
+            .sum::<usize>()
+            .div_ceil(lines.len());
+        let count = lines.len().min((evidence_budget / typical).max(2));
         // Keep marked moments and slide evidence even when many short speech rows surround them.
         let mut chosen = std::collections::BTreeSet::from([0, lines.len() - 1]);
         let marked: Vec<_> = (1..lines.len().saturating_sub(1))
@@ -373,7 +379,20 @@ fn prepare(
     let limit = if fits {
         usize::MAX
     } else {
-        (evidence_budget / selected.len().max(1)).saturating_sub(1)
+        // Redistribute space left by short rows among the longer excerpts.
+        let mut lengths: Vec<_> = selected.iter().map(|&i| lines[i].0.len()).collect();
+        lengths.sort_unstable();
+        let mut available = evidence_budget.saturating_sub(lengths.len());
+        let mut limit = usize::MAX;
+        for (index, &len) in lengths.iter().enumerate() {
+            let share = available / (lengths.len() - index);
+            if len > share {
+                limit = share;
+                break;
+            }
+            available -= len;
+        }
+        limit
     };
     let body = selected
         .iter()
@@ -556,7 +575,7 @@ mod tests {
             r#"{"schemaVersion":4,"id":"atlas","activeVersion":"v1","endedAtUtc":"2026-06-08T10:01:00Z"}"#,
         )
         .unwrap();
-        let rows = (0..100).map(|i| serde_json::json!({
+        let rows = (0..1000).map(|i| serde_json::json!({
             "seq": i, "kind": "segment", "source":"Local", "startMs": i * 1000, "endMs": i * 1000 + 500,
             "text":"A transcript row with repeated background information. ".repeat(4)
         }).to_string()).collect::<Vec<_>>().join("\n");
@@ -587,5 +606,24 @@ mod tests {
         assert!(!evidence.has_valid_times("Nora sent it [11:11:11]."));
         assert!(!evidence.has_valid_times("Nora sent it."));
         assert!(evidence.prompt.len() <= input_budget(4096, 1024));
+        let with_context = |context| {
+            prepare(
+                &book,
+                &annotations,
+                "English",
+                context,
+                1024,
+                RecapTemplate::Default,
+                &[],
+            )
+            .unwrap()
+        };
+        let short = with_context(8192);
+        let long = with_context(32768);
+        assert!(long.excerpted && long.included > 150 && long.included > short.included * 3);
+        assert!(long.prompt.len() <= input_budget(32768, 1024));
+        for expected in ["[00:00:00]", "Send quote", "[00:16:39]"] {
+            assert!(long.prompt.contains(expected));
+        }
     }
 }
