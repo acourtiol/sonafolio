@@ -68,6 +68,17 @@ def main():
             highlights = ("Choose how quickly you want words to appear during a call and review download sizes before setup. "
                           "French controls now wrap in narrow windows. On Apple silicon, automatic setup downloads Whisper Metal only. "
                           "Right-click the Mac menu bar icon to open recording controls or quit Sonafolio.\n\n")
+        if release_version == "1.3.0":
+            highlights = (
+                "During a meeting, select a line in Notes and choose **Expand selection or line**. "
+                "Check the draft against the linked timestamps before adding it. Your original notes stay in place.\n\n"
+                "Whisper now catches more language changes after short pauses. On Mac, it can process several clips "
+                "without reloading the model.\n\n"
+                "In **Settings → Models & hardware**, you can try experimental assistants for Apple silicon, "
+                "AMD Ryzen AI, Intel, NVIDIA RTX and Snapdragon X. Sonafolio tests live questions and summaries "
+                "separately. Your regular assistant remains available. "
+                f"[Hardware and setup guide](https://github.com/{repo}/blob/{tag}/docs/local-engines.md).\n\n"
+            )
         notes = (highlights + "If you use 1.1.2 or earlier, install this version manually once. "
                  "Choose the Apple silicon DMG, the Windows Setup executable for your processor, or the Linux AppImage. "
                  f"[Installation and first-launch instructions](https://github.com/{repo}/blob/{tag}/docs/install.md).\n\n"
