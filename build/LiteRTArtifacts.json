@@ -1,10 +1,10 @@
 {
   "apple": [
     {
-      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
       "file": "python.tar.gz",
-      "size": 22986874,
-      "sha256": "d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8"
+      "size": 25304445,
+      "sha256": "84b278fa787bc1df60ca98b94e717170ac663718e63e0babaa5777d152578646"
     },
     {
       "file": "litert-lm-api-nightly.whl",
@@ -22,10 +22,10 @@
   ],
   "windows": [
     {
-      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
       "file": "python.tar.gz",
-      "size": 22419587,
-      "sha256": "8eeb270d51cc9cd544cb6c314719f170b251859b61016ec7915494d016ef5932"
+      "size": 24898044,
+      "sha256": "54093039080d089b12c3f769ce81cbe7f5b1508de1b228acd9f336d5d41d01ae"
     },
     {
       "file": "litert-lm-api-nightly.whl",
@@ -43,9 +43,9 @@
     },
     {
       "file": "tensorrt-rtx-cu12-libs.whl",
-      "url": "https://files.pythonhosted.org/packages/84/29/9b841a9a244444b39ea93e6f7575c4f90a0035b8eb486ff92a0eca653efc/tensorrt_rtx_cu12_libs-1.7.1.116-py3-none-win_amd64.whl",
-      "size": 87871590,
-      "sha256": "28defeb3aca647646308d00f9fe32e91da37920fb1b121f1c5adbd774cd52358"
+      "url": "https://files.pythonhosted.org/packages/51/af/854ea7a7cf4b65743c1128afbafacee4a48409981a49b91f6325f39e9929/tensorrt_rtx_cu12_libs-1.8.2.18-py3-none-win_amd64.whl",
+      "size": 76448160,
+      "sha256": "c067bbc1b64a94e67e28d249e6c37055cf7e98a4868cbd87005ff54a9d75022a"
     },
     {
       "file": "libLiteRtCompilerPlugin_Nvidia.so.deflate",
@@ -64,10 +64,10 @@
   ],
   "linux": [
     {
-      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
       "file": "python.tar.gz",
-      "size": 31647691,
-      "sha256": "ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7"
+      "size": 34205682,
+      "sha256": "8b24d2ebd7326059c68fabc9101526523421fc54b3a56e89e77b113111677da5"
     },
     {
       "file": "litert-lm-api-nightly.whl",
@@ -85,9 +85,9 @@
     },
     {
       "file": "tensorrt-rtx-cu12-libs.whl",
-      "url": "https://files.pythonhosted.org/packages/1b/a3/6837578774740a487e1943066037ebffaf535cc04998004058648d1cbc72/tensorrt_rtx_cu12_libs-1.7.1.116-py3-none-manylinux_2_28_x86_64.whl",
-      "size": 89265483,
-      "sha256": "68c2615fef1556e7721235682f460f3d78ab89df320a3f34a416367b144817a8"
+      "url": "https://files.pythonhosted.org/packages/bc/a0/7c8f42e71fee5b126e7abccaa95dde9609cdfd6944efe598b9571fc25d23/tensorrt_rtx_cu12_libs-1.8.2.18-py3-none-manylinux_2_28_x86_64.whl",
+      "size": 89219679,
+      "sha256": "eab002155ae31a3e6ea372af4aa1e0eea961a8d33e340e53e42b90471b0f11b1"
     },
     {
       "file": "libLiteRtCompilerPlugin_Nvidia.so.deflate",
@@ -107,15 +107,15 @@
   "intel": [
     {
       "file": "numpy.whl",
-      "url": "https://files.pythonhosted.org/packages/45/74/bb9161943fb65caf24e4bb04c788f5c7815e6cb78ac595e7f46781033c82/numpy-2.5.5-cp313-cp313-win_amd64.whl",
-      "size": 12573354,
-      "sha256": "e0608d1585557b68dcb6a70a41654f7536567960afad79d91752d2863b242b68"
+      "url": "https://files.pythonhosted.org/packages/5a/7e/a4c5b4b30dbab285b380130dbf780bccece06de020221491058ea2c66310/numpy-2.5.5-cp315-cp315-win_amd64.whl",
+      "size": 12710024,
+      "sha256": "ae9cfe4e985139c5f2db69d4310de7348bd0abc02cfdc06991c4419065f6fdca"
     },
     {
       "file": "openvino.whl",
-      "url": "https://files.pythonhosted.org/packages/e9/40/16fb49e27db79ce58606c896f399fbe180afa477c4ae98b818595a733250/openvino-2026.5.0-23836-cp313-cp313-win_amd64.whl",
-      "size": 86806710,
-      "sha256": "c1880df70f8ed3cd03b7daf5f6e5c7c7b4cc88f087fc6c0578111c43d35bdaa1"
+      "url": "https://files.pythonhosted.org/packages/40/bf/c440f1a455b730a9b2165a008f8ce083cd562f7f0e04e48fa72e2f2200d8/openvino-2026.5.1-23908-cp315-cp315-win_amd64.whl",
+      "size": 87605110,
+      "sha256": "06546af15841186970f91d3f816b1dde4f3b0b58eb2d85f6030ff654316d69c2"
     },
     {
       "file": "openvino-telemetry.whl",
@@ -126,10 +126,10 @@
   ],
   "qualcomm": [
     {
-      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3%2B20261215-aarch64-pc-windows-msvc-install_only_stripped.tar.gz",
       "file": "python.tar.gz",
-      "size": 21409127,
-      "sha256": "5c4f730b340221d5513ca9f6490d85e987b7ea295287534bd03a5b4712e0b6db"
+      "size": 23642987,
+      "sha256": "a42d463c7183f29fcdcacae8ffec343afd54d2479e0e756e60dae9b54e223254"
     },
     {
       "file": "litert-lm-api-nightly.whl",
