@@ -1,0 +1,123 @@
+{
+  "amd-e2b": {
+    "tag": "gemma4-it:e2b",
+    "repository": "Gemma4-E2B-IT-NPU2",
+    "revision": "0a0c7318b6166482265c02bcffd5296a1a73abb5",
+    "files": [
+      {
+        "file": "audio_weight.q4nx",
+        "size": 951607832,
+        "sha256": "48d4632ee75ba1fdf40b8369d5961b1edfc86152e51d585aa6bd37b31f6f4895"
+      },
+      {
+        "file": "chat_template.jinja",
+        "size": 18454,
+        "sha256": "b02ebf04e5bbb72884be2fbed43366b1175c2344ca197375a7633689a5d63602"
+      },
+      {
+        "file": "config.json",
+        "size": 7528,
+        "sha256": "43d44b816229629d8b6c01fa7acef31708e4e026a69ec60fb0471e26134468c7"
+      },
+      {
+        "file": "model.q4nx",
+        "size": 4671875302,
+        "sha256": "aaca4bf5592804f0752c9f5fb7b4cce2f517fd869ef1d8181b209c8b6dbf2a87"
+      },
+      {
+        "file": "tokenizer.json",
+        "size": 32155733,
+        "sha256": "ab26b2add729e6f645bd869f228f14190a06615538f3be6f7786f33d13d78ad2"
+      },
+      {
+        "file": "tokenizer_config.json",
+        "size": 2138,
+        "sha256": "e592c513cc86edf9962b9a4072f034c20f3c1facfbb2f1c60de8391774c4786e"
+      },
+      {
+        "file": "vision_weight.q4nx",
+        "size": 337159264,
+        "sha256": "40afff1f6328316add06a1b890f7835f8df246efdebbea84d84ebf513e1c3de6"
+      }
+    ]
+  },
+  "amd-e4b": {
+    "tag": "gemma4-it:e4b",
+    "repository": "Gemma4-E4B-IT-NPU2",
+    "revision": "cb9ae3fffd7259fd11c2c61898fedbd02ddf0e39",
+    "files": [
+      {
+        "file": "audio_weight.q4nx",
+        "size": 956326424,
+        "sha256": "944fbd6cca496801437df8f98ed4c592f6a3b9b1d097d95b0723b218d4e27c47"
+      },
+      {
+        "file": "chat_template.jinja",
+        "size": 18454,
+        "sha256": "b02ebf04e5bbb72884be2fbed43366b1175c2344ca197375a7633689a5d63602"
+      },
+      {
+        "file": "config.json",
+        "size": 7229,
+        "sha256": "9e84a00cc8fa482d0e38cac95785d1cef244bcc5294e39a05d61a872e6719770"
+      },
+      {
+        "file": "model.q4nx",
+        "size": 7142621252,
+        "sha256": "356d155beeee7f8a6008163957963e3df609bbb1c2d6b9c18ba1859906aab924"
+      },
+      {
+        "file": "tokenizer.json",
+        "size": 32156428,
+        "sha256": "91d9cf86906f78e197021fda88214d448e5c120665d0243a8e776e046986c6bc"
+      },
+      {
+        "file": "tokenizer_config.json",
+        "size": 2138,
+        "sha256": "e592c513cc86edf9962b9a4072f034c20f3c1facfbb2f1c60de8391774c4786e"
+      },
+      {
+        "file": "vision_weight.q4nx",
+        "size": 956326592,
+        "sha256": "9b943744723fb611adb54c2d4e74f3c0ccaf763d8cec0f2156903c91a5dc1d65"
+      }
+    ]
+  },
+  "amd-12b": {
+    "tag": "gemma4-it:12b",
+    "repository": "Gemma4-12B-IT-NPU2",
+    "revision": "0e31f02d4e2a82b390ccd6af55aee42ca97e63a7",
+    "files": [
+      {
+        "file": "chat_template.jinja",
+        "size": 18568,
+        "sha256": "f43f58422228fd6921afec56bcd44aa4405247682f48c71840fe5075244e4b22"
+      },
+      {
+        "file": "config.json",
+        "size": 3655,
+        "sha256": "1a2eebe41ead00d69a2668da368a2f5221c8d176dfc779c6b3533f5e7e241397"
+      },
+      {
+        "file": "image_audio_weights.q4nx",
+        "size": 104760840,
+        "sha256": "b61ff2a265ef9cdbc20763603a28b7769d6fa23b807322ca60deb68ca82a633b"
+      },
+      {
+        "file": "model.q4nx",
+        "size": 9215652096,
+        "sha256": "746f0a04fc08b6a4320cba34bb78b275149bc1fa60ad1345a2cb10e70553d3e6"
+      },
+      {
+        "file": "tokenizer.json",
+        "size": 32157161,
+        "sha256": "9788bdb6a021b3170357cd3587b5d622b1177561ad3c5bf43d73728fd71aeacb"
+      },
+      {
+        "file": "tokenizer_config.json",
+        "size": 3158,
+        "sha256": "bb7e004cc49c249e032383626fe177c86c102dc800716a40a457f6cfa3b5a322"
+      }
+    ]
+  }
+}

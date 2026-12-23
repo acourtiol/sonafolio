@@ -38,7 +38,7 @@ pub fn benchmark(
 }
 
 #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
-mod native {
+pub(super) mod native {
     use super::{BenchmarkResult, Workload};
     use crate::download::{check_cancelled, download_to_temp, verify_contents};
     use crate::managed_runtime::fastflowlm::{
@@ -159,8 +159,16 @@ mod native {
         let startup = started.elapsed();
         let started = Instant::now();
         let (quality_passed, used_npu) = session.observe_npu(|port, pid| {
-            let send =
-                |endpoint: &str, payload| post_verified(port, pid, endpoint, payload, cancelled);
+            let send = |endpoint: &str, payload| {
+                post_verified(
+                    port,
+                    pid,
+                    endpoint,
+                    payload,
+                    cancelled,
+                    Instant::now() + Duration::from_secs(60),
+                )
+            };
             match workload {
                 Workload::Chat => check_chat(send),
                 Workload::Embeddings => check_retrieval(send),
@@ -181,7 +189,7 @@ mod native {
 
     fn install_model(root: &Path, model: &Model, cancelled: &AtomicBool) -> io::Result<PathBuf> {
         let model_root = base_dir(root).join("pilot-models");
-        let directory = model_root.join(model.name);
+        let directory = model_root.join("models").join(model.name);
         fs::create_dir_all(&directory)?;
         if !model_root.symlink_metadata()?.is_dir() || !directory.symlink_metadata()?.is_dir() {
             return Err(io::Error::new(
@@ -238,15 +246,15 @@ mod native {
         Ok(model_root)
     }
 
-    fn post_verified(
+    pub(in crate::managed_runtime::fastflowlm) fn post_verified(
         port: u16,
         pid: u32,
         endpoint: &str,
         payload: Value,
         cancelled: &AtomicBool,
+        deadline: Instant,
     ) -> io::Result<Value> {
         check_cancelled(cancelled)?;
-        let deadline = Instant::now() + Duration::from_secs(60);
         let body = serde_json::to_vec(&payload).map_err(io::Error::other)?;
         let mut stream = connect_verified(port, pid, deadline)?;
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;

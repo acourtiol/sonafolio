@@ -5,6 +5,7 @@
 //! an app-selected loopback port, and verifies the owner of the exact accepted
 //! TCP connection before writing any request bytes.
 
+pub mod assistant;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux_npu;
 pub mod pilot;
@@ -549,6 +550,17 @@ pub fn install(
     cancelled: &AtomicBool,
     received: &AtomicU64,
 ) -> io::Result<PathBuf> {
+    install_runtime(root, asset, archive_override, cancelled, received, true)
+}
+
+fn install_runtime(
+    root: &Path,
+    asset: &RuntimeAsset,
+    archive_override: Option<&Path>,
+    cancelled: &AtomicBool,
+    received: &AtomicU64,
+    whisper: bool,
+) -> io::Result<PathBuf> {
     if asset != &ASSET {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -560,7 +572,7 @@ pub fn install(
         all(target_os = "linux", target_arch = "x86_64")
     )))]
     {
-        let _ = (root, archive_override, cancelled, received);
+        let _ = (root, archive_override, cancelled, received, whisper);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "FastFlowLM requires x86-64 Windows or Linux.",
@@ -632,7 +644,17 @@ pub fn install(
             .map_or(runtime.as_path(), |stage| stage.path());
         let staged_executable = directory.join(EXECUTABLE);
         verify_runtime_files_linux(directory, cancelled)?;
-        probe_device(&staged_executable)?;
+        let report = probe_device(&staged_executable)?;
+        if !whisper {
+            if !report.supports_current_platform() {
+                return Err(io::Error::other("The AMD XDNA2 NPU is unavailable."));
+            }
+            if let Some(stage) = stage {
+                check_cancelled(cancelled)?;
+                fs::rename(stage.path(), &runtime)?;
+            }
+            return Ok(runtime.join(EXECUTABLE));
+        }
         if !model_marked_ready(root) {
             install_model(root, cancelled, received)?;
         }
@@ -725,8 +747,11 @@ pub fn install(
         if !report.supports_whisper_npu2() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "FastFlowLM does not report a ready AMD XDNA2 NPU for Whisper. The runtime is retained; check the NPU driver and retry setup.",
+                "FastFlowLM does not report a ready AMD XDNA2 NPU. The runtime is retained; check the NPU driver and retry setup.",
             ));
+        }
+        if !whisper {
+            return Ok(runtime.join(EXECUTABLE));
         }
         install_model(root, cancelled, received)?;
         let executable = installed_executable(root, asset).ok_or_else(|| {
@@ -1246,7 +1271,7 @@ pub fn qualify_updated_runtime(
     if !probe_device(staged_executable)?.supports_current_platform() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "FastFlowLM does not report a ready AMD XDNA2 NPU for Whisper.",
+            "FastFlowLM does not report a ready AMD XDNA2 NPU.",
         ));
     }
     let directory = staged_executable.parent().ok_or_else(|| {
@@ -1668,12 +1693,17 @@ impl Session {
                     "FastFlowLM executable is not the installed pinned binary.",
                 ));
             }
-            let model_root = model_directory.parent().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "FastFlowLM model folder is invalid.",
-                )
-            })?;
+            // The publisher's catalog appends models/<name> to FLM_MODEL_PATH.
+            let model_root = model_directory
+                .parent()
+                .filter(|dir| dir.ends_with("models"))
+                .and_then(Path::parent)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "FastFlowLM model folder is invalid.",
+                    )
+                })?;
             verify_runtime_for_execution(executable, model_directory, cancelled)?;
             Self::start_verified(
                 executable,
