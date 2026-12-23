@@ -58,6 +58,16 @@ def macos_ffmpeg():
     return numeric_latest(re.findall(r'/info/detail/macos/arm64/\d+_([\d.]+)"', get(url)))
 
 
+def linux_rocm():
+    row = json_at("https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b13368")
+    expected = "llama-b13368-bin-ubuntu-rocm-10.0-x64.tar.gz"
+    if row["draft"] or not any(a["name"] == expected and a["state"] == "uploaded"
+                               and a["digest"] == "sha256:3f1557a2e9a5c19f4eebb2d43a8b5a3a98c82a89083e9e0b2ea7134480437ad0"
+                               for a in row["assets"]):
+        raise ValueError("Missing or changed Linux ROCm fallback")
+    return row["tag_name"]
+
+
 def sources():
     llama = pin("crates/speech/src/runtime_tools.rs", r'const LLAMA_VERSION: &str = "(b[0-9]+)"')
     whisper = pin("crates/speech/src/managed_runtime.rs", r'const VERSION: &str = "(b[0-9]+)"')
@@ -86,7 +96,8 @@ def sources():
         *[(f"llama.cpp Linux {backend}", None,
            lambda backend=backend: build("ggml-org/llama.cpp", r"b\d+",
                                          rf"llama-b\d+-bin-ubuntu-{re.escape(backend)}-x64\.tar\.gz"))
-          for backend in ("vulkan", "cuda-12.8", "rocm-10.0")],
+          for backend in ("vulkan", "cuda-12.8")],
+        ("llama.cpp Linux ROCm fallback", "b13368", linux_rocm),
         ("FFmpeg Linux LGPL 9.1", None,
          lambda: build("FFmpeg-Builds/FFmpeg-Builds", r"autobuild-[\d-]+", r"ffmpeg-n9\.1-[\w.\-]+-linux64-lgpl-9\.1\.tar\.xz")),
         ("FastFlowLM Linux portable", None,

@@ -304,6 +304,26 @@ impl GithubRuntimeProvider {
             if spec.repo == PACK_REPO { 100 } else { 30 }
         );
         let mut releases: Vec<Release> = get_json(&api, API_MAX, cancelled)?;
+        // The publisher no longer includes Linux ROCm in every nightly. Keep
+        // the pinned build discoverable even after it leaves the releases page.
+        if matches!(spec.assets, AssetPattern::LlamaLinuxGpu("rocm-10.0"))
+            && !releases.iter().any(|r| {
+                let names = spec.assets_for(&r.tag_name);
+                !r.draft
+                    && r.assets
+                        .iter()
+                        .any(|a| names.contains(&a.name) && a.digest.is_some())
+            })
+        {
+            let pinned: Release = get_json(
+                &format!("{RELEASE_API}/ggml-org/llama.cpp/releases/tags/b13368"),
+                API_MAX,
+                cancelled,
+            )?;
+            if pinned.tag_name == "b13368" {
+                releases.push(pinned);
+            }
+        }
         releases.sort_by_key(|r| std::cmp::Reverse(r.id));
         for release in releases {
             check_cancelled(cancelled)?;
