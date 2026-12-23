@@ -755,12 +755,56 @@ fn fetch_to_temp(
     cancelled: &AtomicBool,
     report_bytes: impl Fn(u64),
 ) -> io::Result<DownloadedTemp> {
+    fetch_range(url, bytes, sha256, directory, cancelled, report_bytes, None)
+}
+
+/// Save a pinned artifact in a private staging directory. A byte range
+/// selects one compressed member of a vendor archive without fetching every SDK.
+pub fn stage_pinned(
+    url: &str,
+    bytes: u64,
+    sha256: &str,
+    destination: &Path,
+    cancelled: &AtomicBool,
+    report: impl Fn(u64),
+    offset: Option<u64>,
+) -> io::Result<()> {
+    let dir = destination
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing staging folder"))?;
+    fetch_range(url, bytes, sha256, dir, cancelled, report, offset)?
+        .persist_noclobber(destination)?;
+    Ok(())
+}
+
+fn fetch_range(
+    url: &str,
+    bytes: u64,
+    sha256: &str,
+    directory: &Path,
+    cancelled: &AtomicBool,
+    report_bytes: impl Fn(u64),
+    offset: Option<u64>,
+) -> io::Result<DownloadedTemp> {
     check_cancelled(cancelled)?;
     let temporary = staged_download(directory)?;
     let mut command = Command::new(curl_executable());
+    command.arg("--disable");
+    // Retry transient CDN errors while retaining the same pinned revision and hash.
+    if url.starts_with("https://huggingface.co/litert-community/")
+        || url.starts_with("https://huggingface.co/FastFlowLM/")
+    {
+        command.args(["--retry", "2", "--retry-max-time", "180"]);
+    }
+    if let Some(start) = offset {
+        let end = start
+            .checked_add(bytes)
+            .and_then(|n| n.checked_sub(1))
+            .ok_or_else(|| io::Error::other("Invalid range"))?;
+        command.arg("--range").arg(format!("{start}-{end}"));
+    }
     command
         .args([
-            "--disable",
             "--fail",
             "--silent",
             "--location",
