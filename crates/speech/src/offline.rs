@@ -12,7 +12,7 @@ use std::{
 
 const RATE: u32 = 16_000;
 const FRAME: u32 = RATE / 10;
-const PAUSE: u32 = 6 * FRAME;
+const PAUSE: u32 = 5 * FRAME;
 const PADDING: u32 = 2 * FRAME;
 const OVERLAP: u32 = 5 * FRAME;
 const MAX_WINDOW: u32 = 12 * RATE;
@@ -54,44 +54,99 @@ impl Transcriber<'_> {
                 return Ok(None);
             }
             let scratch = tempfile::tempdir()?;
-            let clip = scratch.path().join("offline-window.wav");
             let mut config = self.config.clone();
             let mut transcript = None;
-            for window in windows {
-                remaining(cancelled, started, timeout)?;
-                reader.seek(window.start).map_err(io::Error::other)?;
-                let mut writer = WavWriter::create(&clip, spec).map_err(io::Error::other)?;
-                for sample in reader
-                    .samples::<i16>()
-                    .take((window.end - window.start) as usize)
+            // The macOS CLI redetects language for each file while reusing the model.
+            // Keep the batch small for progress updates and bounded temporary audio.
+            let mut batch_size = if cfg!(target_os = "macos")
+                && config
+                    .executable
+                    .file_name()
+                    .is_some_and(|name| name == "whisper-cli")
+                && self.fallback.is_none()
+            {
+                4
+            } else {
+                1
+            };
+            let mut pending = windows.as_slice();
+            while !pending.is_empty() {
+                let batch = &pending[..pending.len().min(batch_size)];
+                let mut files = Vec::new();
+                for (i, window) in batch.iter().enumerate() {
+                    let clip = scratch.path().join(format!("{i}.wav"));
+                    remaining(cancelled, started, timeout)?;
+                    reader.seek(window.start).map_err(io::Error::other)?;
+                    let mut writer = WavWriter::create(&clip, spec).map_err(io::Error::other)?;
+                    for sample in reader
+                        .samples::<i16>()
+                        .take((window.end - window.start) as usize)
+                    {
+                        writer
+                            .write_sample(sample.map_err(io::Error::other)?)
+                            .map_err(io::Error::other)?;
+                    }
+                    writer.finalize().map_err(io::Error::other)?;
+                    files.push(clip);
+                }
+                let mut control = DecodeControl {
+                    offline: true,
+                    retry,
+                    windowed: true,
+                    extra_files: &files[1..],
+                    ..Default::default()
+                };
+                let input = Input::File(&files[0]);
+                let first = if batch.len() > 1 {
+                    match super::transcribe_once_with_control(
+                        &config,
+                        input,
+                        cancelled,
+                        started,
+                        None,
+                        &mut control,
+                    ) {
+                        Ok(first) if control.extra_results.len() == batch.len() - 1 => first,
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::Interrupted | io::ErrorKind::TimedOut
+                            ) =>
+                        {
+                            return Err(error);
+                        }
+                        // Discard incomplete batches and retry the same windows
+                        // individually with the normal driver fallbacks.
+                        _ => {
+                            batch_size = 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    config.timeout = remaining(cancelled, started, timeout)?;
+                    if let Some(active) = &mut self.fallback {
+                        active.timeout = config.timeout;
+                    }
+                    let output = super::transcribe_whisper(
+                        &config,
+                        input,
+                        cancelled,
+                        &mut self.fallback,
+                        &mut control,
+                    );
+                    if let Some(active) = &mut self.fallback {
+                        active.timeout = timeout;
+                    }
+                    output?
+                };
+                for (window, output) in batch
+                    .iter()
+                    .zip(std::iter::once(first).chain(control.extra_results))
                 {
-                    writer
-                        .write_sample(sample.map_err(io::Error::other)?)
-                        .map_err(io::Error::other)?;
+                    append(&mut transcript, output, *window)?;
+                    progress((u64::from(window.end) * 99 / u64::from(duration)) as u8);
                 }
-                writer.finalize().map_err(io::Error::other)?;
-                config.timeout = remaining(cancelled, started, timeout)?;
-                // Keep a working fallback across windows without resetting the track deadline.
-                if let Some(active) = &mut self.fallback {
-                    active.timeout = config.timeout;
-                }
-                let output = super::transcribe_whisper(
-                    &config,
-                    Input::File(&clip),
-                    cancelled,
-                    &mut self.fallback,
-                    &mut DecodeControl {
-                        offline: true,
-                        retry,
-                        windowed: true,
-                        progress: None,
-                    },
-                );
-                if let Some(active) = &mut self.fallback {
-                    active.timeout = timeout;
-                }
-                append(&mut transcript, output?, window)?;
-                progress((u64::from(window.end) * 99 / u64::from(duration)) as u8);
+                pending = &pending[batch.len()..];
             }
             progress(100);
             Ok(transcript)
@@ -130,7 +185,6 @@ fn plan(
     let mut voiced_until = 0;
     let mut above_quiet = false;
     let mut quiet_samples = 0;
-    let mut quiet_has_silence = false;
     for frame_start in (0..duration).step_by(FRAME as usize) {
         remaining(cancelled, started, timeout)?;
         let frame_end = frame_start.saturating_add(FRAME).min(duration);
@@ -139,9 +193,10 @@ fn plan(
             peak = peak.max(sample.map_err(io::Error::other)?.unsigned_abs());
         }
         if peak > QUIET_PEAK {
+            // A pause can contain both room tone and digital silence. A full
+            // stretch of zeros already closed the window and reset above_quiet.
             if above_quiet
                 && quiet_samples >= PAUSE
-                && !quiet_has_silence
                 && let Some((start, owned_from)) = active
             {
                 let cut = frame_start - PADDING;
@@ -154,10 +209,8 @@ fn plan(
             }
             above_quiet = true;
             quiet_samples = 0;
-            quiet_has_silence = false;
         } else {
             quiet_samples += frame_end - frame_start;
-            quiet_has_silence |= peak == 0;
         }
         // Keep even very quiet and very short sounds. Only digital silence is skipped.
         if peak != 0 {
@@ -184,7 +237,6 @@ fn plan(
                 .then(|| (frame_end - OVERLAP, frame_end));
             above_quiet = false;
             quiet_samples = 0;
-            quiet_has_silence = false;
         }
     }
     Ok(windows)
@@ -340,6 +392,19 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn fading_room_tone_and_digital_silence_count_as_one_pause() {
+        for gap in [[(2, 12), (3, 0)], [(3, 0), (2, 12)]] {
+            let result = windows(&[(45, 600), gap[0], gap[1], (80, -600)]);
+            assert_eq!(result.len(), 2);
+            assert_eq!(result[0].end, 48 * FRAME);
+            assert_eq!(result[1].owned_from, result[0].end);
+            assert_eq!(result[1].start, 46 * FRAME);
+            assert_eq!(result[1].end, 130 * FRAME);
+        }
+        assert_eq!(windows(&[(45, 600), (2, 12), (2, 0), (40, -600)]).len(), 1);
     }
 
     #[test]

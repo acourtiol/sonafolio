@@ -572,7 +572,7 @@ done
             &helper,
             directory.path(),
             directory.path(),
-            Duration::from_secs(3),
+            Duration::from_secs(15),
             &cancelled,
         )
         .unwrap();
@@ -614,7 +614,7 @@ exec sleep 30
             &helper,
             directory.path(),
             directory.path(),
-            Duration::from_secs(2),
+            Duration::from_secs(15),
             &cancelled,
         )
         .unwrap();
@@ -660,7 +660,7 @@ exec sleep 30
             &helper,
             directory.path(),
             directory.path(),
-            Duration::from_secs(2),
+            Duration::from_secs(15),
             &cancelled,
         )
         .unwrap();

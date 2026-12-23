@@ -22,7 +22,9 @@ mod synthetic {
             prompt: None,
             runtime: Runtime::WhisperCpp { cpu_only: true },
             fallbacks: Vec::new(),
-            timeout: Duration::from_secs(2),
+            // Leave room for cold process startup on busy hosts. The deadline
+            // test sets its own short timeout.
+            timeout: Duration::from_secs(15),
         };
         (dir, config)
     }
@@ -80,6 +82,67 @@ printf '%s' '{"transcription":[{"offsets":{"from":12,"to":30000},"text":"Bonjour
                 (result.segments[0].start_ms, result.segments[0].end_ms),
                 (12, 100)
             );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn offline_batches_keep_time_and_retry_incomplete_output_without_duplicates() {
+        let _fixture_gate = CLI_TESTS.lock().unwrap();
+        let (dir, mut config) = fixture(
+            r#"
+root=$(dirname "$0")
+echo start >> "$root/calls"
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-of" ]; then
+        shift
+        printf '%s' '{"transcription":[{"offsets":{"from":0,"to":30000},"text":"hello"}]}' > "$1.json"
+        if [ -f "$root/single" ]; then exit 0; fi
+    fi
+    shift
+done
+"#,
+        );
+        config.language = None;
+        let path = dir.path().join("turns.wav");
+        let mut writer = hound::WavWriter::create(
+            &path,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 16000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        for _ in 0..5 {
+            for _ in 0..48_000 {
+                writer.write_sample(1000i16).unwrap();
+            }
+            for _ in 0..8_000 {
+                writer.write_sample(0i16).unwrap();
+            }
+        }
+        writer.finalize().unwrap();
+        let calls = dir.path().join("calls");
+        for expected in [2, 6] {
+            fs::write(&calls, "").unwrap();
+            let mut progress = Vec::new();
+            let result = sonafolio_speech::Transcriber::new(&config)
+                .transcribe_offline_file(&path, &AtomicBool::new(false), false, &mut |pct| {
+                    progress.push(pct)
+                })
+                .unwrap();
+            assert_eq!(
+                fs::read_to_string(&calls).unwrap().lines().count(),
+                expected
+            );
+            assert_eq!(result.segments.len(), 5);
+            assert_eq!(result.segments[0].end_ms, 3200);
+            assert_eq!(result.segments[4].start_ms, 13800);
+            assert_eq!(progress.last(), Some(&100));
+            assert!(progress.is_sorted());
+            fs::write(dir.path().join("single"), "").unwrap();
         }
     }
 

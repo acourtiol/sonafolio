@@ -242,6 +242,8 @@ struct DecodeControl<'a> {
     offline: bool,
     retry: bool,
     windowed: bool,
+    extra_files: &'a [PathBuf],
+    extra_results: Vec<Transcript>,
     progress: Option<&'a mut dyn FnMut(u8)>,
 }
 
@@ -318,8 +320,8 @@ impl<'a> Transcriber<'a> {
             &mut DecodeControl {
                 offline: true,
                 retry,
-                windowed: false,
                 progress: Some(progress),
+                ..Default::default()
             },
         )
     }
@@ -688,6 +690,13 @@ fn transcribe_once_with_control(
     );
     if whisper_cli {
         control.configure_whisper(&mut command, config, cancelled);
+        for (i, file) in control.extra_files.iter().enumerate() {
+            command
+                .arg("-f")
+                .arg(file)
+                .arg("-of")
+                .arg(tmp.path().join(i.to_string()));
+        }
     }
     let stderr = File::create_new(&diagnostics)?;
     let progress_log = if whisper_cli && control.progress.is_some() {
@@ -789,39 +798,49 @@ fn transcribe_once_with_control(
             "OpenVINO did not confirm the requested accelerator device.",
         ));
     }
-    let result: Output = serde_json::from_reader(File::open(output)?)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let duration = input.wav_duration_ms();
-    let mut segments = Vec::new();
-    for item in result.transcription {
-        if item.offsets.to < item.offsets.from {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid transcription timestamps",
-            ));
-        }
-        // Whisper can emit its padded 30-second window for a much shorter source.
-        let end_ms = duration.map_or(item.offsets.to, |ms| ms.min(item.offsets.to));
-        if duration.is_some_and(|ms| item.offsets.from >= ms) {
-            continue;
-        }
-        segments.push(Segment {
-            text: item.text,
-            start_ms: item.offsets.from,
-            end_ms,
-        });
-    }
     if let Some(probe) = calibration {
         probe.load_seconds = calibration::reported_load_seconds(&log);
     }
-    Ok(Transcript {
-        segments,
-        language: result.result.and_then(|r| r.language),
-        backend: observed_backend(&config.runtime, &log).into(),
-        initialized_ggml_backend: initialized_ggml_backend(&log),
-        weights_file,
-        model,
-    })
+    let read = |output: PathBuf, input: Input<'_>| -> io::Result<Transcript> {
+        let result: Output = serde_json::from_reader(File::open(output)?)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let duration = input.wav_duration_ms();
+        let mut segments = Vec::new();
+        for item in result.transcription {
+            if item.offsets.to < item.offsets.from {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid transcription timestamps",
+                ));
+            }
+            // Whisper can emit its padded 30-second window for a much shorter source.
+            let end_ms = duration.map_or(item.offsets.to, |ms| ms.min(item.offsets.to));
+            if duration.is_some_and(|ms| item.offsets.from >= ms) {
+                continue;
+            }
+            segments.push(Segment {
+                text: item.text,
+                start_ms: item.offsets.from,
+                end_ms,
+            });
+        }
+        Ok(Transcript {
+            segments,
+            language: result.result.and_then(|r| r.language),
+            backend: observed_backend(&config.runtime, &log).into(),
+            initialized_ggml_backend: initialized_ggml_backend(&log),
+            weights_file: weights_file.clone(),
+            model: model.clone(),
+        })
+    };
+    let first = read(output, input)?;
+    for (i, file) in control.extra_files.iter().enumerate() {
+        control.extra_results.push(read(
+            tmp.path().join(format!("{i}.json")),
+            Input::File(file),
+        )?);
+    }
+    Ok(first)
 }
 
 fn read_whisper_progress(log: &mut File, pending: &mut Vec<u8>, report: &mut dyn FnMut(u8)) {
