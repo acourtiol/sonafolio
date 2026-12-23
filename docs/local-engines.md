@@ -2,7 +2,7 @@
 
 Choose the recommended setup on first launch. Sonafolio checks your hardware and drivers, then shows the size of the transcription and assistant downloads before you start. Optional engines and models download separately from the desktop app. Local features work offline once their downloads are complete. [First launch](install.md#first-use)
 
-Automatic prefers a qualified NPU, then a qualified GPU, then the CPU. The model, language, available memory and workload deadline determine which routes qualify. An accelerator can be selected even when the CPU finishes sooner. This leaves CPU time for the webcam, audio, browser and other apps during live and offline work. Explicit engine and model choices still apply. The local assistant and search use GPU and CPU routes in the current packages.
+With **Automatic**, Sonafolio checks which engines can run your model and keep up with the meeting. It favors the NPU or GPU when possible to leave the CPU free for your call. You can also choose an engine and model yourself.
 
 Open **Settings → Models & hardware** to change engines or manage downloads. Use **Model tests and tools…** to see how transcription runs on your computer. After a driver update, restart Sonafolio and run the test again. Sonafolio shows a warning when known system memory falls below the estimated requirement for its smallest multilingual transcription model or when the tested local routes fall behind the live-caption budget. You can still record in **Audio only** mode.
 
@@ -55,6 +55,26 @@ Choose **Install speaker detection** when prompted in a notebook. Sonafolio down
 ## Local assistant and library search
 
 The local assistant uses llama.cpp to prepare briefs, draft summaries, and answer questions. On x86-64 Windows and Linux it can use CPU, Vulkan, CUDA, or ROCm. On Apple silicon it can use Metal or CPU. Library search runs a separate embedding model and uses GPU offload when the engine can produce compatible vectors. Manage the assistant and its models in **Models & hardware**. [llama.cpp](https://github.com/ggml-org/llama.cpp)
+
+### Turn shorthand into notes
+
+During a recording, select a phrase in **Notes** or place the cursor on a line. Choose **Expand selection or line**. Check the draft against the linked timestamps, especially names and assignments. **Add to notes** appends the draft and keeps your original text.
+
+### Try an experimental assistant
+
+Install your regular assistant first. Open **Settings → Models & hardware → Model and hardware choices**. Set the engine and model to **Automatic**, then choose **Balanced** or **Speed**. Review the download size before you start. The first setup can take several minutes.
+
+| Hardware | Available options |
+| --- | --- |
+| Apple silicon, macOS 27 or later | Gemma 4 E2B on the Neural Engine for live help |
+| Snapdragon X, Windows ARM64 | E2B on Hexagon for live help |
+| AMD Ryzen AI XDNA2, Windows or Linux x64 | E2B or E4B for live help, 12B for live help and final drafts |
+| Intel Lunar Lake or Panther Lake, Windows x64 | E2B for live help, 12B for live help and final drafts |
+| NVIDIA RTX, Windows or Linux x64 | Balanced prefers 12B on CUDA when it fits. The optional TensorRT RTX model uses 26B. |
+
+Sonafolio tests live questions and summaries separately using a fictional meeting. Your regular assistant handles tasks the experimental model cannot run. On AMD, it also handles live questions while FastFlowLM transcribes the call. We tested the Apple option on an M4. The other experimental options still need testing on their target hardware.
+
+If setup fails, check free space and update your drivers. Turn off the experimental model to use your regular assistant. Choose **Move to Trash** to reclaim the space or switch experimental models.
 
 ## Media import and slide text
 
