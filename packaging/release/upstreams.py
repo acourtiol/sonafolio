@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,8 +16,17 @@ def get(url):
     request = urllib.request.Request(url, headers={"User-Agent": "Sonafolio-runtime-audit"})
     if url.startswith("https://api.github.com/") and os.environ.get("GH_TOKEN"):
         request.add_unredirected_header("Authorization", "Bearer " + os.environ["GH_TOKEN"])
-    with urllib.request.urlopen(request, timeout=45) as response:
-        return response.read(16 * 1024 * 1024).decode("utf-8")
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=45) as response:
+                return response.read(16 * 1024 * 1024).decode("utf-8")
+        except urllib.error.HTTPError as error:
+            if attempt == 2 or error.code not in (408, 429, 500, 502, 503, 504):
+                raise
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == 2:
+                raise
+        time.sleep(2 ** attempt)
 
 
 def json_at(url):
