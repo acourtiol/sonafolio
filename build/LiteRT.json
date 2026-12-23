@@ -1,0 +1,80 @@
+{
+  "apple": {
+    "backend": "litert-apple",
+    "targets": [
+      "macos-aarch64"
+    ],
+    "repository": "gemma-4-E2B-it-litert-lm",
+    "revision": "c6a1202a829ddd234650c1adaebfa7215c935c8b",
+    "file": "gemma-4-E2B-it_coreai_4k_32k.litertlm",
+    "size": 3199664784,
+    "sha256": "219d577d9d0b4c41a73af8adeb9a1762ddab1326183daaf543f8c39bc71a3772"
+  },
+  "nvidia": {
+    "backend": "litert-nvidia",
+    "targets": [
+      "windows-x86_64",
+      "linux-x86_64"
+    ],
+    "repository": "gemma-4-26B-A4B-it-litert-lm",
+    "revision": "788bd329d7d49457da2750fc83897fb99abce641",
+    "file": "gemma-4-26B-A4B-it.litertlm",
+    "size": 16906960896,
+    "sha256": "458a7fef09df6f761e8319d6114db2993f0d858b5adc536b93bf8b51a597bc7e"
+  },
+  "intel-lnl": {
+    "backend": "litert-intel",
+    "targets": [
+      "windows-x86_64"
+    ],
+    "repository": "gemma-4-E2B-it-litert-lm",
+    "revision": "c6a1202a829ddd234650c1adaebfa7215c935c8b",
+    "file": "gemma-4-E2B-it_intel_LNL.litertlm",
+    "size": 2960506880,
+    "sha256": "dacc900381bdc837696fc5deb1f3b7dbfe0854295dc3934564e1841086ab0383"
+  },
+  "intel-ptl": {
+    "backend": "litert-intel",
+    "targets": [
+      "windows-x86_64"
+    ],
+    "repository": "gemma-4-E2B-it-litert-lm",
+    "revision": "c6a1202a829ddd234650c1adaebfa7215c935c8b",
+    "file": "gemma-4-E2B-it_intel_PTL.litertlm",
+    "size": 2948333568,
+    "sha256": "8c0877f721ff0c057a007b330bbf9f6ec4d0278e730f88db95f2252372c701e8"
+  },
+  "qualcomm": {
+    "backend": "litert-qualcomm",
+    "targets": [
+      "windows-aarch64"
+    ],
+    "repository": "gemma-4-E2B-it-litert-lm",
+    "revision": "c6a1202a829ddd234650c1adaebfa7215c935c8b",
+    "file": "gemma-4-E2B-it_NPU_Uncompiled.litertlm",
+    "size": 2614578293,
+    "sha256": "b4f86de05f54bda24e8633ef20375b81b3fcc5dace7c6ac9f4269644267ca4aa"
+  },
+  "intel-ptl-12b": {
+    "backend": "litert-intel-12b",
+    "targets": [
+      "windows-x86_64"
+    ],
+    "repository": "gemma-4-12B-it-litert-lm",
+    "revision": "605165c0f60f56592983fdf2a4a46af608ff37a0",
+    "file": "gemma4-12B-it-Intel_PTL_NPU.litertlm",
+    "size": 7718547404,
+    "sha256": "3fcaaf1f521f96dbd94a2d5999a5c61cef35bd3e69bb1a4e6e0c0af5bf5443ce"
+  },
+  "intel-lnl-12b": {
+    "backend": "litert-intel-12b",
+    "targets": [
+      "windows-x86_64"
+    ],
+    "repository": "gemma-4-12B-it-litert-lm",
+    "revision": "605165c0f60f56592983fdf2a4a46af608ff37a0",
+    "file": "gemma4-12B-it-Intel_LNL_NPU.litertlm",
+    "size": 7619225260,
+    "sha256": "8b9407409ed52ffd145827f94ebda27dda7c6f4f1e780ca9f2a8c97f97111714"
+  }
+}

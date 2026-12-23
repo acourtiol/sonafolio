@@ -75,6 +75,14 @@ impl Job {
                 |text| progress(Progress::Preview(text)),
                 None,
             );
+            if matches!(
+                result,
+                Err(SummaryError::Startup(_)
+                    | SummaryError::Generation(_)
+                    | SummaryError::Deadline)
+            ) {
+                crate::litert::record_failure(self.runtime.expected_backend);
+            }
             // Once a request has run, subsequent prompts in the job keep its engine.
             if !matches!(result, Err(SummaryError::Startup(_))) {
                 self.runtime.startup_fallbacks.clear();
@@ -112,6 +120,42 @@ pub(super) fn run_observed(
         return inference_server::run(runtime, prompt, cancelled, started, on_preview, observation);
     }
     crate::check(cancelled, started, runtime.job_timeout)?;
+    if let Some(backend) = runtime
+        .expected_backend
+        .filter(|b| b.starts_with("fastflowlm-"))
+    {
+        use sonafolio_speech::managed_runtime::fastflowlm::assistant::{Request, generate};
+        if prompt.context > crate::litert::capacity(backend).unwrap_or_default() as usize {
+            return Err(SummaryError::Invalid(
+                "Unsupported AMD model context.".into(),
+            ));
+        }
+        let now = Instant::now();
+        let deadline = (now + runtime.attempt_timeout).min(started + runtime.job_timeout);
+        let result = generate(
+            Request {
+                executable: &runtime.executable,
+                weights: prompt.model,
+                system: crate::writing::SYSTEM,
+                prompt: prompt.text,
+                context: prompt.context,
+                output: prompt.output_tokens,
+                temperature: prompt.temperature.unwrap_or(0.0),
+            },
+            cancelled,
+            deadline,
+        );
+        if let Some(obs) = observation {
+            obs.finish(now, "");
+        }
+        crate::check(cancelled, started, runtime.job_timeout)?;
+        let transcript = result.map_err(startup_error)?;
+        return Ok(InferenceOutput {
+            transcript,
+            backend,
+            local_natural_stop: false,
+        });
+    }
     let dir = tempfile::tempdir()?;
     let input = dir.path().join("prompt.txt");
     let output_path = dir.path().join("output.txt");
@@ -127,36 +171,63 @@ pub(super) fn run_observed(
         Stdio::null()
     };
     let mut command = Command::new(&runtime.executable);
-    command
-        .arg("-m")
-        .arg(prompt.model)
-        .arg("-f")
-        .arg(&input)
-        .arg("--system-prompt")
-        .arg(crate::writing::SYSTEM)
-        .arg("-c")
-        .arg(prompt.context.to_string())
-        .arg("-n")
-        .arg(prompt.output_tokens.to_string())
-        .arg("-o")
-        .arg(&output_path)
-        .args([
-            "--simple-io",
-            "--no-display-prompt",
-            "-st",
-            "-rea",
-            "off",
-            "--offline",
-        ])
-        .env_remove("LLAMA_ARG_SERVER_BASE")
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(Stdio::from(File::create(&stderr_path)?));
-    if let Some(layers) = runtime.gpu_layers {
-        command.arg("-ngl").arg(layers.to_string());
-    }
-    if let Some(temperature) = prompt.temperature {
-        command.arg("--temp").arg(temperature.to_string());
+    let litert = runtime
+        .expected_backend
+        .filter(|b| b.starts_with("litert-"));
+    if let Some(backend) = litert {
+        let capacity = crate::litert::capacity(backend)
+            .ok_or_else(|| SummaryError::Invalid("Unknown LiteRT accelerator.".into()))?
+            as usize;
+        if prompt.context > capacity || prompt.model.extension().is_none_or(|ext| ext != "litertlm")
+        {
+            return Err(SummaryError::Invalid(
+                "The model or context does not fit this accelerator.".into(),
+            ));
+        }
+        command
+            .args(["-I", "-c", include_str!("litert.py")])
+            .arg(prompt.model)
+            .arg(&input)
+            .arg(crate::writing::SYSTEM)
+            .arg(&output_path)
+            .arg(capacity.to_string())
+            .arg(prompt.output_tokens.to_string())
+            .arg(prompt.temperature.unwrap_or(0.0).to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+    } else {
+        command
+            .arg("-m")
+            .arg(prompt.model)
+            .arg("-f")
+            .arg(&input)
+            .arg("--system-prompt")
+            .arg(crate::writing::SYSTEM)
+            .arg("-c")
+            .arg(prompt.context.to_string())
+            .arg("-n")
+            .arg(prompt.output_tokens.to_string())
+            .arg("-o")
+            .arg(&output_path)
+            .args([
+                "--simple-io",
+                "--no-display-prompt",
+                "-st",
+                "-rea",
+                "off",
+                "--offline",
+            ])
+            .env_remove("LLAMA_ARG_SERVER_BASE")
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(Stdio::from(File::create(&stderr_path)?));
+        if let Some(layers) = runtime.gpu_layers {
+            command.arg("-ngl").arg(layers.to_string());
+        }
+        if let Some(temperature) = prompt.temperature {
+            command.arg("--temp").arg(temperature.to_string());
+        }
     }
     prepare_command(&mut command);
     let mut child = command.spawn().map_err(startup_error)?;
@@ -213,6 +284,11 @@ pub(super) fn run_observed(
     if let Some(observation) = observation {
         observation.finish(attempt_started, &diagnostic);
     }
+    if litert.is_some() && !status.success() {
+        return Err(SummaryError::Startup(
+            "The local accelerator could not process this request.".into(),
+        ));
+    }
     if !status.success() {
         let diagnostic: String = diagnostic
             .chars()
@@ -239,7 +315,7 @@ pub(super) fn run_observed(
     let raw = fs::read_to_string(output_path)?;
     Ok(InferenceOutput {
         transcript: raw.trim().to_owned(),
-        backend: observed_backend(runtime, &diagnostic),
+        backend: litert.unwrap_or_else(|| observed_backend(runtime, &diagnostic)),
         local_natural_stop: false,
     })
 }

@@ -87,7 +87,11 @@ pub fn measure(
         inference::Prompt {
             model,
             text: task.prompt(),
-            context: CONTEXT as usize,
+            context: runtime
+                .expected_backend
+                .and_then(crate::litert::capacity)
+                .unwrap_or(CONTEXT)
+                .min(CONTEXT) as usize,
             output_tokens: 128,
             temperature: Some(0.0),
             preview: None,
@@ -286,6 +290,17 @@ fn gpu_buffers(diagnostic: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a local llama-server and a GGUF model"]
+    fn measure_local_server_tasks() {
+        let runtime = SummaryRuntime::new(std::env::var_os("SONAFOLIO_TEST_SERVER").unwrap());
+        let model = std::path::PathBuf::from(std::env::var_os("SONAFOLIO_TEST_GGUF").unwrap());
+        for task in Task::GENERATION {
+            let result = measure(&runtime, &model, task, &AtomicBool::new(false)).unwrap();
+            println!("{result:?}");
+        }
+    }
 
     #[test]
     fn device_buffer_estimate_excludes_cpu_and_pinned_host_memory() {

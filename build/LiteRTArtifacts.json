@@ -1,0 +1,204 @@
+{
+  "apple": [
+    {
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
+      "file": "python.tar.gz",
+      "size": 22986874,
+      "sha256": "d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8"
+    },
+    {
+      "file": "litert-lm-api-nightly.whl",
+      "url": "https://files.pythonhosted.org/packages/05/a3/bb59890c3ac0aa9ab6a433bf8e0a8ce3fe337d0ab52a3bf11da15859f652/litert_lm_api_nightly-0.22.0.dev20261222-py3-none-macosx_12_0_arm64.whl",
+      "size": 13846477,
+      "sha256": "1278d6fcb2155e3063a4cec63119b8a105eb55bce2694dd50320cdfa5ca10848"
+    },
+    {
+      "file": "libLiteRtDispatch_AppleCoreAI.dylib.deflate",
+      "url": "https://storage.googleapis.com/litert/binaries/nightly/archive/litert_prebuilts_20261222.zip",
+      "offset": 350087084,
+      "size": 351415,
+      "sha256": "3340daea3453c9ba3da1e3b2269b322ba4668a49addcf6d7b06bf65e8b1bbcbe"
+    }
+  ],
+  "windows": [
+    {
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "file": "python.tar.gz",
+      "size": 22419587,
+      "sha256": "8eeb270d51cc9cd544cb6c314719f170b251859b61016ec7915494d016ef5932"
+    },
+    {
+      "file": "litert-lm-api-nightly.whl",
+      "url": "https://files.pythonhosted.org/packages/fb/12/90060352cd3ab2bca3384e61eb05f67768329e9b27d1292d7865c29f233f/litert_lm_api_nightly-0.22.0.dev20261222-py3-none-win_amd64.whl",
+      "size": 30770361,
+      "sha256": "931ba1ea82c926addb518e8dac6320bdf9e69b8a244a997fc050cc9ad6edbdc3"
+    }
+  ],
+  "windows-nvidia": [
+    {
+      "file": "nvidia-cuda-runtime-cu12.whl",
+      "url": "https://files.pythonhosted.org/packages/59/df/e7c3a360be4f7b93cee39271b792669baeb3846c58a4df6dfcf187a7ffab/nvidia_cuda_runtime_cu12-12.9.79-py3-none-win_amd64.whl",
+      "size": 3591604,
+      "sha256": "8e018af8fa02363876860388bd10ccb89eb9ab8fb0aa749aaf58430a9f7c4891"
+    },
+    {
+      "file": "tensorrt-rtx-cu12-libs.whl",
+      "url": "https://files.pythonhosted.org/packages/84/29/9b841a9a244444b39ea93e6f7575c4f90a0035b8eb486ff92a0eca653efc/tensorrt_rtx_cu12_libs-1.7.1.116-py3-none-win_amd64.whl",
+      "size": 87871590,
+      "sha256": "28defeb3aca647646308d00f9fe32e91da37920fb1b121f1c5adbd774cd52358"
+    },
+    {
+      "file": "libLiteRtCompilerPlugin_Nvidia.so.deflate",
+      "url": "https://storage.googleapis.com/litert/binaries/nightly/archive/litert_prebuilts_20261222.zip",
+      "offset": 496246676,
+      "size": 70018319,
+      "sha256": "27c2ce75bcbe06545c02c7c33b836774932765aaa5a8ca3de3f9da8fbdc2c923"
+    },
+    {
+      "file": "libLiteRtDispatch_Nvidia.so.deflate",
+      "url": "https://storage.googleapis.com/litert/binaries/nightly/archive/litert_prebuilts_20261222.zip",
+      "offset": 594949913,
+      "size": 69320687,
+      "sha256": "9f898c4910f2f3fbbfbd5e1c1a10254599b3c86ac9d6de482fbb3863ac66200e"
+    }
+  ],
+  "linux": [
+    {
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "file": "python.tar.gz",
+      "size": 31647691,
+      "sha256": "ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7"
+    },
+    {
+      "file": "litert-lm-api-nightly.whl",
+      "url": "https://files.pythonhosted.org/packages/ba/ed/c102b860196a3855c25412fd78a26ce3ceaa499cbd90a14a3646ed02bf09/litert_lm_api_nightly-0.22.0.dev20261222-py3-none-manylinux_2_27_x86_64.whl",
+      "size": 31605452,
+      "sha256": "0b2a937249cdfefad7b510c33edaaffee775f3a72f80a0a513124a5ac9804c6f"
+    }
+  ],
+  "linux-nvidia": [
+    {
+      "file": "nvidia-cuda-runtime-cu12.whl",
+      "url": "https://files.pythonhosted.org/packages/bc/46/a92db19b8309581092a3add7e6fceb4c301a3fd233969856a8cbf042cd3c/nvidia_cuda_runtime_cu12-12.9.79-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "size": 3493179,
+      "sha256": "25bba2dfb01d48a9b59ca474a1ac43c6ebf7011f1b0b8cc44f54eb6ac48a96c3"
+    },
+    {
+      "file": "tensorrt-rtx-cu12-libs.whl",
+      "url": "https://files.pythonhosted.org/packages/1b/a3/6837578774740a487e1943066037ebffaf535cc04998004058648d1cbc72/tensorrt_rtx_cu12_libs-1.7.1.116-py3-none-manylinux_2_28_x86_64.whl",
+      "size": 89265483,
+      "sha256": "68c2615fef1556e7721235682f460f3d78ab89df320a3f34a416367b144817a8"
+    },
+    {
+      "file": "libLiteRtCompilerPlugin_Nvidia.so.deflate",
+      "url": "https://storage.googleapis.com/litert/binaries/nightly/archive/litert_prebuilts_20261222.zip",
+      "offset": 150040693,
+      "size": 70507982,
+      "sha256": "dcfe0fec40b38adaaacf88d09cb9a0b9a69ede7b62e2dda6b0084fee5380b838"
+    },
+    {
+      "file": "libLiteRtDispatch_Nvidia.so.deflate",
+      "url": "https://storage.googleapis.com/litert/binaries/nightly/archive/litert_prebuilts_20261222.zip",
+      "offset": 244255347,
+      "size": 69631997,
+      "sha256": "055e167a06dfa6d23495eb4e0745a2e9041210de3ed8708e71a8d9bc68195946"
+    }
+  ],
+  "intel": [
+    {
+      "file": "numpy.whl",
+      "url": "https://files.pythonhosted.org/packages/45/74/bb9161943fb65caf24e4bb04c788f5c7815e6cb78ac595e7f46781033c82/numpy-2.5.5-cp313-cp313-win_amd64.whl",
+      "size": 12573354,
+      "sha256": "e0608d1585557b68dcb6a70a41654f7536567960afad79d91752d2863b242b68"
+    },
+    {
+      "file": "openvino.whl",
+      "url": "https://files.pythonhosted.org/packages/e9/40/16fb49e27db79ce58606c896f399fbe180afa477c4ae98b818595a733250/openvino-2026.5.0-23836-cp313-cp313-win_amd64.whl",
+      "size": 86806710,
+      "sha256": "c1880df70f8ed3cd03b7daf5f6e5c7c7b4cc88f087fc6c0578111c43d35bdaa1"
+    },
+    {
+      "file": "openvino-telemetry.whl",
+      "url": "https://files.pythonhosted.org/packages/ce/1b/9d0d1df4de2a1980a79568a7f2609a75c905112b6af3bd184ae5e548696e/openvino_telemetry-2026.5.1-py3-none-any.whl",
+      "size": 28071,
+      "sha256": "84f5bebf40a70fd442c78fdd7b2c62087cee05594610c538c85917819a6a65cf"
+    }
+  ],
+  "qualcomm": [
+    {
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "file": "python.tar.gz",
+      "size": 21409127,
+      "sha256": "5c4f730b340221d5513ca9f6490d85e987b7ea295287534bd03a5b4712e0b6db"
+    },
+    {
+      "file": "litert-lm-api-nightly.whl",
+      "url": "https://files.pythonhosted.org/packages/16/f9/231c666a5ccd5abf23083d19f020cdc1dab90e97fda6481dec4d48f04028/litert_lm_api_nightly-0.22.0.dev20261222-py3-none-win_arm64.whl",
+      "size": 28845386,
+      "sha256": "ba9bd30ace08f3dc35e84f414d3d481c4a86914a3584a3357027b54742d313cc"
+    },
+    {
+      "file": "QnnHtp.dll.deflate",
+      "url": "https://softwarecenter.qualcomm.com/api/download/software/sdks/Qualcomm_AI_Runtime_Community/All/2.53.0.261127/v2.53.0.261127.zip",
+      "offset": 1284278325,
+      "size": 1772466,
+      "sha256": "6475427b9ae0dc761e92ecdd5a4725c4851d8c5802a7f204338c937f3d35ca40"
+    },
+    {
+      "file": "QnnHtpPrepare.dll.deflate",
+      "url": "https://softwarecenter.qualcomm.com/api/download/software/sdks/Qualcomm_AI_Runtime_Community/All/2.53.0.261127/v2.53.0.261127.zip",
+      "offset": 1287705633,
+      "size": 36247860,
+      "sha256": "04d1854e2465fe460e113c24754f77b29afd4b9b00ea91dfa5ddcaca626d7192"
+    },
+    {
+      "file": "QnnHtpV73Stub.dll.deflate",
+      "url": "https://softwarecenter.qualcomm.com/api/download/software/sdks/Qualcomm_AI_Runtime_Community/All/2.53.0.261127/v2.53.0.261127.zip",
+      "offset": 1324339557,
+      "size": 230032,
+      "sha256": "c617cdc3402c23b2d578fd3d27d2124aa5e8c5f5216178cdb3bc2ed358bcba46"
+    },
+    {
+      "file": "QnnHtpV81Stub.dll.deflate",
+      "url": "https://softwarecenter.qualcomm.com/api/download/software/sdks/Qualcomm_AI_Runtime_Community/All/2.53.0.261127/v2.53.0.261127.zip",
+      "offset": 1324587997,
+      "size": 232012,
+      "sha256": "183832af5ea90f5d28d99cba58250b7d77c2b57c8694c0fe187909f85c639c47"
+    },
+    {
+      "file": "QnnSystem.dll.deflate",
+      "url": "https://softwarecenter.qualcomm.com/api/download/software/sdks/Qualcomm_AI_Runtime_Community/All/2.53.0.261127/v2.53.0.261127.zip",
+      "offset": 1327024559,
+      "size": 1260388,
+      "sha256": "76a7ee5a3142f38bb43a677030eece7b2072e9e3273bb6891d5c0425e0b3ea0c"
+    },
+    {
+      "file": "libqnnhtpv73.cat.deflate",
+      "url": "https://softwarecenter.qualcomm.com/api/download/software/sdks/Qualcomm_AI_Runtime_Community/All/2.53.0.261127/v2.53.0.261127.zip",
+      "offset": 1987766100,
+      "size": 7654,
+      "sha256": "df04f363eec6d20b0d0b96cf1371108f7557a83e6f25ce8083dc912939a0b572"
+    },
+    {
+      "file": "libQnnHtpV73Skel.so.deflate",
+      "url": "https://softwarecenter.qualcomm.com/api/download/software/sdks/Qualcomm_AI_Runtime_Community/All/2.53.0.261127/v2.53.0.261127.zip",
+      "offset": 1997121796,
+      "size": 4552222,
+      "sha256": "5ef026a484e10f35c6f65428dd01072276a71da97fe5f2ef700cf9de3f47ccd9"
+    },
+    {
+      "file": "libqnnhtpv81.cat.deflate",
+      "url": "https://softwarecenter.qualcomm.com/api/download/software/sdks/Qualcomm_AI_Runtime_Community/All/2.53.0.261127/v2.53.0.261127.zip",
+      "offset": 2078263761,
+      "size": 7648,
+      "sha256": "3f0c44bb5b98ade40a32dd6c985852f476b442cfc3acd8d133d87672df8efb84"
+    },
+    {
+      "file": "libQnnHtpV81Skel.so.deflate",
+      "url": "https://softwarecenter.qualcomm.com/api/download/software/sdks/Qualcomm_AI_Runtime_Community/All/2.53.0.261127/v2.53.0.261127.zip",
+      "offset": 2083518723,
+      "size": 5010380,
+      "sha256": "33145d778f5aa263796700eb4c793a4d6ab8a48586fdcc8748bed2229f1b5d4a"
+    }
+  ]
+}
