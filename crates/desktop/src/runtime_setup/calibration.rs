@@ -233,7 +233,7 @@ impl Benchmarks {
     }
 }
 
-fn generation_task(task: AssistantTask) -> Task {
+pub(super) fn generation_task(task: AssistantTask) -> Task {
     match task {
         AssistantTask::Question => Task::Question,
         AssistantTask::Summary => Task::Summary,
@@ -1166,6 +1166,65 @@ mod tests {
             route(&setup, AssistantTask::Question),
             (Compute::Automatic, None)
         );
+    }
+
+    #[test]
+    fn live_and_final_work_can_use_different_models_and_engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.inventory.available_ram = 24 * GIB;
+        setup.inventory.total_ram = 32 * GIB;
+        let small = AssistantModel::GemmaE4B;
+        let large = AssistantModel::Gemma12B;
+        for model in [small, large] {
+            let path = fixture.path().join(model.sha256());
+            fs::write(&path, b"fixture").unwrap();
+            setup.inventory.models.push((model, path));
+        }
+        for backend in [Compute::Hexagon, Compute::Vulkan, Compute::Cpu] {
+            let path = fixture.path().join(backend.as_str());
+            fs::write(&path, b"fixture").unwrap();
+            setup.inventory.assistant_engines.push((backend, path));
+            if backend != Compute::Cpu {
+                setup.inventory.acceleration.push((backend, 16 * GIB));
+            }
+            for model in [small, large] {
+                let signature = format!("{}-{}", backend.as_str(), model.sha256());
+                setup.inventory.benchmarks.targets.push(Target {
+                    engine: backend,
+                    model: BenchmarkModel::Generation(model),
+                    signature: signature.clone(),
+                });
+                for task in Task::GENERATION {
+                    let inference_ms = match (backend, model) {
+                        (Compute::Cpu, _) => 5,
+                        (Compute::Hexagon, AssistantModel::GemmaE4B) => 500,
+                        (Compute::Vulkan, AssistantModel::Gemma12B) => 2500,
+                        _ => 4000,
+                    };
+                    setup.inventory.benchmarks.profiles.push(Profile {
+                        signature: signature.clone(),
+                        measurement: Measurement {
+                            task,
+                            backend: backend.as_str().into(),
+                            load_ms: None,
+                            inference_ms,
+                            peak_process_bytes: None,
+                            peak_gpu_bytes: None,
+                            gpu_buffer_bytes: None,
+                        },
+                    });
+                }
+            }
+        }
+        let route = |live| {
+            let (route, model, _) = setup
+                .routed_assistant(AssistantTask::Summary, live)
+                .unwrap();
+            (route.primary.0, model.unwrap())
+        };
+        assert_eq!(route(true), (Compute::Hexagon, small));
+        assert_eq!(route(false), (Compute::Vulkan, large));
     }
 
     #[test]

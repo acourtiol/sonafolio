@@ -695,6 +695,15 @@ impl Render for CompanionWindow {
             captions = "live-captions-fell-behind";
         }
         let notes = reader.companion_note_input();
+        let expanded = reader.companion.live.expanded.clone();
+        let has_rows = !reader.companion.live.rows.is_empty();
+        let can_expand = reader.companion.live.pending_notes.is_none()
+            && !reader
+                .companion
+                .live
+                .job
+                .as_ref()
+                .is_some_and(|(ask, _)| *ask);
         let prep = reader.agenda.companion_prep(None, l);
         let transcript = reader.companion.live.paragraphs.clone();
         let phase = progress.as_ref().map(|p| p.phase);
@@ -1090,7 +1099,101 @@ impl Render for CompanionWindow {
                             notes.clone(),
                             cx,
                         ))
-                        .child(notes);
+                        .child(notes.clone());
+                    let value = notes.read(cx).selected_text_or_line().trim().to_owned();
+                    if !value.is_empty() && has_rows && phase == Some(Phase::Recording) {
+                        if value.len() > 900 {
+                            body = body.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(p.muted)
+                                    .child(l.text("companion-short-notes")),
+                            );
+                        } else if can_expand {
+                            body = body.child(Self::action(
+                                "expand-notes",
+                                l.text("companion-expand-notes"),
+                                cx,
+                                |v, _, c| {
+                                    let _ = v.reader.update(c, |r, c| {
+                                        if let Some(input) = r.companion_note_input() {
+                                            let text = input
+                                                .read(c)
+                                                .selected_text_or_line()
+                                                .trim()
+                                                .to_owned();
+                                            if !text.is_empty() && text.len() <= 900 {
+                                                r.companion.live.pending_notes = Some(text);
+                                                r.companion.live.expanded = None;
+                                                c.notify();
+                                            }
+                                        }
+                                    });
+                                },
+                            ));
+                        }
+                        if let Some((source, items)) = &expanded
+                            && source == &value
+                        {
+                            if items.is_empty() {
+                                body = body.child(l.text("companion-no-evidence"));
+                            } else {
+                                body = body
+                                    .child(
+                                        div()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .child(l.text("companion-notes-draft")),
+                                    )
+                                    .children(self.items(items, cx));
+                                let draft = items
+                                    .iter()
+                                    .map(|item| {
+                                        format!(
+                                            "{} [{}]",
+                                            item.text,
+                                            timestamp(item.at_ms.unwrap_or_default())
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                let editor = notes.clone();
+                                let text = draft.clone();
+                                body = body.child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap_1()
+                                        .child(Self::action(
+                                            "append-note-draft",
+                                            l.text("companion-append-draft"),
+                                            cx,
+                                            move |v, _, cx| {
+                                                if editor.update(cx, |input, c| {
+                                                    input.append_paragraph(&text, c)
+                                                }) {
+                                                    let _ = v.reader.update(cx, |r, c| {
+                                                        r.companion.live.expanded = None;
+                                                        c.notify();
+                                                    });
+                                                }
+                                            },
+                                        ))
+                                        .child(Self::action(
+                                            "copy-note-draft",
+                                            l.text("companion-copy-draft"),
+                                            cx,
+                                            move |_, _, cx| {
+                                                cx.write_to_clipboard(
+                                                    gpui::ClipboardItem::new_string(draft.clone()),
+                                                );
+                                            },
+                                        )),
+                                );
+                            }
+                        } else if let Some(message) = status {
+                            body = body.child(l.text(message));
+                        }
+                    }
                 } else {
                     body = body.child(l.text("companion-notes-empty"));
                 }

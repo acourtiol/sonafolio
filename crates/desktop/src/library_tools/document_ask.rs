@@ -291,7 +291,7 @@ impl Reader {
         let engine = self
             .assistant
             .enabled
-            .then(|| self.local_setup.assistant(AssistantTask::Question))
+            .then(|| self.local_setup.full_assistant(AssistantTask::Question))
             .flatten();
         let Some(engine) = engine else {
             tool.document_ask.message = locale.text("set-up-the-local-assistant-first").into();

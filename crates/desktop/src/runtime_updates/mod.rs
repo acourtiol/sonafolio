@@ -826,20 +826,7 @@ impl Reader {
                         if cancel.load(Ordering::Acquire) {
                             return Err(io::Error::from(io::ErrorKind::Interrupted));
                         }
-                        #[cfg(target_os = "linux")]
-                        {
-                            let status = std::process::Command::new("/usr/bin/gio")
-                                .arg("trash")
-                                .arg("--")
-                                .arg(path)
-                                .status()?;
-                            if !status.success() {
-                                return Err(io::Error::other("Could not move runtime to Trash"));
-                            }
-                            Ok(())
-                        }
-                        #[cfg(not(target_os = "linux"))]
-                        crate::system_trash::move_to_trash(path)
+                        trash_runtime(path)
                     })
                 })
                 .await;
@@ -931,6 +918,7 @@ impl Reader {
                     })
             }
             Resource::WhisperRuntime(_) => !settings.removed.contains("speech-fastflowlm"),
+            Resource::LiteRt(_) => false,
             Resource::SlideText(m) => allowed(CatalogModel::SlideText(*m)),
         });
         let bytes = models
@@ -1253,6 +1241,23 @@ impl Reader {
         })
         .detach();
     }
+}
+
+pub(super) fn trash_runtime(path: &std::path::Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::process::Command::new("/usr/bin/gio")
+            .arg("trash")
+            .arg("--")
+            .arg(path)
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::other("Could not move runtime to Trash"));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    crate::system_trash::move_to_trash(path)
 }
 
 #[cfg(test)]

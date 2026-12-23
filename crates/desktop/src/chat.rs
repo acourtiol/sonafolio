@@ -13,7 +13,7 @@ use gpui::{
     prelude::*,
 };
 use sonafolio_assistant::{
-    SummaryError, calibration,
+    SummaryError,
     chat_store::{
         AnswerLine, ChatLog, ChatStore, ChatThread, ChatTurn, CitationChip, EvidenceReference,
     },
@@ -1962,7 +1962,7 @@ impl Reader {
                                 question: &question,
                                 model_path: &assistant.model,
                                 model_sha256: assistant.sha256,
-                                model_context: calibration::CONTEXT,
+                                model_context: assistant.context,
                             },
                             &sources,
                             &ranked,

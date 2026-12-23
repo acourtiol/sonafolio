@@ -11,7 +11,7 @@ use crate::appearance::{Language as UiLanguage, language};
 use gpui::{ClipboardItem, Context, FontWeight, Role, div, prelude::*};
 use sonafolio_assistant::{
     SummaryError, SummaryGenerator, SummaryPhase, SummaryProgress, SummaryRequest, SummaryStore,
-    SummaryVersion, TranscriptLine, calibration,
+    SummaryVersion, TranscriptLine,
 };
 use sonafolio_notebook::Notebook;
 use std::{
@@ -626,15 +626,20 @@ impl Reader {
         task: AssistantTask,
         locale: UiLanguage,
     ) -> Result<super::runtime_setup::AssistantEngine, &'static str> {
+        self.check_assistant(locale)?;
+        self.local_setup
+            .full_assistant(task)
+            .ok_or_else(|| locale.text("set-up-the-local-assistant-first"))
+    }
+
+    pub(super) fn check_assistant(&self, locale: UiLanguage) -> Result<(), &'static str> {
         if !self.assistant.enabled {
             return Err(disabled_message(locale));
         }
         if self.assistant_testing() {
             return Err(locale.text("wait-for-the-local-model-test-to"));
         }
-        self.local_setup
-            .assistant(task)
-            .ok_or_else(|| locale.text("set-up-the-local-assistant-first"))
+        Ok(())
     }
 
     pub(super) fn toggle_assistant(&mut self, cx: &mut Context<Self>) {
@@ -1164,7 +1169,7 @@ impl Reader {
                                 model_name,
                                 model_path: &assistant.model,
                                 model_sha256: assistant.sha256.unwrap_or_default(),
-                                model_context: calibration::CONTEXT,
+                                model_context: assistant.context,
                             },
                             &assistant.runtime,
                             cancelled,

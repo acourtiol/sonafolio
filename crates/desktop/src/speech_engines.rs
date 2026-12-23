@@ -1070,7 +1070,7 @@ fn external_whisper() -> Option<PathBuf> {
         })
 }
 
-fn detect_amd_npu_device() -> bool {
+pub(super) fn detect_amd_npu_device() -> bool {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     return linux_hardware::npu_present("0x1022", Some(is_amd_xdna2));
     #[cfg(windows)]

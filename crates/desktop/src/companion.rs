@@ -122,6 +122,9 @@ struct Live {
     recap: Vec<live::Item>,
     recap_at: Option<Instant>,
     through: u64,
+    // Keep notebook requests and results out of the browser question/answer payload.
+    pending_notes: Option<String>,
+    expanded: Option<(String, Vec<live::Item>)>,
     question: Option<String>,
     answer: Vec<live::Item>,
     answer_ready: bool,
@@ -841,7 +844,8 @@ impl Reader {
         if let Some((question, cancel)) = &live.job {
             if backlog
                 || progress.phase != Phase::Recording
-                || (!question && (!show_summary || live.question.is_some()))
+                || (!question
+                    && (!show_summary || live.question.is_some() || live.pending_notes.is_some()))
             {
                 cancel.store(true, Ordering::Release);
             }
@@ -850,7 +854,7 @@ impl Reader {
         if progress.phase != Phase::Recording || backlog || live.rows.is_empty() || assistant_busy {
             return;
         }
-        let ask = live.question.is_some();
+        let ask = live.question.is_some() || live.pending_notes.is_some();
         if !ask
             && (!show_summary
                 || live.rows.len() == live.recap_offset
@@ -882,7 +886,8 @@ impl Reader {
 
     fn run_live_assistant(&mut self, cx: &mut Context<Self>) {
         let live = &mut self.companion.live;
-        let question = live.question.take();
+        let expanding = live.pending_notes.is_some();
+        let question = live.pending_notes.take().or_else(|| live.question.take());
         let is_question = question.is_some();
         if !is_question {
             live.recap_at = Some(Instant::now());
@@ -916,7 +921,15 @@ impl Reader {
             .iter()
             .map(|row| TranscriptLine {
                 at_ms: row.start_ms,
-                speaker: String::new(),
+                speaker: match row.source {
+                    CaptionSource::Microphone => live.mic_label.clone().unwrap_or_default(),
+                    CaptionSource::Meeting => {
+                        match caption_speaker(&live.speaker_spans, row.start_ms, row.end_ms) {
+                            Some(sonafolio_recorder::LiveSpeaker::Known(name)) => name.clone(),
+                            _ => String::new(),
+                        }
+                    }
+                },
                 text: row.text.clone(),
                 marker: false,
             })
@@ -930,10 +943,20 @@ impl Reader {
         let session = live.session.clone();
         let work_cancel = cancel.clone();
         let pending_question = question.clone();
+        // Give transcription first use of XDNA2 during capture. Starting another
+        // FastFlowLM server can exhaust the driver's hardware contexts.
+        let root = if self.recording.model_runtime().1
+            == sonafolio_speech::managed_runtime::Compute::FastFlowLmNpu
+        {
+            None
+        } else {
+            self.local_setup.task_accelerator(task, true)
+        };
         cx.spawn(async move |reader, cx| {
             let result = cx
                 .background_spawn(async move {
-                    live::generate(
+                    sonafolio_assistant::litert::run_live(
+                        root.as_deref(),
                         live::Request {
                             transcript: &rows,
                             prior: &prior,
@@ -945,6 +968,7 @@ impl Reader {
                         },
                         &engine.runtime,
                         work_cancel,
+                        expanding,
                     )
                 })
                 .await;
@@ -962,11 +986,18 @@ impl Reader {
                 live.status = None;
                 if cancel.load(Ordering::Acquire) {
                     if is_question && reader.recording.has_recording_controls() {
-                        live.question = pending_question;
+                        if expanding {
+                            live.pending_notes = pending_question;
+                        } else {
+                            live.question = pending_question;
+                        }
                         live.status = Some("companion-deferred");
                     }
                 } else {
                     match result {
+                        Ok(output) if expanding => {
+                            live.expanded = pending_question.map(|text| (text, output.items));
+                        }
                         Ok(output) if is_question => {
                             live.answer = output.items;
                             live.answer_ready = true;

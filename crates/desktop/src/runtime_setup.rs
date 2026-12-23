@@ -56,6 +56,7 @@ pub(super) struct LocalSetup {
 
 #[derive(Default)]
 struct Inventory {
+    litert: Option<&'static str>,
     assistant_engines: Vec<(Compute, PathBuf)>,
     media_engine: Option<PathBuf>,
     models: Vec<(AssistantModel, PathBuf)>,
@@ -69,6 +70,7 @@ struct Inventory {
 
 pub(super) struct AssistantEngine {
     pub runtime: SummaryRuntime,
+    pub context: u32,
     pub model: PathBuf,
     pub sha256: Option<&'static str>,
 }
@@ -97,6 +99,7 @@ pub(super) enum LegacySummaryModel {
 
 #[derive(Clone, Copy)]
 pub(super) enum Resource {
+    LiteRt(&'static str),
     Package(&'static Package),
     WhisperRuntime(&'static RuntimeAsset),
     Model(AssistantModel),
@@ -128,6 +131,7 @@ impl Resource {
             Self::WhisperRuntime(asset) => asset.bytes,
             Self::Model(model) => model.bytes(),
             Self::EmbeddingModel(model) => model.bytes(),
+            Self::LiteRt(name) => sonafolio_assistant::litert::setup::bytes(name),
             Self::SlideText(model) => CatalogModel::SlideText(model).download_bytes(),
         }
     }
@@ -145,6 +149,7 @@ impl Resource {
             Self::WhisperRuntime(_) => locale.text("whisper-engine"),
             Self::Model(model) => model.label(),
             Self::EmbeddingModel(model) => model.label(),
+            Self::LiteRt(_) => locale.text("litert-assistant"),
             Self::SlideText(model) => crate::model_library::slide_model_label(model, locale),
         }
     }
@@ -214,6 +219,12 @@ impl Resource {
                 cancelled,
                 received,
             ),
+            Self::LiteRt(name) => sonafolio_assistant::litert::setup::install(
+                name,
+                &crate::runtime_updates::cache_root().ok_or_else(missing_folder)?,
+                cancelled,
+                received,
+            ),
             Self::SlideText(model) => download_catalog_component(
                 model.component_id(),
                 &models_root().ok_or_else(missing_folder)?,
@@ -221,6 +232,49 @@ impl Resource {
                 received,
             ),
         }
+    }
+}
+
+fn accelerator_profile(
+    host: &str,
+    os_major: u32,
+    brand: &str,
+    graphics: u64,
+) -> Option<&'static str> {
+    let brand = brand.to_lowercase();
+    match host {
+        "macos-aarch64" if os_major >= 27 => Some("apple"),
+        "windows-aarch64" if brand.contains("snapdragon") && brand.contains('x') => {
+            Some("qualcomm")
+        }
+        "windows-x86_64" if brand.contains("core") && brand.contains("ultra") => {
+            let part = brand
+                .split_whitespace()
+                .find(|s| s.starts_with(['2', '3']) && s.len() >= 4)?;
+            if part.starts_with('2') && part.ends_with('v') {
+                Some("intel-lnl")
+            } else if part.starts_with('3') {
+                Some("intel-ptl")
+            } else if graphics >= 15 * GIB {
+                Some("nvidia")
+            } else {
+                None
+            }
+        }
+        "linux-x86_64" | "windows-x86_64" if graphics >= 15 * GIB => Some("nvidia"),
+        _ => None,
+    }
+}
+
+fn accelerator_choices(name: &'static str) -> &'static [&'static str] {
+    match name {
+        "amd-e2b" => &["amd-12b", "amd-e4b", "amd-e2b"],
+        "intel-ptl" => &["intel-ptl-12b", "intel-ptl"],
+        "intel-lnl" => &["intel-lnl-12b", "intel-lnl"],
+        "apple" => &["apple"],
+        "qualcomm" => &["qualcomm"],
+        "nvidia" => &["nvidia"],
+        _ => &[],
     }
 }
 
@@ -321,6 +375,21 @@ impl Inventory {
             &embedding_models,
         );
         Self {
+            litert: if cfg!(target_arch = "x86_64")
+                && crate::speech_engines::detect_amd_npu_device()
+            {
+                Some("amd-e2b")
+            } else {
+                accelerator_profile(
+                    &format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+                    sysinfo::System::os_version()
+                        .ok()
+                        .and_then(|v| v.split('.').next()?.parse().ok())
+                        .unwrap_or_default(),
+                    system.cpus().first().map_or("", |cpu| cpu.brand()),
+                    graphics_memory(available_ram, Compute::Cuda).unwrap_or_default(),
+                )
+            },
             assistant_engines,
             media_engine,
             models,
@@ -915,7 +984,16 @@ impl LocalSetup {
                     || measured(*backend)
                         .is_none_or(|ms| u128::from(ms) <= LIVE_ASSISTANT_ATTEMPT.as_millis())
             });
-        let mut ordered = ordered_engines(eligible, measured).into_iter();
+        let mut candidates: Vec<_> = eligible.collect();
+        candidates.sort_by_cached_key(|(backend, _)| {
+            let device = device_priority(*backend);
+            (
+                device == Device::Cpu,
+                measured(*backend).unwrap_or(u64::MAX),
+                device,
+            )
+        });
+        let mut ordered = candidates.into_iter();
         Some(AssistantRoute {
             primary: ordered.next()?,
             fallbacks: ordered.collect(),
@@ -943,6 +1021,13 @@ impl LocalSetup {
         })
     }
 
+    fn cuda_12b_available(&self) -> bool {
+        self.automatic_engines()
+            .any(|(backend, _)| backend == Compute::Cuda)
+            && self.engine_budget(Compute::Cuda)
+                >= assistant_memory(AssistantModel::Gemma12B.bytes())
+    }
+
     fn model_order(&self) -> Vec<AssistantModel> {
         if let Some(model) = self.model {
             return vec![model];
@@ -968,6 +1053,12 @@ impl LocalSetup {
             && self.reserve_unified_memory()
         {
             order.sort_by_key(|model| !compact_assistant(*model));
+        }
+        if self.priority == Priority::Balanced
+            && self.automatic_assistant()
+            && self.cuda_12b_available()
+        {
+            order.sort_by_key(|model| *model != AssistantModel::Gemma12B);
         }
         if self.priority == Priority::Speed
             && let Some(engine) = engine
@@ -1031,7 +1122,26 @@ impl LocalSetup {
                 .map(|route| (route, model.0, model.1))
         });
         if self.compute == Compute::Automatic {
-            routes.min_by_key(|(route, _, _)| device_priority(route.primary.0))
+            routes.min_by_key(|(route, model, _)| {
+                let backend = route.primary.0;
+                let cpu = device_priority(backend) == Device::Cpu;
+                let time = model.and_then(|m| {
+                    self.inventory.benchmarks.generation_ms(
+                        backend,
+                        m,
+                        task,
+                        self.engine_budget(backend),
+                    )
+                });
+                // For writing, keep the strongest fitting model in preference order.
+                // For live tasks, use the fastest measured model that met the deadline.
+                let latency = if live || self.priority == Priority::Speed {
+                    time.unwrap_or(u64::MAX)
+                } else {
+                    0
+                };
+                (cpu, latency)
+            })
         } else {
             routes.next()
         }
@@ -1039,6 +1149,65 @@ impl LocalSetup {
 
     pub fn assistant(&self, task: AssistantTask) -> Option<AssistantEngine> {
         self.assistant_for_task(task, false)
+    }
+
+    // Recaps and live requests handle their own retry with the ordinary assistant.
+    pub(super) fn full_assistant(&self, task: AssistantTask) -> Option<AssistantEngine> {
+        if let Some(root) = self.task_accelerator(task, false)
+            && let Some(engine) = sonafolio_assistant::litert::full_assistant(&root)
+        {
+            return Some(AssistantEngine {
+                runtime: engine.runtime,
+                context: engine.context,
+                model: engine.model,
+                sha256: Some(engine.sha256),
+            });
+        }
+        self.assistant(task)
+    }
+
+    pub(super) fn task_accelerator(&self, task: AssistantTask, live: bool) -> Option<PathBuf> {
+        let root = self.accelerator_root()?;
+        let alternative_ms = self
+            .routed_assistant(task, live)
+            .and_then(|(route, model, _)| {
+                let backend = route.primary.0;
+                let model = model?;
+                // A faster small model is useful during capture. For final drafts compare
+                // the 12B accelerator only with a similarly capable alternative.
+                if device_priority(backend) == Device::Cpu
+                    || (!live
+                        && self.priority != Priority::Speed
+                        && model != AssistantModel::Gemma12B)
+                {
+                    return None;
+                }
+                self.inventory.benchmarks.generation_ms(
+                    backend,
+                    model,
+                    task,
+                    self.engine_budget(backend),
+                )
+            });
+        sonafolio_assistant::litert::eligible(
+            &root,
+            calibration::generation_task(task),
+            live,
+            alternative_ms,
+        )
+        .then_some(root)
+    }
+
+    fn accelerator_root(&self) -> Option<PathBuf> {
+        if self.automatic_assistant()
+            && self.model.is_none()
+            && self.custom.model.is_none()
+            && !matches!(self.priority, Priority::Detail)
+        {
+            super::runtime_updates::cache_root()
+        } else {
+            None
+        }
     }
 
     pub fn live_assistant(&self, task: AssistantTask) -> Option<AssistantEngine> {
@@ -1052,6 +1221,7 @@ impl LocalSetup {
             runtime = runtime.with_startup_fallback(assistant_runtime(backend, executable));
         }
         Some(AssistantEngine {
+            context: sonafolio_assistant::calibration::CONTEXT,
             runtime,
             model: model.to_owned(),
             sha256: choice.map(AssistantModel::sha256),
@@ -1210,6 +1380,121 @@ impl LocalSetup {
         if !busy {
             if advanced {
                 panel = panel.child(self.render_choices(cx));
+                if let Some(root) = self.accelerator_root()
+                    && self.ready()
+                    && let Some(name) = self.inventory.litert
+                    && (name != "nvidia"
+                        || root.join("litert/nvidia/qualified").is_file()
+                        || !self.cuda_12b_available())
+                {
+                    let folder = root.join("litert");
+                    let choices = accelerator_choices(name);
+                    let name = choices
+                        .iter()
+                        .copied()
+                        .chain(["nvidia"])
+                        .find(|choice| folder.join(choice).join("qualified").is_file())
+                        .unwrap_or(name);
+                    let title = locale.text(match name {
+                        "intel-ptl-12b" | "intel-lnl-12b" => "intel-large-assistant",
+                        "amd-12b" => "amd-large-assistant",
+                        "amd-e4b" => "amd-medium-assistant",
+                        "amd-e2b" => "amd-local-assistant",
+                        "apple" => "apple-local-assistant",
+                        "nvidia" => "nvidia-local-assistant",
+                        "qualcomm" => "qualcomm-local-assistant",
+                        _ => "intel-local-assistant",
+                    });
+                    if folder.join(name).join("qualified").exists() {
+                        panel = panel.child(crate::controls::switch(
+                            "litert-assistant-enabled",
+                            title,
+                            !folder.join("disabled").exists()
+                                && !sonafolio_assistant::litert::failed_this_session(),
+                            move |reader, enabled, cx| {
+                                let result = sonafolio_assistant::litert::enable(&root, enabled);
+                                if let Err(error) = result {
+                                    reader.status = error.to_string();
+                                }
+                                cx.notify();
+                            },
+                            cx,
+                        ));
+                        if folder.join("disabled").exists() {
+                            panel = panel.child(button(
+                                "trash-litert",
+                                locale.text("move-to-trash").into(),
+                                move |reader, cx| {
+                                    if !reader.app_update_idle()
+                                        || !folder.join("disabled").exists()
+                                    {
+                                        return;
+                                    }
+                                    let path = folder.clone();
+                                    cx.spawn(async move |reader, cx| {
+                                        let result = cx
+                                            .background_spawn(async move {
+                                                crate::runtime_updates::trash_runtime(&path)
+                                            })
+                                            .await;
+                                        let _ = reader.update(cx, |reader, cx| {
+                                            if let Err(error) = result {
+                                                reader.status = error.to_string();
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                },
+                                cx,
+                            ));
+                        }
+                        if sonafolio_assistant::litert::failed_this_session() {
+                            panel = panel.child(
+                                div()
+                                    .text_sm()
+                                    .child(locale.text("litert-session-fallback")),
+                            );
+                        }
+                    } else {
+                        panel =
+                            panel.child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title));
+                        let detail = match name {
+                            "nvidia" => "litert-assistant-detail",
+                            "amd-e2b" => "amd-assistant-detail",
+                            "intel-lnl" | "intel-ptl" => "intel-large-detail",
+                            _ => "litert-live-detail",
+                        };
+                        panel = panel.child(div().text_sm().child(locale.text(detail)));
+                        for &choice in choices {
+                            let (id, label) = match choice {
+                                "amd-12b" | "intel-ptl-12b" | "intel-lnl-12b" => {
+                                    ("install-large-assistant", "intel-large-download")
+                                }
+                                "amd-e4b" => ("install-amd-e4b", "amd-medium-download"),
+                                "nvidia" => ("install-litert-assistant", "litert-nvidia-download"),
+                                _ => ("install-litert-assistant", "litert-assistant-download"),
+                            };
+                            panel = panel.child(
+                                button(
+                                    id,
+                                    locale.message(
+                                        label,
+                                        &[(
+                                            "size",
+                                            size_label(Resource::LiteRt(choice).bytes(), locale),
+                                        )],
+                                    ),
+                                    move |reader, cx| {
+                                        reader.install_local(Resource::LiteRt(choice), cx)
+                                    },
+                                    cx,
+                                )
+                                .disabled(self.installing()),
+                            );
+                        }
+                    }
+                }
             } else {
                 panel = panel.child(button(
                     "assistant-open-settings",
@@ -1390,6 +1675,23 @@ impl LocalSetup {
         let received = job.received.load(Ordering::Relaxed);
         let total = job.resource.bytes();
         let label = job.resource.label(locale);
+        if matches!(job.resource, Resource::LiteRt(_))
+            && received >= total
+            && !job.cancelled.load(Ordering::Relaxed)
+        {
+            return div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(locale.text("litert-assistant-compiling"))
+                .child(button(
+                    "cancel-litert-install",
+                    locale.text("cancel").into(),
+                    Reader::cancel_local_setup,
+                    cx,
+                ))
+                .into_any_element();
+        }
         let publisher = *job
             .publisher_progress
             .lock()
@@ -1436,6 +1738,7 @@ impl LocalSetup {
                 Reader::cancel_local_setup,
                 cx,
             ))
+            .into_any_element()
     }
 }
 
@@ -1909,6 +2212,15 @@ impl Reader {
         }
         let locale = language(cx);
         let health_model = self.local_setup.health_model();
+        if matches!(resource, Resource::LiteRt(_)) && !self.setup_space_available(resource.bytes())
+        {
+            self.status = locale.message(
+                "litert-space",
+                &[("size", size_label(resource.bytes() * 2, locale))],
+            );
+            cx.notify();
+            return;
+        }
         let transfer = Arc::new(Transfer {
             resource,
             cancelled: AtomicBool::new(false),
@@ -2077,6 +2389,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn accelerator_choices_are_gated_by_host_and_device() {
+        assert_eq!(accelerator_profile("macos-aarch64", 26, "M4", 0), None);
+        assert_eq!(
+            accelerator_profile("macos-aarch64", 27, "M4", 0),
+            Some("apple")
+        );
+        assert_eq!(
+            accelerator_profile("windows-x86_64", 11, "Intel Core Ultra 7 258V", 0),
+            Some("intel-lnl")
+        );
+        assert_eq!(
+            accelerator_profile("windows-x86_64", 11, "Intel Core Ultra 9 386H", 0),
+            Some("intel-ptl")
+        );
+        assert_eq!(
+            accelerator_profile("windows-x86_64", 11, "Intel Core Ultra 7 265K", 0),
+            None
+        );
+        assert_eq!(
+            accelerator_profile("windows-aarch64", 11, "Snapdragon X Elite", 0),
+            Some("qualcomm")
+        );
+        assert_eq!(
+            accelerator_profile("linux-x86_64", 0, "", 16 * GIB),
+            Some("nvidia")
+        );
+        assert_eq!(accelerator_profile("linux-x86_64", 0, "", 8 * GIB), None);
+    }
+
+    #[test]
+    fn npu_choices_match_the_device_even_with_discrete_graphics() {
+        assert_eq!(
+            accelerator_profile("windows-x86_64", 11, "Intel Core Ultra 7 258V", 16 * GIB),
+            Some("intel-lnl")
+        );
+        assert_eq!(
+            accelerator_choices("intel-lnl"),
+            ["intel-lnl-12b", "intel-lnl"]
+        );
+        assert_eq!(
+            accelerator_choices("intel-ptl"),
+            ["intel-ptl-12b", "intel-ptl"]
+        );
+        assert_eq!(
+            accelerator_choices("amd-e2b"),
+            ["amd-12b", "amd-e4b", "amd-e2b"]
+        );
+        assert!(accelerator_choices("unknown").is_empty());
+    }
+
+    #[test]
     fn recommended_setup_uses_one_assistant_model_for_questions_and_summaries() {
         let mut setup = LocalSetup::from_preferences(&Preferences::default());
         setup.inventory.available_ram = 8 * GIB;
@@ -2200,6 +2563,38 @@ mod tests {
         assert_eq!(setup.model_order()[0], AssistantModel::GemmaE4B);
         setup.priority = Priority::Detail;
         assert_eq!(setup.model_order()[0], AssistantModel::Gemma12B);
+    }
+
+    #[test]
+    fn cuda_uses_one_12b_model_for_live_and_final_tasks_when_it_fits() {
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("llama-server");
+        let model = temp.path().join("12b.gguf");
+        let small = temp.path().join("4b.gguf");
+        for file in [&executable, &model, &small] {
+            std::fs::write(file, b"fixture").unwrap();
+        }
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.inventory.assistant_engines = vec![(Compute::Cuda, executable)];
+        setup.inventory.acceleration = vec![(Compute::Cuda, 16 * GIB)];
+        setup.inventory.available_ram = 16 * GIB;
+        setup.inventory.total_ram = 32 * GIB;
+        setup.inventory.models = vec![
+            (AssistantModel::Gemma12B, model.clone()),
+            (AssistantModel::Qwen4B, small.clone()),
+        ];
+        assert!(setup.cuda_12b_available());
+        for task in [AssistantTask::Question, AssistantTask::Summary] {
+            assert_eq!(setup.live_assistant(task).unwrap().model, model);
+            assert_eq!(setup.assistant(task).unwrap().model, model);
+        }
+        setup.model = Some(AssistantModel::Qwen4B);
+        assert_eq!(
+            setup.assistant(AssistantTask::Summary).unwrap().model,
+            small
+        );
+        setup.inventory.acceleration = vec![(Compute::Cuda, 6 * GIB)];
+        assert!(!setup.cuda_12b_available());
     }
 
     #[test]

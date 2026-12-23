@@ -22,7 +22,7 @@ use gpui::{
 };
 use sonafolio_assistant::{
     calibration,
-    recap::{DraftRequest, RecapTemplate, generate_automatic_and_append},
+    recap::{DraftRequest, RecapTemplate},
 };
 use sonafolio_notebook::{
     MomentKind, Notebook,
@@ -4168,6 +4168,9 @@ impl Reader {
             return;
         };
         let series_templates = self.series_templates.clone();
+        let accelerator_root = self
+            .local_setup
+            .task_accelerator(AssistantTask::Summary, false);
         let job = (path.to_owned(), notebook.active_version.clone());
         if !self.recording.automatic_recaps.insert(job.clone()) {
             return;
@@ -4234,7 +4237,8 @@ impl Reader {
                             .unwrap_or_default();
                         let previous_structure =
                             crate::notebook_extras::series_layout(&path, &notebook, template);
-                        let draft = generate_automatic_and_append(
+                        let draft = sonafolio_assistant::litert::automatic_recap(
+                            accelerator_root.as_deref(),
                             DraftRequest {
                                 session_dir: &path,
                                 notebook: &notebook,
@@ -4247,7 +4251,6 @@ impl Reader {
                             },
                             &engine.runtime,
                             cancelled,
-                            |_| {},
                         )?;
                         Ok(Some(draft))
                     },

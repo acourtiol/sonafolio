@@ -346,7 +346,7 @@ impl Reader {
         if self.agenda.prep_job.is_some() || !self.assistant.enabled {
             return;
         }
-        let Some(engine) = self.local_setup.assistant(AssistantTask::Summary) else {
+        let Some(engine) = self.local_setup.full_assistant(AssistantTask::Summary) else {
             self.agenda.calendar_message = l.text("set-up-the-local-assistant-to-prepare").into();
             cx.notify();
             return;

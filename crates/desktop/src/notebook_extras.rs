@@ -12,7 +12,7 @@ use super::{
 use gpui::{Context, Entity, Role, div, prelude::*};
 use sonafolio_assistant::{
     SummaryError, SummaryPhase, calibration,
-    recap::{DraftRequest, RecapTemplate, generate_and_append},
+    recap::{DraftRequest, RecapTemplate},
 };
 use sonafolio_notebook::{
     MomentKind, Notebook, NotebookAnnotations, NotebookMoment,
@@ -1381,7 +1381,11 @@ impl Reader {
         let (Some(path), Some(book)) = (self.local_path.as_ref(), self.notebook.as_ref()) else {
             return;
         };
-        let assistant = match self.local_assistant(AssistantTask::Summary, language(cx)) {
+        let assistant = match self.check_assistant(language(cx)).and_then(|_| {
+            self.local_setup
+                .assistant(AssistantTask::Summary)
+                .ok_or_else(|| language(cx).text("set-up-the-local-assistant-first"))
+        }) {
             Ok(assistant) => assistant,
             Err(message) => {
                 self.status = message.into();
@@ -1418,6 +1422,9 @@ impl Reader {
         let requested_language = self.assistant.requested_language();
         let (handle, ticket) = self.assistant_queue.request();
         let flag = handle.flag();
+        let accelerator_root = self
+            .local_setup
+            .task_accelerator(AssistantTask::Summary, false);
         let starting = locale.text("preparing-the-draft");
         let status = Arc::new(Mutex::new(starting.into()));
         *job = Some(DraftJob {
@@ -1440,7 +1447,8 @@ impl Reader {
                             .into();
                     },
                     move |cancelled| {
-                        generate_and_append(
+                        sonafolio_assistant::litert::routed_recap(
+                            accelerator_root.as_deref(),
                             DraftRequest {
                                 session_dir: &path,
                                 notebook: &book,
@@ -1462,6 +1470,7 @@ impl Reader {
                                 *status.lock().unwrap_or_else(|error| error.into_inner()) =
                                     message.into();
                             },
+                            false,
                         )
                     },
                 )
