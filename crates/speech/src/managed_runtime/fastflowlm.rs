@@ -98,7 +98,7 @@ const MODEL_BYTES: u64 = 653_190_847;
     all(target_os = "windows", target_arch = "x86_64"),
     all(test, not(all(target_os = "linux", target_arch = "x86_64")))
 ))]
-const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES: u64 = 352 * 1024 * 1024;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 #[cfg(any(
@@ -883,8 +883,7 @@ fn extract_runtime(
     let has = |name: &str| files.iter().any(|file| file.name == name);
     if !has("flm.exe")
         || !has("whisper_npu.dll")
-        || !has("LICENSE_BINARY.txt")
-        || !has("LICENSE_RUNTIME.txt")
+        // The pinned 1.0.17 archive includes the runtime and kernel licenses here.
         || !has("THIRD_PARTY_NOTICES.txt")
         || !has("xclbins/Whisper-V3-Turbo-NPU2/encoder_mm.xclbin")
     {
@@ -1031,13 +1030,9 @@ fn extract_runtime_linux(
     }
     let files = collect_runtime_files(destination, cancelled)?;
     if !required_runtime_files(&files)
-        || [
-            "LICENSE_BINARY.txt",
-            "LICENSE_RUNTIME.txt",
-            "THIRD_PARTY_NOTICES.txt",
-        ]
-        .iter()
-        .any(|name| !files.iter().any(|file| file.name == *name))
+        || !files
+            .iter()
+            .any(|file| file.name == "THIRD_PARTY_NOTICES.txt")
     {
         return Err(invalid(
             "FastFlowLM archive is missing a required Whisper runtime or license file.",
@@ -2672,9 +2667,8 @@ mod tests {
     fn stages_the_real_pinned_publisher_archive_when_supplied() {
         let temp = tempfile::tempdir().unwrap();
         let cancel = AtomicBool::new(false);
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         let downloaded = std::env::var_os("SONAFOLIO_TEST_FASTFLOWLM_PUBLISHER").map(|_| {
-            download_to_temp(
+            crate::download::download_to_temp(
                 ARCHIVE_URL,
                 ARCHIVE_BYTES,
                 ARCHIVE_SHA256,
@@ -2685,7 +2679,6 @@ mod tests {
             .unwrap()
         });
         let supplied = std::env::var_os("SONAFOLIO_FASTFLOWLM_ARCHIVE").map(PathBuf::from);
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         let supplied = supplied.or_else(|| downloaded.as_ref().map(|file| file.path().to_owned()));
         let Some(path) = supplied else {
             return;
@@ -2709,9 +2702,9 @@ mod tests {
         let digest = files.iter().find(|file| file.name == EXECUTABLE).unwrap();
         assert_eq!(digest.sha256, hash_path(&executable).unwrap());
         assert!(required_runtime_files(&files));
-        assert!(stage.path().join("LICENSE_BINARY.txt").is_file());
-        assert!(stage.path().join("LICENSE_RUNTIME.txt").is_file());
-        assert!(stage.path().join("THIRD_PARTY_NOTICES.txt").is_file());
+        let notices = fs::read_to_string(stage.path().join("THIRD_PARTY_NOTICES.txt")).unwrap();
+        assert!(notices.contains("FastFlowLM (flm), including the NPU kernel binaries"));
+        assert!(notices.contains("MIT License"));
         assert!(
             stage
                 .path()

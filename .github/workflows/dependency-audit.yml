@@ -49,3 +49,14 @@ jobs:
           SONAFOLIO_RUNTIME_RESOLVER_TOKEN: ${{ github.token }}
           SONAFOLIO_TEST_LINUX_RUNTIMES: speech-fastflowlm
           SONAFOLIO_TEST_FASTFLOWLM_PUBLISHER: '1'
+
+  windows-fastflowlm:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable test --locked -p sonafolio-speech --lib stages_the_real_pinned_publisher_archive_when_supplied -- --nocapture
+        env:
+          SONAFOLIO_TEST_FASTFLOWLM_PUBLISHER: '1'
