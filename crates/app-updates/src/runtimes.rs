@@ -316,11 +316,11 @@ impl GithubRuntimeProvider {
             })
         {
             let pinned: Release = get_json(
-                &format!("{RELEASE_API}/ggml-org/llama.cpp/releases/tags/b13368"),
+                &format!("{RELEASE_API}/ggml-org/llama.cpp/releases/tags/b13468"),
                 API_MAX,
                 cancelled,
             )?;
-            if pinned.tag_name == "b13368" {
+            if pinned.tag_name == "b13468" {
                 releases.push(pinned);
             }
         }

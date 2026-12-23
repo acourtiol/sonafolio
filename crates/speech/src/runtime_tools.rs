@@ -252,18 +252,18 @@ const LLAMA_LINUX_CUDA: Package = Package {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const LLAMA_LINUX_ROCM_ASSET: PackageAsset = PackageAsset {
-    filename: "llama-b13368-bin-ubuntu-rocm-10.0-x64.tar.gz",
-    bytes: 447_712_489,
-    sha256: "3f1557a2e9a5c19f4eebb2d43a8b5a3a98c82a89083e9e0b2ea7134480437ad0",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-ubuntu-rocm-10.0-x64.tar.gz",
+    filename: "llama-b13468-bin-ubuntu-rocm-10.0-x64.tar.gz",
+    bytes: 135_976_676,
+    sha256: "edc8af6129f54553980025ff7c65c05a00298c6328b9cc5c8d794b13c5f66dda",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13468/llama-b13468-bin-ubuntu-rocm-10.0-x64.tar.gz",
     format: ArchiveFormat::TarGz,
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const LLAMA_LINUX_ROCM: Package = Package {
-    id: "llama-rocm-10.0-b13368-linux",
+    id: "llama-rocm-10.0-b13468-linux",
     tool: Tool::Assistant,
     backend: Compute::Rocm,
-    version: "b13368",
+    version: "b13468",
     bytes: LLAMA_LINUX_ROCM_ASSET.bytes,
     assets: &[LLAMA_LINUX_ROCM_ASSET],
     executable: "llama-server",
