@@ -152,8 +152,8 @@ On Windows, run slide recognition with English and French images from the instal
 
 1. Prepare the version in the desktop Cargo manifest and lockfile. Keep the Chrome manifest version independent so the companion and desktop can receive updates separately.
 2. After Google approves Calendar access, run a signed rehearsal from `main` and qualify the installers with the production OAuth client. Enable `SONAFOLIO_GOOGLE_OAUTH_APPROVED` in the protected release environment after those checks pass.
-3. Tag the qualified commit `v1.0.0` for the first desktop release. Use the matching version tag for later releases. The workflow publishes the Windows bundle, macOS DMG and both AppImages with the signed checksums, then dispatches Pages. The Pages job waits for the complete installer set before refreshing the download links.
-4. Configure the Chrome Web Store publishing identity and run the read-only access check from `main`. Use a matching `chrome-v1.0.0` tag for the first official companion update. Google reviews the submission before publishing it. Verify the Store listing and the native host connection from an installed desktop build. [Chrome Store release steps](../browser/chrome/STORE.md)
+3. Tag the qualified commit `vX.Y.Z` using the desktop version. The workflow publishes both Windows installers, the macOS DMG and both AppImages with signed checksums, then dispatches Pages. The Pages job waits for the complete installer set before refreshing the download links.
+4. Configure the Chrome Web Store publishing identity and run the read-only access check from `main`. Use a `chrome-vX.Y.Z` tag that matches the extension manifest. Google reviews the submission before publishing it. Verify the Store listing and the native host connection from an installed desktop build. [Chrome Store release steps](../browser/chrome/STORE.md)
 
 ### Qualify local inference backends
 

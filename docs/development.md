@@ -95,22 +95,9 @@ For a local MCP client, use the configuration from **Settings → Connections �
 
 The packaging guide covers installer builds, runtimes, signing, release rehearsals, and publication. [Packaging and release](https://github.com/acourtiol/sonafolio/blob/main/packaging/README.md)
 
-## Desktop interface and runtime review, 16 December 2026
+## Runtime compatibility
 
-The [design guide](https://github.com/acourtiol/sonafolio/blob/main/DESIGN.md) documents the palette, typography and responsive layout. The recording editor previously followed audio configuration and used a fixed fraction of the window. It now fills the available space above the recording controls. Saved notes and generated drafts used to share one vertical list. They now have separate reading positions and a compact view switch. The website screenshots use a synthetic bilingual meeting and an illustrative recap.
-
-The desktop uses GPUI Base 1.0.0 with GPUI and gpui_platform 0.3.0. Base still names its backend feature `gpui-pre`. The workspace resolves one GPUI core. Its platform dependency graph requires unicode-properties 0.1.3. Keep the explicit Chrono serde feature for reminders and diagnostics. Window creation is asynchronous, so changes to popup handling must account for dismissal while opening.
-
-| Component | Selected version | Compatibility note |
-| --- | --- | --- |
-| llama.cpp | b13656 | Linux ROCm uses b13368 when recent builds omit the archive. |
-| FFmpeg Windows | 9.1-56-ge31618adba | LGPL shared build. |
-| FastFlowLM | 1.0.17 | Verified 1.0.14 and 1.0.16 installations remain usable. |
-| OpenVINO GenAI | 2026.5.1.0 | CPython 3.15.3 with standard cp315 wheels on Windows and Linux x64. |
-| Sherpa ONNX | 2.0.4 | The offline model includes w2v-BERT and Kaldi fields. Verify the C layout before changing this pin. |
-| Whisper | 1.9.6 source and b5907 Windows | Current qualified builds at review time. |
-
-On Apple silicon, the desktop build, workspace tests, Clippy, Chrome tests and site builds were checked locally. Archive checks covered macOS llama.cpp, Windows FFmpeg and Windows and Linux FastFlowLM. The Windows OpenVINO package was assembled locally. These checks do not exercise accelerator hardware, microphone or system capture, or signing. Before release, run the Linux companion harness, test real calls on each platform and check a previously installed runtime with networking disabled.
+Use the [publisher audit](https://github.com/acourtiol/sonafolio/actions/workflows/dependency-audit.yml) to check runtime versions. The app verifies archive sizes and hashes before installation. If recent llama.cpp builds omit Linux ROCm, the resolver checks the pinned release. When updating Sherpa ONNX, verify the helper’s C declarations against the new headers on all five targets.
 
 ## Qualify capture permissions on macOS 27.3
 
@@ -122,18 +109,10 @@ Use a fresh macOS account and the packaged app in Applications. Record the OS bu
 4. Leave Full Disk Access off. With speaker cues and mute reminders disabled, verify that slide capture never needs app control. Enable Teams cues, then follow [Apple’s scoped access guidance](https://support.apple.com/en-us/149699) to choose Teams only. Check both denial and temporary approval using Ask First. Repeat for mute reminders with one meeting app running.
 5. Revoke Teams access or let it expire. Verify that cues stop without stale names or a false mute warning, that no global permission is shown as granted, and that slide capture remains independent. Reapprove access and retry. Repeat microphone denial and recovery separately.
 
-### Partial qualification on macOS 27.3 (26C62)
-
-Tested the ad-hoc signed Sonafolio 1.0.0 build from commit `1dfc624` on Apple silicon using an existing account.
-
-- The screen recording shortcut opened the correct pane. With system audio access alone, Sonafolio reported that screen access was missing. After granting screen access and relaunching, the app detected the grant and listed the synthetic window on the active Space.
-- Chrome 151 captured three frames each for simulated Meet, Teams and Zoom tabs with a profile-scoped native host fixture. The installed desktop executable passed the native messaging check separately.
-- A separate offline test fed rendered slides through the crop, change detection, pinning and JPEG code. It retained three distinct slides and one pinned duplicate at the expected timestamps. Apple Vision recognized all three slide numbers and excluded the text outside the crop.
-- The Privacy & Security shortcut sometimes left System Settings on the Microphone page. Sonafolio reported microphone access as pending while the system toggle was on. macOS prompted again when recording started.
-- Permission prompts interrupted automation before it could mute the microphone. For unattended tests, use synthetic frames with no audio input. For live tests, have an operator present to stop recording immediately if automation loses control.
-
-Live native preview through saved slides, transcript navigation, and per-app approval, expiry and revocation in Zoom and Teams remain unverified.
+For unattended tests, use synthetic frames with audio input disabled. For live tests, have someone present who can stop recording if a permission prompt interrupts automation.
 
 ## Desktop interface dependencies
+
+Follow the [design guide](https://github.com/acourtiol/sonafolio/blob/main/DESIGN.md) for typography, spacing and responsive layout. GPUI Base 1.1 uses the `gpui-pre` feature with GPUI 0.3. Keep a single GPUI core in the dependency graph. The platform crate pins `unicode-properties` to 0.1.3. Test dismissal while a popup is still opening because window creation is asynchronous.
 
 GPUI Base supplies desktop controls and popovers. GPUI handles application menus on macOS, where AppKit hosts the status menu built with muda through tray-icon. Calendar descriptions use [linkify](https://github.com/robinst/linkify) by Robin Stocker (MIT or Apache-2.0) to identify URL candidates. The browser bridge validates the provider and meeting identity locally.
