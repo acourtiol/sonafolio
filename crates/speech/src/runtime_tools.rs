@@ -19,8 +19,8 @@ use std::{
     time::Duration,
 };
 
-const LLAMA_VERSION: &str = "b13368";
-const FFMPEG_VERSION: &str = "9.1-54-gc04ebf51dc";
+const LLAMA_VERSION: &str = "b13656";
+const FFMPEG_VERSION: &str = "9.1-56-ge31618adba";
 const MAX_EXPANDED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_MEMBERS: usize = 100_000;
 const MANIFEST: &str = "sonafolio-package.json";
@@ -71,52 +71,52 @@ enum Layout {
 }
 
 const CPU_ASSET: PackageAsset = PackageAsset {
-    filename: "llama-b13368-bin-win-cpu-x64.zip",
-    bytes: 27_446_602,
-    sha256: "6ddc1b22f4d41c191097cb1474e6ccc64d76f006c2b178cb04c61e64cddc103f",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-win-cpu-x64.zip",
+    filename: "llama-b13656-bin-win-cpu-x64.zip",
+    bytes: 27_765_643,
+    sha256: "d31d5d1a9ee27524ddc0d0258175d0e36791558b55edda0cdc251f65d0354426",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13656/llama-b13656-bin-win-cpu-x64.zip",
     format: ArchiveFormat::Zip,
 };
 const VULKAN_ASSET: PackageAsset = PackageAsset {
-    filename: "llama-b13368-bin-win-vulkan-x64.zip",
-    bytes: 30_696_248,
-    sha256: "77549767d85ad0fa04d8c5823394baad7b24ee032e2f444b065c65d51e125a07",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-win-vulkan-x64.zip",
+    filename: "llama-b13656-bin-win-vulkan-x64.zip",
+    bytes: 31_158_747,
+    sha256: "8235422914b401f9f7c59ec2e7f735ac77f4e6b9ef8779617b0c131c09dba1fb",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13656/llama-b13656-bin-win-vulkan-x64.zip",
     format: ArchiveFormat::Zip,
 };
 const CUDA_MAIN: PackageAsset = PackageAsset {
-    filename: "llama-b13368-bin-win-cuda-12.4-x64.zip",
-    bytes: 389_543_210,
-    sha256: "3295675782a69300436556f588fc56c3bd09200c6c9a259aca1114c0bcd56654",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-win-cuda-12.4-x64.zip",
+    filename: "llama-b13656-bin-win-cuda-12.4-x64.zip",
+    bytes: 409_746_951,
+    sha256: "3e584c95915097bb3a66c154a6ec3670574f597b44ed071a1974efed7b882b8e",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13656/llama-b13656-bin-win-cuda-12.4-x64.zip",
     format: ArchiveFormat::Zip,
 };
 const CUDA_RUNTIME: PackageAsset = PackageAsset {
     filename: "cudart-llama-bin-win-cuda-12.4-x64.zip",
     bytes: 391_443_627,
     sha256: "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13368/cudart-llama-bin-win-cuda-12.4-x64.zip",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13656/cudart-llama-bin-win-cuda-12.4-x64.zip",
     format: ArchiveFormat::Zip,
 };
 const HIP_ASSET: PackageAsset = PackageAsset {
-    filename: "llama-b13368-bin-win-rocm-10.0-x64.zip",
-    bytes: 445_525_120,
-    sha256: "9c3ccbb938e3bb9eee8028ca7f5ab635448741ba2a3c0d230cf59dce91a65dcc",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-win-rocm-10.0-x64.zip",
+    filename: "llama-b13656-bin-win-rocm-10.0-x64.zip",
+    bytes: 456_727_642,
+    sha256: "5bf3000db01a3ac264a515e4f8f6a2582272e93ef49613869a9864375628ad2f",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13656/llama-b13656-bin-win-rocm-10.0-x64.zip",
     format: ArchiveFormat::Zip,
 };
 const MAC_ASSET: PackageAsset = PackageAsset {
-    filename: "llama-b13368-bin-macos-arm64.tar.gz",
-    bytes: 17_629_551,
-    sha256: "615d610946ca893197d29d6fe4fced29db4a65aafc06c6883617902cdf8b066c",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-macos-arm64.tar.gz",
+    filename: "llama-b13656-bin-macos-arm64.tar.gz",
+    bytes: 17_905_493,
+    sha256: "4b1d5e8023ec516558b4bb900bee3c2746a64fb86d8c606c54034f05ca635013",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13656/llama-b13656-bin-macos-arm64.tar.gz",
     format: ArchiveFormat::TarGz,
 };
 const FFMPEG_ASSET: PackageAsset = PackageAsset {
-    filename: "ffmpeg-n9.1-54-gc04ebf51dc-win64-lgpl-shared-9.1.zip",
-    bytes: 82_626_672,
-    sha256: "fa251a7ea45e3055748c08bd35d783633b1b95eaffc27956e8e59b236b3311c5",
-    url: "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-17-12-44/ffmpeg-n9.1-54-gc04ebf51dc-win64-lgpl-shared-9.1.zip",
+    filename: "ffmpeg-n9.1-56-ge31618adba-win64-lgpl-shared-9.1.zip",
+    bytes: 82_925_714,
+    sha256: "34a0ddaa6fb0332271b75da9f5f8cc75a08155990e5be2786678d6719e08a926",
+    url: "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-23-12-40/ffmpeg-n9.1-56-ge31618adba-win64-lgpl-shared-9.1.zip",
     format: ArchiveFormat::Zip,
 };
 
@@ -131,7 +131,7 @@ const SERVER: &[&str] = &["llama-server"];
 const MEDIA_EXES: &[&str] = &["ffmpeg.exe", "ffprobe.exe"];
 
 const LLAMA_CPU: Package = Package {
-    id: "llama-cpu-b13368",
+    id: "llama-cpu-b13656",
     tool: Tool::Assistant,
     backend: Compute::Cpu,
     version: LLAMA_VERSION,
@@ -143,20 +143,20 @@ const LLAMA_CPU: Package = Package {
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const LLAMA_LINUX_CPU_ASSET: PackageAsset = PackageAsset {
-    filename: "llama-b13368-bin-ubuntu-x64.tar.gz",
-    bytes: 24_501_903,
-    sha256: "20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-ubuntu-x64.tar.gz",
+    filename: "llama-b13656-bin-ubuntu-x64.tar.gz",
+    bytes: 24_813_630,
+    sha256: "0e6edff6d2ca850c88bbfe83fa48c22886717be9ea0a80b22c8e6a035e92d42a",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13656/llama-b13656-bin-ubuntu-x64.tar.gz",
     format: ArchiveFormat::TarGz,
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const LLAMA_LINUX_CPU_ASSETS: &[PackageAsset] = &[LLAMA_LINUX_CPU_ASSET];
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const LLAMA_LINUX_CPU: Package = Package {
-    id: "llama-cpu-b13368-linux",
+    id: "llama-cpu-b13656-linux",
     tool: Tool::Assistant,
     backend: Compute::Cpu,
-    version: "b13368",
+    version: "b13656",
     bytes: LLAMA_LINUX_CPU_ASSET.bytes,
     assets: LLAMA_LINUX_CPU_ASSETS,
     executable: "llama-server",
@@ -165,26 +165,26 @@ const LLAMA_LINUX_CPU: Package = Package {
 };
 #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
 const LLAMA_ARM_CPU_ASSET: PackageAsset = PackageAsset {
-    filename: "llama-b13368-bin-win-cpu-arm64.zip",
-    bytes: 15_285_060,
-    sha256: "657c75770f99e64ad1be8714244af0889e68fa77cb12fc080867e497286c7598",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-win-cpu-arm64.zip",
+    filename: "llama-b13656-bin-win-cpu-arm64.zip",
+    bytes: 15_588_848,
+    sha256: "741620f02c0417544c4aee1cb5d7e35cb8a7fc33522f91577ae99b8fb817ee6f",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13656/llama-b13656-bin-win-cpu-arm64.zip",
     format: ArchiveFormat::Zip,
 };
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 const LLAMA_ARM_CPU_ASSET: PackageAsset = PackageAsset {
-    filename: "llama-b13368-bin-ubuntu-arm64.tar.gz",
-    bytes: 19_904_357,
-    sha256: "d8d87879ea308f4f3e6bfcd2ed2b913e39da20d1da890958607be6aa51494580",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-ubuntu-arm64.tar.gz",
+    filename: "llama-b13656-bin-ubuntu-arm64.tar.gz",
+    bytes: 20_238_211,
+    sha256: "0b723454378b80f31b2f929a2507eb0e433485179f80d864d76018ca3fdc2afa",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13656/llama-b13656-bin-ubuntu-arm64.tar.gz",
     format: ArchiveFormat::TarGz,
 };
 #[cfg(all(any(windows, target_os = "linux"), target_arch = "aarch64"))]
 const LLAMA_ARM_CPU: Package = Package {
-    id: "llama-cpu-b13368-arm64",
+    id: "llama-cpu-b13656-arm64",
     tool: Tool::Assistant,
     backend: Compute::Cpu,
-    version: "b13368",
+    version: "b13656",
     bytes: LLAMA_ARM_CPU_ASSET.bytes,
     assets: &[LLAMA_ARM_CPU_ASSET],
     executable: if cfg!(windows) {
@@ -201,27 +201,27 @@ const LLAMA_ARM_CPU: Package = Package {
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const LLAMA_LINUX_CUDART: PackageAsset = PackageAsset {
-    filename: "cudart-llama-b13368-bin-ubuntu-cuda-12.8-x64.tar.gz",
-    bytes: 594_379_620,
-    sha256: "c9bd3c9415eecbd5295e160845264d153e6715977be83b3469130d2900f5bc22",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13368/cudart-llama-b13368-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    filename: "cudart-llama-b13656-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    bytes: 594_379_388,
+    sha256: "0358c4fb22d4139b53a642dbe4c5f878120d79f079b7bdf989626814c54940d9",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13656/cudart-llama-b13656-bin-ubuntu-cuda-12.8-x64.tar.gz",
     format: ArchiveFormat::TarGz,
 };
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const LLAMA_LINUX_VULKAN_ASSET: PackageAsset = PackageAsset {
-    filename: "llama-b13368-bin-ubuntu-vulkan-x64.tar.gz",
-    bytes: 29_003_767,
-    sha256: "cf3808175fe69d93f2b5283a9585638603cb61a7b4e6bb7e03fc2f8994ebddd5",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-ubuntu-vulkan-x64.tar.gz",
+    filename: "llama-b13656-bin-ubuntu-vulkan-x64.tar.gz",
+    bytes: 29_496_192,
+    sha256: "3f796667903ec0ed853f38e2061c52105288e6cc2cd6bddf0f79643746866582",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13656/llama-b13656-bin-ubuntu-vulkan-x64.tar.gz",
     format: ArchiveFormat::TarGz,
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const LLAMA_LINUX_VULKAN: Package = Package {
-    id: "llama-vulkan-b13368-linux",
+    id: "llama-vulkan-b13656-linux",
     tool: Tool::Assistant,
     backend: Compute::Vulkan,
-    version: "b13368",
+    version: "b13656",
     bytes: LLAMA_LINUX_VULKAN_ASSET.bytes,
     assets: &[LLAMA_LINUX_VULKAN_ASSET],
     executable: "llama-server",
@@ -231,18 +231,18 @@ const LLAMA_LINUX_VULKAN: Package = Package {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const LLAMA_LINUX_CUDA_ASSET: PackageAsset = PackageAsset {
-    filename: "llama-b13368-bin-ubuntu-cuda-12.8-x64.tar.gz",
-    bytes: 242_645_820,
-    sha256: "ded84158a9ea5af84349398dee449a17ab266584a2aa77ddfd1cf8dd7729cf82",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    filename: "llama-b13656-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    bytes: 255_005_037,
+    sha256: "f48b2874f9befffb2b33241e92503fea996a11e69d3279e07010df8e9ae7b858",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13656/llama-b13656-bin-ubuntu-cuda-12.8-x64.tar.gz",
     format: ArchiveFormat::TarGz,
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const LLAMA_LINUX_CUDA: Package = Package {
-    id: "llama-cuda-12.8-b13368-linux",
+    id: "llama-cuda-12.8-b13656-linux",
     tool: Tool::Assistant,
     backend: Compute::Cuda,
-    version: "b13368",
+    version: "b13656",
     bytes: LLAMA_LINUX_CUDA_ASSET.bytes + LLAMA_LINUX_CUDART.bytes,
     assets: &[LLAMA_LINUX_CUDA_ASSET, LLAMA_LINUX_CUDART],
     executable: "llama-server",
@@ -271,7 +271,7 @@ const LLAMA_LINUX_ROCM: Package = Package {
     layout: Layout::LlamaLinux,
 };
 const LLAMA_VULKAN: Package = Package {
-    id: "llama-vulkan-b13368",
+    id: "llama-vulkan-b13656",
     tool: Tool::Assistant,
     backend: Compute::Vulkan,
     version: LLAMA_VERSION,
@@ -282,7 +282,7 @@ const LLAMA_VULKAN: Package = Package {
     layout: Layout::LlamaWindows,
 };
 const LLAMA_CUDA: Package = Package {
-    id: "llama-cuda-12.4-b13368",
+    id: "llama-cuda-12.4-b13656",
     tool: Tool::Assistant,
     backend: Compute::Cuda,
     version: LLAMA_VERSION,
@@ -293,7 +293,7 @@ const LLAMA_CUDA: Package = Package {
     layout: Layout::LlamaWindows,
 };
 const LLAMA_ROCM: Package = Package {
-    id: "llama-rocm-b13368",
+    id: "llama-rocm-b13656",
     tool: Tool::Assistant,
     backend: Compute::Rocm,
     version: LLAMA_VERSION,
@@ -304,7 +304,7 @@ const LLAMA_ROCM: Package = Package {
     layout: Layout::LlamaWindows,
 };
 const LLAMA_METAL: Package = Package {
-    id: "llama-metal-b13368",
+    id: "llama-metal-b13656",
     tool: Tool::Assistant,
     backend: Compute::Metal,
     version: LLAMA_VERSION,
@@ -902,7 +902,7 @@ fn zip_output(package: &Package, components: &[String]) -> Option<String> {
         }
         Layout::FfmpegWindows => {
             let root = components.first().is_some_and(|component| {
-                component == "ffmpeg-n9.1-54-gc04ebf51dc-win64-lgpl-shared-9.1"
+                component == "ffmpeg-n9.1-56-ge31618adba-win64-lgpl-shared-9.1"
             });
             let license = components.len() == 2 && leaf.eq_ignore_ascii_case("license.txt");
             let binary = components.len() == 3
@@ -1543,7 +1543,7 @@ mod tests {
         server.set_size(3);
         server.set_cksum();
         builder
-            .append_data(&mut server, "llama-b13368/llama-server", &b"srv"[..])
+            .append_data(&mut server, "llama-b13656/llama-server", &b"srv"[..])
             .unwrap();
         let mut dylib = Header::new_gnu();
         dylib.set_entry_type(EntryType::Regular);
@@ -1551,7 +1551,7 @@ mod tests {
         dylib.set_size(3);
         dylib.set_cksum();
         builder
-            .append_data(&mut dylib, "llama-b13368/libggml.0.18.dylib", &b"lib"[..])
+            .append_data(&mut dylib, "llama-b13656/libggml.0.18.dylib", &b"lib"[..])
             .unwrap();
         let mut first = Header::new_gnu();
         first.set_entry_type(EntryType::Symlink);
@@ -1559,7 +1559,7 @@ mod tests {
         builder
             .append_link(
                 &mut first,
-                "llama-b13368/libggml.0.dylib",
+                "llama-b13656/libggml.0.dylib",
                 "libggml.0.18.dylib",
             )
             .unwrap();
@@ -1569,7 +1569,7 @@ mod tests {
         builder
             .append_link(
                 &mut alias,
-                "llama-b13368/libggml.dylib",
+                "llama-b13656/libggml.dylib",
                 if cyclic_links {
                     "libggml.dylib"
                 } else {
@@ -1606,23 +1606,23 @@ mod tests {
 
         let media_zip = zip_bytes(&[
             (
-                "ffmpeg-n9.1-54-gc04ebf51dc-win64-lgpl-shared-9.1/LICENSE.txt",
+                "ffmpeg-n9.1-56-ge31618adba-win64-lgpl-shared-9.1/LICENSE.txt",
                 b"LGPL",
             ),
             (
-                "ffmpeg-n9.1-54-gc04ebf51dc-win64-lgpl-shared-9.1/bin/ffmpeg.exe",
+                "ffmpeg-n9.1-56-ge31618adba-win64-lgpl-shared-9.1/bin/ffmpeg.exe",
                 b"ffmpeg",
             ),
             (
-                "ffmpeg-n9.1-54-gc04ebf51dc-win64-lgpl-shared-9.1/bin/ffprobe.exe",
+                "ffmpeg-n9.1-56-ge31618adba-win64-lgpl-shared-9.1/bin/ffprobe.exe",
                 b"ffprobe",
             ),
             (
-                "ffmpeg-n9.1-54-gc04ebf51dc-win64-lgpl-shared-9.1/bin/avcodec-63.dll",
+                "ffmpeg-n9.1-56-ge31618adba-win64-lgpl-shared-9.1/bin/avcodec-63.dll",
                 b"codec",
             ),
             (
-                "ffmpeg-n9.1-54-gc04ebf51dc-win64-lgpl-shared-9.1/bin/ffplay.exe",
+                "ffmpeg-n9.1-56-ge31618adba-win64-lgpl-shared-9.1/bin/ffplay.exe",
                 b"skip",
             ),
         ]);
