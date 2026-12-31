@@ -7837,15 +7837,15 @@ dependencies = [
 
 [[package]]
 name = "wasapi"
-version = "0.28.0"
+version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32e4ed60842571ae526fc0acb9b6fdba517eb22d32611ab1f5b7bec128e12425"
+checksum = "8cf6859d3c40bbc4f794df51e908f756529618d8e8153859bfcaf3543cd20925"
 dependencies = [
  "log",
  "num-integer",
+ "pollster",
  "thiserror 2.0.24",
- "windows 0.62.2",
- "windows-core 0.62.2",
+ "windows-core 0.101.0",
 ]
 
 [[package]]
