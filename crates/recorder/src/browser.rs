@@ -34,6 +34,7 @@ pub(crate) struct BrowserSession {
     events: Receiver<BrowserEvent>,
     audio_anchor: Option<Duration>,
     audio_from: Duration,
+    audio_ended_once: bool,
 }
 
 impl BrowserSession {
@@ -93,6 +94,7 @@ impl BrowserSession {
             events,
             audio_anchor: None,
             audio_from: Duration::ZERO,
+            audio_ended_once: false,
         })
     }
 
@@ -134,17 +136,24 @@ impl BrowserSession {
             match event.kind {
                 BrowserEventKind::AudioStarted => {
                     self.audio_anchor = None;
+                    let marker = if self.audio_ended_once {
+                        "Chrome meeting audio resumed after a gap."
+                    } else {
+                        "Chrome meeting audio connected."
+                    };
+                    self.audio_ended_once = false;
                     health_events.push(BrowserAudioHealthEvent::Started(
                         event.elapsed_ms.max(0) as u64
                     ));
-                    writer.marker(at, "Chrome meeting tab audio connected.");
+                    writer.marker(at, marker);
                 }
                 BrowserEventKind::AudioEnded => {
                     self.audio_anchor = None;
+                    self.audio_ended_once = true;
                     health_events.push(BrowserAudioHealthEvent::Ended(
                         event.elapsed_ms.max(0) as u64
                     ));
-                    writer.marker(at, "Chrome meeting tab audio disconnected.");
+                    writer.marker(at, "Gap in Chrome meeting audio began.");
                 }
                 BrowserEventKind::Audio {
                     sample_offset,
@@ -241,6 +250,7 @@ mod tests {
             events,
             audio_anchor: None,
             audio_from: Duration::ZERO,
+            audio_ended_once: false,
         };
         (session, sender)
     }
@@ -319,12 +329,20 @@ mod tests {
             capture_age_ms: 0,
             pcm_s16le: [0, 0x40].repeat(800),
         };
+        sender.send(event.clone()).unwrap();
+        event.elapsed_ms = 120;
+        event.kind = BrowserEventKind::AudioEnded;
+        sender.send(event.clone()).unwrap();
+        event.elapsed_ms = 130;
+        event.kind = BrowserEventKind::AudioStarted;
         sender.send(event).unwrap();
         let health = session
             .drain(&mut writer, &mut Timeline::default())
             .unwrap();
         assert!(matches!(health[0], BrowserAudioHealthEvent::Started(100)));
         assert!(matches!(health[1], BrowserAudioHealthEvent::Frame { peak, .. } if peak > 0.4));
+        assert!(matches!(health[2], BrowserAudioHealthEvent::Ended(120)));
+        assert!(matches!(health[3], BrowserAudioHealthEvent::Started(130)));
         let finished = writer
             .finish(
                 Duration::from_millis(150),
@@ -346,6 +364,9 @@ mod tests {
         assert!(remote[..800].iter().all(|sample| *sample == 0));
         assert!(remote[800..1600].iter().all(|sample| *sample > 16_000));
         assert!(remote[1600..].iter().all(|sample| *sample == 0));
+        let transcript = std::fs::read_to_string(finished.path.join("transcript.jsonl")).unwrap();
+        assert!(transcript.contains("Gap in Chrome meeting audio began."));
+        assert!(transcript.contains("Chrome meeting audio resumed after a gap."));
         let record: serde_json::Value =
             serde_json::from_slice(&std::fs::read(finished.path.join("session.json")).unwrap())
                 .unwrap();

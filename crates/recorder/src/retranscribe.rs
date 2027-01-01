@@ -7,15 +7,15 @@
 use hound::{SampleFormat, WavSpec, WavWriter};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sonafolio_notebook::{Notebook, stage_current_session_text, vocabulary};
-use sonafolio_speech::{
-    Configuration, PARAKEET_MODEL_ID, Runtime, Segment, Transcriber, Transcript,
+use sonafolio_notebook::{
+    Notebook, SpeakerSpan, TimedWord, build_timed_lines, stage_current_session_text, vocabulary,
 };
+use sonafolio_speech::{Configuration, Runtime, Segment, Transcriber, Transcript};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::{self, BufWriter, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::SystemTime,
 };
@@ -37,6 +37,7 @@ const SAMPLE_RATE: u32 = 16_000;
 pub struct Retranscribed {
     pub version: String,
     pub warning: Option<String>,
+    pub used_whisper_fallback: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,7 +88,7 @@ pub fn retranscribe(
                 progress(source);
             }
         },
-        false,
+        None,
     )
 }
 
@@ -102,13 +103,13 @@ pub fn retranscribe_with_progress(
         config,
         cancelled,
         &mut report_progress(progress),
-        false,
+        None,
     )
 }
 
 /// Re-transcribes a freshly captured session only while its original transcript is still the
 /// sole, unedited version. Returns `Ok(None)` when there is no retained audio, the selected model
-/// duplicates the captured model, or a user choice already exists.
+/// already decoded the retained audio offline, or a user choice already exists.
 pub fn retranscribe_automatically(
     session_dir: &Path,
     config: &Configuration,
@@ -123,6 +124,18 @@ pub fn retranscribe_automatically_with_progress(
     cancelled: &AtomicBool,
     progress: impl FnMut(Progress),
 ) -> io::Result<Option<Retranscribed>> {
+    retranscribe_after_capture(session_dir, config, cancelled, &[], progress)
+}
+
+/// Use only the just-finished meeting's remote voice windows when breaking
+/// timed lines. The saved version never inherits live identity suggestions.
+pub fn retranscribe_after_capture(
+    session_dir: &Path,
+    config: &Configuration,
+    cancelled: &AtomicBool,
+    remote_voices: &[crate::LiveSpeakerSpan],
+    progress: impl FnMut(Progress),
+) -> io::Result<Option<Retranscribed>> {
     if !automatic_refinement_needed(session_dir, config)? {
         return Ok(None);
     }
@@ -131,7 +144,7 @@ pub fn retranscribe_automatically_with_progress(
         config,
         cancelled,
         &mut report_progress(progress),
-        true,
+        Some(remote_voices),
     );
     result.map(Some)
 }
@@ -171,38 +184,125 @@ pub fn clear_automatic_refinement_pending(session_dir: &Path) -> io::Result<()> 
 
 pub const DEFERRED_TRANSCRIPTION: &str = ".sonafolio-transcription-pending";
 
+/// A permanent input problem specific to automatic or manual refinement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefinementInputError {
+    InvalidVersions,
+    InvalidSources,
+    MissingTrack(&'static str),
+}
+
+impl std::fmt::Display for RefinementInputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidVersions => write!(f, "Session transcript versions are invalid"),
+            Self::InvalidSources => write!(f, "Session retained audio sources are invalid"),
+            Self::MissingTrack(source) => write!(
+                f,
+                "Retained {source} audio is missing; the original transcript was preserved."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RefinementInputError {}
+
+// A missing legacy versions field is equivalent to an empty history. A present
+// field must be an array, so publication never replaces malformed metadata.
+fn version_history(session: &Value) -> io::Result<&[Value]> {
+    match session.get("versions") {
+        None => Ok(&[]),
+        Some(Value::Array(versions)) => Ok(versions),
+        Some(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            RefinementInputError::InvalidVersions,
+        )),
+    }
+}
+
+// A missing source list predates retainedAudioSources. Explicit source lists
+// are authoritative, including intentionally empty and single-track sessions.
+fn retained_audio_paths(
+    session_dir: &Path,
+    session: &Value,
+) -> io::Result<Vec<(&'static str, PathBuf)>> {
+    let sources = match session.get("retainedAudioSources") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(sources)) => {
+            if sources
+                .iter()
+                .any(|source| !matches!(source.as_str(), Some("Local" | "Remote")))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    RefinementInputError::InvalidSources,
+                ));
+            }
+            Some(sources)
+        }
+        Some(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                RefinementInputError::InvalidSources,
+            ));
+        }
+    };
+    let mut tracks = Vec::new();
+    for source in ["Local", "Remote"] {
+        let declared = sources
+            .is_some_and(|sources| sources.iter().any(|entry| entry.as_str() == Some(source)));
+        if sources.is_some() && !declared {
+            continue;
+        }
+        let stem = source.to_ascii_lowercase();
+        let mut path = None;
+        for extension in ["flac", "wav"] {
+            let candidate = session_dir.join(format!("{stem}.{extension}"));
+            match fs::metadata(&candidate) {
+                Ok(metadata) if metadata.is_file() => {
+                    path = Some(candidate);
+                    break;
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if let Some(path) = path {
+            tracks.push((source, path));
+        } else if declared {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                RefinementInputError::MissingTrack(source),
+            ));
+        }
+    }
+    Ok(tracks)
+}
+
 fn automatic_refinement_safe(
     session_dir: &Path,
     session: &Value,
     config: &Configuration,
 ) -> io::Result<bool> {
+    let versions = version_history(session)?;
     if session.get("endedAtUtc").is_none_or(Value::is_null)
         || session
             .get("activeVersion")
             .and_then(Value::as_str)
             .is_some_and(|version| version != "v1")
-        || session
-            .get("versions")
-            .and_then(Value::as_array)
-            .is_some_and(|versions| !versions.is_empty())
+        || !versions.is_empty()
     {
         return Ok(false);
     }
-    let Some(sources) = session
+    if session
         .get("retainedAudioSources")
-        .and_then(Value::as_array)
-    else {
+        .is_none_or(Value::is_null)
+    {
         return Ok(false);
-    };
-    let has_retained_audio = ["Local", "Remote"].into_iter().any(|source| {
-        sources.iter().any(|entry| entry.as_str() == Some(source))
-            && ["flac", "wav"].into_iter().any(|extension| {
-                session_dir
-                    .join(format!("{}.{extension}", source.to_ascii_lowercase()))
-                    .is_file()
-            })
-    });
-    if !has_retained_audio {
+    }
+    let retained_audio = retained_audio_paths(session_dir, session)?;
+    if retained_audio.is_empty() {
         return Ok(false);
     }
 
@@ -211,17 +311,6 @@ fn automatic_refinement_safe(
     let current_backend = session["backend"].as_str().unwrap_or_default();
     let chosen_model = config.model.file_name().map(|name| name.to_string_lossy());
     let already_used = match config.runtime {
-        Runtime::MlxWhisper => {
-            (current_backend.is_empty() || current_backend == "mlx")
-                && if current_model.is_empty() {
-                    matches!(
-                        current_weights,
-                        "model.safetensors" | "weights.safetensors" | "weights.npz"
-                    )
-                } else {
-                    chosen_model.as_deref() == Some(current_model)
-                }
-        }
         // The managed FastFlowLM route currently has one pinned model.
         Runtime::FastFlowLmWhisper { .. } => {
             (current_backend.is_empty() || current_backend == "npu")
@@ -232,7 +321,27 @@ fn automatic_refinement_safe(
     };
     let missing_transcript = session["segmentCount"].as_u64() == Some(0)
         && session_dir.join(DEFERRED_TRANSCRIPTION).is_file();
-    if already_used && !missing_transcript {
+    // A final pass can improve a live decode with the same weights. Recorded
+    // sessions with unknown provenance or only offline text keep their v1.
+    let live_whisper = session["origin"] == "recorded"
+        && session["segmentCount"]
+            .as_u64()
+            .is_some_and(|count| count > 0)
+        && session["liveTranscriptSources"]
+            .as_array()
+            .is_some_and(|sources| {
+                sources.iter().any(|source| {
+                    source.as_str().is_some_and(|name| {
+                        retained_audio.iter().any(|(source, _)| *source == name)
+                    })
+                })
+            })
+        && !session_dir.join(DEFERRED_TRANSCRIPTION).exists()
+        && matches!(
+            config.runtime,
+            Runtime::WhisperCpp { .. } | Runtime::WhisperCppCoreMl
+        );
+    if already_used && !missing_transcript && !live_whisper {
         return Ok(false);
     }
 
@@ -252,13 +361,44 @@ fn automatic_refinement_safe(
     Ok(true)
 }
 
+// A session's segment count includes unlabeled speech. Confirm the same
+// language in v1 on every retained track before overriding Detect.
+fn live_meeting_language(session: &Value, path: &Path, sources: &[&str]) -> Option<String> {
+    use sonafolio_speech::catalog::LanguagePreference;
+    use std::io::{BufRead, BufReader};
+    let language: LanguagePreference =
+        serde_json::from_value(session.get("language")?.clone()).ok()?;
+    let code = language.code()?;
+    let mut counts = vec![0; sources.len()];
+    let file = File::open(path).ok()?;
+    for row in BufReader::new(file).lines() {
+        let row: Value = serde_json::from_str(&row.ok()?).ok()?;
+        if row["kind"] != "segment" {
+            continue;
+        }
+        let Some(index) = sources.iter().position(|source| row["source"] == *source) else {
+            continue;
+        };
+        if row["lang"].is_null() {
+            continue;
+        }
+        let observed: LanguagePreference = serde_json::from_value(row["lang"].clone()).ok()?;
+        if observed.code() != Some(code) {
+            return None;
+        }
+        counts[index] += 1;
+    }
+    (!counts.is_empty() && counts.iter().all(|count| *count >= 3)).then(|| code.to_owned())
+}
+
 fn retranscribe_inner(
     session_dir: &Path,
     config: &Configuration,
     cancelled: &AtomicBool,
     progress: &mut impl FnMut(Update),
-    automatic: bool,
+    capture: Option<&[crate::LiveSpeakerSpan]>,
 ) -> io::Result<Retranscribed> {
+    let automatic = capture.is_some();
     let session_dir = session_dir.canonicalize()?;
     let session_path = session_dir.join("session.json");
     let initial_bytes = fs::read(&session_path)?;
@@ -271,38 +411,16 @@ fn retranscribe_inner(
         return Err(invalid("This recording has not finished"));
     }
 
-    let retained = match session.get("retainedAudioSources") {
-        None | Some(Value::Null) => None,
-        Some(Value::Array(sources)) => Some(sources),
-        Some(_) => return Err(invalid("Session retained audio sources are invalid")),
-    };
-    let mut legs = Vec::new();
-    for source in ["Local", "Remote"] {
-        if retained
-            .is_some_and(|sources| !sources.iter().any(|entry| entry.as_str() == Some(source)))
-        {
-            continue;
-        }
-        let stem = source.to_ascii_lowercase();
-        let flac = session_dir.join(format!("{stem}.flac"));
-        let wav = session_dir.join(format!("{stem}.wav"));
-        if flac.is_file() {
-            legs.push((source, flac));
-        } else if wav.is_file() {
-            legs.push((source, wav));
-        }
-    }
+    let previous_versions = version_history(&session)?.to_vec();
+    let legs = retained_audio_paths(&session_dir, &session)?;
+    let expected_legs = legs.clone();
     if legs.is_empty() {
         return Err(invalid("No retained audio found for this session"));
     }
 
     check_cancelled(cancelled)?;
     let version_number = next_version_number(&session, &session_dir)?;
-    let model_slug = if matches!(config.runtime, Runtime::Parakeet { .. }) {
-        PARAKEET_MODEL_ID.to_owned()
-    } else {
-        model_slug(&config.model)
-    };
+    let model_slug = model_slug(&config.model);
     let version_id = format!("v{version_number}-{model_slug}-{}", local_date());
     if !portable_component(&version_id) {
         return Err(invalid("Invalid transcript version id"));
@@ -342,15 +460,33 @@ fn retranscribe_inner(
     };
     let global = vocabulary::local_vocabulary();
     let mut local_config = config.clone();
+    // Manual Detect must be able to correct a wrongly labelled original.
+    // Cohere needs a confirmed language, so manual Detect goes to Whisper.
+    if automatic
+        && local_config.language.is_none()
+        && matches!(
+            local_config.runtime,
+            Runtime::WhisperCpp { .. } | Runtime::WhisperCppCoreMl | Runtime::Cohere { .. }
+        )
+    {
+        let sources: Vec<_> = legs.iter().map(|(source, _)| *source).collect();
+        local_config.language =
+            live_meeting_language(&session, &session_dir.join("transcript.jsonl"), &sources);
+    }
     crate::apply_vocabulary_prompt(&mut local_config, &global, &collections);
     let vocabulary_applied = config.prompt.is_none() && local_config.prompt.is_some();
     let corrections = vocabulary::Corrections::with_global(Some(&global), &collections);
     let root_manifest_path = session_dir.join("manifest.json");
     let root_manifest_before = fs::read(&root_manifest_path).ok();
-    let mut published = false;
-    let mut committed = false;
-    let mut preserve_published = false;
-    let mut warning = None;
+    let mut cohere_failed = false;
+    let mut cohere_fallback = match &local_config.runtime {
+        Runtime::Cohere { fallback, .. } => {
+            let mut fallback = (**fallback).clone();
+            fallback.language = local_config.language.clone();
+            Some(fallback)
+        }
+        _ => None,
+    };
 
     let result = (|| {
         progress(Update::Progress(Progress {
@@ -362,17 +498,57 @@ fn retranscribe_inner(
         let mut total_duration = 0u64;
         for (source, audio_path) in legs {
             check_cancelled(cancelled)?;
+            let cohere = matches!(local_config.runtime, Runtime::Cohere { .. });
             let wav_path = if audio_path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
             {
-                audio_path
+                let wav = match hound::WavReader::open(&audio_path) {
+                    Ok(wav) => wav,
+                    Err(error) => {
+                        if cohere {
+                            cohere_failed = true;
+                        }
+                        return Err(io::Error::other(error));
+                    }
+                };
+                let spec = wav.spec();
+                if !cohere
+                    || (spec.sample_rate == SAMPLE_RATE
+                        && spec.channels == 1
+                        && spec.bits_per_sample == 16
+                        && spec.sample_format == SampleFormat::Int)
+                {
+                    audio_path
+                } else {
+                    let path = scratch.path().join(format!("{source}.wav"));
+                    if let Err(error) = decode_audio(&audio_path, &path, cancelled) {
+                        if cohere {
+                            cohere_failed = true;
+                        }
+                        return Err(error);
+                    }
+                    path
+                }
             } else {
                 let path = scratch.path().join(format!("{source}.wav"));
-                decode_audio(&audio_path, &path, cancelled)?;
+                if let Err(error) = decode_audio(&audio_path, &path, cancelled) {
+                    if cohere {
+                        cohere_failed = true;
+                    }
+                    return Err(error);
+                }
                 path
             };
-            let wav = hound::WavReader::open(&wav_path).map_err(io::Error::other)?;
+            let wav = match hound::WavReader::open(&wav_path) {
+                Ok(wav) => wav,
+                Err(error) => {
+                    if cohere {
+                        cohere_failed = true;
+                    }
+                    return Err(io::Error::other(error));
+                }
+            };
             let duration = u64::from(wav.duration())
                 .saturating_mul(1000)
                 .checked_div(u64::from(wav.spec().sample_rate))
@@ -388,6 +564,29 @@ fn retranscribe_inner(
         let mut weights_file = Value::Null;
         let mut backend = String::new();
         let mut transcriber = Transcriber::new(&local_config);
+        let mut cohere_session = match &local_config.runtime {
+            Runtime::Cohere { .. } => {
+                if !local_config
+                    .language
+                    .as_deref()
+                    .is_some_and(sonafolio_speech::cohere::supports_language)
+                {
+                    cohere_failed = true;
+                    return Err(invalid(
+                        "Cohere needs a supported, reliably identified meeting language.",
+                    ));
+                }
+                match sonafolio_speech::cohere::Session::start(&local_config, cancelled) {
+                    Ok(session) => Some(session),
+                    Err(error) => {
+                        cohere_failed = true;
+                        return Err(error);
+                    }
+                }
+            }
+            _ => None,
+        };
+        let mut generated_assignments: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
         for (source, wav_path, duration) in prepared {
             check_cancelled(cancelled)?;
             progress(Update::Source(source));
@@ -411,16 +610,33 @@ fn retranscribe_inner(
                     }));
                 }
             };
-            let mut transcript = transcriber.transcribe_offline_file(
-                &wav_path,
-                cancelled,
-                false,
-                &mut |percent| report(duration.saturating_mul(u64::from(percent)) / 100),
-            )?;
-            if !matches!(config.runtime, Runtime::Parakeet { .. }) {
+            let cohere_output = if let Some(session) = cohere_session.as_mut() {
+                match session.transcribe(&wav_path, cancelled, &mut |percent| {
+                    report(duration.saturating_mul(u64::from(percent)) / 100)
+                }) {
+                    Ok(output) => Some(output),
+                    Err(error) => {
+                        cohere_failed = true;
+                        return Err(error);
+                    }
+                }
+            } else {
+                None
+            };
+            let mut transcript = if cohere_output.is_none() {
+                Some(transcriber.transcribe_offline_file(
+                    &wav_path,
+                    cancelled,
+                    false,
+                    &mut |percent| report(duration.saturating_mul(u64::from(percent)) / 100),
+                )?)
+            } else {
+                None
+            };
+            if let Some(transcript) = transcript.as_mut() {
                 repair_suspect_output(
                     &mut transcriber,
-                    &mut transcript,
+                    transcript,
                     source,
                     &wav_path,
                     duration,
@@ -428,38 +644,121 @@ fn retranscribe_inner(
                     cancelled,
                 )?;
             }
+            let cohere_language = if cohere_output.is_some() {
+                local_config.language.clone()
+            } else {
+                None
+            };
+            let transcript_language = transcript
+                .as_ref()
+                .and_then(|t| t.language.clone())
+                .or(cohere_language);
+            let segments: Vec<Segment> = if let Some(output) = cohere_output.as_ref() {
+                output
+                    .words
+                    .iter()
+                    .map(|word| Segment {
+                        text: word.text.clone(),
+                        start_ms: word.start_ms,
+                        end_ms: word.end_ms,
+                    })
+                    .collect()
+            } else {
+                transcript
+                    .as_ref()
+                    .unwrap()
+                    .segments
+                    .iter()
+                    .map(|segment| Segment {
+                        text: segment.text.clone(),
+                        start_ms: segment.start_ms,
+                        end_ms: segment.end_ms,
+                    })
+                    .collect()
+            };
             if automatic
                 && let Some(reference) = reference.as_ref()
                 && let Some(audio) = AudioPresence::scan(&wav_path, cancelled)?
                 && significant_missing_intervals(
-                    &transcript.segments,
+                    &segments,
                     &reference.transcript,
                     source,
                     duration,
                     &audio,
                 )
             {
+                if cohere_output.is_some() {
+                    cohere_failed = true;
+                }
                 return Err(invalid(&format!(
                     "{source} audio is missing substantial previously transcribed speech; the original transcript was preserved."
                 )));
             }
-            if let Some(language) = transcript.language.as_ref()
+            if let Some(language) = transcript_language.as_ref()
                 && !detected_languages.contains(language)
             {
                 detected_languages.push(language.clone());
             }
-            actual_model = transcript.model.clone();
-            weights_file = Value::String(transcript.weights_file.clone());
-            crate::record_backend(&mut backend, &transcript.backend);
-            for segment in transcript.segments {
-                push_line(
-                    &mut lines,
-                    source,
-                    segment.start_ms,
-                    segment.end_ms,
-                    &segment.text,
-                    transcript.language.as_deref().filter(|l| *l != "mixed"),
+            if let Some(output) = cohere_output {
+                if let Runtime::Cohere { nano, .. } = config.runtime {
+                    actual_model = if nano {
+                        "cohere-transcribe-2-nano"
+                    } else {
+                        "cohere-transcribe-2-standard"
+                    }
+                    .into();
+                }
+                weights_file = Value::String(
+                    config
+                        .model
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
                 );
+                let device = cohere_session.as_ref().map_or_else(
+                    || "unknown".to_owned(),
+                    |session| session.device().to_owned(),
+                );
+                crate::record_backend(&mut backend, &device);
+                let live_turns = capture.filter(|voices| source == "Remote" && !voices.is_empty());
+                let spans = if let Some(voices) = live_turns {
+                    anonymous_turns(voices)
+                } else if automatic {
+                    reference
+                        .as_ref()
+                        .map_or_else(Vec::new, |book| speaker_spans(book, source))
+                } else {
+                    Vec::new()
+                };
+                match cohere_lines(
+                    &output,
+                    source,
+                    duration,
+                    transcript_language.as_deref(),
+                    &spans,
+                    live_turns.is_none(),
+                ) {
+                    Ok(rows) => lines.extend(rows),
+                    Err(error) => {
+                        cohere_failed = true;
+                        return Err(error);
+                    }
+                }
+            } else if let Some(transcript) = transcript {
+                actual_model = transcript.model.clone();
+                weights_file = Value::String(transcript.weights_file.clone());
+                crate::record_backend(&mut backend, &transcript.backend);
+                for segment in transcript.segments {
+                    push_line(
+                        &mut lines,
+                        source,
+                        segment.start_ms,
+                        segment.end_ms,
+                        &segment.text,
+                        transcript.language.as_deref().filter(|l| *l != "mixed"),
+                    );
+                }
             }
             report(duration);
             done = done.saturating_add(duration);
@@ -482,10 +781,31 @@ fn retranscribe_inner(
                     source_rank(a["source"].as_str()).cmp(&source_rank(b["source"].as_str()))
                 })
         });
+        generated_assignments.clear();
         for (index, line) in lines.iter_mut().enumerate() {
             line["seq"] = json!(index + 1);
+            if let Some(cluster) = line["speakerClusterKey"].as_str()
+                && let Some(source) = line["source"].as_str()
+            {
+                generated_assignments
+                    .entry(source.to_owned())
+                    .or_default()
+                    .insert((index + 1).to_string(), json!(cluster));
+            }
         }
         write_jsonl(&stage.join("transcript.jsonl"), &lines)?;
+        if !generated_assignments.is_empty() {
+            write_json(
+                &stage.join("speakers.json"),
+                &json!({
+                    "schemaVersion":1,
+                    "assignments":generated_assignments,
+                    "pinned":{},"names":{},
+                    "diarisedSources":generated_assignments.keys().collect::<Vec<_>>(),
+                    "method":"inherited-live-turns",
+                }),
+            )?;
+        }
         write_json(
             &stage.join("edits.json"),
             &json!({"schemaVersion":1,"corrections":{},"splits":{},"insertions":{}}),
@@ -507,16 +827,7 @@ fn retranscribe_inner(
             format!("# Transcript\n\n{plain}").as_bytes(),
         )?;
         let mut current = session.clone();
-        let previous_versions = current
-            .get("versions")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let default_language = if matches!(config.runtime, Runtime::Parakeet { .. }) {
-            ""
-        } else {
-            string(&session, "language").unwrap_or("")
-        };
+        let default_language = string(&session, "language").unwrap_or("");
         let language = if detected_languages.len() > 1 {
             "mixed".to_owned()
         } else {
@@ -525,7 +836,7 @@ fn retranscribe_inner(
                 .cloned()
                 .unwrap_or_else(|| default_language.to_owned())
         };
-        let entry = json!({
+        let mut entry = json!({
             "id":version_id,
             "model":if actual_model.is_empty() {
                 config.model.display().to_string()
@@ -536,6 +847,10 @@ fn retranscribe_inner(
             "createdAtUtc":utc_now()?,
             "vocabularyApplied":vocabulary_applied,
         });
+        if matches!(config.runtime, Runtime::Cohere { .. }) {
+            entry["engine"] = json!("transcribe.cpp");
+            entry["quantization"] = json!("Q8_0");
+        }
         let mut updated_versions = previous_versions;
         updated_versions.push(entry);
         current["versions"] = json!(updated_versions);
@@ -599,29 +914,148 @@ fn retranscribe_inner(
         });
         write_json(&stage.join("manifest.json"), &manifest)?;
 
+        let warning = publish_version(Publication {
+            session_dir: &session_dir,
+            session_path: &session_path,
+            meta_path: &meta_path,
+            root_manifest_path: &root_manifest_path,
+            initial_bytes: &initial_bytes,
+            meta_before: meta_before.as_deref(),
+            root_manifest_before: root_manifest_before.as_deref(),
+            session: &session,
+            expected_legs: &expected_legs,
+            config,
+            automatic,
+            cancelled,
+            stage,
+            version_dir: &version_dir,
+            version_id: &version_id,
+            pending_session_bytes: &pending_session_bytes,
+            updated_versions: &updated_versions,
+        })?;
+        Ok(Retranscribed {
+            version: version_id.clone(),
+            warning,
+            used_whisper_fallback: false,
+        })
+    })();
+
+    match result {
+        Ok(result) => {
+            progress(Update::Progress(Progress {
+                phase: ProgressPhase::Complete,
+                percent: Some(100),
+            }));
+            Ok(result)
+        }
+        Err(error) => {
+            if cohere_failed
+                && error.kind() != io::ErrorKind::Interrupted
+                && let Some(fallback) = cohere_fallback.take()
+                && !matches!(fallback.runtime, Runtime::Cohere { .. })
+            {
+                return match retranscribe_inner(
+                    &session_dir,
+                    &fallback,
+                    cancelled,
+                    progress,
+                    capture,
+                ) {
+                    Ok(mut result) => {
+                        // Retain publication warnings, especially seal failures.
+                        result.used_whisper_fallback = true;
+                        Ok(result)
+                    }
+                    Err(fallback_error) => Err(io::Error::new(
+                        fallback_error.kind(),
+                        format!(
+                            "Cohere failed: {error}; the configured fallback also failed: {fallback_error}"
+                        ),
+                    )),
+                };
+            }
+            Err(error)
+        }
+    }
+}
+
+struct Publication<'a> {
+    session_dir: &'a Path,
+    session_path: &'a Path,
+    meta_path: &'a Path,
+    root_manifest_path: &'a Path,
+    initial_bytes: &'a [u8],
+    meta_before: Option<&'a [u8]>,
+    root_manifest_before: Option<&'a [u8]>,
+    session: &'a Value,
+    expected_legs: &'a [(&'static str, PathBuf)],
+    config: &'a Configuration,
+    automatic: bool,
+    cancelled: &'a AtomicBool,
+    stage: &'a Path,
+    version_dir: &'a Path,
+    version_id: &'a str,
+    pending_session_bytes: &'a [u8],
+    updated_versions: &'a [Value],
+}
+
+// Own the publication state and its rollback together. A published directory
+// survives an ambiguous pointer write so a competing writer cannot lose data.
+fn publish_version(input: Publication<'_>) -> io::Result<Option<String>> {
+    let Publication {
+        session_dir,
+        session_path,
+        meta_path,
+        root_manifest_path,
+        initial_bytes,
+        meta_before,
+        root_manifest_before,
+        session,
+        expected_legs,
+        config,
+        automatic,
+        cancelled,
+        stage,
+        version_dir,
+        version_id,
+        pending_session_bytes,
+        updated_versions,
+    } = input;
+    let mut published = false;
+    let mut committed = false;
+    let mut preserve_published = false;
+    let mut warning = None;
+    let result: io::Result<()> = (|| {
         // Caller-visible lock lets Rust correction and activation writes serialize through the
         // same stable sibling lock. Byte snapshots also detect external .NET writers.
-        let _lock = sonafolio_notebook::lock_session(&session_dir)?;
-        if fs::read(&session_path)? != initial_bytes
-            || fs::read(&meta_path).ok() != meta_before
-            || fs::read(&root_manifest_path).ok() != root_manifest_before
+        let _lock = sonafolio_notebook::lock_session(session_dir)?;
+        if fs::read(session_path)? != initial_bytes
+            || fs::read(meta_path).ok().as_deref() != meta_before
+            || fs::read(root_manifest_path).ok().as_deref() != root_manifest_before
         {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "Session metadata changed during re-transcription; retry to avoid overwriting it",
             ));
         }
-        if automatic && !automatic_refinement_safe(&session_dir, &session, config)? {
+        if automatic && !automatic_refinement_safe(session_dir, session, config)? {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "A user choice changed during automatic refinement; the active transcript was preserved",
+            ));
+        }
+        // Ensure the selected file paths still resolve to the inputs that were transcribed.
+        if retained_audio_paths(session_dir, session)? != expected_legs {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "The selected retained audio files changed during re-transcription; the original transcript was preserved",
             ));
         }
         check_cancelled(cancelled)?;
 
         // The folder is complete before session.json points at it. If pointer replacement fails,
         // remove it only when a read confirms no competing writer changed the pointer.
-        fs::rename(stage, &version_dir)?;
+        fs::rename(stage, version_dir)?;
         published = true;
         // session.txt is a session-level document and can contain a saved
         // summary from .NET. Generate it only when the notebook has no copy.
@@ -630,21 +1064,21 @@ fn retranscribe_inner(
             Ok(_) => None,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let notebook = Notebook::project_pending_session(
-                    &session_dir,
-                    &version_id,
-                    &pending_session_bytes,
+                    session_dir,
+                    version_id,
+                    pending_session_bytes,
                 )?;
-                Some(stage_current_session_text(&session_dir, &notebook)?)
+                Some(stage_current_session_text(session_dir, &notebook)?)
             }
             Err(error) => return Err(error),
         };
         check_cancelled(cancelled)?;
-        match atomic_write_bytes(&session_path, &pending_session_bytes) {
+        match atomic_write_bytes(session_path, pending_session_bytes) {
             Ok(()) => committed = true,
-            Err(error) => match fs::read(&session_path) {
+            Err(error) => match fs::read(session_path) {
                 Ok(bytes) if bytes == pending_session_bytes => committed = true,
                 Ok(bytes) if bytes == initial_bytes => {
-                    let _ = fs::remove_dir_all(&version_dir);
+                    let _ = fs::remove_dir_all(version_dir);
                     published = false;
                     return Err(error);
                 }
@@ -664,10 +1098,10 @@ fn retranscribe_inner(
                 .filter_map(|v| v.get("id")?.as_str().map(str::to_owned)),
         );
         if let Err(error) = sonafolio_notebook::refresh_seals(
-            &session_dir,
+            session_dir,
             &version_ids,
             Path::new("session.json"),
-            Some(&initial_bytes),
+            Some(initial_bytes),
         ) {
             warning = Some(format!(
                 "Prior integrity seals could not be refreshed: {error}"
@@ -676,7 +1110,7 @@ fn retranscribe_inner(
         if let Some(projection) = projection {
             let result = match projection.persist_noclobber(&session_text) {
                 Ok(_) => sonafolio_notebook::refresh_seals(
-                    &session_dir,
+                    session_dir,
                     &version_ids,
                     Path::new("session.txt"),
                     None,
@@ -688,35 +1122,21 @@ fn retranscribe_inner(
                 warning.get_or_insert_with(|| format!("Session text could not be saved: {error}"));
             }
         }
-        if let Err(error) = sync_directory(&session_dir) {
+        if let Err(error) = sync_directory(session_dir) {
             warning.get_or_insert_with(|| format!("Session directory sync failed: {error}"));
         }
-        Ok(Retranscribed {
-            version: version_id.clone(),
-            warning: warning.clone(),
-        })
+        Ok(())
     })();
-
-    match result {
-        Ok(result) => {
-            progress(Update::Progress(Progress {
-                phase: ProgressPhase::Complete,
-                percent: Some(100),
-            }));
-            Ok(result)
-        }
-        Err(error) => {
-            if published
-                && !committed
-                && !preserve_published
-                && version_dir.exists()
-                && fs::read(&session_path).ok().as_deref() == Some(initial_bytes.as_slice())
-            {
-                let _ = fs::remove_dir_all(&version_dir);
-            }
-            Err(error)
-        }
+    if result.is_err()
+        && published
+        && !committed
+        && !preserve_published
+        && version_dir.exists()
+        && fs::read(session_path).ok().as_deref() == Some(initial_bytes)
+    {
+        let _ = fs::remove_dir_all(version_dir);
     }
+    result.map(|()| warning)
 }
 
 fn normalized_words(text: &str) -> String {
@@ -767,6 +1187,14 @@ fn suspect_repetition(segments: &[Segment]) -> Option<(u64, u64)> {
         })
         .max_by_key(|(count, _, _)| *count)
         .map(|(_, start, end)| (start, end))
+}
+
+fn remove_unvoiced_segments(segments: &mut Vec<Segment>, audio: Option<&AudioPresence>) {
+    if let Some(audio) = audio {
+        // A short word such as “Merci” is valid speech. Discard it only when its
+        // timing has no corroborating acoustic energy, with a small context margin.
+        segments.retain(|segment| audio.near(segment.start_ms, segment.end_ms));
+    }
 }
 
 const SIGNAL_BIN_MS: u64 = 100;
@@ -922,9 +1350,7 @@ pub(crate) fn repair_suspect_output(
 ) -> io::Result<()> {
     let audio = AudioPresence::scan(wav, cancelled)?;
     let remove_silence = |segments: &mut Vec<Segment>| {
-        if let Some(audio) = &audio {
-            segments.retain(|segment| audio.near(segment.start_ms, segment.end_ms));
-        }
+        remove_unvoiced_segments(segments, audio.as_ref());
     };
     let suspect = |segments: &[Segment]| {
         let repetition = suspect_repetition(segments);
@@ -1112,6 +1538,84 @@ fn decode_audio(source: &Path, target: &Path, cancelled: &AtomicBool) -> io::Res
         return Err(invalid("Retained audio contains no decoded audio"));
     }
     output.finalize().map_err(io::Error::other)
+}
+
+fn cohere_lines(
+    output: &sonafolio_speech::cohere::Output,
+    source: &str,
+    duration_ms: u64,
+    language: Option<&str>,
+    speakers: &[SpeakerSpan],
+    retain_clusters: bool,
+) -> io::Result<Vec<Value>> {
+    let words = output
+        .words
+        .iter()
+        .map(|word| TimedWord {
+            text: word.text.clone(),
+            start_ms: word.start_ms,
+            end_ms: word.end_ms,
+        })
+        .collect::<Vec<_>>();
+    build_timed_lines(&output.text, &words, duration_ms, speakers).map(|timed| {
+        timed
+            .into_iter()
+            .map(|line| {
+                let mut row = json!({
+                    "seq":0, "kind":"segment", "source":source,
+                    "startMs":line.start_ms, "endMs":line.end_ms,
+                    "text":line.text, "lang":language, "words":line.words,
+                });
+                if retain_clusters && let Some(cluster) = line.speaker_cluster {
+                    row["speakerClusterKey"] = json!(format!("{source}:{cluster}"));
+                }
+                row
+            })
+            .collect()
+    })
+}
+
+fn anonymous_turns(voices: &[crate::LiveSpeakerSpan]) -> Vec<SpeakerSpan> {
+    let mut cluster = 0;
+    let mut previous = None;
+    voices
+        .iter()
+        .map(|voice| {
+            if previous != Some(&voice.speaker) {
+                cluster += 1;
+                previous = Some(&voice.speaker);
+            }
+            SpeakerSpan {
+                start_ms: voice.start_ms,
+                end_ms: voice.end_ms,
+                cluster,
+            }
+        })
+        .collect()
+}
+
+fn speaker_spans(book: &Notebook, source: &str) -> Vec<SpeakerSpan> {
+    book.transcript
+        .iter()
+        .filter_map(|row| {
+            if row.source != source {
+                return None;
+            }
+            let key = row
+                .machine_cluster_key
+                .as_deref()
+                .or(row.cluster_key.as_deref())?;
+            let (key_source, cluster) = key.split_once(':')?;
+            if key_source != source {
+                return None;
+            }
+            Some(SpeakerSpan {
+                start_ms: row.start_ms,
+                end_ms: row.end_ms,
+                cluster: cluster.parse().ok()?,
+            })
+        })
+        .collect()
 }
 
 fn push_line(
@@ -1353,8 +1857,148 @@ fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_voice_boundaries_split_continuous_speech_without_persisting_names() {
+        let voices = ["Alice", "Alice", "Bob"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| crate::LiveSpeakerSpan {
+                start_ms: i as u64 * 100,
+                end_ms: (i as u64 + 1) * 100,
+                speaker: crate::LiveSpeaker::Known(name.into()),
+            })
+            .collect::<Vec<_>>();
+        let output = sonafolio_speech::cohere::Output {
+            text: "bonjour à vous".into(),
+            words: ["bonjour", "à", "vous"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, text)| sonafolio_speech::cohere::Word {
+                    text: text.into(),
+                    start_ms: i as u64 * 100,
+                    end_ms: (i as u64 + 1) * 100,
+                })
+                .collect(),
+        };
+        let rows = cohere_lines(
+            &output,
+            "Remote",
+            300,
+            Some("fr"),
+            &anonymous_turns(&voices),
+            false,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["text"], "bonjour à");
+        assert_eq!(rows[1]["text"], "vous");
+        assert!(
+            rows.iter()
+                .all(|row| row.get("speakerClusterKey").is_none())
+        );
+        assert!(!serde_json::to_string(&rows).unwrap().contains("Alice"));
+    }
+
+    #[test]
+    fn cohere_words_are_saved_in_speaker_bounded_lines() {
+        let output = sonafolio_speech::cohere::Output {
+            text: "Bonjour équipe. Merci pour votre aide.".into(),
+            words: [
+                ("Bonjour", 0, 100),
+                ("équipe.", 101, 250),
+                ("Merci", 1_000, 1_100),
+                ("pour", 1_101, 1_200),
+                ("votre", 1_201, 1_300),
+                ("aide.", 1_301, 1_500),
+            ]
+            .into_iter()
+            .map(|(text, start_ms, end_ms)| sonafolio_speech::cohere::Word {
+                text: text.into(),
+                start_ms,
+                end_ms,
+            })
+            .collect(),
+        };
+        let rows = cohere_lines(
+            &output,
+            "Remote",
+            2_000,
+            Some("fr"),
+            &[
+                SpeakerSpan {
+                    start_ms: 0,
+                    end_ms: 500,
+                    cluster: 2,
+                },
+                SpeakerSpan {
+                    start_ms: 900,
+                    end_ms: 2_000,
+                    cluster: 7,
+                },
+            ],
+            true,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["text"], "Bonjour équipe.");
+        assert_eq!(rows[1]["text"], "Merci pour votre aide.");
+        assert_eq!(rows[0]["speakerClusterKey"], "Remote:2");
+        assert_eq!(rows[1]["speakerClusterKey"], "Remote:7");
+        assert_eq!(rows[0]["words"].as_array().unwrap().len(), 2);
+        assert_eq!(rows[1]["lang"], "fr");
+    }
+
+    #[test]
+    fn cohere_timing_mismatch_fails_before_publication() {
+        let output = sonafolio_speech::cohere::Output {
+            text: "Bonjour équipe".into(),
+            words: vec![sonafolio_speech::cohere::Word {
+                text: "Bonjour".into(),
+                start_ms: 0,
+                end_ms: 100,
+            }],
+        };
+        assert_eq!(
+            cohere_lines(&output, "Remote", 1_000, Some("fr"), &[], false)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
     use std::path::PathBuf;
     use std::{process::Command, time::Duration};
+
+    #[test]
+    fn one_language_for_both_tracks_requires_consistent_live_evidence() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("transcript.jsonl");
+        let infer = |lang: &str, sources: &[&str]| {
+            live_meeting_language(&json!({"language":lang, "segmentCount":12}), &path, sources)
+        };
+        let line = |source: &str, lang: &str| {
+            format!(
+                "{}\n",
+                json!({
+                    "kind":"segment", "source":source, "lang":lang
+                })
+            )
+        };
+        let both = &["Local", "Remote"];
+        assert_eq!(infer("fr", both), None);
+        let local = line("Local", "fr").repeat(3);
+        fs::write(&path, &local).unwrap();
+        assert_eq!(infer("french", &["Local"]).as_deref(), Some("fr"));
+        assert_eq!(infer("fr", both), None);
+        let rows = local + &line("Remote", "fr").repeat(3);
+        fs::write(&path, &rows).unwrap();
+        assert_eq!(infer("fr", both).as_deref(), Some("fr"));
+        for code in ["en", "unknown", "mixed", ""] {
+            assert_eq!(infer(code, both), None);
+        }
+        fs::write(&path, rows + &line("Remote", "en")).unwrap();
+        assert_eq!(infer("fr", both), None);
+    }
 
     fn automatic_fixture(root: &Path) -> Configuration {
         fs::write(
@@ -1409,6 +2053,36 @@ mod tests {
         assert!(automatic_refinement_needed(root.path(), &config).unwrap());
         session["segmentCount"] = 1.into();
         fs::write(&path, session.to_string()).unwrap();
+        assert!(!automatic_refinement_needed(root.path(), &config).unwrap());
+    }
+
+    #[test]
+    fn same_whisper_weights_can_refine_live_chunks_only() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = automatic_fixture(root.path());
+        config.model = PathBuf::from("small.bin");
+        let path = root.path().join("session.json");
+        let mut session: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        session["segmentCount"] = 10.into();
+        session["origin"] = "recorded".into();
+        fs::write(&path, session.to_string()).unwrap();
+        assert!(!automatic_refinement_needed(root.path(), &config).unwrap());
+        for (origin, sources, expected) in [
+            ("imported", json!(["Local"]), false),
+            ("recorded", json!([]), false),
+            ("recorded", json!(["Remote"]), false),
+            ("recorded", json!({"Local":"live"}), false),
+            ("recorded", json!(["Local"]), true),
+        ] {
+            session["origin"] = origin.into();
+            session["liveTranscriptSources"] = sources;
+            fs::write(&path, session.to_string()).unwrap();
+            assert_eq!(
+                automatic_refinement_needed(root.path(), &config).unwrap(),
+                expected
+            );
+        }
+        fs::write(root.path().join("edits.json"), b"{}").unwrap();
         assert!(!automatic_refinement_needed(root.path(), &config).unwrap());
     }
 
@@ -1473,6 +2147,18 @@ mod tests {
         }).to_string()).unwrap();
     }
 
+    #[cfg(unix)]
+    fn write_whisper_fixture(session: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let executable = session.join("whisper-fixture");
+        fs::write(&executable, r#"#!/bin/sh
+while [ "$1" != "-of" ]; do shift; done
+printf '%s' '{"transcription":[{"text":"Recorded words","offsets":{"from":1000,"to":2000}}]}' > "$2.json"
+"#).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        executable
+    }
+
     fn config() -> Configuration {
         Configuration {
             executable: Path::new("missing-whisper").to_owned(),
@@ -1487,9 +2173,60 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn local_retranscription_preserves_prior_version_metadata_and_both_tracks() {
+    fn cohere_failure_retries_both_tracks_or_preserves_the_prior_version() {
         use std::os::unix::fs::PermissionsExt;
+        for usable in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            write_session_with_audio(root, &["Local", "Remote"], 3);
+            let original = fs::read(root.join("session.json")).unwrap();
+            let backup = root.join("whisper-backup");
+            if usable {
+                fs::write(
+                    &backup,
+                    r#"#!/bin/sh
+while [ "$1" != "-of" ]; do shift; done
+printf '%s' '{"transcription":[{"text":"Merci","offsets":{"from":1000,"to":2000}}]}' > "$2.json"
+"#,
+                )
+                .unwrap();
+                fs::set_permissions(&backup, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let mut candidate = config();
+            candidate.executable = root.join("missing-cohere");
+            candidate.model = root.join("cohere.gguf");
+            candidate.language = Some("fr".into());
+            candidate.runtime = Runtime::Cohere {
+                library: root.join("library"),
+                nano: false,
+                device: "metal".into(),
+                fallback: Box::new(Configuration {
+                    executable: backup,
+                    ..config()
+                }),
+            };
+            let result = retranscribe(root, &candidate, &AtomicBool::new(false), |_| {});
+            if usable {
+                let published = result.unwrap();
+                assert!(published.used_whisper_fallback);
+                let text = fs::read_to_string(
+                    root.join("versions")
+                        .join(published.version)
+                        .join("transcript.jsonl"),
+                )
+                .unwrap();
+                assert!(text.contains("Local") && text.contains("Remote"));
+            } else {
+                assert!(result.err().unwrap().to_string().contains("fallback"));
+                assert_eq!(fs::read(root.join("session.json")).unwrap(), original);
+                assert_eq!(fs::read_dir(root.join("versions")).unwrap().count(), 0);
+            }
+        }
+    }
 
+    #[test]
+    #[cfg(unix)]
+    fn local_retranscription_preserves_prior_version_metadata_and_both_tracks() {
         let temp = tempfile::tempdir().unwrap();
         let session = temp.path();
         write_session_with_audio(session, &["Local", "Remote"], 3);
@@ -1504,16 +2241,7 @@ mod tests {
         });
         descriptor["versions"] = json!([historical]);
         write_json(&descriptor_path, &descriptor).unwrap();
-        let executable = session.join("whisper-fixture");
-        fs::write(
-            &executable,
-            r#"#!/bin/sh
-while [ "$1" != "-of" ]; do shift; done
-printf '%s' '{"transcription":[{"text":"Recorded words","offsets":{"from":1000,"to":2000}}]}' > "$2.json"
-"#,
-        )
-        .unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let executable = write_whisper_fixture(session);
         let mut updates = Vec::new();
         let result = retranscribe_with_progress(
             session,
@@ -1560,6 +2288,38 @@ printf '%s' '{"transcription":[{"text":"Recorded words","offsets":{"from":1000,"
         };
         assert_eq!(suspect_repetition(&rows(3)), None);
         assert_eq!(suspect_repetition(&rows(16)), Some((0, 48_000)));
+    }
+
+    #[test]
+    fn silent_repeated_short_words_are_removed_but_a_spoken_thanks_is_kept() {
+        let mut segments = vec![
+            Segment {
+                text: "Merci.".into(),
+                start_ms: 1_000,
+                end_ms: 1_300,
+            },
+            Segment {
+                text: "Merci.".into(),
+                start_ms: 2_000,
+                end_ms: 2_300,
+            },
+            Segment {
+                text: "Merci.".into(),
+                start_ms: 3_000,
+                end_ms: 3_300,
+            },
+            Segment {
+                text: "Merci.".into(),
+                start_ms: 5_000,
+                end_ms: 5_300,
+            },
+        ];
+        let mut bins = vec![false; 100];
+        bins[50] = true;
+        remove_unvoiced_segments(&mut segments, Some(&AudioPresence(bins)));
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].text, "Merci.");
+        assert_eq!(segments[0].start_ms, 5_000);
     }
 
     #[test]
@@ -1744,6 +2504,8 @@ printf '%s' '{"transcription":[{"text":"Recorded words","offsets":{"from":1000,"
             session,
             &Configuration {
                 executable,
+                // Exercise both decode attempts even on a busy CI runner.
+                timeout: Duration::from_secs(10),
                 ..config()
             },
             &AtomicBool::new(false),
@@ -1758,6 +2520,259 @@ printf '%s' '{"transcription":[{"text":"Recorded words","offsets":{"from":1000,"
         );
         assert_eq!(fs::read(&descriptor).unwrap(), initial);
         assert_eq!(fs::read_dir(session.join("versions")).unwrap().count(), 0);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn unreadable_source_metadata_is_not_reported_as_a_missing_track() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        symlink("local.flac", root.path().join("local.flac")).unwrap();
+        let error = retained_audio_paths(root.path(), &json!({"retainedAudioSources":["Local"]}))
+            .unwrap_err();
+        assert_ne!(error.kind(), io::ErrorKind::NotFound);
+        assert!(
+            error
+                .get_ref()
+                .and_then(|cause| cause.downcast_ref::<RefinementInputError>())
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn missing_declared_track_preserves_active_version_for_manual_and_automatic() {
+        for missing in ["Local", "Remote"] {
+            for automatic in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                write_session_with_audio(root.path(), &["Local", "Remote"], 3);
+                let path = root
+                    .path()
+                    .join(format!("{}.wav", missing.to_ascii_lowercase()));
+                fs::remove_file(path).unwrap();
+                let descriptor = root.path().join("session.json");
+                let before = fs::read(&descriptor).unwrap();
+                let cancelled = AtomicBool::new(false);
+                let error = if automatic {
+                    retranscribe_automatically(root.path(), &config(), &cancelled).unwrap_err()
+                } else {
+                    retranscribe(root.path(), &config(), &cancelled, |_| {}).unwrap_err()
+                };
+                assert_eq!(error.kind(), io::ErrorKind::NotFound);
+                assert!(error.to_string().contains(missing));
+                assert_eq!(fs::read(descriptor).unwrap(), before);
+                assert!(!root.path().join("versions").exists());
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn invalid_version_history_never_replaces_session_for_manual_or_automatic() {
+        for malformed in [json!({"v3": "existing"}), json!(null), json!("v3")] {
+            for automatic in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                write_session_with_audio(root.path(), &["Local", "Remote"], 3);
+                let descriptor = root.path().join("session.json");
+                let mut session: Value =
+                    serde_json::from_slice(&fs::read(&descriptor).unwrap()).unwrap();
+                session["versions"] = malformed.clone();
+                fs::write(&descriptor, session.to_string()).unwrap();
+                let before = fs::read(&descriptor).unwrap();
+                let cancelled = AtomicBool::new(false);
+                let error = if automatic {
+                    retranscribe_automatically(root.path(), &config(), &cancelled).unwrap_err()
+                } else {
+                    retranscribe(root.path(), &config(), &cancelled, |_| {}).unwrap_err()
+                };
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert!(error.to_string().contains("versions"));
+                assert_eq!(fs::read(descriptor).unwrap(), before);
+                assert!(!root.path().join("versions").exists());
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn invalid_retained_sources_return_typed_error_before_inference() {
+        for malformed in [
+            json!({"Local": true}),
+            json!(["Local", "Unknown"]),
+            json!([42]),
+        ] {
+            for automatic in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                write_session_with_audio(root.path(), &["Local"], 3);
+                let descriptor = root.path().join("session.json");
+                let mut session: Value =
+                    serde_json::from_slice(&fs::read(&descriptor).unwrap()).unwrap();
+                session["retainedAudioSources"] = malformed.clone();
+                fs::write(&descriptor, session.to_string()).unwrap();
+                let original = fs::read(&descriptor).unwrap();
+                let error = if automatic {
+                    retranscribe_automatically(root.path(), &config(), &AtomicBool::new(false))
+                        .unwrap_err()
+                } else {
+                    retranscribe(root.path(), &config(), &AtomicBool::new(false), |_| {})
+                        .unwrap_err()
+                };
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert_eq!(
+                    error
+                        .get_ref()
+                        .and_then(|cause| cause.downcast_ref::<RefinementInputError>()),
+                    Some(&RefinementInputError::InvalidSources)
+                );
+                assert_eq!(fs::read(&descriptor).unwrap(), original);
+                assert!(!root.path().join("versions").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_missing_version_history_and_intentional_single_track_are_valid() {
+        let root = tempfile::tempdir().unwrap();
+        let session = json!({"retainedAudioSources": ["Local"]});
+        fs::write(root.path().join("local.wav"), b"audio").unwrap();
+        assert!(version_history(&session).unwrap().is_empty());
+        let tracks = retained_audio_paths(root.path(), &session).unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].0, "Local");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn cancellation_during_saving_preserves_previous_version() {
+        let root = tempfile::tempdir().unwrap();
+        write_session_with_audio(root.path(), &["Local"], 3);
+        let executable = write_whisper_fixture(root.path());
+        let descriptor = root.path().join("session.json");
+        let before = fs::read(&descriptor).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let error = retranscribe_with_progress(
+            root.path(),
+            &Configuration {
+                executable,
+                ..config()
+            },
+            &cancelled,
+            |update| {
+                if update.phase == ProgressPhase::Saving {
+                    cancelled.store(true, Ordering::Relaxed);
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(fs::read(descriptor).unwrap(), before);
+        assert_eq!(
+            fs::read_dir(root.path().join("versions")).unwrap().count(),
+            0
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn missing_audio_during_saving_preserves_previous_version() {
+        let root = tempfile::tempdir().unwrap();
+        write_session_with_audio(root.path(), &["Local", "Remote"], 3);
+        let executable = write_whisper_fixture(root.path());
+        let descriptor = root.path().join("session.json");
+        let before = fs::read(&descriptor).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let error = retranscribe_with_progress(
+            root.path(),
+            &Configuration {
+                executable,
+                ..config()
+            },
+            &cancelled,
+            |update| {
+                if update.phase == ProgressPhase::Saving {
+                    fs::remove_file(root.path().join("remote.wav")).unwrap();
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(error.to_string().contains("Remote"));
+        assert_eq!(fs::read(descriptor).unwrap(), before);
+        assert_eq!(
+            fs::read_dir(root.path().join("versions")).unwrap().count(),
+            0
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn changed_audio_selection_during_saving_preserves_previous_version() {
+        let root = tempfile::tempdir().unwrap();
+        write_session_with_audio(root.path(), &["Local"], 3);
+        let executable = write_whisper_fixture(root.path());
+        let descriptor = root.path().join("session.json");
+        let before = fs::read(&descriptor).unwrap();
+        let error = retranscribe_with_progress(
+            root.path(),
+            &Configuration {
+                executable,
+                ..config()
+            },
+            &AtomicBool::new(false),
+            |update| {
+                if update.phase == ProgressPhase::Saving {
+                    fs::write(root.path().join("local.flac"), b"new file").unwrap();
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(
+            error
+                .to_string()
+                .contains("selected retained audio files changed")
+        );
+        assert_eq!(fs::read(descriptor).unwrap(), before);
+        assert_eq!(
+            fs::read_dir(root.path().join("versions")).unwrap().count(),
+            0
+        );
+    }
+
+    #[test]
+    fn publication_failure_after_rename_removes_uncommitted_version() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let target = root.path().join("v2");
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("transcript.jsonl"), b"content").unwrap();
+        fs::write(root.path().join("local.wav"), b"audio").unwrap();
+        let session = json!({"id":"meeting", "retainedAudioSources":["Local"]});
+        let bytes = serde_json::to_vec(&session).unwrap();
+        let descriptor = root.path().join("session.json");
+        fs::write(&descriptor, &bytes).unwrap();
+        let result = publish_version(Publication {
+            session_dir: root.path(),
+            session_path: &descriptor,
+            meta_path: &root.path().join("meta.json"),
+            root_manifest_path: &root.path().join("manifest.json"),
+            initial_bytes: &bytes,
+            meta_before: None,
+            root_manifest_before: None,
+            session: &session,
+            expected_legs: &[("Local", root.path().join("local.wav"))],
+            config: &config(),
+            automatic: false,
+            cancelled: &AtomicBool::new(false),
+            stage: &stage,
+            version_dir: &target,
+            version_id: "v2",
+            pending_session_bytes: b"invalid json",
+            updated_versions: &[],
+        });
+        assert!(result.is_err());
+        assert!(!target.exists());
+        assert_eq!(fs::read(descriptor).unwrap(), bytes);
     }
 
     #[test]

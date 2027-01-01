@@ -1002,6 +1002,23 @@ mod tests {
     }
 
     #[test]
+    fn legacy_recovery_notice_only_follows_actual_recovery() {
+        let root = tempfile::tempdir().unwrap();
+        let session = seed(root.path());
+        write_wav(&session.join("local.wav"), 16_000);
+        assert!(
+            crate::recover_library(root.path())
+                .unwrap()
+                .recovered_legacy
+        );
+        assert!(
+            !crate::recover_library(root.path())
+                .unwrap()
+                .recovered_legacy
+        );
+    }
+
+    #[test]
     fn recovers_max_sample_duration_preserves_jsonl_and_is_idempotent() {
         let root = tempfile::tempdir().unwrap();
         let session = seed(root.path());

@@ -32,13 +32,31 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let [mode, engine, weights, fixture] = args.as_slice() else {
         return Err(io::Error::other(
-            "Usage: qualify_retranscription <cpu|metal|coreml|vulkan|rocm|cuda> <whisper executable> <weights> <notebook or FLAC>",
+            "Usage: qualify_retranscription <cpu|metal|coreml|vulkan|rocm|cuda|cohere-metal|cohere-vulkan|cohere-cpu> <whisper or packaged desktop executable> <weights> <notebook or FLAC>",
         ));
     };
     let expected = mode
         .to_str()
         .ok_or_else(|| io::Error::other("Invalid backend"))?;
+    let cohere = expected.strip_prefix("cohere-");
     let runtime = match expected {
+        "cohere-metal" | "cohere-vulkan" | "cohere-cpu" => Runtime::Cohere {
+            library: std::env::var_os("SONAFOLIO_TEST_COHERE_LIBRARY")
+                .ok_or_else(|| io::Error::other("Set SONAFOLIO_TEST_COHERE_LIBRARY"))?
+                .into(),
+            device: cohere.unwrap().to_owned(),
+            nano: false,
+            // A qualification pass must never measure a substitute engine.
+            fallback: Box::new(Configuration {
+                executable: PathBuf::new(),
+                model: PathBuf::new(),
+                language: Some("fr".into()),
+                prompt: None,
+                runtime: Runtime::WhisperCpp { cpu_only: true },
+                fallbacks: vec![],
+                timeout: Duration::ZERO,
+            }),
+        },
         "cpu" => Runtime::WhisperCpp { cpu_only: true },
         "coreml" => Runtime::WhisperCppCoreMl,
         "metal" | "vulkan" | "rocm" | "cuda" => Runtime::WhisperCpp { cpu_only: false },
@@ -61,7 +79,7 @@ fn main() -> io::Result<()> {
     let config = Configuration {
         executable: PathBuf::from(engine),
         model: PathBuf::from(weights),
-        language: None,
+        language: cohere.map(|_| "fr".to_owned()),
         prompt: None,
         runtime,
         fallbacks: Vec::new(),
@@ -70,7 +88,46 @@ fn main() -> io::Result<()> {
     let started = Instant::now();
     let result = retranscribe_with_progress(copy, &config, &AtomicBool::new(false), |_| {})?;
     let notebook = Notebook::open_version(copy, &result.version)?;
-    if !notebook.backend.eq_ignore_ascii_case(expected) {
+    if let Some(device) = cohere {
+        let session: serde_json::Value =
+            serde_json::from_slice(&fs::read(copy.join("session.json"))?)?;
+        let id = session["id"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("Missing ID"))?;
+        let integrity = sonafolio_notebook::verify_integrity(copy, id, &result.version)?
+            .ok_or_else(|| io::Error::other("Missing transcript seal"))?;
+        if !integrity.changed.is_empty()
+            || !integrity.missing.is_empty()
+            || !notebook
+                .backend
+                .split(':')
+                .next()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case(device))
+        {
+            return Err(io::Error::other("Invalid seal or unexpected Cohere device"));
+        }
+        let mut words = 0;
+        for row in fs::read_to_string(
+            copy.join("versions")
+                .join(&result.version)
+                .join("transcript.jsonl"),
+        )?
+        .lines()
+        {
+            let row: serde_json::Value = serde_json::from_str(row)?;
+            if row["kind"] == "segment" {
+                words += row["words"]
+                    .as_array()
+                    .filter(|w| !w.is_empty())
+                    .ok_or_else(|| io::Error::other("Missing word timestamps"))?
+                    .len();
+            }
+        }
+        if words == 0 {
+            return Err(io::Error::other("No timed speech"));
+        }
+        println!("timed_words={words} files_verified={}", integrity.checked);
+    } else if !notebook.backend.eq_ignore_ascii_case(expected) {
         return Err(io::Error::other(format!(
             "Expected {expected} and observed {}",
             notebook.backend

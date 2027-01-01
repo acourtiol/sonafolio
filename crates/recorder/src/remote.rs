@@ -542,6 +542,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn no_meeting_source_does_not_fall_back_to_system_audio() {
+        assert!(
+            Opening::open(&RemoteAudio::default(), Instant::now())
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
     fn keeps_only_samples_between_source_switch_boundaries() {
         let mut packet = CapturePacket {
             source: AudioSource::System,
@@ -600,7 +609,7 @@ mod tests {
             offset: Duration::ZERO,
             from: Duration::ZERO,
         });
-        let state = Mutex::new(Progress::new(previous.clone(), false));
+        let state = Mutex::new(Progress::new(previous.clone(), false, true));
         let (ack, result) = mpsc::channel();
         assert!(
             meeting
@@ -652,7 +661,7 @@ mod tests {
         .unwrap();
         meeting.current.target = RemoteTarget::System;
         let previous = meeting.current.clone();
-        let state = Mutex::new(Progress::new(previous.clone(), false));
+        let state = Mutex::new(Progress::new(previous.clone(), false, true));
         let (ack, result) = mpsc::channel();
         assert!(
             meeting

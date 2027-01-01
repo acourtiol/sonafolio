@@ -99,6 +99,72 @@ impl Resampler {
     }
 }
 
+/// Bounded, volatile audio for the explicit setup check. Each source uses the
+/// same resampling and live decoding path as a recording.
+#[derive(Default)]
+pub struct AudioCheck {
+    resampler: Resampler,
+    pcm: Vec<i16>,
+}
+
+impl AudioCheck {
+    pub fn push(&mut self, rate: u32, samples: &[f32]) {
+        if !(8000..=384000).contains(&rate) {
+            return;
+        }
+        self.resampler.set_rate(rate);
+        const LIMIT: usize = SAMPLE_RATE as usize * 10;
+        for &sample in samples {
+            if self.pcm.len() >= LIMIT {
+                break;
+            }
+            let _ = self.resampler.write_sample(sample, |pcm| {
+                if self.pcm.len() < LIMIT {
+                    self.pcm.push(pcm);
+                }
+                Ok(())
+            });
+        }
+    }
+
+    pub fn preview(
+        self,
+        transcriber: &mut Transcriber<'_>,
+        cancelled: &AtomicBool,
+    ) -> io::Result<String> {
+        if self.pcm.iter().all(|sample| *sample == 0) {
+            return Ok(String::new());
+        }
+        let window = super::live::Window {
+            source: super::live::CaptionSource::Microphone,
+            start_sample: 0,
+            emit_after_sample: 0,
+            samples: self.pcm,
+        };
+        let transcript = super::live::transcribe_window(transcriber, &window, cancelled, true)?;
+        Ok(transcript
+            .segments
+            .iter()
+            .map(|s| s.text.trim())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(500)
+            .collect())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn setup_preview_caps_each_source_and_rejects_an_invalid_rate() {
+    let mut check = AudioCheck::default();
+    check.push(0, &[1.0; 20]);
+    assert!(check.pcm.is_empty());
+    check.push(48000, &vec![0.5; 48000 * 11]);
+    assert_eq!(check.pcm.len(), 160000);
+    assert_eq!(check.pcm[0], 16384);
+}
+
 struct Track {
     filename: &'static str,
     writer: Option<WavWriter<BufWriter<File>>>,
@@ -1078,6 +1144,7 @@ impl SessionWriter {
             "durationMs":duration_ms,"sources":sources,"retainedAudioSources":retained_sources,
             "activeVersion":"v1","model":speech.model,"weightsFile":speech.weights_file,
             "backend":speech.backend,"language":speech.language.unwrap_or_default(),"segmentCount":count,
+            "liveTranscriptSources":speech.live_transcript_sources,
             "markerCount":marker_count,"appVersion": concat!("rust-preview-", env!("CARGO_PKG_VERSION")),
             "microphoneMuteIntervals":self.microphone_mute_spans,
             "devices":{
@@ -1137,6 +1204,8 @@ struct SpeechOutcome {
     backend: String,
     weights_file: Option<String>,
     model: String,
+    // Source tracks with at least one caption written to v1 from live decoding.
+    live_transcript_sources: Vec<LineSource>,
 }
 
 impl SpeechOutcome {
@@ -1177,6 +1246,7 @@ impl SpeechOutcome {
             preview.weights_file,
             preview.model,
         );
+        let before = lines.len();
         lines.extend(preview.captions.into_iter().filter_map(|caption| {
             spoken_line(
                 source,
@@ -1187,6 +1257,9 @@ impl SpeechOutcome {
                 caption.language,
             )
         }));
+        if lines.len() > before {
+            self.live_transcript_sources.push(source);
+        }
     }
 }
 
@@ -1200,6 +1273,16 @@ fn finish_transcript(
     original_only: bool,
 ) -> SpeechOutcome {
     let mut outcome = SpeechOutcome::default();
+    // Nano is only qualified for short live windows. If v1 has gaps, use
+    // the configured offline fallback until Standard can publish a full version.
+    let config = match &config.runtime {
+        sonafolio_speech::Runtime::Cohere {
+            nano: true,
+            fallback,
+            ..
+        } => fallback.as_ref(),
+        _ => config,
+    };
     let mut transcriber = Transcriber::new(config);
     let mut live = live.into_iter().flatten();
     let mut cancellation = None;
@@ -1221,17 +1304,15 @@ fn finish_transcript(
         let transcript = transcriber
             .transcribe_offline_file(&track, cancelled, false, &mut |_| {})
             .and_then(|mut transcript| {
-                if !matches!(config.runtime, sonafolio_speech::Runtime::Parakeet { .. }) {
-                    crate::retranscribe::repair_suspect_output(
-                        &mut transcriber,
-                        &mut transcript,
-                        source.name(),
-                        &track,
-                        duration_ms,
-                        None,
-                        cancelled,
-                    )?;
-                }
+                crate::retranscribe::repair_suspect_output(
+                    &mut transcriber,
+                    &mut transcript,
+                    source.name(),
+                    &track,
+                    duration_ms,
+                    None,
+                    cancelled,
+                )?;
                 Ok(transcript)
             });
         match transcript {
@@ -1881,6 +1962,10 @@ mod tests {
         assert_eq!(lines[2].kind, LineKind::Marker);
         assert_eq!(result.language.as_deref(), Some("fr"));
         assert_eq!(result.backend, "mixed");
+        assert_eq!(
+            result.live_transcript_sources,
+            [LineSource::Local, LineSource::Remote]
+        );
     }
 
     #[test]
@@ -1911,6 +1996,60 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].kind, LineKind::Marker);
         assert!(result.failure.unwrap().contains("cancelled"));
+        assert!(result.live_transcript_sources.is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn finished_offline_v1_skips_same_model_refinement() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let helper = scratch.path().join("whisper-fixture");
+        fs::write(
+            &helper,
+            r#"#!/bin/sh
+while [ "$1" != "-of" ]; do shift; done
+printf '%s' '{"transcription":[{"text":"Merci","offsets":{"from":0,"to":100}}]}' > "$2.json"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        let config = Configuration {
+            executable: helper,
+            model: scratch.path().join("ggml-base-q8_0.bin"),
+            language: Some("fr".into()),
+            prompt: None,
+            runtime: sonafolio_speech::Runtime::WhisperCpp { cpu_only: true },
+            fallbacks: Vec::new(),
+            timeout: Duration::from_secs(5),
+        };
+        let mut writer = SessionWriter::new(scratch.path(), false, Vec::new()).unwrap();
+        writer
+            .append(
+                packet(AudioSource::Microphone, 0, SAMPLE_RATE, 1_600),
+                Duration::ZERO,
+            )
+            .unwrap();
+        let saved = writer
+            .finish(
+                Duration::from_millis(100),
+                Some(&config),
+                &AtomicBool::new(false),
+                || {},
+            )
+            .unwrap();
+        assert_eq!(saved.speech_failure, None);
+        let session: Value =
+            serde_json::from_slice(&fs::read(saved.path.join("session.json")).unwrap()).unwrap();
+        assert_eq!(session["segmentCount"], 1);
+        assert_eq!(session["liveTranscriptSources"], json!([]));
+        assert!(!crate::retranscribe::automatic_refinement_needed(&saved.path, &config).unwrap());
+        let id = session["id"].as_str().unwrap();
+        let report = sonafolio_notebook::verify_integrity(&saved.path, id, "v1")
+            .unwrap()
+            .unwrap();
+        assert!(report.changed.is_empty() && report.missing.is_empty());
     }
 
     #[test]
@@ -1979,6 +2118,7 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].text, "Recovered live words");
         assert_eq!(lines[1].kind, LineKind::Marker);
+        assert_eq!(result.live_transcript_sources, [LineSource::Local]);
     }
 
     #[test]

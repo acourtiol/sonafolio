@@ -8,9 +8,21 @@ use std::{
 
 pub(crate) const START_FLOOR_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub(crate) const WARN_FLOOR_BYTES: u64 = 1024 * 1024 * 1024;
+pub(crate) const STOP_FLOOR_BYTES: u64 = 256 * 1024 * 1024;
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_secs(30);
 pub(crate) const LOW_DISK_SPACE_MARKER: &str =
     "low disk space while recording - the remainder of this session may be incomplete";
+pub(crate) const STOPPED_FOR_LOW_DISK_MARKER: &str =
+    "recording stopped to protect the saved session from low disk space";
+pub(crate) const STOPPED_FOR_LOW_DISK_NOTICE: &str =
+    "Recording stopped because disk space is critically low. The captured meeting was saved.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiskSpaceAction {
+    None,
+    Warn,
+    Stop,
+}
 
 /// Stateful once-per-crossing warning policy. Failed probes leave the previous state unchanged.
 #[derive(Debug, Default)]
@@ -23,19 +35,23 @@ impl DiskSpaceGuard {
         Self::default()
     }
 
-    pub(crate) fn on_poll(&mut self, free_bytes: Option<u64>) -> bool {
+    pub(crate) fn on_poll(&mut self, free_bytes: Option<u64>) -> DiskSpaceAction {
         let Some(free_bytes) = free_bytes else {
-            return false;
+            return DiskSpaceAction::None;
         };
         if free_bytes >= WARN_FLOOR_BYTES {
             self.warned = false;
-            return false;
+            return DiskSpaceAction::None;
+        }
+        if free_bytes <= STOP_FLOOR_BYTES {
+            self.warned = true;
+            return DiskSpaceAction::Stop;
         }
         if self.warned {
-            return false;
+            return DiskSpaceAction::None;
         }
         self.warned = true;
-        true
+        DiskSpaceAction::Warn
     }
 
     pub(crate) fn refusal_for(free_bytes: Option<u64>, floor_bytes: u64) -> Option<String> {
@@ -154,13 +170,31 @@ mod tests {
     #[test]
     fn low_space_warns_once_rearms_on_recovery_and_ignores_failed_probes() {
         let mut guard = DiskSpaceGuard::new();
-        assert!(!guard.on_poll(None));
-        assert!(guard.on_poll(Some(WARN_FLOOR_BYTES - 1)));
-        assert!(!guard.on_poll(Some(0)));
-        assert!(!guard.on_poll(None));
-        assert!(!guard.on_poll(Some(WARN_FLOOR_BYTES)));
-        assert!(!guard.on_poll(Some(WARN_FLOOR_BYTES)));
-        assert!(guard.on_poll(Some(WARN_FLOOR_BYTES - 1)));
+        assert_eq!(guard.on_poll(None), DiskSpaceAction::None);
+        assert_eq!(
+            guard.on_poll(Some(WARN_FLOOR_BYTES - 1)),
+            DiskSpaceAction::Warn
+        );
+        assert_eq!(guard.on_poll(Some(STOP_FLOOR_BYTES)), DiskSpaceAction::Stop);
+        assert_eq!(guard.on_poll(None), DiskSpaceAction::None);
+        assert_eq!(guard.on_poll(Some(WARN_FLOOR_BYTES)), DiskSpaceAction::None);
+        assert_eq!(guard.on_poll(Some(WARN_FLOOR_BYTES)), DiskSpaceAction::None);
+        assert_eq!(
+            guard.on_poll(Some(WARN_FLOOR_BYTES - 1)),
+            DiskSpaceAction::Warn
+        );
+    }
+
+    #[test]
+    fn critical_space_requests_clean_stop_at_the_floor() {
+        let mut guard = DiskSpaceGuard::new();
+        assert_eq!(guard.on_poll(None), DiskSpaceAction::None);
+        assert_eq!(
+            guard.on_poll(Some(STOP_FLOOR_BYTES + 1)),
+            DiskSpaceAction::Warn
+        );
+        assert_eq!(guard.on_poll(Some(STOP_FLOOR_BYTES)), DiskSpaceAction::Stop);
+        assert_eq!(guard.on_poll(Some(0)), DiskSpaceAction::Stop);
     }
 
     #[test]

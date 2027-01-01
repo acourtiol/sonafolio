@@ -28,6 +28,7 @@ pub struct RecoveryIssue {
 #[derive(Default)]
 pub struct RecoveryReport {
     pub recovered: Vec<PathBuf>,
+    pub recovered_legacy: bool,
     pub issues: Vec<RecoveryIssue>,
 }
 
@@ -71,7 +72,10 @@ pub fn recover_library(root: &Path) -> io::Result<RecoveryReport> {
     if directory_exists(&sessions)? {
         for path in child_directories(&sessions)? {
             match recover_legacy_session(&path) {
-                Ok(true) => report.record(&library, path),
+                Ok(true) => {
+                    report.recovered_legacy = true;
+                    report.record(&library, path);
+                }
                 Ok(false) => {}
                 Err(error) => report.issue(&path, error),
             }

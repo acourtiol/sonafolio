@@ -5,6 +5,7 @@
 //! tracks remain separate without launching competing model processes.
 
 use hound::{SampleFormat, WavSpec, WavWriter};
+use sonafolio_speech::quiet::{FRAME_SAMPLES, QuietSpeech, VOICE_RMS, rms};
 use sonafolio_speech::{Configuration, Runtime, Transcriber, Transcript, strip_duplicate_prefix};
 use std::{
     collections::VecDeque,
@@ -19,16 +20,20 @@ use std::{
 };
 
 const SAMPLE_RATE: u64 = 16_000;
-const FRAME_SAMPLES: usize = 1_600; // 100 ms
 const PRE_ROLL_SAMPLES: usize = 4_000; // 250 ms
 const SILENCE_CLOSE_SAMPLES: usize = 9_600; // 600 ms
 const TAIL_SAMPLES: usize = 3_200; // 200 ms
 const MIN_VOICED_SAMPLES: usize = 3_200; // 200 ms
 const MAX_WINDOW_SAMPLES: usize = 8 * SAMPLE_RATE as usize;
+// WindowBuilder evaluates 100 ms frames, so an emitted window can overshoot by one frame.
+const MAX_QUEUED_WINDOW_SAMPLES: usize = MAX_WINDOW_SAMPLES + FRAME_SAMPLES;
 const CONTEXT_OVERLAP_SAMPLES: usize = 8_000; // 500 ms
-const VOICE_RMS_THRESHOLD: f64 = 250.0;
 const JOB_QUEUE_CAPACITY: usize = 4;
-const TRANSCRIPT_QUEUE_CAPACITY: usize = 32;
+// Transcript-only cannot spill plaintext audio to the recording directory. Keep
+// up to 32 MiB of bounded PCM windows in memory instead.
+const MAX_TRANSCRIPT_QUEUE_BYTES: usize = 32 * 1024 * 1024;
+const TRANSCRIPT_QUEUE_CAPACITY: usize =
+    MAX_TRANSCRIPT_QUEUE_BYTES / (MAX_QUEUED_WINDOW_SAMPLES * std::mem::size_of::<i16>());
 const SNAPSHOT_CAPTIONS: usize = 32;
 const MAX_TRACK_CAPTIONS: usize = 20_000;
 const MAX_TRACK_TEXT_BYTES: usize = 16 * 1024 * 1024;
@@ -225,8 +230,8 @@ impl LiveCaptions {
             Self {
                 sender: Some(sender),
                 builders: [
-                    WindowBuilder::new(CaptionSource::Microphone),
-                    WindowBuilder::new(CaptionSource::Meeting),
+                    WindowBuilder::captions(CaptionSource::Microphone),
+                    WindowBuilder::captions(CaptionSource::Meeting),
                 ],
                 worker: Some(worker),
                 done,
@@ -240,7 +245,7 @@ impl LiveCaptions {
 
     /// Supply mono 16 kHz PCM at its absolute source sample offset. This does not wait
     /// for transcription; a full inference queue drops that window and marks its track
-    /// incomplete.
+    /// incomplete. Transcript-only mode keeps up to 32 MiB of queued PCM in memory.
     pub fn push(&mut self, source: CaptionSource, start_sample: u64, pcm: &[i16]) {
         if pcm.is_empty() || self.cancelled.load(Ordering::Relaxed) {
             return;
@@ -396,6 +401,15 @@ impl LiveCaptions {
         };
         for mut window in windows {
             let source = window.source;
+            if window.samples.len() > MAX_QUEUED_WINDOW_SAMPLES {
+                mark_incomplete(
+                    &self.state,
+                    source,
+                    "A live transcription window exceeded its size limit.",
+                    true,
+                );
+                continue;
+            }
             let deadline = Instant::now() + TRANSCRIPT_STALL_TIMEOUT;
             let queued = loop {
                 let queued = {
@@ -505,9 +519,17 @@ pub(crate) struct WindowBuilder {
     active: Option<ActiveWindow>,
     decoded_through: u64,
     omitted_signal: bool,
+    quiet: Option<QuietSpeech>,
 }
 
 impl WindowBuilder {
+    fn captions(source: CaptionSource) -> Self {
+        Self {
+            quiet: Some(QuietSpeech::default()),
+            ..Self::new(source)
+        }
+    }
+
     pub(crate) fn new(source: CaptionSource) -> Self {
         Self::with_max_samples(source, MAX_WINDOW_SAMPLES)
     }
@@ -524,6 +546,7 @@ impl WindowBuilder {
             active: None,
             decoded_through: 0,
             omitted_signal: false,
+            quiet: None,
         }
     }
 
@@ -565,8 +588,11 @@ impl WindowBuilder {
         (windows, discontinuity)
     }
 
-    fn process_frame(&mut self, start_sample: u64, frame: Vec<i16>) -> Vec<Window> {
-        let voiced = rms(&frame) >= VOICE_RMS_THRESHOLD;
+    fn process_frame(&mut self, start_sample: u64, mut frame: Vec<i16>) -> Vec<Window> {
+        let voiced = match &mut self.quiet {
+            Some(detector) => detector.process(&mut frame),
+            None => rms(&frame) >= VOICE_RMS,
+        };
         if self.active.is_none() && voiced {
             let mut start = start_sample;
             let mut samples = Vec::with_capacity(PRE_ROLL_SAMPLES + FRAME_SAMPLES);
@@ -720,22 +746,11 @@ impl WindowBuilder {
         self.pre_roll_samples = 0;
         self.frame = Vec::with_capacity(FRAME_SAMPLES);
         self.expected_sample = None;
+        if let Some(detector) = &mut self.quiet {
+            *detector = QuietSpeech::default();
+        }
         windows
     }
-}
-
-fn rms(samples: &[i16]) -> f64 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    let energy = samples
-        .iter()
-        .map(|sample| {
-            let value = f64::from(*sample);
-            value * value
-        })
-        .sum::<f64>();
-    (energy / samples.len() as f64).sqrt()
 }
 
 fn aggregate_label(current: &str, incoming: &str) -> String {
@@ -756,7 +771,7 @@ fn transcription_worker(
     transcript_only: bool,
 ) {
     let mut transcriber = Transcriber::new(&config);
-    let use_pipe = transcript_only || matches!(config.runtime, Runtime::Parakeet { .. });
+    let use_pipe = transcript_only || matches!(config.runtime, Runtime::Cohere { .. });
     while !cancelled.load(Ordering::Relaxed) {
         let window = match receiver.recv() {
             Ok(window) => window,
@@ -801,8 +816,8 @@ pub fn live_pilot_cue_coverage(
     config.fallbacks.clear();
     config.prompt = None;
     config.timeout = config.timeout.min(MAX_WINDOW_TIMEOUT);
-    let use_pipe = matches!(config.runtime, Runtime::Parakeet { .. });
-    let mut builder = WindowBuilder::new(CaptionSource::Microphone);
+    let use_pipe = matches!(config.runtime, Runtime::Cohere { .. });
+    let mut builder = WindowBuilder::captions(CaptionSource::Microphone);
     let pcm = hound::WavReader::new(Cursor::new(sample.full_wav_bytes()))
         .and_then(|wav| wav.into_samples::<i16>().collect::<Result<Vec<_>, _>>())
         .map_err(io::Error::other)?;
@@ -832,7 +847,7 @@ pub fn live_pilot_cue_coverage(
     )))
 }
 
-fn transcribe_window(
+pub(super) fn transcribe_window(
     transcriber: &mut Transcriber<'_>,
     window: &Window,
     cancelled: &AtomicBool,
@@ -1023,14 +1038,12 @@ mod tests {
         )
         .unwrap()
         .with_pilot_reference();
-        let runtime = match std::env::var_os("SONAFOLIO_TEST_SHERPA_RUNTIME") {
-            Some(directory) => Runtime::Parakeet {
-                directory: directory.into(),
-            },
-            None if backend == "coreml" => Runtime::WhisperCppCoreMl,
-            None => Runtime::WhisperCpp {
+        let runtime = if backend == "coreml" {
+            Runtime::WhisperCppCoreMl
+        } else {
+            Runtime::WhisperCpp {
                 cpu_only: backend == "cpu",
-            },
+            }
         };
         let config = Configuration {
             executable: variable("SONAFOLIO_TEST_WHISPER").into(),
@@ -1083,6 +1096,37 @@ mod tests {
         assert_eq!(snapshot.status, CaptionStatus::Degraded);
         assert_eq!(snapshot.dropped_windows, 1);
         assert_eq!(snapshot.pending_windows, 0);
+    }
+
+    #[test]
+    fn quiet_replies_reach_captions_without_changing_voice_matching_or_timing() {
+        let mut input = vec![0; FRAME_SAMPLES * 6];
+        for _ in 0..3 {
+            input.extend((0..FRAME_SAMPLES).map(|i| {
+                let amp = if i < 800 { 95 } else { 40 };
+                if i % 80 < 40 { amp } else { -amp }
+            }));
+        }
+        input.extend([0; FRAME_SAMPLES * 7]);
+        let original = input.clone();
+        let mut voice = WindowBuilder::new(CaptionSource::Meeting);
+        assert!(voice.push(0, &input).0.is_empty());
+        for source in [CaptionSource::Microphone, CaptionSource::Meeting] {
+            let mut captions = WindowBuilder::captions(source);
+            let mut normal = WindowBuilder::captions(source);
+            let loud = input.iter().map(|s| s * 10).collect::<Vec<_>>();
+            let expected = normal.push(0, &loud).0;
+            let mut windows = Vec::new();
+            for (i, chunk) in input.chunks(513).enumerate() {
+                windows.extend(captions.push((i * 513) as u64, chunk).0);
+            }
+            assert_eq!(windows.len(), 1);
+            assert_eq!(windows[0].start_sample, expected[0].start_sample);
+            assert_eq!(windows[0].samples.len(), expected[0].samples.len());
+            assert!(windows[0].samples.iter().any(|s| s.unsigned_abs() > 250));
+            assert_eq!(input, original);
+            assert!(!captions.omitted_signal);
+        }
     }
 
     #[test]
@@ -1263,6 +1307,98 @@ mod tests {
     }
 
     #[test]
+    fn transcript_only_queue_keeps_bounded_windows_until_the_worker_can_take_them() {
+        let state = Arc::new(Mutex::new(LiveState {
+            status: CaptionStatus::Listening,
+            recent: VecDeque::new(),
+            tracks: [CaptionTrack::default(), CaptionTrack::default()],
+            track_text_bytes: [0; 2],
+            pending: [0; 2],
+            dropped_windows: 0,
+            last_error: None,
+        }));
+        let (sender, receiver) = mpsc::sync_channel(TRANSCRIPT_QUEUE_CAPACITY);
+        let (done_sender, done) = mpsc::channel();
+        drop(done_sender);
+        let mut live = LiveCaptions {
+            sender: Some(sender),
+            builders: [
+                WindowBuilder::new(CaptionSource::Microphone),
+                WindowBuilder::new(CaptionSource::Meeting),
+            ],
+            worker: None,
+            done,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            state: Arc::clone(&state),
+            transcript_only: true,
+        };
+        assert!(
+            TRANSCRIPT_QUEUE_CAPACITY * MAX_QUEUED_WINDOW_SAMPLES * std::mem::size_of::<i16>()
+                <= MAX_TRANSCRIPT_QUEUE_BYTES
+        );
+
+        live.submit(
+            (0..=TRANSCRIPT_QUEUE_CAPACITY)
+                .map(|index| Window {
+                    source: CaptionSource::Meeting,
+                    start_sample: index as u64,
+                    emit_after_sample: index as u64,
+                    samples: vec![1000; FRAME_SAMPLES],
+                })
+                .collect(),
+            None,
+        );
+
+        let snapshot = LiveFeed { state }.snapshot();
+        assert_eq!(snapshot.pending_windows, TRANSCRIPT_QUEUE_CAPACITY);
+        assert_eq!(snapshot.dropped_windows, 1);
+        assert_eq!(snapshot.status, CaptionStatus::Degraded);
+        assert_eq!(receiver.try_iter().count(), TRANSCRIPT_QUEUE_CAPACITY);
+    }
+
+    #[test]
+    fn oversized_transcript_only_windows_are_rejected_before_queueing() {
+        let state = Arc::new(Mutex::new(LiveState::new(&Configuration {
+            executable: "whisper-cli".into(),
+            model: "model.bin".into(),
+            language: None,
+            prompt: None,
+            runtime: Runtime::WhisperCpp { cpu_only: true },
+            fallbacks: Vec::new(),
+            timeout: MAX_WINDOW_TIMEOUT,
+        })));
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let (done_sender, done) = mpsc::channel();
+        drop(done_sender);
+        let mut live = LiveCaptions {
+            sender: Some(sender),
+            builders: [
+                WindowBuilder::new(CaptionSource::Microphone),
+                WindowBuilder::new(CaptionSource::Meeting),
+            ],
+            worker: None,
+            done,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            state: Arc::clone(&state),
+            transcript_only: true,
+        };
+        live.submit(
+            vec![Window {
+                source: CaptionSource::Microphone,
+                start_sample: 0,
+                emit_after_sample: 0,
+                samples: vec![1000; MAX_QUEUED_WINDOW_SAMPLES + 1],
+            }],
+            None,
+        );
+        let snapshot = LiveFeed { state }.snapshot();
+        assert_eq!(snapshot.pending_windows, 0);
+        assert_eq!(snapshot.dropped_windows, 1);
+        assert_eq!(snapshot.status, CaptionStatus::Degraded);
+        assert_eq!(receiver.try_iter().count(), 0);
+    }
+
+    #[test]
     fn transcript_segments_keep_source_identity_and_add_absolute_offsets() {
         let state = Arc::new(Mutex::new(LiveState {
             status: CaptionStatus::Listening,
@@ -1406,7 +1542,7 @@ mod tests {
             "the plan is ready"
         );
         assert_eq!(aggregate_label("cpu", "cpu"), "cpu");
-        assert_eq!(aggregate_label("cpu", "mlx"), "mixed");
+        assert_eq!(aggregate_label("cpu", "metal"), "mixed");
         assert_eq!(aggregate_label("mixed", "vulkan"), "mixed");
     }
 }

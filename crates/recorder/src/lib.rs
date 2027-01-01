@@ -29,7 +29,7 @@ pub use power::PowerControl;
 use remote::{MeetingCapture, NativeInput};
 pub use remote::{PlaybackOpenError, RemoteAudio, RemoteChange};
 pub use speaker_hints::NativeCueProblem;
-pub use store::{RecoveryIssue, RecoveryReport, recover_library};
+pub use store::{AudioCheck, RecoveryIssue, RecoveryReport, recover_library};
 pub use teams_slides::{TeamsSlidePreview, TeamsSlides, TeamsSlidesPhase, TeamsSlidesSnapshot};
 pub type PresentationCapture = TeamsSlides;
 pub type PresentationCapturePreview = TeamsSlidePreview;
@@ -64,6 +64,8 @@ use store::SessionWriter;
 use teams_slides::{SaveSlide, SlideSession, StartSlides};
 
 const CAPTURE_EVENT_CAPACITY: usize = 64;
+const RESUME_RETRY_INITIAL: Duration = Duration::from_millis(250);
+const RESUME_RETRY_MAX: Duration = Duration::from_secs(10);
 
 /// Audio saved with a new notebook. Original imported files retain their provenance
 /// under every choice.
@@ -91,6 +93,8 @@ pub struct RecordingOptions {
     pub browser_companion: bool,
     pub provisional_chrome_start: bool,
     pub microphone: Option<String>,
+    /// False starts only the explicitly selected meeting source or paired browser.
+    pub microphone_enabled: bool,
     pub live_captions: bool,
     pub matter_ids: Vec<String>,
     pub identity: LocalIdentity,
@@ -123,6 +127,8 @@ pub struct Progress {
     pub live_speaker_spans: Arc<Vec<LiveSpeakerSpan>>,
     /// Intentional microphone state, after the capture worker acknowledges the transition.
     pub microphone_muted: bool,
+    /// False when the user explicitly chose meeting-audio-only recording.
+    pub microphone_included: bool,
     /// The open input device reports that its endpoint is muted.
     pub microphone_device_muted: bool,
     /// True while the worker is stopping or reopening the microphone for a mute transition.
@@ -137,7 +143,7 @@ pub struct Progress {
 }
 
 impl Progress {
-    fn new(remote: RemoteAudio, browser_companion: bool) -> Self {
+    fn new(remote: RemoteAudio, browser_companion: bool, microphone_enabled: bool) -> Self {
         Self {
             phase: Phase::Recording,
             elapsed: Duration::ZERO,
@@ -151,7 +157,8 @@ impl Progress {
             remembered_voices: None,
             live_speakers_enabled: false,
             live_speaker_spans: Arc::default(),
-            microphone_muted: false,
+            microphone_muted: !microphone_enabled,
+            microphone_included: microphone_enabled,
             microphone_device_muted: false,
             microphone_mute_pending: false,
             capture_health: CaptureHealthSnapshot::default(),
@@ -265,6 +272,11 @@ impl Recording {
         mut options: RecordingOptions,
         retention: AudioRetention,
     ) -> io::Result<Self> {
+        validate_recording_sources(
+            options.microphone_enabled,
+            options.remote.target,
+            options.browser_companion,
+        )?;
         if let Some(reason) = disk_space::DiskSpaceGuard::start_refusal(&options.library) {
             return Err(io::Error::new(io::ErrorKind::StorageFull, reason));
         }
@@ -292,6 +304,7 @@ impl Recording {
         let state = Arc::new(Mutex::new(Progress::new(
             options.remote.clone(),
             browser_companion,
+            options.microphone_enabled,
         )));
         let cancelled = Arc::new(AtomicBool::new(false));
         let input_state = Arc::clone(&state);
@@ -582,6 +595,12 @@ impl Recording {
                 "The recording is being saved.",
             ));
         }
+        if !progress.microphone_included && !muted {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The microphone was excluded when this recording started.",
+            ));
+        }
         let (ack, result) = mpsc::channel();
         self.control
             .send(Control::MicrophoneMute { muted, ack })
@@ -689,6 +708,20 @@ impl Recording {
     }
 }
 
+fn validate_recording_sources(
+    microphone_enabled: bool,
+    meeting_target: RemoteTarget,
+    browser_companion: bool,
+) -> io::Result<()> {
+    if !microphone_enabled && meeting_target == RemoteTarget::None && !browser_companion {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Meeting-audio-only recording needs a selected meeting audio source or the Chrome companion.",
+        ));
+    }
+    Ok(())
+}
+
 impl Drop for Recording {
     fn drop(&mut self) {
         if self.worker.is_some() {
@@ -729,10 +762,11 @@ impl Inputs {
         microphone: Option<&str>,
         clock: &Instant,
         microphone_muted: bool,
+        microphone_enabled: bool,
     ) -> io::Result<Self> {
         let requested_microphone = microphone.map(str::to_owned);
         let (sender, frames) = mpsc::sync_channel(CAPTURE_EVENT_CAPACITY);
-        let (capture, microphone) = if microphone_muted {
+        let (capture, microphone) = if microphone_muted || !microphone_enabled {
             (
                 Capture::start_without_microphone(RemoteTarget::None, sender)?,
                 None,
@@ -860,6 +894,13 @@ fn run(
         options.remote.automatic_system_fallback,
     );
     writer.live = live;
+    if !options.microphone_enabled {
+        writer.mute_microphone(Duration::ZERO)?;
+        writer.marker(
+            Duration::ZERO,
+            "Microphone was excluded from this recording.",
+        );
+    }
     let clock = Instant::now();
     let setup = (|| {
         let meeting = MeetingCapture::start(
@@ -875,6 +916,7 @@ fn run(
             options.microphone.as_deref(),
             &clock,
             options.provisional_chrome_start,
+            options.microphone_enabled,
         )?;
         Ok::<_, io::Error>((Some(inputs), meeting))
     })();
@@ -917,11 +959,15 @@ fn run(
     let mut disk_space = disk_space::DiskSpaceGuard::new();
     let mut paused = false;
     let mut sleep_started_at = None;
+    let mut resume_retry_at: Option<Instant> = None;
+    let mut resume_retry_delay = RESUME_RETRY_INITIAL;
     let mut saved_for_shutdown = None;
     let remote_is_native = meeting.current.is_native();
     let mut health = CaptureHealth::new(
         clock.elapsed().as_millis() as u64,
-        !options.provisional_chrome_start && !writer.is_microphone_muted(),
+        options.microphone_enabled
+            && !options.provisional_chrome_start
+            && !writer.is_microphone_muted(),
         remote_is_native,
         remote_is_native,
     );
@@ -938,10 +984,25 @@ fn run(
         loop {
             let mut ready_change = None;
             let command = if paused {
-                match controls.recv_timeout(Duration::from_millis(40)) {
-                    Ok(command) => Ok(command),
-                    Err(RecvTimeoutError::Disconnected) => Err(TryRecvError::Disconnected),
-                    Err(RecvTimeoutError::Timeout) => Err(TryRecvError::Empty),
+                if resume_retry_at.is_some_and(|retry_at| Instant::now() >= retry_at) {
+                    match controls.try_recv() {
+                        Ok(command) => Ok(command),
+                        Err(TryRecvError::Empty) => {
+                            resume_retry_at = None;
+                            Ok(Control::Resume { after_sleep: false })
+                        }
+                        Err(TryRecvError::Disconnected) => Err(TryRecvError::Disconnected),
+                    }
+                } else {
+                    let timeout = resume_retry_at
+                        .map(|retry_at| retry_at.saturating_duration_since(Instant::now()))
+                        .unwrap_or(Duration::from_millis(40))
+                        .min(Duration::from_millis(40));
+                    match controls.recv_timeout(timeout) {
+                        Ok(command) => Ok(command),
+                        Err(RecvTimeoutError::Disconnected) => Err(TryRecvError::Disconnected),
+                        Err(RecvTimeoutError::Timeout) => Err(TryRecvError::Empty),
+                    }
                 }
             } else {
                 controls.try_recv()
@@ -1088,7 +1149,7 @@ fn run(
                     if let Some(native) = meeting.native.take() {
                         native.stop(&mut writer, state, clock.elapsed(), false)?;
                     }
-                    finish_live_voices(&mut writer, &mut speaker_hints, clock.elapsed());
+                    finish_live_voices(&mut writer, &mut speaker_hints, clock.elapsed(), state);
                     speaker_hints.clear(clock.elapsed().as_millis() as u64);
                     native_speaker.invalidate(clock.elapsed());
                     if let Some(inputs) = capture.take() {
@@ -1138,6 +1199,7 @@ fn run(
                             options.microphone.as_deref(),
                             &clock,
                             writer.is_microphone_muted(),
+                            true,
                         )?;
                         let at = meeting.resume(native, &mut writer, clock, state)?;
                         Ok::<_, io::Error>((inputs, at))
@@ -1150,6 +1212,8 @@ fn run(
                             }
                             writer.marker(resumed_at, "Recording resumed.");
                             paused = false;
+                            resume_retry_at = None;
+                            resume_retry_delay = RESUME_RETRY_INITIAL;
                             voice_worker_error =
                                 set_live_voices(&mut writer, voice_profiles.clone());
                             let resumed_at_ms = resumed_at.as_millis() as u64;
@@ -1170,9 +1234,15 @@ fn run(
                             capture = Some(inputs);
                             checkpoint(&mut writer, clock.elapsed(), state)?;
                         }
-                        Err(error) => update(state, |p| {
-                            p.notice = Some(format!("Could not resume recording. {error}"))
-                        }),
+                        Err(error) => {
+                            resume_retry_at = Some(Instant::now() + resume_retry_delay);
+                            resume_retry_delay = next_resume_retry_delay(resume_retry_delay);
+                            update(state, |p| {
+                                p.notice = Some(format!(
+                                    "Could not resume recording yet. Retrying automatically: {error}"
+                                ))
+                            });
+                        }
                     }
                 }
                 _ => {}
@@ -1183,7 +1253,7 @@ fn run(
                 let at = clock.elapsed();
                 health.configure_meeting_source(meeting.current.is_native(), at.as_millis() as u64);
                 browser_audio_started = false;
-                finish_live_voices(&mut writer, &mut speaker_hints, at);
+                finish_live_voices(&mut writer, &mut speaker_hints, at, state);
                 speaker_hints.clear_remembered();
                 voice_worker_error = set_live_voices(&mut writer, voice_profiles.clone());
                 update(state, |progress| {
@@ -1209,7 +1279,12 @@ fn run(
                         }
                         browser::BrowserAudioHealthEvent::Ended(at_ms) => {
                             browser_audio_started = false;
-                            health.disable(CaptureLeg::Meeting, at_ms);
+                            // Keep polling a browser leg after Chrome ends its current audio
+                            // stream so the recording UI can report the gap.
+                            apply_browser_health(
+                                browser::BrowserAudioHealthEvent::Ended(at_ms),
+                                &mut health,
+                            );
                         }
                         browser::BrowserAudioHealthEvent::Frame { at_ms, peak } => {
                             if !browser_received_audio {
@@ -1344,31 +1419,36 @@ fn run(
             }
             if !paused && elapsed.saturating_sub(last_disk_poll) >= disk_space::POLL_INTERVAL {
                 last_disk_poll = elapsed;
-                if disk_space.on_poll(disk_space::available_bytes(&options.library).ok()) {
-                    writer.marker(elapsed, disk_space::LOW_DISK_SPACE_MARKER);
-                    update(state, |progress| progress.low_disk_space = true);
-                    checkpoint(&mut writer, elapsed, state)?;
+                let free_bytes = disk_space::available_bytes(&options.library).ok();
+                match disk_space.on_poll(free_bytes) {
+                    disk_space::DiskSpaceAction::Stop => {
+                        writer.marker(elapsed, disk_space::STOPPED_FOR_LOW_DISK_MARKER);
+                        update(state, |progress| {
+                            progress.low_disk_space = true;
+                            progress.notice =
+                                Some(disk_space::STOPPED_FOR_LOW_DISK_NOTICE.to_owned());
+                        });
+                        break;
+                    }
+                    disk_space::DiskSpaceAction::Warn => {
+                        writer.marker(elapsed, disk_space::LOW_DISK_SPACE_MARKER);
+                        update(state, |progress| {
+                            progress.low_disk_space = true;
+                            progress.notice = Some(
+                            "Disk space is getting low. Sonafolio will stop and save the recording before the drive fills."
+                                .to_owned(),
+                        );
+                        });
+                        checkpoint(&mut writer, elapsed, state)?;
+                    }
+                    disk_space::DiskSpaceAction::None => {}
                 }
             }
             let levels = writer.audio_levels(elapsed);
             if !paused {
                 native_speaker.poll(elapsed, &mut speaker_hints);
                 if let Some(voice) = &mut writer.live_voice {
-                    voice.drain(|event| match event {
-                        VoiceUpdate::Hint(hint) => {
-                            speaker_hints.observe_remembered(hint, elapsed.as_millis() as u64)
-                        }
-                        VoiceUpdate::Speaker(span) => update(state, |progress| {
-                            let spans = Arc::make_mut(&mut progress.live_speaker_spans);
-                            if spans.last().is_none_or(|last| last.end_ms <= span.start_ms) {
-                                if spans.len() == 4096 {
-                                    spans.drain(..32);
-                                }
-                                spans.push(span);
-                            }
-                        }),
-                        VoiceUpdate::Status(_) => {}
-                    });
+                    drain_live_voices(voice, &mut speaker_hints, elapsed, state);
                 }
             }
             speaker_hints.expire(elapsed.as_millis() as u64);
@@ -1421,7 +1501,7 @@ fn run(
         return Err(io::Error::other(ProvisionalCaptureDiscarded));
     }
     let elapsed = clock.elapsed();
-    finish_live_voices(&mut writer, &mut speaker_hints, elapsed);
+    finish_live_voices(&mut writer, &mut speaker_hints, elapsed, state);
     speaker_hints.clear(elapsed.as_millis() as u64);
     if let Err(error) = speaker_hints.save(&writer.stage) {
         update(state, |progress| {
@@ -1479,17 +1559,37 @@ fn set_live_voices(
     None
 }
 
+fn drain_live_voices(
+    voice: &mut live_voice::LiveVoiceSuggestions,
+    speaker_hints: &mut speaker_hints::Timeline,
+    elapsed: Duration,
+    state: &Mutex<Progress>,
+) {
+    voice.drain(|event| match event {
+        VoiceUpdate::Hint(hint) => {
+            speaker_hints.observe_remembered(hint, elapsed.as_millis() as u64)
+        }
+        VoiceUpdate::Speaker(span) => update(state, |progress| {
+            let spans = Arc::make_mut(&mut progress.live_speaker_spans);
+            if spans.last().is_none_or(|last| last.end_ms <= span.start_ms) {
+                if spans.len() == 4096 {
+                    spans.drain(..32);
+                }
+                spans.push(span);
+            }
+        }),
+        VoiceUpdate::Status(_) => {}
+    });
+}
+
 fn finish_live_voices(
     writer: &mut SessionWriter,
     speaker_hints: &mut speaker_hints::Timeline,
     now: Duration,
+    state: &Mutex<Progress>,
 ) {
     if let Some(mut voice) = writer.live_voice.take() {
-        voice.drain(|event| {
-            if let VoiceUpdate::Hint(hint) = event {
-                speaker_hints.observe_remembered(hint, now.as_millis() as u64);
-            }
-        });
+        drain_live_voices(&mut voice, speaker_hints, now, state);
     }
 }
 
@@ -1634,13 +1734,18 @@ fn apply_browser_health(event: browser::BrowserAudioHealthEvent, health: &mut Ca
         browser::BrowserAudioHealthEvent::Started(at_ms) => {
             health.enable(CaptureLeg::Meeting, at_ms);
         }
-        browser::BrowserAudioHealthEvent::Ended(at_ms) => {
-            health.disable(CaptureLeg::Meeting, at_ms);
+        browser::BrowserAudioHealthEvent::Ended(_) => {
+            // AudioEnded marks a gap in the browser stream. The watchdog remains enabled until
+            // fresh AudioStarted or an explicit pause/source change resets the leg.
         }
         browser::BrowserAudioHealthEvent::Frame { at_ms, peak } => {
             health.on_frame(CaptureLeg::Meeting, at_ms, peak);
         }
     }
+}
+
+fn next_resume_retry_delay(current: Duration) -> Duration {
+    current.saturating_mul(2).min(RESUME_RETRY_MAX)
 }
 
 fn apply_health_events(
@@ -1823,11 +1928,27 @@ pub fn supports_system_audio() -> bool {
 }
 
 fn record_backend(combined: &mut String, observed: &str) {
+    // All-zero tracks skip inference and have no device observation.
+    if observed.is_empty() {
+        return;
+    }
     if combined.is_empty() {
         combined.push_str(observed);
     } else if combined != observed && combined != "mixed" {
         "mixed".clone_into(combined);
     }
+}
+
+#[test]
+fn silent_tracks_do_not_change_the_observed_backend() {
+    let mut backend = String::new();
+    record_backend(&mut backend, "");
+    assert!(backend.is_empty());
+    record_backend(&mut backend, "metal");
+    record_backend(&mut backend, "");
+    assert_eq!(backend, "metal");
+    record_backend(&mut backend, "cpu");
+    assert_eq!(backend, "mixed");
 }
 
 fn apply_vocabulary_prompt(
@@ -1849,6 +1970,74 @@ mod mute_boundary_tests {
     use hound::WavReader;
     use serde_json::Value;
     use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn resume_retry_delay_grows_to_ten_seconds_and_stays_capped() {
+        let mut delay = RESUME_RETRY_INITIAL;
+        assert_eq!(delay, Duration::from_millis(250));
+        for expected in [500, 1_000, 2_000, 4_000, 8_000, 10_000, 10_000] {
+            delay = next_resume_retry_delay(delay);
+            assert_eq!(delay, Duration::from_millis(expected));
+        }
+    }
+
+    #[test]
+    fn browser_audio_end_keeps_watchdog_active_until_audio_resumes() {
+        let mut health = CaptureHealth::new(0, false, false, false);
+        apply_browser_health(browser::BrowserAudioHealthEvent::Started(100), &mut health);
+        apply_browser_health(
+            browser::BrowserAudioHealthEvent::Frame {
+                at_ms: 200,
+                peak: 0.1,
+            },
+            &mut health,
+        );
+        apply_browser_health(browser::BrowserAudioHealthEvent::Ended(250), &mut health);
+
+        assert_eq!(
+            health.poll(8_201),
+            [HealthEvent::Stalled {
+                leg: CaptureLeg::Meeting,
+                restart: false,
+                terminal: false,
+                attempt: 0,
+            }]
+        );
+        assert!(health.snapshot().meeting_stalled);
+
+        apply_browser_health(
+            browser::BrowserAudioHealthEvent::Started(8_300),
+            &mut health,
+        );
+        assert!(!health.snapshot().meeting_stalled);
+        assert!(health.poll(8_300 + 8_000).is_empty());
+    }
+
+    #[test]
+    fn meeting_only_requires_an_explicit_meeting_source() {
+        assert_eq!(
+            validate_recording_sources(false, RemoteTarget::None, false)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        for target in [
+            RemoteTarget::System,
+            RemoteTarget::Process(42),
+            RemoteTarget::Browser,
+        ] {
+            assert!(validate_recording_sources(false, target, false).is_ok());
+        }
+        assert!(validate_recording_sources(false, RemoteTarget::None, true).is_ok());
+        assert!(validate_recording_sources(true, RemoteTarget::None, false).is_ok());
+    }
+
+    #[test]
+    fn disabled_microphone_ignores_a_stale_device_selection() {
+        let clock = Instant::now();
+        let inputs = Inputs::start(Some("missing-device-id"), &clock, false, false).unwrap();
+        assert!(inputs.microphone.is_none());
+    }
 
     #[test]
     fn device_mute_markers_require_a_known_device_state() {
@@ -1903,6 +2092,7 @@ mod mute_boundary_tests {
                 live_speakers_enabled: false,
                 live_speaker_spans: Arc::default(),
                 microphone_muted: false,
+                microphone_included: true,
                 microphone_device_muted: false,
                 microphone_mute_pending: false,
                 capture_health: CaptureHealthSnapshot::default(),
@@ -1959,6 +2149,7 @@ mod mute_boundary_tests {
             live_speakers_enabled: false,
             live_speaker_spans: Arc::default(),
             microphone_muted: true,
+            microphone_included: true,
             microphone_device_muted: false,
             microphone_mute_pending: false,
             capture_health: CaptureHealthSnapshot::default(),

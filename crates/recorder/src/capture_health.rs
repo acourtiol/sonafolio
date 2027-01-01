@@ -171,6 +171,10 @@ impl CaptureHealth {
         }
         state.start_level = state.start_level.on_frame(at_ms, peak);
         if peak.is_finite() && peak >= SIGNAL_FLOOR {
+            // A healthy audio frame starts a fresh restart budget. A stream that
+            // only emits silence still needs the bounded retry protection.
+            state.restarts = 0;
+            state.abandoned = false;
             state.last_signal_ms = at_ms;
             if state.silent {
                 state.silent = false;
@@ -364,15 +368,43 @@ mod tests {
                 event[0],
                 HealthEvent::Stalled { restart: true, .. }
             ));
-            health.on_frame(CaptureLeg::Microphone, now + 1, 0.1);
+            health.on_frame(CaptureLeg::Microphone, now + 1, 0.0);
         }
         let now = u64::from(MAX_RESTARTS_PER_LEG + 1) * period;
         assert!(matches!(
             health.poll(now)[0],
             HealthEvent::Stalled { terminal: true, .. }
         ));
-        health.on_frame(CaptureLeg::Microphone, now + 1, 0.1);
+        health.on_frame(CaptureLeg::Microphone, now + 1, 0.0);
         assert!(health.poll(now + FRAME_STALL_GRACE_MS + 2).is_empty());
+    }
+
+    #[test]
+    fn healthy_audio_resets_restart_budget() {
+        let mut health = CaptureHealth::new(0, true, false, false);
+        let period = FRAME_STALL_GRACE_MS + 2;
+        for attempt in 1..=MAX_RESTARTS_PER_LEG {
+            let now = u64::from(attempt) * period;
+            assert!(matches!(
+                health.poll(now)[0],
+                HealthEvent::Stalled { restart: true, .. }
+            ));
+            health.on_frame(CaptureLeg::Microphone, now + 1, 0.0);
+        }
+        health.on_frame(
+            CaptureLeg::Microphone,
+            u64::from(MAX_RESTARTS_PER_LEG) * period + 2,
+            SIGNAL_FLOOR,
+        );
+        let next_stall = u64::from(MAX_RESTARTS_PER_LEG) * period + 2 + period;
+        assert!(matches!(
+            health.poll(next_stall)[0],
+            HealthEvent::Stalled {
+                restart: true,
+                attempt: 1,
+                ..
+            }
+        ));
     }
 
     #[test]
