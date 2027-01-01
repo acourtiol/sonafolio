@@ -24,7 +24,6 @@ const BACKEND_CPU: c_int = 1;
 const BACKEND_METAL: c_int = 2;
 const BACKEND_VULKAN: c_int = 3;
 const BACKEND_CUDA: c_int = 5;
-const BACKEND_ROCM: c_int = 6;
 const TASK_TRANSCRIBE: c_int = 0;
 const TIMESTAMPS_WORD: c_int = 3;
 const TRANSCRIPT_STYLE_VERBATIM: c_int = 1;
@@ -481,20 +480,8 @@ impl Api {
             // Let the pinned native runtime apply its own accelerator preference.
             return Ok((BACKEND_AUTO, ptr::null_mut()));
         }
-        let (wanted_backend, wanted_kind) = match requested.to_ascii_lowercase().as_str() {
-            "cpu" => (BACKEND_CPU, Some("cpu")),
-            "metal" => (BACKEND_METAL, Some("metal")),
-            "vulkan" => (BACKEND_VULKAN, Some("vulkan")),
-            "cuda" => (BACKEND_CUDA, Some("cuda")),
-            "rocm" => (BACKEND_ROCM, Some("rocm")),
-            "cpu_accel" => (4, Some("cpu_accel")),
-            other => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("unsupported requested device {other}"),
-                ));
-            }
-        };
+        let requested = requested.to_ascii_lowercase();
+        let (wanted_backend, wanted_kind) = requested_backend(&requested)?;
         // SAFETY: initialized backends expose a bounded nonnegative device count.
         let count = unsafe { (self.device_count)() };
         if !(0..=4096).contains(&count) {
@@ -518,17 +505,18 @@ impl Api {
             }
             let kind = unsafe { owned_string(info.kind, "device kind")? };
             let name = unsafe { owned_string(info.name, "device name")? };
+            let backend = if wanted_backend == BACKEND_AUTO {
+                let Some(backend) = backend_for_kind(&kind) else {
+                    continue;
+                };
+                backend
+            } else {
+                wanted_backend
+            };
             if wanted_kind
                 .is_none_or(|wanted| wanted == kind || wanted == name.to_ascii_lowercase())
             {
-                return Ok((
-                    if wanted_backend == BACKEND_AUTO {
-                        backend_for_kind(&kind)
-                    } else {
-                        wanted_backend
-                    },
-                    handle,
-                ));
+                return Ok((backend, handle));
             }
         }
         Err(io::Error::new(
@@ -578,14 +566,27 @@ unsafe fn load_native_library(path: &Path) -> Result<NativeLibrary, libloading::
     unsafe { NativeLibrary::new(path) }
 }
 
-fn backend_for_kind(kind: &str) -> c_int {
+fn requested_backend(requested: &str) -> io::Result<(c_int, Option<&'static str>)> {
+    match requested {
+        "cpu" => Ok((BACKEND_CPU, Some("cpu"))),
+        "metal" => Ok((BACKEND_METAL, Some("metal"))),
+        "vulkan" => Ok((BACKEND_VULKAN, Some("vulkan"))),
+        "cuda" => Ok((BACKEND_CUDA, Some("cuda"))),
+        "cpu_accel" => Ok((4, Some("cpu_accel"))),
+        other => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("unsupported requested device {other}"),
+        )),
+    }
+}
+
+fn backend_for_kind(kind: &str) -> Option<c_int> {
     match kind {
-        "cpu" => BACKEND_CPU,
-        "metal" => BACKEND_METAL,
-        "vulkan" => BACKEND_VULKAN,
-        "cuda" => BACKEND_CUDA,
-        "rocm" => BACKEND_ROCM,
-        _ => BACKEND_AUTO,
+        "cpu" => Some(BACKEND_CPU),
+        "metal" => Some(BACKEND_METAL),
+        "vulkan" => Some(BACKEND_VULKAN),
+        "cuda" => Some(BACKEND_CUDA),
+        _ => Some(BACKEND_AUTO),
     }
 }
 
@@ -601,6 +602,11 @@ mod tests {
         assert_eq!(std::mem::size_of::<RunParams>(), 112);
         assert_eq!(std::mem::size_of::<Word>(), 48);
         assert_eq!(std::mem::size_of::<DeviceInfo>(), 72);
+    }
+
+    #[test]
+    fn unsupported_native_device_kind_is_not_routed_automatically() {
+        assert_eq!(backend_for_kind("opencl"), Some(BACKEND_AUTO));
     }
 
     #[test]

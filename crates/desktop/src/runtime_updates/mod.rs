@@ -325,7 +325,6 @@ const COMPONENTS: &[&str] = &[
     "speech-coreml",
     "speech-vulkan",
     "speech-cuda",
-    "assistant-rocm",
     "media-ffmpeg",
 ];
 
@@ -464,11 +463,7 @@ pub(super) fn install_first(
     }
     let offer = match discover_offer(platform, id, None, cancel) {
         Ok(offer) => offer,
-        Err(_)
-            if !runtimes::catalog::enabled()
-                && !id.starts_with("assistant-rocm-")
-                && !cancel.load(Ordering::Acquire) =>
-        {
+        Err(_) if !runtimes::catalog::enabled() && !cancel.load(Ordering::Acquire) => {
             return Ok(None);
         }
         Err(error) => return Err(error),
@@ -511,8 +506,7 @@ fn discover(
                     | "speech-hexagon"
                     | "speech-vulkan"
                     | "speech-cuda"
-            ) || id.starts_with("speech-rocm-")
-            {
+            ) {
                 let models = health::local_whisper_candidates()?;
                 if !models.iter().any(|model| match id.as_str() {
                     "speech-coreml" => sonafolio_speech::has_coreml_encoder(&model.path),
@@ -638,8 +632,6 @@ impl Reader {
 
     pub(super) fn rescan_after_speech_model_download(&mut self) {
         self.runtime_updates.next_model_check = 0;
-        let rocm_selected =
-            self.recording.engines.preference == sonafolio_speech::managed_runtime::Compute::Rocm;
         let recommended = self.runtime_updates.settings.recommended;
         if recommended {
             let ids = self.recommended_components().into_iter().map(str::to_owned);
@@ -649,7 +641,7 @@ impl Reader {
                 .extend(ids);
             self.runtime_updates.retry_after = 0;
             self.runtime_updates.scan_requested = true;
-        } else if rocm_selected || !self.runtime_updates.requested_components.is_empty() {
+        } else if !self.runtime_updates.requested_components.is_empty() {
             self.runtime_updates.scan_requested = true;
         } else if sonafolio_speech::is_apple_silicon()
             && self.recording.engines.preference
@@ -899,7 +891,7 @@ impl Reader {
         let accelerator = self
             .recording
             .engines
-            .supports_openvino_hardware()
+            .has_intel_npu()
             .then_some(SpeechAccelerator::OpenVino);
         let fast = self
             .recording
@@ -1022,13 +1014,6 @@ impl Reader {
                 ids.insert(id.into());
             }
         }
-        if let Some(id) = self.recording.engines.rocm_runtime_id()
-            && (self.recording.engines.preference
-                == sonafolio_speech::managed_runtime::Compute::Rocm
-                || root.join(&id).is_dir())
-        {
-            ids.insert(id);
-        }
         // FLM uses a separate verified model store. Only update users who have provisioned it.
         if self
             .recording
@@ -1101,8 +1086,7 @@ impl Reader {
     }
 
     fn runtime_offer_ready(&self, id: &str) -> bool {
-        !(id.starts_with("assistant-rocm-") || id == "assistant-hexagon")
-            || self.local_setup.health_model().is_some()
+        id != "assistant-hexagon" || self.local_setup.health_model().is_some()
     }
 
     fn install_runtime_update(&mut self, cx: &mut Context<Self>) {
@@ -1333,7 +1317,7 @@ mod tests {
             mode: Mode::Automatic,
             ..Settings::default()
         });
-        let id = "assistant-rocm-gfx1201";
+        let id = "assistant-vulkan";
         manager.requested_components.insert(id.into());
         assert!(!manager.offer_is_authorized(id, 12));
         manager.approved_offers.insert(id.into(), 12);

@@ -421,9 +421,6 @@ fn observed_backend(runtime: &SummaryRuntime, diagnostic: &str) -> &'static str 
         .filter(|line| line.contains("using device"))
     {
         let line = line.to_ascii_lowercase();
-        if line.contains("rocm") || line.contains("hip") {
-            return "rocm";
-        }
         if line.contains("using device htp0") {
             return "hexagon";
         }

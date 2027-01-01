@@ -149,14 +149,7 @@ impl Session {
         let deadline = started + config.timeout;
         let cpu_only = matches!(config.runtime, Runtime::WhisperCpp { cpu_only: true });
         let folder = executable.parent().unwrap_or_else(|| Path::new("."));
-        let target_backend =
-            if folder.join("ggml-hip.dll").is_file() || folder.join("libggml-hip.so").is_file() {
-                "rocm"
-            } else if folder.join("libggml-cuda.so").is_file() {
-                "cuda"
-            } else {
-                "vulkan"
-            };
+        let target_backend = (!cpu_only).then(|| whisper_backend(folder));
         let mut command = Command::new(&executable);
         command.current_dir(folder);
         command
@@ -219,10 +212,12 @@ impl Session {
             .read_to_end(&mut log_bytes)?;
         let log = String::from_utf8_lossy(&log_bytes);
         let backend = observed_backend(&config.runtime, &log);
-        if !cpu_only && backend != target_backend {
-            return Err(io::Error::other(format!(
-                "Whisper server did not activate a {target_backend} device."
-            )));
+        if let Some(target_backend) = target_backend {
+            if backend != target_backend {
+                return Err(io::Error::other(format!(
+                    "Whisper server did not activate a {target_backend} device."
+                )));
+            }
         }
         if let Some(probe) = calibration {
             probe.usage.sample(&process.0);
@@ -307,6 +302,25 @@ impl Session {
             weights_file,
             model,
         })
+    }
+}
+
+fn whisper_backend(folder: &Path) -> &'static str {
+    if folder.join("libggml-cuda.so").is_file() {
+        "cuda"
+    } else {
+        "vulkan"
+    }
+}
+
+#[cfg(test)]
+mod backend_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_vulkan_as_the_default_non_cpu_whisper_backend() {
+        let directory = tempfile::tempdir().unwrap();
+        assert_eq!(whisper_backend(directory.path()), "vulkan");
     }
 }
 

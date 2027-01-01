@@ -38,7 +38,7 @@ jobs:
         run: cargo +1.101.0 test --locked -p sonafolio-app-updates linux_publisher_install_smoke -- --ignored --nocapture
         env:
           SONAFOLIO_RUNTIME_RESOLVER_TOKEN: ${{ github.token }}
-          SONAFOLIO_TEST_LINUX_RUNTIMES: speech-vulkan,speech-cuda,speech-rocm-gfx1150,assistant-vulkan,assistant-cuda,assistant-rocm,media-ffmpeg
+          SONAFOLIO_TEST_LINUX_RUNTIMES: speech-vulkan,speech-cuda,assistant-vulkan,assistant-cuda,media-ffmpeg
       - if: matrix.check == 'openvino'
         run: cargo +1.101.0 test --locked -p sonafolio-app-updates online_qualify_linux_openvino_package -- --ignored --nocapture
       - if: matrix.check == 'fastflowlm'

@@ -27,7 +27,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("cpu") => Compute::Cpu,
         Some("cuda") => Compute::Cuda,
         Some("vulkan") => Compute::Vulkan,
-        Some("rocm") => Compute::Rocm,
         Some("metal") => Compute::Metal,
         _ => return Err("Unsupported backend".into()),
     };

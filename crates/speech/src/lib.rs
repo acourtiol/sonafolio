@@ -915,7 +915,7 @@ fn initialized_ggml_backend(log: &str) -> Option<&'static str> {
             } else if name.starts_with("htp0") || name.starts_with("hexagon") {
                 Some("hexagon")
             } else {
-                ["vulkan", "cuda", "rocm", "metal", "opencl", "sycl", "cpu"]
+                ["vulkan", "cuda", "metal", "opencl", "sycl", "cpu"]
                     .into_iter()
                     .find(|candidate| name.starts_with(candidate))
             };

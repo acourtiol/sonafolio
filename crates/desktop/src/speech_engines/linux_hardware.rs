@@ -68,15 +68,6 @@ pub(super) fn detect() -> Graphics {
         graphics.nvidia = Some(memory);
         graphics.adapters.push(format!("cuda:{version}:{memory}"));
     }
-    if fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/kfd")
-        .is_ok()
-    {
-        graphics.amd_architectures =
-            kfd_architectures(Path::new("/sys/class/kfd/kfd/topology/nodes"));
-    }
     graphics.adapters.sort_unstable();
     graphics
 }
@@ -156,27 +147,4 @@ pub(super) fn npu_present(vendor: &str, check_device: Option<fn(u16, u8) -> bool
                     .is_some_and(|(id, revision)| check_device(id, revision))
             })
     })
-}
-
-fn kfd_architectures(root: &Path) -> Vec<String> {
-    let Ok(nodes) = fs::read_dir(root) else {
-        return Vec::new();
-    };
-    let mut arches: Vec<_> = nodes
-        .flatten()
-        .filter_map(|node| fs::read_to_string(node.path().join("properties")).ok())
-        .filter_map(|properties| {
-            let code: u32 = properties.lines().find_map(|line| {
-                line.strip_prefix("gfx_target_version ")?
-                    .trim()
-                    .parse()
-                    .ok()
-            })?;
-            let (major, minor, step) = (code / 10_000, code / 100 % 100, code % 100);
-            (major > 0 && minor < 16 && step < 16).then(|| format!("gfx{major}{minor:x}{step:x}"))
-        })
-        .collect();
-    arches.sort_unstable();
-    arches.dedup();
-    arches
 }

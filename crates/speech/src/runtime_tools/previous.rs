@@ -61,16 +61,6 @@ pub(super) const PACKAGES: &[Package] = &[
         ],
         ..LLAMA_LINUX_CUDA
     },
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    Package {
-        id: "llama-rocm-10.0-b13017-linux",
-        version: "b13017",
-        assets: &[PackageAsset {
-            sha256: "3890bb2c05765e6cab7bfca4cd3bde52fcef5f919f7d759ecc8195ac5af2c469",
-            ..LLAMA_LINUX_ROCM_ASSET
-        }],
-        ..LLAMA_LINUX_ROCM
-    },
     Package {
         id: "llama-vulkan-b12963",
         version: "b12963",
@@ -94,15 +84,6 @@ pub(super) const PACKAGES: &[Package] = &[
             },
         ],
         ..LLAMA_CUDA
-    },
-    Package {
-        id: "llama-rocm-b12963",
-        version: "b12963",
-        assets: &[PackageAsset {
-            sha256: "8f8fb404f03034f771598b4961615df5659c6dfa1334f9db6716ea4b1d632744",
-            ..HIP_ASSET
-        }],
-        ..LLAMA_ROCM
     },
     Package {
         id: "llama-metal-b12963",
@@ -163,15 +144,6 @@ pub(super) const PACKAGES: &[Package] = &[
             },
         ],
         ..LLAMA_CUDA
-    },
-    Package {
-        id: "llama-rocm-b10221",
-        version: "b10221",
-        assets: &[PackageAsset {
-            sha256: "5198438be71efaca1fce58964d0c5d429f31eb25c3f61388dc952a9a7df62d66",
-            ..HIP_ASSET
-        }],
-        ..LLAMA_ROCM
     },
     Package {
         id: "llama-metal-b10221",

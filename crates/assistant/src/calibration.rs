@@ -258,7 +258,7 @@ fn gpu_buffers(diagnostic: &str) -> Option<u64> {
         let device = device.to_ascii_lowercase();
         if device.contains("host")
             || device.contains("cpu")
-            || !["htp", "opencl", "vulkan", "cuda", "rocm", "hip", "metal"]
+            || !["htp", "opencl", "vulkan", "cuda", "metal"]
                 .iter()
                 .any(|name| device.contains(name))
         {

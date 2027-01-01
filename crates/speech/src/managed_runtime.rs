@@ -13,7 +13,6 @@ use std::{
 };
 
 pub mod fastflowlm;
-pub mod rocm;
 
 const VERSION: &str = "b5907";
 const CPU_BYTES: u64 = 9_168_428;
@@ -31,14 +30,13 @@ const MANIFEST: &str = "sonafolio-runtime.json";
 #[serde(rename_all = "lowercase")]
 pub enum Compute {
     #[default]
-    #[serde(alias = "npu")]
+    #[serde(alias = "npu", alias = "rocm")]
     Automatic,
     Cpu,
     Vulkan,
     OpenCl,
     Hexagon,
     Cuda,
-    Rocm,
     Metal,
     CoreMl,
     OpenVinoNpu,
@@ -55,7 +53,6 @@ impl Compute {
             Self::OpenCl => "opencl",
             Self::Hexagon => "hexagon",
             Self::Cuda => "cuda",
-            Self::Rocm => "rocm",
             Self::Metal => "metal",
             Self::CoreMl => "coreml",
             Self::OpenVinoNpu => "openvino-npu",
@@ -131,11 +128,6 @@ struct InstalledFile {
 }
 
 fn runtime_dir(root: &Path, asset: &RuntimeAsset) -> PathBuf {
-    if asset.backend == Compute::Rocm {
-        return root
-            .join("whisper.cpp")
-            .join(format!("rocm-{}-{}", asset.version, asset.archive));
-    }
     root.join("whisper.cpp")
         .join(format!("{}-{}", asset.backend.as_str(), asset.version))
 }
@@ -660,6 +652,18 @@ mod tests {
     use super::*;
     use std::io::Cursor;
     use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn old_rocm_preference_deserializes_as_automatic() {
+        assert_eq!(
+            serde_json::from_str::<Compute>("\"rocm\"").unwrap(),
+            Compute::Automatic
+        );
+        assert_eq!(
+            serde_json::to_string(&Compute::Automatic).unwrap(),
+            "\"automatic\""
+        );
+    }
 
     fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));

@@ -1984,7 +1984,6 @@ download-testing = Test sur cet appareil…
 download-activating = Activation du moteur…
 find-runtime-download = Rechercher le téléchargement
 download-awaiting-assistant-model = Installez un modèle d’assistant pour tester ce moteur.
-rocm-fallback-in-use = { $backend } est utilisé pendant que ROCm est indisponible.
 
 open-meeting-companion = Ouvrir le compagnon de réunion
 source-options = Options de source

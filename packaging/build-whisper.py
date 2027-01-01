@@ -103,7 +103,7 @@ def main() -> None:
     parser.add_argument(
         "--backend",
         required=True,
-        choices=("metal", "coreml", "vulkan", "rocm", "cpu"),
+        choices=("metal", "coreml", "vulkan", "cpu"),
     )
     parser.add_argument(
         "--output",
@@ -120,10 +120,6 @@ def main() -> None:
         type=pathlib.Path,
         help="reuse the pinned source archive across builds, checking its SHA-256 each time",
     )
-    parser.add_argument(
-        "--amdgpu-targets",
-        help="optional AMD GPU architecture list for ROCm, e.g. gfx1201 or gfx1100;gfx1201",
-    )
     args = parser.parse_args()
 
     if args.backend in ("metal", "coreml"):
@@ -134,9 +130,6 @@ def main() -> None:
             fail("the CPU runtime must be built on macOS, Windows, or Linux")
     elif sys.platform != "win32":
         fail(f"the {args.backend} runtime must be built on Windows")
-    if args.backend != "rocm" and args.amdgpu_targets:
-        fail("--amdgpu-targets is only valid with --backend rocm")
-
     cmake = shutil.which("cmake")
     if not cmake:
         fail("cmake was not found on PATH")
@@ -174,10 +167,6 @@ def main() -> None:
                         "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
                     )
                 )
-        elif args.backend == "rocm":
-            options.extend(("-DGGML_HIP=ON", "-DGGML_HIP_GRAPHS=OFF"))
-            if args.amdgpu_targets:
-                options.append(f"-DAMDGPU_TARGETS={args.amdgpu_targets}")
         if args.cmake_prefix_path:
             options.append(f"-DCMAKE_PREFIX_PATH={args.cmake_prefix_path}")
 

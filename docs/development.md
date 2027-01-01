@@ -32,7 +32,7 @@ cargo build --locked --release -p sonafolio-desktop
 & .\target\release\sonafolio-desktop.exe
 ```
 
-Optional ROCm inference uses the matched Unsloth release for the detected GPU. Sonafolio installs and checks the runtime packages.
+Radeon GPUs use Vulkan for speech, the local assistant and search. Sonafolio installs and checks the runtime packages.
 
 ## macOS
 
@@ -100,7 +100,7 @@ Build installers and run a rehearsal on the target operating systems. Follow the
 
 ## Runtime compatibility
 
-Use the [publisher audit](https://github.com/acourtiol/sonafolio/actions/workflows/dependency-audit.yml) to check runtime versions. The app verifies archive sizes and hashes before installation. If recent llama.cpp builds omit Linux ROCm, the resolver checks the pinned release. When updating Sherpa ONNX, verify the helper’s C declarations against the new headers on all five targets.
+Use the [publisher audit](https://github.com/acourtiol/sonafolio/actions/workflows/dependency-audit.yml) to check runtime versions. The app verifies archive sizes and hashes before installation. When updating Sherpa ONNX, verify the helper’s C declarations against the new headers on all five targets.
 
 ## Desktop interface dependencies
 

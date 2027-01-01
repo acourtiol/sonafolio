@@ -20,26 +20,12 @@ use std::{
     time::Duration,
 };
 
-#[cfg(all(windows, target_arch = "x86_64"))]
-use std::sync::Mutex;
-
-#[cfg(all(windows, target_arch = "x86_64"))]
-static AMD_GFX_ARCHITECTURE_CACHE: Mutex<Option<AmdGfxArchitectureCache>> = Mutex::new(None);
-
-#[cfg(all(windows, target_arch = "x86_64"))]
-#[derive(Clone)]
-struct AmdGfxArchitectureCache {
-    fingerprint: String,
-    architectures: Vec<String>,
-}
-
 const GIB: u64 = 1024 * 1024 * 1024;
-const BUNDLED: [Compute; 8] = [
+const BUNDLED: [Compute; 7] = [
     Compute::OpenCl,
     Compute::Cpu,
     Compute::Vulkan,
     Compute::Cuda,
-    Compute::Rocm,
     Compute::Metal,
     Compute::CoreMl,
     Compute::FastFlowLmNpu,
@@ -60,8 +46,6 @@ struct Graphics {
     adapter_names: Vec<String>,
     /// Stable PCI/driver fingerprint used by calibration and diagnostics.
     adapters: Vec<String>,
-    /// Validated AMD GPU ISA names reported by the installed OpenCL driver.
-    amd_architectures: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -88,9 +72,6 @@ pub(super) struct SpeechEngines {
     intel_npu_present: bool,
     fastflowlm_ready: bool,
     hardware_probe_request: u64,
-    amd_gfx_probe_request: u64,
-    amd_gfx_probe_pending: Option<(u64, String)>,
-    amd_gfx_probe_cache: Option<(String, Vec<String>)>,
 }
 
 impl SpeechEngines {
@@ -105,25 +86,6 @@ impl SpeechEngines {
         #[cfg(all(windows, target_arch = "x86_64"))]
         let cuda_probe_pending = CUDA_DRIVER_READY.get().is_none();
         self.graphics = graphics();
-        let fingerprint = self.graphics.adapters.join("|");
-        let mut amd_probe = None;
-        if self.graphics.amd.is_some() && !fingerprint.is_empty() {
-            if let Some((cached_fingerprint, architectures)) = &self.amd_gfx_probe_cache
-                && cached_fingerprint == &fingerprint
-            {
-                self.graphics.amd_architectures = architectures.clone();
-            } else if self
-                .amd_gfx_probe_pending
-                .as_ref()
-                .is_none_or(|(_, pending_fingerprint)| pending_fingerprint != &fingerprint)
-            {
-                self.amd_gfx_probe_request = self.amd_gfx_probe_request.wrapping_add(1);
-                let request = self.amd_gfx_probe_request;
-                self.amd_gfx_probe_pending = Some((request, fingerprint.clone()));
-                amd_probe = Some((request, fingerprint.clone()));
-            }
-        }
-
         self.amd_npu_present = detect_amd_npu_device();
         self.intel_npu_present = detect_intel_npu_device();
         self.fastflowlm_ready = false;
@@ -131,14 +93,12 @@ impl SpeechEngines {
         let request = self.openvino_probe_request;
         self.hardware_probe_request = self.hardware_probe_request.wrapping_add(1);
         let hardware_request = self.hardware_probe_request;
-        #[cfg(not(all(windows, target_arch = "x86_64")))]
-        let _ = amd_probe;
         #[cfg(not(all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
         let _ = request;
         let managed = runtime_root();
         let mut installed = Vec::new();
         for backend in BUNDLED {
-            let path = runtime_update_id(backend, &self.graphics)
+            let path = runtime_update_id(backend)
                 .and_then(|id| crate::runtime_updates::active_path(&id))
                 .or_else(|| {
                     managed.as_deref().and_then(|root| {
@@ -198,30 +158,6 @@ impl SpeechEngines {
                         reader.refresh_local_setup(cx);
                         cx.notify();
                     }
-                });
-            })
-            .detach();
-        }
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        if let Some((request, probe_fingerprint)) = amd_probe {
-            cx.spawn(async move |reader, cx| {
-                let architectures = cx
-                    .background_spawn(async move { probe_amd_gpu_architectures() })
-                    .await;
-                _ = reader.update(cx, |reader, cx| {
-                    let engines = &mut reader.recording.engines;
-                    if engines.amd_gfx_probe_pending.as_ref()
-                        != Some(&(request, probe_fingerprint.clone()))
-                    {
-                        return;
-                    }
-                    engines.amd_gfx_probe_pending = None;
-                    cache_amd_gfx_architectures(&probe_fingerprint, &architectures);
-                    engines.amd_gfx_probe_cache = Some((probe_fingerprint.clone(), architectures));
-                    engines.refresh(cx);
-                    reader.scan_models(cx);
-                    reader.refresh_local_setup(cx);
-                    cx.notify();
                 });
             })
             .detach();
@@ -344,10 +280,6 @@ impl SpeechEngines {
             Compute::FastFlowLmNpu if !self.fastflowlm_engine_available() => {
                 self.best_acceleration(None).or_else(|| self.cpu_engine())
             }
-            Compute::Rocm => self
-                .engine(Compute::Rocm)
-                .or_else(|| self.best_acceleration(Some(Compute::Rocm)))
-                .or_else(|| self.cpu_engine()),
             backend => self.engine(backend),
         }
     }
@@ -460,8 +392,12 @@ impl SpeechEngines {
                 .is_some_and(|root| managed_runtime::fastflowlm::model_is_available(&root))
     }
 
-    pub fn supports_openvino_hardware(&self) -> bool {
-        self.intel_npu_present || self.graphics.intel.is_some()
+    pub fn gpu_names(&self) -> &[String] {
+        &self.graphics.adapter_names
+    }
+
+    pub fn has_intel_npu(&self) -> bool {
+        self.intel_npu_present
     }
 
     pub fn supports_amd_fastflowlm_device(&self) -> bool {
@@ -517,7 +453,7 @@ impl SpeechEngines {
         if sonafolio_speech::is_apple_silicon() {
             return apple_speech_pack(self.preference)
                 .filter(|backend| self.engine(*backend).is_none())
-                .and_then(|backend| runtime_update_id(backend, &self.graphics))
+                .and_then(runtime_update_id)
                 .filter(|id| crate::runtime_updates::active_path(id).is_none())
                 .into_iter()
                 .collect();
@@ -548,22 +484,22 @@ impl SpeechEngines {
         {
             candidates.push(Compute::Cuda);
         }
-        if cfg!(target_os = "linux")
-            && self.preference == Compute::Rocm
-            && self.rocm_runtime_id().is_some()
-        {
-            candidates.push(Compute::Rocm);
-        }
         if self.amd_npu_present {
             candidates.push(Compute::FastFlowLmNpu);
         }
-        if self.intel_npu_present || self.graphics.intel.is_some() {
-            candidates.extend([Compute::OpenVinoNpu, Compute::OpenVinoGpu]);
+        if self.intel_npu_present
+            || (self.preference == Compute::OpenVinoGpu && self.graphics.intel.is_some())
+        {
+            candidates.push(if self.intel_npu_present {
+                Compute::OpenVinoNpu
+            } else {
+                Compute::OpenVinoGpu
+            });
         }
         candidates
             .into_iter()
             .filter(|backend| self.engine(*backend).is_none())
-            .filter_map(|backend| runtime_update_id(backend, &self.graphics))
+            .filter_map(runtime_update_id)
             .filter(|id| crate::runtime_updates::active_path(id).is_none())
             .collect()
     }
@@ -663,18 +599,9 @@ impl SpeechEngines {
 
     pub(super) fn pending_publisher(&self) -> Option<String> {
         (self.engine(self.preference).is_none())
-            .then(|| runtime_update_id(self.preference, &self.graphics))
+            .then(|| runtime_update_id(self.preference))
             .flatten()
             .filter(|id| crate::runtime_updates::publisher_supports(id))
-    }
-
-    pub(super) fn rocm_runtime_id(&self) -> Option<String> {
-        cfg!(all(
-            any(windows, target_os = "linux"),
-            target_arch = "x86_64"
-        ))
-        .then(|| runtime_update_id(Compute::Rocm, &self.graphics))
-        .flatten()
     }
 
     fn asset_for_backend(&self, backend: Compute) -> Option<&'static RuntimeAsset> {
@@ -738,11 +665,7 @@ impl SpeechEngines {
         if let Some(engine) = current {
             let backend = backend_label(engine.backend, locale);
             let label = locale.message(
-                if self.preference == Compute::Rocm && engine.backend != Compute::Rocm {
-                    "rocm-fallback-in-use"
-                } else {
-                    "speech-engines-transcription-engine"
-                },
+                "speech-engines-transcription-engine",
                 &[("backend", backend.to_string())],
             );
             details = details.child(
@@ -786,7 +709,6 @@ impl SpeechEngines {
             Compute::Automatic,
             Compute::Cpu,
             Compute::Cuda,
-            Compute::Rocm,
             Compute::Vulkan,
             Compute::OpenCl,
             Compute::Hexagon,
@@ -800,7 +722,6 @@ impl SpeechEngines {
         for backend in backends {
             let available = matches!(backend, Compute::Automatic | Compute::Cpu)
                 || self.asset_for_backend(backend).is_some()
-                || (backend == Compute::Rocm && self.rocm_runtime_id().is_some())
                 || (backend == Compute::OpenCl && self.graphics.adreno.is_some())
                 || (backend == Compute::Vulkan
                     && self.graphics.available.is_some()
@@ -855,23 +776,6 @@ impl SpeechEngines {
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn probe_amd_gpu_architectures() -> Vec<String> {
-    let names = run_driver_probe("--probe-amd-gpus")
-        .and_then(|output| serde_json::from_slice::<Vec<String>>(&output).ok())
-        .filter(|names| names.len() <= 16)
-        .unwrap_or_default();
-    names
-        .into_iter()
-        .map(|name| name.trim().to_ascii_lowercase())
-        .filter(|name| {
-            name.starts_with("gfx")
-                && (5..=7).contains(&name.len())
-                && name[3..].bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
-        .collect()
-}
-
-#[cfg(all(windows, target_arch = "x86_64"))]
 static CUDA_DRIVER_READY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// Called by the background inventory scanner before it prices onboarding downloads.
@@ -897,29 +801,6 @@ fn run_driver_probe(argument: &str) -> Option<Vec<u8>> {
     output.status.success().then_some(output.stdout)
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
-fn cache_amd_gfx_architectures(fingerprint: &str, architectures: &[String]) {
-    let value = Some(AmdGfxArchitectureCache {
-        fingerprint: fingerprint.to_owned(),
-        architectures: architectures.to_vec(),
-    });
-    match AMD_GFX_ARCHITECTURE_CACHE.lock() {
-        Ok(mut cache) => *cache = value,
-        Err(poisoned) => *poisoned.into_inner() = value,
-    }
-}
-
-#[cfg(all(windows, target_arch = "x86_64"))]
-fn cached_amd_gfx_architectures(fingerprint: &str) -> Vec<String> {
-    let cached = match AMD_GFX_ARCHITECTURE_CACHE.lock() {
-        Ok(cache) => cache.clone(),
-        Err(poisoned) => poisoned.into_inner().clone(),
-    };
-    cached
-        .filter(|cached| cached.fingerprint == fingerprint)
-        .map_or_else(Vec::new, |cached| cached.architectures)
-}
-
 fn install_button(asset: &'static RuntimeAsset, cx: &mut Context<Reader>) -> impl IntoElement {
     let locale = language(cx);
     let name = backend_label(asset.backend, locale);
@@ -941,7 +822,6 @@ fn backend_label(backend: Compute, locale: Language) -> &'static str {
         Compute::Automatic => locale.text("custom-whisper"),
         Compute::Cpu => "CPU",
         Compute::Cuda => "CUDA (NVIDIA)",
-        Compute::Rocm => "ROCm (AMD)",
         Compute::Vulkan => "Vulkan",
         Compute::OpenCl => "Adreno GPU (OpenCL)",
         Compute::Hexagon => "Hexagon NPU",
@@ -977,7 +857,6 @@ pub(super) fn describe_backend(backend: &str, locale: Language) -> Option<String
         "hexagon" => "Hexagon NPU",
         "metal" => "Metal",
         "cuda" => "CUDA",
-        "rocm" => "ROCm",
         "coreml" => "Core ML",
         "npu" => "NPU",
         "openvino-gpu" => "OpenVINO GPU",
@@ -991,7 +870,7 @@ pub(super) fn runtime_root() -> Option<PathBuf> {
     Some(preference_file()?.parent()?.join("runtimes"))
 }
 
-fn runtime_update_id(backend: Compute, graphics: &Graphics) -> Option<String> {
+fn runtime_update_id(backend: Compute) -> Option<String> {
     let id = match backend {
         Compute::Cpu => "speech-cpu".to_owned(),
         Compute::Vulkan => "speech-vulkan".to_owned(),
@@ -999,13 +878,8 @@ fn runtime_update_id(backend: Compute, graphics: &Graphics) -> Option<String> {
         Compute::Cuda => "speech-cuda".to_owned(),
         Compute::Metal => "speech-metal".to_owned(),
         Compute::CoreMl => "speech-coreml".to_owned(),
-
         Compute::FastFlowLmNpu => "speech-fastflowlm".to_owned(),
         Compute::OpenVinoNpu | Compute::OpenVinoGpu => "speech-openvino".to_owned(),
-        Compute::Rocm => {
-            let architecture = rocm_architecture(graphics)?;
-            format!("speech-rocm-{architecture}")
-        }
         Compute::Automatic | Compute::Hexagon => return None,
     };
     Some(id)
@@ -1276,26 +1150,10 @@ fn automatic_order(
     } else if graphics.available.is_some() {
         order.push(Compute::Vulkan);
     }
-    if rocm_memory_budget(graphics).is_some_and(|bytes| bytes >= 2 * GIB) {
-        order.push(Compute::Rocm);
-    }
     if openvino_gpu && !intel_only {
         order.push(Compute::OpenVinoGpu);
     }
     order
-}
-
-fn rocm_memory_budget(graphics: &Graphics) -> Option<u64> {
-    rocm_architecture(graphics)?;
-    graphics.amd
-}
-
-pub(super) fn detected_rocm_architecture() -> Option<&'static str> {
-    rocm_architecture(&graphics())
-}
-
-fn rocm_architecture(graphics: &Graphics) -> Option<&'static str> {
-    managed_runtime::rocm::architecture(&graphics.adapter_names, &graphics.amd_architectures)
 }
 
 pub(super) fn graphics_memory(available_ram: u64, backend: Compute) -> Option<u64> {
@@ -1306,7 +1164,6 @@ pub(super) fn graphics_memory(available_ram: u64, backend: Compute) -> Option<u6
         Compute::Cuda => graphics().nvidia,
         Compute::OpenCl => graphics().adreno,
         Compute::Hexagon => None,
-        Compute::Rocm => rocm_memory_budget(&graphics()),
         Compute::Automatic if sonafolio_speech::is_apple_silicon() => {
             apple_graphics_memory(available_ram)
         }
@@ -1416,10 +1273,6 @@ fn windows_graphics() -> Graphics {
         }
     }
     hardware.adapters.sort_unstable();
-    #[cfg(target_arch = "x86_64")]
-    {
-        hardware.amd_architectures = cached_amd_gfx_architectures(&hardware.adapters.join("|"));
-    }
     hardware
 }
 
@@ -1449,7 +1302,7 @@ impl Reader {
         self.recording.engines.preference = backend;
         self.status.clear();
         if self.recording.engines.engine(backend).is_none()
-            && let Some(id) = runtime_update_id(backend, &self.recording.engines.graphics)
+            && let Some(id) = runtime_update_id(backend)
             && crate::runtime_updates::publisher_supports(&id)
         {
             self.review_runtime_component(&id, cx);
@@ -1663,47 +1516,18 @@ mod tests {
     }
 
     #[test]
-    fn rocm_update_id_uses_product_name_while_calibration_keeps_fingerprint() {
-        let hardware = Graphics {
-            adapter_names: vec!["AMD Radeon RX 9070 XT".to_owned()],
-            adapters: vec!["1002:7550:1043:89:driver".to_owned()],
-            ..Graphics::default()
-        };
-        assert_eq!(
-            runtime_update_id(Compute::Rocm, &hardware).as_deref(),
-            Some("speech-rocm-gfx1201")
+    fn intel_graphics_alone_does_not_override_automatic_cohere_setup() {
+        let mut engines = SpeechEngines::default();
+        engines.graphics.intel = Some(8 * GIB);
+        assert!(!engines.has_intel_npu());
+        assert!(
+            !engines
+                .suggested_runtime_pack_ids()
+                .iter()
+                .any(|id| id == "speech-openvino")
         );
-        let fingerprint_only = Graphics {
-            adapters: vec!["1002:7550:1043:89:driver".to_owned()],
-            ..Graphics::default()
-        };
-        assert_eq!(runtime_update_id(Compute::Rocm, &fingerprint_only), None);
-    }
-
-    #[test]
-    fn driver_isa_offers_rocm_for_unrecognized_future_product_names() {
-        let graphics = Graphics {
-            available: Some(12 * GIB),
-            amd: Some(12 * GIB),
-            adapter_names: vec!["Unrecognized future Radeon product".to_owned()],
-            amd_architectures: vec!["gfx1201".to_owned()],
-            ..Graphics::default()
-        };
-        let architecture = rocm_architecture(&graphics).unwrap();
-        assert_eq!(architecture, "gfx1201");
-        assert_eq!(
-            runtime_update_id(Compute::Rocm, &graphics).as_deref(),
-            Some("speech-rocm-gfx1201")
-        );
-        assert_eq!(rocm_memory_budget(&graphics), Some(12 * GIB));
-
-        let mismatched = Graphics {
-            amd_architectures: vec!["gfx1100".to_owned()],
-            adapter_names: vec!["AMD Radeon RX 9070 XT".to_owned()],
-            ..graphics
-        };
-        assert_eq!(rocm_memory_budget(&mismatched), None);
-        assert_eq!(runtime_update_id(Compute::Rocm, &mismatched), None);
+        engines.intel_npu_present = true;
+        assert!(engines.has_intel_npu());
     }
 
     #[test]
@@ -1821,7 +1645,7 @@ mod tests {
         };
         assert_eq!(
             automatic_order(&amd, false, false, false, false),
-            [Compute::Vulkan, Compute::Rocm]
+            [Compute::Vulkan]
         );
         let unsupported_amd = Graphics {
             available: Some(12 * GIB),
@@ -1829,12 +1653,10 @@ mod tests {
             adapter_names: vec!["AMD Radeon RX 7900 XTX".to_owned()],
             ..Graphics::default()
         };
-        assert_eq!(rocm_memory_budget(&unsupported_amd), None);
         assert_eq!(
             automatic_order(&unsupported_amd, false, false, false, false),
             [Compute::Vulkan]
         );
-        assert_eq!(rocm_memory_budget(&amd), Some(12 * GIB));
         let nvidia = Graphics {
             available: Some(16 * GIB),
             amd: None,
@@ -1870,7 +1692,7 @@ mod tests {
         );
         assert_eq!(
             automatic_order(&amd, false, false, false, true),
-            [Compute::Vulkan, Compute::Rocm, Compute::OpenVinoGpu]
+            [Compute::Vulkan, Compute::OpenVinoGpu]
         );
         assert_eq!(
             automatic_order(&Graphics::default(), false, true, false, false),
@@ -1880,7 +1702,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn native_dxgi_products_offer_the_matching_rocm_runtime() {
+    fn native_dxgi_products_keep_amd_vulkan_memory_available() {
         if std::env::var_os("SONAFOLIO_REQUIRE_RX9070XT").is_none() {
             return;
         }
@@ -1893,22 +1715,10 @@ mod tests {
             "DXGI product names did not include RX 9070 XT: {:?}",
             hardware.adapter_names
         );
-        let architecture = rocm_architecture(&hardware)
-            .expect("the discovered RX 9070 XT should offer a ROCm runtime");
-        assert_eq!(architecture, "gfx1201");
-        assert_eq!(
-            runtime_update_id(Compute::Rocm, &hardware).as_deref(),
-            Some("speech-rocm-gfx1201")
-        );
-        assert_eq!(rocm_memory_budget(&hardware), hardware.amd);
-        let engines = SpeechEngines {
-            graphics: hardware,
-            ..SpeechEngines::default()
-        };
-        assert!(engines.rocm_runtime_id().is_some());
+        assert!(hardware.available.is_some());
+        assert!(hardware.amd.is_some());
         assert!(
-            !engines
-                .graphics
+            !hardware
                 .adapters
                 .iter()
                 .any(|adapter| adapter.contains("9070")),

@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect::<Vec<_>>();
     let runtime = match (mode, runtime_args.as_slice()) {
         ("cpu", []) => Runtime::WhisperCpp { cpu_only: true },
-        ("vulkan" | "rocm" | "cuda" | "metal", []) => Runtime::WhisperCpp { cpu_only: false },
+        ("vulkan" | "cuda" | "metal", []) => Runtime::WhisperCpp { cpu_only: false },
         ("coreml", []) => Runtime::WhisperCppCoreMl,
         ("openvino-npu", []) => Runtime::WhisperOpenVino {
             device: OpenVinoDevice::Npu,

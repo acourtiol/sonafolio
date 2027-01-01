@@ -98,13 +98,6 @@ const CUDA_RUNTIME: PackageAsset = PackageAsset {
     url: "https://github.com/ggml-org/llama.cpp/releases/download/b13656/cudart-llama-bin-win-cuda-12.4-x64.zip",
     format: ArchiveFormat::Zip,
 };
-const HIP_ASSET: PackageAsset = PackageAsset {
-    filename: "llama-b13656-bin-win-rocm-10.0-x64.zip",
-    bytes: 456_727_642,
-    sha256: "5bf3000db01a3ac264a515e4f8f6a2582272e93ef49613869a9864375628ad2f",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13656/llama-b13656-bin-win-rocm-10.0-x64.zip",
-    format: ArchiveFormat::Zip,
-};
 const MAC_ASSET: PackageAsset = PackageAsset {
     filename: "llama-b13656-bin-macos-arm64.tar.gz",
     bytes: 17_905_493,
@@ -123,7 +116,6 @@ const FFMPEG_ASSET: PackageAsset = PackageAsset {
 const CPU_ASSETS: &[PackageAsset] = &[CPU_ASSET];
 const VULKAN_ASSETS: &[PackageAsset] = &[VULKAN_ASSET];
 const CUDA_ASSETS: &[PackageAsset] = &[CUDA_MAIN, CUDA_RUNTIME];
-const HIP_ASSETS: &[PackageAsset] = &[HIP_ASSET];
 const MAC_ASSETS: &[PackageAsset] = &[MAC_ASSET];
 const FFMPEG_ASSETS: &[PackageAsset] = &[FFMPEG_ASSET];
 const SERVER_EXE: &[&str] = &["llama-server.exe"];
@@ -250,26 +242,6 @@ const LLAMA_LINUX_CUDA: Package = Package {
     layout: Layout::LlamaLinux,
 };
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const LLAMA_LINUX_ROCM_ASSET: PackageAsset = PackageAsset {
-    filename: "llama-b13468-bin-ubuntu-rocm-10.0-x64.tar.gz",
-    bytes: 135_976_676,
-    sha256: "edc8af6129f54553980025ff7c65c05a00298c6328b9cc5c8d794b13c5f66dda",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13468/llama-b13468-bin-ubuntu-rocm-10.0-x64.tar.gz",
-    format: ArchiveFormat::TarGz,
-};
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const LLAMA_LINUX_ROCM: Package = Package {
-    id: "llama-rocm-10.0-b13468-linux",
-    tool: Tool::Assistant,
-    backend: Compute::Rocm,
-    version: "b13468",
-    bytes: LLAMA_LINUX_ROCM_ASSET.bytes,
-    assets: &[LLAMA_LINUX_ROCM_ASSET],
-    executable: "llama-server",
-    executables: SERVER,
-    layout: Layout::LlamaLinux,
-};
 const LLAMA_VULKAN: Package = Package {
     id: "llama-vulkan-b13656",
     tool: Tool::Assistant,
@@ -288,17 +260,6 @@ const LLAMA_CUDA: Package = Package {
     version: LLAMA_VERSION,
     bytes: CUDA_MAIN.bytes + CUDA_RUNTIME.bytes,
     assets: CUDA_ASSETS,
-    executable: "llama-server.exe",
-    executables: SERVER_EXE,
-    layout: Layout::LlamaWindows,
-};
-const LLAMA_ROCM: Package = Package {
-    id: "llama-rocm-b13656",
-    tool: Tool::Assistant,
-    backend: Compute::Rocm,
-    version: LLAMA_VERSION,
-    bytes: HIP_ASSET.bytes,
-    assets: HIP_ASSETS,
     executable: "llama-server.exe",
     executables: SERVER_EXE,
     layout: Layout::LlamaWindows,
@@ -327,16 +288,11 @@ const FFMPEG: Package = Package {
 };
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-static PACKAGES: [&Package; 5] = [&LLAMA_CPU, &LLAMA_VULKAN, &LLAMA_CUDA, &LLAMA_ROCM, &FFMPEG];
+static PACKAGES: [&Package; 4] = [&LLAMA_CPU, &LLAMA_VULKAN, &LLAMA_CUDA, &FFMPEG];
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 static PACKAGES: [&Package; 1] = [&LLAMA_METAL];
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-static PACKAGES: [&Package; 4] = [
-    &LLAMA_LINUX_CPU,
-    &LLAMA_LINUX_VULKAN,
-    &LLAMA_LINUX_CUDA,
-    &LLAMA_LINUX_ROCM,
-];
+static PACKAGES: [&Package; 3] = [&LLAMA_LINUX_CPU, &LLAMA_LINUX_VULKAN, &LLAMA_LINUX_CUDA];
 #[cfg(all(any(windows, target_os = "linux"), target_arch = "aarch64"))]
 static PACKAGES: [&Package; 1] = [&LLAMA_ARM_CPU];
 #[cfg(not(any(
@@ -536,37 +492,33 @@ fn publish_verified_payload(
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-static ALL_PACKAGES: [&Package; 10] = [
+static ALL_PACKAGES: [&Package; 8] = [
     &LLAMA_CPU,
     &LLAMA_VULKAN,
     &LLAMA_CUDA,
-    &LLAMA_ROCM,
     &LLAMA_METAL,
     &FFMPEG,
     &LLAMA_LINUX_CPU,
     &LLAMA_LINUX_VULKAN,
     &LLAMA_LINUX_CUDA,
-    &LLAMA_LINUX_ROCM,
 ];
 #[cfg(not(any(
     all(target_os = "linux", target_arch = "x86_64"),
     all(any(windows, target_os = "linux"), target_arch = "aarch64")
 )))]
-static ALL_PACKAGES: [&Package; 6] = [
+static ALL_PACKAGES: [&Package; 5] = [
     &LLAMA_CPU,
     &LLAMA_VULKAN,
     &LLAMA_CUDA,
-    &LLAMA_ROCM,
     &LLAMA_METAL,
     &FFMPEG,
 ];
 #[cfg(all(any(windows, target_os = "linux"), target_arch = "aarch64"))]
-static ALL_PACKAGES: [&Package; 7] = [
+static ALL_PACKAGES: [&Package; 6] = [
     &LLAMA_ARM_CPU,
     &LLAMA_CPU,
     &LLAMA_VULKAN,
     &LLAMA_CUDA,
-    &LLAMA_ROCM,
     &LLAMA_METAL,
     &FFMPEG,
 ];
@@ -886,16 +838,6 @@ fn zip_output(package: &Package, components: &[String]) -> Option<String> {
                 } else {
                     None
                 }
-            } else if package.backend == Compute::Rocm
-                && components.len() == 3
-                && components[0] == "hipblaslt"
-                && components[1] == "library"
-                && matches!(
-                    Path::new(leaf).extension().and_then(|e| e.to_str()),
-                    Some("co" | "dat" | "hsaco")
-                )
-            {
-                Some(components.join("/"))
             } else {
                 None
             }
@@ -1273,14 +1215,7 @@ fn valid_payload_path(package: &Package, path: &str) -> bool {
                 parts[0].to_ascii_lowercase().ends_with(".dll")
                     || parts[0].eq_ignore_ascii_case("llama-server.exe")
             } else {
-                package.backend == Compute::Rocm
-                    && parts.len() == 3
-                    && parts[0] == "hipblaslt"
-                    && parts[1] == "library"
-                    && matches!(
-                        Path::new(&parts[2]).extension().and_then(|e| e.to_str()),
-                        Some("co" | "dat" | "hsaco")
-                    )
+                false
             }
         }
         Layout::LlamaLinux => {
@@ -1898,7 +1833,6 @@ mod tests {
             (&LLAMA_CPU, "SONAFOLIO_TEST_PACKAGE_LLAMA_CPU"),
             (&LLAMA_VULKAN, "SONAFOLIO_TEST_PACKAGE_LLAMA_VULKAN"),
             (&LLAMA_CUDA, "SONAFOLIO_TEST_PACKAGE_LLAMA_CUDA"),
-            (&LLAMA_ROCM, "SONAFOLIO_TEST_PACKAGE_LLAMA_ROCM"),
             (&LLAMA_METAL, "SONAFOLIO_TEST_PACKAGE_LLAMA_METAL"),
             (&FFMPEG, "SONAFOLIO_TEST_PACKAGE_FFMPEG"),
         ] {

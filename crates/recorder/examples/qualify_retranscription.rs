@@ -32,7 +32,7 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let [mode, engine, weights, fixture] = args.as_slice() else {
         return Err(io::Error::other(
-            "Usage: qualify_retranscription <cpu|metal|coreml|vulkan|rocm|cuda|cohere-metal|cohere-vulkan|cohere-cpu> <whisper or packaged desktop executable> <weights> <notebook or FLAC>",
+            "Usage: qualify_retranscription <cpu|metal|coreml|vulkan|cuda|cohere-metal|cohere-vulkan|cohere-cpu> <whisper or packaged desktop executable> <weights> <notebook or FLAC>",
         ));
     };
     let expected = mode
@@ -59,7 +59,7 @@ fn main() -> io::Result<()> {
         },
         "cpu" => Runtime::WhisperCpp { cpu_only: true },
         "coreml" => Runtime::WhisperCppCoreMl,
-        "metal" | "vulkan" | "rocm" | "cuda" => Runtime::WhisperCpp { cpu_only: false },
+        "metal" | "vulkan" | "cuda" => Runtime::WhisperCpp { cpu_only: false },
         _ => return Err(io::Error::other("Unknown backend")),
     };
     let fixture = Path::new(fixture);

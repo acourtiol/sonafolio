@@ -1,8 +1,6 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod agenda;
-#[cfg(all(windows, target_arch = "x86_64"))]
-mod amd_driver;
 mod app_updates;
 mod appearance;
 mod assistant;
@@ -1840,16 +1838,6 @@ fn main() {
         }
         std::process::exit(1);
     }
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--probe-amd-gpus")) {
-        let names = amd_driver::architectures().unwrap_or_default();
-        println!(
-            "{}",
-            serde_json::to_string(&names).expect("GPU identifiers are strings")
-        );
-        std::process::exit(i32::from(names.is_empty()));
-    }
-
     sonafolio_speakers::set_runtime_locator(runtime_updates::speaker_root);
     sonafolio_app_updates::bootstrap();
     let mut args = std::env::args_os().skip(1);

@@ -182,13 +182,12 @@ pub(super) fn verify(
         #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
         component
             if component == "speech-vulkan"
-                || component.starts_with("speech-rocm-")
                 || (cfg!(target_os = "linux") && component == "speech-cuda") =>
         {
-            let backend = match component {
-                "speech-vulkan" => "vulkan",
-                "speech-cuda" => "cuda",
-                _ => "rocm",
+            let backend = if component == "speech-vulkan" {
+                "vulkan"
+            } else {
+                "cuda"
             };
             let model = local_whisper_model(cancel)?
                 .ok_or_else(|| failure("Install a Whisper model to qualify the GPU runtime."))?;
@@ -293,7 +292,6 @@ pub(super) fn verify(
                     "assistant-opencl" => "opencl",
                     "assistant-hexagon" => "hexagon",
                     "assistant-cuda" => "cuda",
-                    id if id == "assistant-rocm" || id.starts_with("assistant-rocm-") => "rocm",
                     _ => return Err(failure("Unknown assistant backend")),
                 };
                 if !has_backend(&devices, backend) {
@@ -308,11 +306,6 @@ pub(super) fn verify(
             if component == "assistant-opencl" && model.is_none() {
                 return Err(failure(
                     "Install a local assistant model to qualify Adreno.",
-                ));
-            }
-            if component.starts_with("assistant-rocm-") && model.is_none() {
-                return Err(failure(
-                    "Install a local assistant model to qualify the ROCm runtime.",
                 ));
             }
             if let Some((model, expected_hash)) = model {
@@ -334,9 +327,9 @@ pub(super) fn verify(
                 if component == "assistant-opencl" && measured.backend != "opencl" {
                     return Err(failure("The assistant test did not use OpenCL."));
                 }
-                if component.starts_with("assistant-rocm") && measured.backend != "rocm" {
+                if component == "assistant-vulkan" && measured.backend != "vulkan" {
                     return Err(failure(
-                        "The assistant test did not use the requested ROCm GPU.",
+                        "The assistant test did not use the requested Vulkan GPU.",
                     ));
                 }
             }
@@ -396,7 +389,6 @@ fn run(command: &mut Command, cancel: &AtomicBool) -> io::Result<String> {
 fn has_backend(output: &str, backend: &str) -> bool {
     let prefixes: &[&str] = match backend {
         "metal" => &["mtl", "metal"],
-        "rocm" => &["rocm", "hip"],
         "vulkan" => &["vulkan"],
         "opencl" => &["opencl", "gpuopencl"],
         "hexagon" => &["htp"],
@@ -572,7 +564,6 @@ mod tests {
     fn publisher_device_aliases_require_an_enumerated_adapter() {
         for (backend, line) in [
             ("metal", "  MTL0: Apple M4"),
-            ("rocm", "ROCm0: Radeon"),
             ("vulkan", " Vulkan0: Radeon"),
             ("opencl", " OpenCL: Qualcomm Adreno"),
             ("hexagon", " HTP0: Snapdragon"),

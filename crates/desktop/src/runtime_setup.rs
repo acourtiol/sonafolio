@@ -182,8 +182,8 @@ impl Resource {
                     return Ok(path);
                 }
                 if package.tool == Tool::Assistant
-                    && ((cfg!(target_os = "linux") && package.backend != Compute::Cpu)
-                        || (cfg!(windows) && package.backend == Compute::Rocm))
+                    && cfg!(target_os = "linux")
+                    && package.backend != Compute::Cpu
                 {
                     return Err(io::Error::other(
                         "The verified assistant runtime is unavailable.",
@@ -293,14 +293,11 @@ impl Inventory {
             .unwrap_or_else(|error| panic!("Could not inspect local hardware: {error}"));
         system.refresh_memory();
         let available_ram = system.available_memory();
-        // Vulkan is the default GPU candidate on AMD. ROCm remains available and
-        // measured benchmarks can promote it when it performs better.
         let mut acceleration: Vec<_> = [
             Compute::Metal,
             Compute::OpenCl,
             Compute::Cuda,
             Compute::Vulkan,
-            Compute::Rocm,
         ]
         .into_iter()
         .filter_map(|backend| {
@@ -743,7 +740,7 @@ impl LocalSetup {
         // The Windows GPU archives include a CPU backend that accepts `-ngl 0`.
         // Reuse it if a separate CPU executable has not been installed.
         let cpu = self.installed_engine(Compute::Cpu).or_else(|| {
-            [Compute::Cuda, Compute::Vulkan, Compute::Rocm]
+            [Compute::Cuda, Compute::Vulkan]
                 .into_iter()
                 .find_map(|backend| self.installed_engine(backend))
                 .map(|(_, executable)| (Compute::Cpu, executable))
@@ -761,15 +758,12 @@ impl LocalSetup {
             Some((Compute::Automatic, path))
         } else if self.compute != Compute::Automatic {
             self.installed_engine(self.compute).or_else(|| {
-                (matches!(
-                    self.compute,
-                    Compute::Rocm | Compute::Hexagon | Compute::OpenCl
-                ))
-                .then(|| {
-                    self.automatic_engines()
-                        .min_by_key(|(backend, _)| device_priority(*backend))
-                })
-                .flatten()
+                (matches!(self.compute, Compute::Hexagon | Compute::OpenCl))
+                    .then(|| {
+                        self.automatic_engines()
+                            .min_by_key(|(backend, _)| device_priority(*backend))
+                    })
+                    .flatten()
             })
         } else {
             self.automatic_engines()
@@ -1233,14 +1227,6 @@ impl LocalSetup {
                 "engine",
                 &[("value1", (backend_label(backend, locale)).to_string())],
             );
-            let text = if self.compute == Compute::Rocm && backend != Compute::Rocm {
-                locale.message(
-                    "rocm-fallback-in-use",
-                    &[("backend", backend_label(backend, locale).into())],
-                )
-            } else {
-                text
-            };
             panel = panel.child(
                 div()
                     .id("assistant-engine")
@@ -1796,7 +1782,6 @@ fn backend_label(backend: Compute, locale: Language) -> &'static str {
         Compute::Vulkan => locale.text("vulkan-most-gpus"),
         Compute::OpenCl => "Adreno GPU (OpenCL)",
         Compute::Hexagon => "Hexagon NPU",
-        Compute::Rocm => "ROCm (AMD)",
         Compute::Cuda => "CUDA (NVIDIA)",
         Compute::Metal => "Metal (Apple Silicon)",
         Compute::CoreMl => "Core ML",
@@ -1835,10 +1820,6 @@ fn runtime_component_id(package: &runtime_tools::Package) -> Option<String> {
 fn assistant_component_id(backend: Compute) -> Option<String> {
     if backend == Compute::Hexagon {
         return None;
-    }
-    if cfg!(windows) && backend == Compute::Rocm {
-        return crate::speech_engines::detected_rocm_architecture()
-            .map(|arch| format!("assistant-rocm-{arch}"));
     }
     Some(format!("assistant-{}", backend.as_str()))
 }
@@ -2767,7 +2748,7 @@ mod tests {
         let model_path = directory.path().join("model.gguf");
         std::fs::write(&executable, b"runtime").unwrap();
         std::fs::write(&model_path, b"model").unwrap();
-        for backend in [Compute::Cuda, Compute::Vulkan, Compute::Rocm] {
+        for backend in [Compute::Cuda, Compute::Vulkan] {
             let mut setup = LocalSetup::from_preferences(&Preferences::default());
             setup.inventory.available_ram = 24 * GIB;
             setup.inventory.assistant_engines = vec![(backend, executable.clone())];
@@ -2898,9 +2879,8 @@ mod tests {
     fn semantic_search_uses_an_installed_gpu_engine_when_its_budget_fits() {
         let directory = tempfile::tempdir().unwrap();
         let vulkan = directory.path().join("vulkan/llama-server");
-        let rocm = directory.path().join("rocm/llama-server");
         let cpu = directory.path().join("cpu/llama-server");
-        for path in [&vulkan, &rocm, &cpu] {
+        for path in [&vulkan, &cpu] {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, b"runtime").unwrap();
         }
@@ -2911,19 +2891,13 @@ mod tests {
         let mut setup = LocalSetup::from_preferences(&Preferences::default());
         setup.inventory.available_ram = 16 * GIB;
         setup.inventory.embedding_models = vec![(model, weights)];
-        setup.inventory.assistant_engines = vec![
-            (Compute::Cpu, cpu),
-            (Compute::Rocm, rocm.clone()),
-            (Compute::Vulkan, vulkan.clone()),
-        ];
+        setup.inventory.assistant_engines =
+            vec![(Compute::Cpu, cpu), (Compute::Vulkan, vulkan.clone())];
         let budget = model.bytes() + GIB;
-        setup.inventory.acceleration = vec![(Compute::Vulkan, budget), (Compute::Rocm, budget)];
+        setup.inventory.acceleration = vec![(Compute::Vulkan, budget)];
         let config = setup.semantic_configuration().unwrap();
         assert_eq!(config.model, model);
-        assert_eq!(
-            config.accelerators,
-            [(Compute::Vulkan, vulkan), (Compute::Rocm, rocm)]
-        );
+        assert_eq!(config.accelerators, [(Compute::Vulkan, vulkan)]);
         setup.inventory.acceleration = vec![(Compute::Vulkan, budget - 1)];
         let fallback = setup.semantic_configuration().unwrap();
         assert!(fallback.accelerators.is_empty());

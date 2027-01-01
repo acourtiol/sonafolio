@@ -77,21 +77,10 @@ pub fn github_supported_components(platform: RuntimePlatform) -> Vec<&'static st
         "assistant-opencl",
         "speech-opencl",
         "assistant-cuda",
-        "assistant-rocm",
-        "assistant-rocm-gfx1103",
-        "assistant-rocm-gfx1150",
-        "assistant-rocm-gfx1151",
-        "assistant-rocm-gfx1200",
-        "assistant-rocm-gfx1201",
         "speech-cpu",
         "speech-metal",
         "speech-coreml",
         "speech-vulkan",
-        "speech-rocm-gfx1103",
-        "speech-rocm-gfx1150",
-        "speech-rocm-gfx1151",
-        "speech-rocm-gfx1200",
-        "speech-rocm-gfx1201",
         "speech-cuda",
         "assistant-metal",
         "speech-fastflowlm",
@@ -182,7 +171,6 @@ impl RuntimeUpdate {
             progress(InstallProgress::Extracting);
             if index == 1
                 && (self.id == "speech-vulkan"
-                    || self.id.starts_with("speech-rocm-")
                     || (self.id == "speech-cuda" && self.platform == RuntimePlatform::LinuxX86_64))
             {
                 unsloth::extract_ggml(
@@ -287,16 +275,6 @@ impl GithubRuntimeProvider {
         if let AssetPattern::WhisperUnsloth(backend) = spec.assets {
             return unsloth::discover(id, platform, &spec, backend, current_revision, cancelled);
         }
-        if let AssetPattern::LlamaUnslothRocm(architecture, _) = spec.assets {
-            return unsloth::discover_llama(
-                id,
-                platform,
-                &spec,
-                architecture,
-                current_revision,
-                cancelled,
-            );
-        }
         let api = format!(
             "{RELEASE_API}/{}/{}/releases?per_page={}",
             spec.owner,
@@ -304,26 +282,6 @@ impl GithubRuntimeProvider {
             if spec.repo == PACK_REPO { 100 } else { 30 }
         );
         let mut releases: Vec<Release> = get_json(&api, API_MAX, cancelled)?;
-        // The publisher no longer includes Linux ROCm in every nightly. Keep
-        // the pinned build discoverable even after it leaves the releases page.
-        if matches!(spec.assets, AssetPattern::LlamaLinuxGpu("rocm-10.0"))
-            && !releases.iter().any(|r| {
-                let names = spec.assets_for(&r.tag_name);
-                !r.draft
-                    && r.assets
-                        .iter()
-                        .any(|a| names.contains(&a.name) && a.digest.is_some())
-            })
-        {
-            let pinned: Release = get_json(
-                &format!("{RELEASE_API}/ggml-org/llama.cpp/releases/tags/b13468"),
-                API_MAX,
-                cancelled,
-            )?;
-            if pinned.tag_name == "b13468" {
-                releases.push(pinned);
-            }
-        }
         releases.sort_by_key(|r| std::cmp::Reverse(r.id));
         for release in releases {
             check_cancelled(cancelled)?;
@@ -1036,7 +994,6 @@ enum AssetPattern {
     LlamaWindows(&'static str),
     LlamaVulkan,
     LlamaCuda,
-    LlamaUnslothRocm(&'static str, &'static str),
     LlamaMac,
     LlamaLinux(&'static str),
     LlamaLinuxGpu(&'static str),
@@ -1098,10 +1055,6 @@ impl Spec {
                 format!("llama-{tag}-bin-win-cuda-12.4-x64.zip"),
                 "cudart-llama-bin-win-cuda-12.4-x64.zip".to_owned(),
             ],
-            AssetPattern::LlamaUnslothRocm(_, family) => unsloth::llama_revision(tag)
-                .map(|_| format!("app-{tag}-windows-x64-{family}.zip"))
-                .into_iter()
-                .collect(),
             AssetPattern::LlamaMac if Self::llama_revision(tag).is_some() => {
                 vec![format!("llama-{tag}-bin-macos-arm64.tar.gz")]
             }
@@ -1162,7 +1115,6 @@ impl Spec {
                 Self::whisper_revision(tag)
             }
             AssetPattern::WhisperUnsloth(_) => unsloth::revision(tag),
-            AssetPattern::LlamaUnslothRocm(..) => unsloth::llama_revision(tag),
             AssetPattern::VersionedFastFlow | AssetPattern::LinuxFastFlow => {
                 let v = tag.strip_prefix('v').unwrap_or(tag);
                 let mut p = v.split('.');
@@ -1265,41 +1217,10 @@ impl Spec {
     }
 }
 fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
-    if platform == RuntimePlatform::WindowsX86_64
-        && let Some(architecture) = id.strip_prefix("assistant-rocm-")
-    {
-        let (architecture, family) = unsloth::rocm_target(architecture)?;
-        return Some(Spec {
-            owner: "unslothai",
-            repo: "llama.cpp",
-            assets: AssetPattern::LlamaUnslothRocm(architecture, family),
-            entry: EntryPattern::Fixed("llama-server.exe"),
-        });
-    }
-    if platform == RuntimePlatform::WindowsX86_64
-        && let Some(architecture) = id.strip_prefix("speech-rocm-")
-    {
-        return Some(Spec {
-            owner: "unslothai",
-            repo: "whisper.cpp",
-            assets: AssetPattern::WhisperUnsloth(match architecture {
-                "gfx1103" => "rocm-gfx110X",
-                "gfx1150" => "rocm-gfx1150",
-                "gfx1151" => "rocm-gfx1151",
-                "gfx1200" | "gfx1201" => "rocm-gfx120X",
-                _ => return None,
-            }),
-            entry: EntryPattern::Fixed("whisper-server.exe"),
-        });
-    }
     if platform == RuntimePlatform::LinuxX86_64 {
         let accelerator = match id {
             "speech-vulkan" => Some("vulkan"),
             "speech-cuda" => Some("cuda12-portable"),
-            "speech-rocm-gfx1103" => Some("rocm-gfx110X"),
-            "speech-rocm-gfx1150" => Some("rocm-gfx1150"),
-            "speech-rocm-gfx1151" => Some("rocm-gfx1151"),
-            "speech-rocm-gfx1200" | "speech-rocm-gfx1201" => Some("rocm-gfx120X"),
             _ => None,
         };
         if let Some(accelerator) = accelerator {
@@ -1313,7 +1234,6 @@ fn asset_spec(id: &str, platform: RuntimePlatform) -> Option<Spec> {
         let assistant = match id {
             "assistant-vulkan" => Some("vulkan"),
             "assistant-cuda" => Some("cuda-12.8"),
-            "assistant-rocm" => Some("rocm-10.0"),
             _ => None,
         };
         if let Some(assistant) = assistant {
@@ -1703,7 +1623,6 @@ fn validate_update(u: &RuntimeUpdate) -> io::Result<()> {
                     AssetPattern::Hexagon(_)
                         | AssetPattern::MacRuntime(_)
                         | AssetPattern::SpeakerPack(_)
-                        | AssetPattern::LlamaUnslothRocm(..)
                 ) || (a.url.host_str() == Some("github.com")
                     && a.url.path()
                         == format!(
@@ -2821,6 +2740,30 @@ mod tests {
     }
 
     #[test]
+    fn rocm_is_not_a_managed_runtime() {
+        let retired = [
+            "speech-rocm-gfx1103",
+            "speech-rocm-gfx1150",
+            "speech-rocm-gfx1151",
+            "speech-rocm-gfx1200",
+            "speech-rocm-gfx1201",
+            "assistant-rocm",
+            "assistant-rocm-gfx1103",
+            "assistant-rocm-gfx1150",
+            "assistant-rocm-gfx1151",
+            "assistant-rocm-gfx1200",
+            "assistant-rocm-gfx1201",
+        ];
+        for platform in [RuntimePlatform::WindowsX86_64, RuntimePlatform::LinuxX86_64] {
+            let supported = github_supported_components(platform);
+            for id in retired {
+                assert!(!supported.contains(&id));
+                assert!(asset_spec(id, platform).is_none());
+            }
+        }
+    }
+
+    #[test]
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[ignore = "downloads real Linux publisher packages over HTTPS"]
     fn linux_publisher_install_smoke() {
@@ -2833,10 +2776,8 @@ mod tests {
             [
                 "speech-vulkan",
                 "speech-cuda",
-                "speech-rocm-gfx1150",
                 "assistant-vulkan",
                 "assistant-cuda",
-                "assistant-rocm",
                 "speech-fastflowlm",
                 "media-ffmpeg",
             ]

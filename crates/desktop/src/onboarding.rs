@@ -680,7 +680,7 @@ impl Reader {
     pub(super) fn start_onboarding_setup(&mut self, cx: &mut Context<Self>) {
         self.recording.engines.refresh(cx);
         let fastflowlm_recommended = self.recording.engines.supports_amd_fastflowlm_device();
-        let openvino_recommended = self.recording.engines.supports_openvino_hardware();
+        let openvino_recommended = self.recording.engines.has_intel_npu();
         let Some(draft) = &mut self.onboarding else {
             return;
         };
