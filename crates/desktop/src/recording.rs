@@ -134,6 +134,16 @@ pub(super) fn recording_folder_warning(
     ))
 }
 
+fn cohere_device(preference: Compute) -> Option<&'static str> {
+    match preference {
+        Compute::Automatic => Some("auto"),
+        Compute::Cpu => Some("cpu"),
+        Compute::Metal => Some("metal"),
+        Compute::Vulkan => Some("vulkan"),
+        _ => None,
+    }
+}
+
 // Jobs remain registered through notebook publication, even after the
 // worker has been handed to the background executor for joining.
 #[derive(Default)]
@@ -354,6 +364,15 @@ fn quick_scope_allowed(target: RemoteTarget, accepted_system_audio: bool) -> boo
 #[cfg(test)]
 mod quick_start_tests {
     use super::*;
+
+    #[test]
+    fn cohere_respects_automatic_and_explicit_cpu_or_gpu_preferences() {
+        assert_eq!(cohere_device(Compute::Automatic), Some("auto"));
+        assert_eq!(cohere_device(Compute::Cpu), Some("cpu"));
+        assert_eq!(cohere_device(Compute::Metal), Some("metal"));
+        assert_eq!(cohere_device(Compute::Vulkan), Some("vulkan"));
+        assert_eq!(cohere_device(Compute::FastFlowLmNpu), None);
+    }
 
     #[test]
     fn invalid_final_text_does_not_trigger_an_endless_retry() {
@@ -915,16 +934,12 @@ impl RecordingPanel {
         self.configuration_for(locale, self.needs_live_transcription())
     }
     fn cohere_configuration(&self, live: bool) -> Option<Configuration> {
-        if !matches!(
-            self.engines.preference,
-            Compute::Automatic | Compute::Metal | Compute::Vulkan
-        ) {
-            return None;
-        }
+        let device = cohere_device(self.engines.preference)?;
         let (library, model) = self.model_guide.cohere_installed(live)?;
         let language = self.model_guide.language_code();
-        // Keep a qualifying NPU route ahead of a GPU-only candidate.
-        if self.model_guide.stage_choice(live) == ModelChoice::Automatic
+        // Keep an eligible NPU ahead of Cohere only when Automatic is selected.
+        if self.engines.preference == Compute::Automatic
+            && self.model_guide.stage_choice(live) == ModelChoice::Automatic
             && self
                 .model_guide
                 .calibrated_configuration(live)
@@ -960,12 +975,7 @@ impl RecordingPanel {
             fallbacks: vec![],
             runtime: Runtime::Cohere {
                 library,
-                device: if cfg!(target_os = "macos") {
-                    "metal"
-                } else {
-                    "vulkan"
-                }
-                .into(),
+                device: device.into(),
                 nano: live,
                 fallback: Box::new(fallback),
             },

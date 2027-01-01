@@ -183,7 +183,7 @@ pub fn worker() -> io::Result<()> {
         };
         let device = device
             .to_str()
-            .filter(|d| matches!(*d, "metal" | "cpu" | "vulkan"))
+            .filter(|d| supported_requested_device(d))
             .ok_or_else(|| invalid("Unsupported device"))?;
         crate::cohere_install::verify(library.as_ref(), model.as_ref(), nano)?;
         let mut engine = crate::cohere_native::load(library.as_ref(), model.as_ref(), device)?;
@@ -329,7 +329,10 @@ impl Session {
                 }
             })?;
         match session.wait(cancelled, config.timeout.min(Duration::from_secs(120)))? {
-            Reply::Ready(actual) if actual.split(':').next() == Some(device.as_str()) => {
+            Reply::Ready(actual)
+                if reported_device_backend(&actual)
+                    .is_some_and(|backend| device == "auto" || backend == device) =>
+            {
                 session.device = actual;
             }
             _ => return Err(invalid("Invalid Cohere startup response")),
@@ -398,6 +401,20 @@ impl Session {
         self.tx.take();
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+fn supported_requested_device(device: &str) -> bool {
+    matches!(device, "auto" | "metal" | "cpu" | "vulkan")
+}
+
+fn reported_device_backend(device: &str) -> Option<&str> {
+    match device.split_once(':') {
+        Some((backend, name)) => {
+            (supported_requested_device(backend) && backend != "auto" && !name.trim().is_empty())
+                .then_some(backend)
+        }
+        None => (supported_requested_device(device) && device != "auto").then_some(device),
     }
 }
 impl Drop for Session {
@@ -488,6 +505,17 @@ mod tests {
             assert!(!supports_language(language))
         }
     }
+
+    #[test]
+    fn automatic_device_handshake_accepts_only_known_devices_with_names() {
+        assert!(supported_requested_device("auto"));
+        assert_eq!(reported_device_backend("vulkan:GPU0"), Some("vulkan"));
+        assert_eq!(reported_device_backend("cpu:CPU"), Some("cpu"));
+        assert_eq!(reported_device_backend("vulkan"), Some("vulkan"));
+        assert_eq!(reported_device_backend("vulkan:"), None);
+        assert_eq!(reported_device_backend("unknown-backend:GPU"), None);
+        assert_eq!(reported_device_backend("unknown"), None);
+    }
     #[test]
     fn invalid_frames_and_word_times_are_rejected() {
         assert!(frame(&mut &b"1234\n"[..], 4).is_err());
@@ -549,6 +577,24 @@ mod tests {
                 .unwrap();
             assert_eq!(error.kind(), kind);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn automatic_device_reports_the_backend_selected_by_the_worker() {
+        let (_dir, mut config) = helper(
+            r#"echo '{"Ready":"vulkan:GPU0"}'
+exec sleep 30"#,
+            Duration::from_secs(10),
+        );
+        let Runtime::Cohere { device, .. } = &mut config.runtime else {
+            unreachable!();
+        };
+        *device = "auto".into();
+
+        let session = Session::start(&config, &AtomicBool::new(false)).unwrap();
+
+        assert_eq!(session.device(), "vulkan:GPU0");
     }
 
     #[cfg(unix)]
