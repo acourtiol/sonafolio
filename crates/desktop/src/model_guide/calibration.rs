@@ -1620,6 +1620,8 @@ mod tests {
             candidate.configuration.runtime = Runtime::WhisperOpenVino { device };
             candidate.engine.as_mut().unwrap().backend = compute;
             candidate.profile.as_mut().unwrap().backend = device.backend().into();
+            // Windows excludes GPU measurements without a known memory budget.
+            candidate.hardware.gpu_budget = Some(8 * 1024 * 1024 * 1024);
             candidate
         };
         let bench = Benchmarks {
