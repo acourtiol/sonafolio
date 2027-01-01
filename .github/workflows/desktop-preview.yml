@@ -111,8 +111,8 @@ jobs:
           image=$(docker image inspect --format '{{.Id}}' ubuntu:24.04)
           echo "SONAFOLIO_LINUX_BUILD_IMAGE=$image" >> "$GITHUB_ENV"
       - run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
       - if: runner.os == 'macOS'
         name: Target Apple Silicon macOS 15 and later
         run: |
@@ -139,16 +139,16 @@ jobs:
             target/release/deps
           cache-workspace-crates: 'false'
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-      - if: runner.os == 'Linux' && runner.arch == 'X64' && (github.event_name == 'pull_request' || env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true')
+      - if: runner.os == 'Linux' && runner.arch == 'X64' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true')
         name: Check formatting and Clippy
         run: |
-          rustup component add --toolchain stable rustfmt clippy
-          cargo +stable fmt --all -- --check
-          cargo +stable clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo +stable test --locked --workspace
+          rustup component add --toolchain 1.101.0 rustfmt clippy
+          cargo +1.101.0 fmt --all -- --check
+          cargo +1.101.0 clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo +1.101.0 test --locked --workspace
       - run: python -c "import shutil; shutil.rmtree('target/debug')"
       - if: runner.os != 'Linux'
-        run: cargo +stable build --locked --release -p sonafolio-desktop -p sonafolio-speakers
+        run: cargo +1.101.0 build --locked --release -p sonafolio-desktop -p sonafolio-speakers
         env:
           SONAFOLIO_GOOGLE_PICKER_KEY: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_PICKER_KEY || '' }}
           SONAFOLIO_GOOGLE_CLIENT_ID: ${{ env.SONAFOLIO_VERIFY_GOOGLE_OAUTH == 'true' && secrets.SONAFOLIO_GOOGLE_CLIENT_ID || '' }}
@@ -168,7 +168,7 @@ jobs:
         shell: pwsh
         run: |
           $arch = $env:RUNNER_ARCH.ToLowerInvariant()
-          if ($arch -eq 'arm64' -and (rustc +stable -vV) -notcontains 'host: aarch64-pc-windows-msvc') {
+          if ($arch -eq 'arm64' -and (rustc +1.101.0 -vV) -notcontains 'host: aarch64-pc-windows-msvc') {
             throw 'Windows ARM64 requires the native ARM64 toolchain.'
           }
           python packaging/build-speakers.py --platform "windows-$arch" --output target/release/runtimes/speakers

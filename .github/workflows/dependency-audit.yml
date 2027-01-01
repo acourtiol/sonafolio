@@ -33,18 +33,18 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libvulkan1 libgomp1
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install 1.101.0 --profile minimal
       - if: matrix.check == 'publishers'
-        run: cargo +stable test --locked -p sonafolio-app-updates linux_publisher_install_smoke -- --ignored --nocapture
+        run: cargo +1.101.0 test --locked -p sonafolio-app-updates linux_publisher_install_smoke -- --ignored --nocapture
         env:
           SONAFOLIO_RUNTIME_RESOLVER_TOKEN: ${{ github.token }}
           SONAFOLIO_TEST_LINUX_RUNTIMES: speech-vulkan,speech-cuda,speech-rocm-gfx1150,assistant-vulkan,assistant-cuda,assistant-rocm,media-ffmpeg
       - if: matrix.check == 'openvino'
-        run: cargo +stable test --locked -p sonafolio-app-updates online_qualify_linux_openvino_package -- --ignored --nocapture
+        run: cargo +1.101.0 test --locked -p sonafolio-app-updates online_qualify_linux_openvino_package -- --ignored --nocapture
       - if: matrix.check == 'fastflowlm'
         run: |
-          cargo +stable test --locked -p sonafolio-app-updates linux_publisher_install_smoke -- --ignored --nocapture
-          cargo +stable test --locked -p sonafolio-speech stages_the_real_pinned_publisher_archive_when_supplied -- --nocapture
+          cargo +1.101.0 test --locked -p sonafolio-app-updates linux_publisher_install_smoke -- --ignored --nocapture
+          cargo +1.101.0 test --locked -p sonafolio-speech stages_the_real_pinned_publisher_archive_when_supplied -- --nocapture
         env:
           SONAFOLIO_RUNTIME_RESOLVER_TOKEN: ${{ github.token }}
           SONAFOLIO_TEST_LINUX_RUNTIMES: speech-fastflowlm
@@ -56,7 +56,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal
-      - run: cargo +stable test --locked -p sonafolio-speech --lib stages_the_real_pinned_publisher_archive_when_supplied -- --nocapture
+      - run: rustup toolchain install 1.101.0 --profile minimal
+      - run: cargo +1.101.0 test --locked -p sonafolio-speech --lib stages_the_real_pinned_publisher_archive_when_supplied -- --nocapture
         env:
           SONAFOLIO_TEST_FASTFLOWLM_PUBLISHER: '1'
