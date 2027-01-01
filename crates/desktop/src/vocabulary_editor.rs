@@ -158,7 +158,7 @@ impl VocabularyEditor {
         inputs = if self.corrections {
             inputs
                 .child(field(&self.heard))
-                .child("→")
+                .child(t.text("correction-link"))
                 .child(field(&self.replace))
         } else {
             inputs.child(field(&self.term))
@@ -204,7 +204,7 @@ impl VocabularyEditor {
                 list = list.child(
                     row()
                         .child(cell(heard))
-                        .child("→")
+                        .child(t.text("correction-link"))
                         .child(cell(replace))
                         .child(
                             crate::secondary_button(
@@ -220,8 +220,9 @@ impl VocabularyEditor {
                                 cx,
                             )
                             .accessibility_label(format!(
-                                "{} {heard} → {replace}",
-                                t.text("remove")
+                                "{} {heard} {} {replace}",
+                                t.text("remove"),
+                                t.text("correction-link")
                             )),
                         ),
                 );

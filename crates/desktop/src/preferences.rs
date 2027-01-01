@@ -9,7 +9,7 @@ use sonafolio_notebook::{
 };
 use sonafolio_recorder::{AudioRetention, LocalIdentity};
 use sonafolio_speech::{
-    catalog::{AssistantModel, EmbeddingModel, LanguagePreference, ModelChoice, Priority},
+    catalog::{AssistantModel, LanguagePreference, ModelChoice, Priority},
     managed_runtime::Compute,
 };
 use std::{
@@ -50,12 +50,11 @@ pub(super) struct Preferences {
     pub reminders: super::reminders::Settings,
     pub automatic_speakers: Option<bool>,
     pub speech: RuntimeFiles,
-    pub mlx_speech: Option<RuntimeFiles>,
     pub speech_choice: Option<ModelChoice>,
+    pub final_speech_choice: Option<ModelChoice>,
     pub speech_language: LanguagePreference,
     pub speech_priority: Priority,
     pub speech_models_dir: Option<PathBuf>,
-    pub use_mlx: bool,
     pub cpu_only: bool,
     pub speech_compute: Option<Compute>,
     pub ffmpeg: Option<PathBuf>,
@@ -64,8 +63,6 @@ pub(super) struct Preferences {
     pub assistant_compute: Option<Compute>,
     pub assistant_model: Option<AssistantModel>,
     pub assistant_priority: Priority,
-    #[serde(rename = "summaryModel", skip_serializing)]
-    pub legacy_summary_model: super::runtime_setup::LegacySummaryModel,
     pub semantic_search: SemanticPreferences,
     pub summary_language: Option<String>,
     pub export: ExportOptions,
@@ -80,15 +77,11 @@ pub(super) struct Preferences {
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct SemanticPreferences {
     pub enabled: bool,
-    pub model: Option<EmbeddingModel>,
 }
 
 impl Default for SemanticPreferences {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            model: None,
-        }
+        Self { enabled: true }
     }
 }
 
@@ -189,6 +182,23 @@ impl Reader {
 mod tests {
     use super::*;
     use crate::{assistant::AssistantPanel, recording::RecordingPanel};
+
+    #[test]
+    fn serialized_independent_choices_round_trip() {
+        let preferences = Preferences {
+            speech_choice: Some(ModelChoice::Family(
+                sonafolio_speech::catalog::Family::Turbo,
+            )),
+            final_speech_choice: Some(ModelChoice::Family(
+                sonafolio_speech::catalog::Family::Small,
+            )),
+            ..Preferences::default()
+        };
+        let value = serde_json::to_value(&preferences).unwrap();
+        let decoded: Preferences = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.speech_choice, preferences.speech_choice);
+        assert_eq!(decoded.final_speech_choice, preferences.final_speech_choice);
+    }
 
     #[test]
     fn refinement_defaults_on_but_respects_a_saved_opt_out() {

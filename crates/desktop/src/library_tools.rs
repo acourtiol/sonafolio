@@ -375,9 +375,7 @@ impl Reader {
                     .id("exact-search-heading")
                     .role(Role::Heading)
                     .aria_level(3)
-                    .text_size(gpui::px(16.))
-                    .line_height(gpui::px(22.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .map(crate::typography::group)
                     .child(language(cx).text("exact-matches")),
             );
         }
@@ -445,9 +443,7 @@ impl Reader {
                     .id("related-search-heading")
                     .role(Role::Heading)
                     .aria_level(3)
-                    .text_size(gpui::px(16.))
-                    .line_height(gpui::px(22.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .map(crate::typography::group)
                     .aria_label(heading)
                     .child(heading),
             );

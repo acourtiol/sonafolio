@@ -144,7 +144,11 @@ impl FollowUp {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_lg().child(meeting.title.clone()))
+                    .child(
+                        div()
+                            .map(crate::typography::group)
+                            .child(meeting.title.clone()),
+                    )
                     .child(
                         div()
                             .text_xs()
@@ -244,9 +248,7 @@ impl FollowUp {
                     .id("follow-up-review-heading")
                     .role(gpui::Role::Heading)
                     .aria_level(3)
-                    .text_size(gpui::px(16.))
-                    .line_height(gpui::px(22.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .map(crate::typography::group)
                     .aria_label(heading)
                     .child(heading),
             );
@@ -260,7 +262,11 @@ impl FollowUp {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().text_lg().child(clip_data.title().to_owned()))
+                        .child(
+                            div()
+                                .map(crate::typography::group)
+                                .child(clip_data.title().to_owned()),
+                        )
                         .child(
                             div()
                                 .text_xs()

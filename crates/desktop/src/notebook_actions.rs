@@ -705,7 +705,10 @@ impl Reader {
         let Some((version, row)) = self.editable_row() else {
             return;
         };
-        let Some((_, proposed)) = self.transcript_tools.spelling_suggestion(&row) else {
+        let Some((_, proposed)) = self
+            .transcript_tools
+            .spelling_suggestion(&row, language(cx))
+        else {
             return;
         };
         let input = new_input(cx, language(cx).text("transcript-text").into(), proposed);

@@ -300,7 +300,11 @@ impl Reader {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_sm().child(locale.text("reminders-while-open")))
+            .child(
+                div()
+                    .map(crate::typography::section)
+                    .child(locale.text("reminders-while-open")),
+            )
             .child(row)
             .into_any_element()
     }
@@ -316,6 +320,7 @@ impl Render for ReminderPopup {
         let palette = colors(cx);
         div()
             .id("reminder-popup")
+            .map(crate::typography::body)
             .role(Role::Status)
             .size_full()
             .flex()

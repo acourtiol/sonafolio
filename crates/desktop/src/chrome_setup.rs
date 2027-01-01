@@ -30,12 +30,7 @@ impl Reader {
             .gap_2()
             .child(
                 crate::controls::action_row()
-                    .child(
-                        div()
-                            .text_size(gpui::px(16.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
+                    .child(div().map(crate::typography::group).child(title))
                     .child(crate::controls::help(
                         "chrome-capture-help",
                         locale.text("optional-capture-only-the-meet-or-teams"),

@@ -1,5 +1,5 @@
 use super::*;
-use crate::workspace::{self, DISPLAY, action, glyph, icon};
+use crate::workspace::{self, action, glyph, icon};
 use chrono::{Datelike, NaiveDate};
 use gpui::FontWeight;
 
@@ -97,7 +97,7 @@ impl Reader {
                 .items_center()
                 .bg(peach)
                 .text_color(ink)
-                .font_weight(FontWeight::SEMIBOLD)
+                .map(crate::typography::control)
                 .hover(|s| s.bg(p.accent_hover))
                 .focus_visible(|s| s.border_2().border_color(cream))
                 .child(glyph(icon!("record"), 17., ink))
@@ -164,19 +164,13 @@ impl Reader {
                         .flex_col()
                         .items_start()
                         .gap_3()
-                        .child(
-                            div()
-                                .font_family(DISPLAY)
-                                .text_size(px(if narrow { 22. } else { 24. }))
-                                .line_height(px(if narrow { 28. } else { 32. }))
-                                .child(if live {
-                                    l.text("meeting-in-progress").to_owned()
-                                } else {
-                                    due.map(|event| event.title.clone())
-                                        .filter(|title| !title.trim().is_empty())
-                                        .unwrap_or_else(|| l.text("new-meeting").to_owned())
-                                }),
-                        )
+                        .child(div().map(crate::typography::section).child(if live {
+                            l.text("meeting-in-progress").to_owned()
+                        } else {
+                            due.map(|event| event.title.clone())
+                                .filter(|title| !title.trim().is_empty())
+                                .unwrap_or_else(|| l.text("new-meeting").to_owned())
+                        }))
                         .child(controls)
                         .when(due.is_some(), |hero| {
                             hero.child(div().text_sm().text_color(cream).child(
@@ -218,6 +212,7 @@ impl Reader {
                     .child(hero)
                     .children(self.today_agenda(cx))
                     .children(self.render_setup_progress(cx))
+                    .children(self.setup_audio_check(cx))
                     .child(
                         div()
                             .mt_2()
@@ -227,8 +222,7 @@ impl Reader {
                             .justify_between()
                             .child(
                                 div()
-                                    .font_family(DISPLAY)
-                                    .text_size(px(27.))
+                                    .map(crate::typography::section)
                                     .child(l.text("recent-meetings")),
                             )
                             .child(button(
@@ -299,8 +293,7 @@ impl Reader {
                         .font_weight(FontWeight::MEDIUM)
                         .child(item.title.clone()),
                 )
-                .child(crate::controls::metadata(details, cx))
-                .child(glyph(icon!("arrow"), 15., p.muted)),
+                .child(crate::controls::metadata(details, cx)),
             );
         }
         if count == 0 && !self.loading {
@@ -311,11 +304,7 @@ impl Reader {
                     .flex_col()
                     .items_start()
                     .gap_3()
-                    .p_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.surface)
+                    .py_2()
                     .child(
                         div()
                             .text_color(p.muted)

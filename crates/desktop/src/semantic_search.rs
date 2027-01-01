@@ -396,7 +396,6 @@ fn cpu_session(config: &Configuration, cancel: &AtomicBool) -> Result<Session, S
     Session::start(
         &config.cpu_executable,
         &config.weights,
-        config.model.into(),
         config.model.dimensions(),
         cancel,
     )
@@ -429,7 +428,6 @@ fn accelerated_session(
     let mut session = Session::start_with_gpu_offload(
         executable,
         &config.weights,
-        config.model.into(),
         config.model.dimensions(),
         backend,
         cancel,

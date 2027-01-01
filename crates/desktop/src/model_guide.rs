@@ -1,8 +1,6 @@
 pub(crate) mod calibration;
 
-pub(super) use calibration::{
-    fastflowlm_configuration, parakeet_configuration, whisper_configuration,
-};
+pub(super) use calibration::{fastflowlm_configuration, whisper_configuration};
 
 use super::{
     Reader, button,
@@ -34,12 +32,14 @@ use std::{
 
 struct Scan {
     hardware: HardwareBudget,
+    // Downloads are a durable choice. A running call still needs headroom.
+    setup_hardware: HardwareBudget,
+    cohere_qualified: bool,
     below_speech_floor: bool,
     device_label: String,
     models: Vec<ModelCandidate>,
     installed_families: Vec<Family>,
     downloads: Vec<ModelCandidate>,
-    parakeet_runtime: Option<(PathBuf, PathBuf)>,
     benchmarks: calibration::Benchmarks,
 }
 
@@ -50,17 +50,22 @@ struct Download {
     cancelled: AtomicBool,
 }
 
+type DownloadSelection = (ModelChoice, bool);
+
 #[derive(Default)]
 pub(super) struct ModelGuide {
     pub choice: ModelChoice,
+    pub(super) final_choice: ModelChoice,
     language: LanguagePreference,
     priority: Priority,
     directory: Option<PathBuf>,
     scan: Option<Scan>,
     scan_id: u64,
+    cohere_plan: Option<sonafolio_speech::cohere_install::InstallPlan>,
+    cohere_plan_pending: bool,
     manual: bool,
     download: Option<Arc<Download>>,
-    failed_download: Option<(ModelCandidate, Option<ModelChoice>, String)>,
+    failed_download: Option<(ModelCandidate, Option<DownloadSelection>, String)>,
     calibration: calibration::CalibrationUi,
     onboarding_downloads: VecDeque<ModelCandidate>,
 }
@@ -70,49 +75,31 @@ impl Scan {
         directory: Option<&Path>,
         compute: Compute,
         compute_preference: Compute,
-        allow_parakeet: bool,
         calibration_inputs: calibration::Inputs,
         language: LanguagePreference,
     ) -> Self {
-        let mlx = calibration_inputs.mlx;
         let mut system = sysinfo::System::new_all()
             .unwrap_or_else(|error| panic!("Could not inspect local hardware: {error}"));
         system.refresh_memory();
         let available_ram = system.available_memory();
         let below_speech_floor = below_speech_floor(system.total_memory());
-        let mut models = directory.map_or_else(Vec::new, |path| installed_models(path, mlx));
+        let mut models = directory.map_or_else(Vec::new, installed_models);
         let installed_families = models.iter().map(|model| model.family).collect();
+        let mut downloads = directory
+            .filter(|path| path.is_absolute())
+            .map_or_else(Vec::new, catalog_models);
         let openvino_only = matches!(
             compute_preference,
             Compute::OpenVinoNpu | Compute::OpenVinoGpu
         );
         if openvino_only {
             models.retain(|model| {
-                matches!(
-                    model.family,
-                    Family::Base | Family::BaseEnglish | Family::Small | Family::SmallEnglish
-                ) && sonafolio_speech::openvino::model_is_installed(&model.path)
+                model.family.openvino_name().is_some()
+                    && sonafolio_speech::openvino::model_is_installed(&model.path)
             });
         }
-        let parakeet_runtime = if allow_parakeet {
-            sonafolio_speakers::local_helper_paths().ok()
-        } else {
-            None
-        };
-        let mut downloads = directory
-            .filter(|path| !mlx && path.is_absolute())
-            .map_or_else(Vec::new, catalog_models);
         if openvino_only {
-            downloads.retain(|model| {
-                matches!(
-                    model.family,
-                    Family::Base | Family::BaseEnglish | Family::Small | Family::SmallEnglish
-                )
-            });
-        }
-        if parakeet_runtime.is_none() {
-            models.retain(|model| model.family != Family::Parakeet);
-            downloads.retain(|model| model.family != Family::Parakeet);
+            downloads.retain(|model| model.family.openvino_name().is_some());
         }
         if openvino_only {
             downloads.retain(|model| !sonafolio_speech::openvino::model_is_installed(&model.path));
@@ -133,6 +120,11 @@ impl Scan {
             gpu_budget: graphics_memory(available_ram, budget_backend),
             cpu_threads: std::thread::available_parallelism().map_or(1, usize::from),
         };
+        let setup_hardware = HardwareBudget {
+            available_ram: system.total_memory(),
+            gpu_budget: graphics_memory(system.total_memory(), budget_backend),
+            ..hardware
+        };
         let device = calibration::device_identity(
             &mut system,
             hardware.cpu_threads,
@@ -149,19 +141,23 @@ impl Scan {
         let benchmarks = calibration::Benchmarks::discover(
             &models,
             calibration_inputs,
-            parakeet_runtime.as_ref(),
             device,
             hardware,
             language,
         );
         Self {
             hardware,
+            setup_hardware,
+            cohere_qualified: cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                && system
+                    .cpus()
+                    .first()
+                    .is_some_and(|cpu| qualified_cohere(cpu.brand(), system.total_memory())),
             below_speech_floor,
             device_label,
             models,
             installed_families,
             downloads,
-            parakeet_runtime,
             benchmarks,
         }
     }
@@ -185,34 +181,110 @@ fn below_speech_floor(total_ram: u64) -> bool {
         .is_none()
 }
 
+// A newly tested platform must be added explicitly. RAM at launch only
+// affects whether a particular inference can run safely.
+fn cohere_target(
+    choice: ModelChoice,
+    language: LanguagePreference,
+    live: bool,
+    qualified: bool,
+) -> bool {
+    let supported = language
+        .code()
+        .map_or(!live, sonafolio_speech::cohere::supports_language);
+    supported
+        && match choice {
+            ModelChoice::Automatic => qualified,
+            ModelChoice::Cohere => true,
+            _ => false,
+        }
+}
+
+fn qualified_cohere(cpu: &str, total: u64) -> bool {
+    let minimum_gib = match cpu {
+        "Apple M4" => 16,
+        "Apple M5" => 24,
+        _ => return false,
+    };
+    total >= minimum_gib * 1024 * 1024 * 1024
+}
+
 impl ModelGuide {
+    pub(super) fn invalidate_cohere_plan(&mut self) {
+        sonafolio_speech::cohere_install::InstallPlan::invalidate_cache();
+        self.cohere_plan = None;
+    }
+
+    pub(super) fn record_cohere_install(&mut self, nano: bool) {
+        if let Some(plan) = &mut self.cohere_plan {
+            plan.record_install(nano);
+        }
+    }
+
+    pub(super) fn cohere_download_bytes(&self, live: bool, include_engine: bool) -> u64 {
+        self.cohere_plan.as_ref().map_or_else(
+            || sonafolio_speech::cohere_install::maximum_download_bytes(live, include_engine),
+            |plan| {
+                plan.model_bytes(live).saturating_add(if include_engine {
+                    plan.engine_bytes()
+                } else {
+                    0
+                })
+            },
+        )
+    }
+
+    pub(super) fn wants_cohere(&self, live: bool, language: LanguagePreference) -> bool {
+        sonafolio_speech::cohere_install::available()
+            && cohere_target(
+                self.stage_choice(live),
+                language,
+                live,
+                self.scan.as_ref().is_some_and(|scan| scan.cohere_qualified),
+            )
+    }
+
+    pub(super) fn cohere_installed(&self, live: bool) -> Option<(PathBuf, PathBuf)> {
+        if !self.wants_cohere(live, self.language) {
+            return None;
+        }
+        if self
+            .cohere_plan
+            .as_ref()
+            .is_some_and(|plan| plan.bytes(live) > 0)
+        {
+            return None;
+        }
+        sonafolio_speech::cohere_install::paths(&default_models()?, live).ok()
+    }
+
+    pub(super) fn stage_choice(&self, live: bool) -> ModelChoice {
+        if live || self.choice == ModelChoice::AudioOnly {
+            self.choice
+        } else {
+            self.final_choice
+        }
+    }
+
     pub fn from_preferences(preferences: &Preferences, model: Option<&Path>) -> Self {
         let choice = preferences.speech_choice.unwrap_or_else(|| {
             model.map_or(ModelChoice::Automatic, |path| {
                 model_family(path).map_or(ModelChoice::Custom, ModelChoice::Family)
             })
         });
+        let language = preferences.speech_language;
         let choice = match choice {
-            ModelChoice::Family(family) if !family.supports(preferences.speech_language) => {
-                if preferences.speech_choice.is_none()
-                    && preferences.speech_language == LanguagePreference::Detect
-                    && family != Family::Parakeet
-                {
-                    ModelChoice::Family(family)
-                } else {
-                    ModelChoice::Automatic
-                }
-            }
-            _ => choice,
+            ModelChoice::Family(family) if !family.supports(language) => ModelChoice::Automatic,
+            other => other,
         };
-        let language = match choice {
-            ModelChoice::Family(family) if !family.supports(preferences.speech_language) => {
-                LanguagePreference::ENGLISH
-            }
-            _ => preferences.speech_language,
+        let final_choice = match preferences.final_speech_choice.unwrap_or(choice) {
+            ModelChoice::Family(family) if !family.supports(language) => ModelChoice::Automatic,
+            ModelChoice::AudioOnly => ModelChoice::Automatic,
+            other => other,
         };
         Self {
             choice,
+            final_choice,
             language,
             priority: preferences.speech_priority,
             directory: preferences.speech_models_dir.clone(),
@@ -222,6 +294,7 @@ impl ModelGuide {
 
     pub fn save_to(&self, preferences: &mut Preferences) {
         preferences.speech_choice = Some(self.choice);
+        preferences.final_speech_choice = Some(self.final_choice);
         preferences.speech_language = self.language;
         preferences.speech_priority = self.priority;
         preferences.speech_models_dir = self.directory.clone();
@@ -229,6 +302,47 @@ impl ModelGuide {
 
     pub fn language_code(&self) -> Option<String> {
         self.language.code().map(str::to_owned)
+    }
+
+    pub(super) fn offers_speech(&self, family: Family) -> bool {
+        self.scan.as_ref().is_none_or(|scan| {
+            scan.installed_families.contains(&family)
+                || scan.downloads.iter().any(|model| model.family == family)
+        })
+    }
+
+    fn cohere_backup_download(&self) -> Option<&ModelCandidate> {
+        let scan = self.scan.as_ref()?;
+        if scan
+            .models
+            .iter()
+            .any(|m| m.family == Family::Turbo && m.path.is_file())
+        {
+            return None;
+        }
+        choose_model(
+            &scan.downloads,
+            Some(Family::Turbo),
+            self.model_preferences(),
+            scan.setup_hardware,
+        )
+    }
+
+    fn queue_cohere_backup(&mut self) {
+        if self
+            .download
+            .as_ref()
+            .is_some_and(|job| job.family == Family::Turbo)
+            || self
+                .onboarding_downloads
+                .iter()
+                .any(|m| m.family == Family::Turbo)
+        {
+            return;
+        }
+        if let Some(model) = self.cohere_backup_download().cloned() {
+            self.onboarding_downloads.push_back(model);
+        }
     }
 
     pub fn turbo_fallback(&self) -> Option<PathBuf> {
@@ -244,10 +358,12 @@ impl ModelGuide {
     ) {
         self.language = language;
         self.priority = priority;
-        if let ModelChoice::Family(family) = self.choice
-            && !family.supports(language)
-        {
-            self.choice = ModelChoice::Automatic;
+        for choice in [&mut self.choice, &mut self.final_choice] {
+            if let ModelChoice::Family(family) = *choice
+                && !family.supports(language)
+            {
+                *choice = ModelChoice::Automatic;
+            }
         }
     }
 
@@ -268,7 +384,7 @@ impl ModelGuide {
     }
 
     fn selected(&self, family: Option<Family>, live: bool) -> Option<&ModelCandidate> {
-        if family.is_none() && self.choice == ModelChoice::Automatic {
+        if family.is_none() && self.stage_choice(live) == ModelChoice::Automatic {
             let scan = self.scan.as_ref()?;
             if let Some(target) = self
                 .measured_choice(live)
@@ -284,8 +400,8 @@ impl ModelGuide {
     }
 
     fn measured_choice(&self, live: bool) -> Option<&calibration::Target> {
-        let family = match self.choice {
-            ModelChoice::Automatic => None,
+        let family = match self.stage_choice(live) {
+            ModelChoice::Automatic | ModelChoice::Cohere => None,
             ModelChoice::Family(family) => Some(family),
             ModelChoice::Custom | ModelChoice::AudioOnly => return None,
         };
@@ -346,11 +462,16 @@ impl ModelGuide {
             scan.benchmarks
                 .may_try_automatic_model(model, self.language, live)
         });
-        estimated_candidate(candidates, self.model_preferences(), scan.hardware, live)
+        let hardware = if include_downloads {
+            scan.setup_hardware
+        } else {
+            scan.hardware
+        };
+        estimated_candidate(candidates, self.model_preferences(), hardware, live)
     }
 
     pub(super) fn allows_engine(&self, model: &Path, engine: &Engine, live: bool) -> bool {
-        self.choice != ModelChoice::Automatic
+        self.stage_choice(live) != ModelChoice::Automatic
             || self.scan.as_ref().is_none_or(|scan| {
                 !scan
                     .benchmarks
@@ -385,13 +506,15 @@ impl ModelGuide {
         self.scan.is_some()
     }
 
+    pub(super) fn setup_plan_ready(&self) -> bool {
+        self.scan_ready() && !self.cohere_plan_pending
+    }
+
     pub(super) fn has_managed_whisper(&self, directory: &Path) -> bool {
         self.scan.as_ref().is_some_and(|scan| {
-            scan.models.iter().any(|model| {
-                model.family != Family::Parakeet
-                    && model.download_bytes().is_some()
-                    && model.path.starts_with(directory)
-            })
+            scan.models
+                .iter()
+                .any(|model| model.download_bytes().is_some() && model.path.starts_with(directory))
         })
     }
 
@@ -414,14 +537,14 @@ impl ModelGuide {
         cx: &Context<Reader>,
     ) -> Option<impl IntoElement> {
         let warning = self.scan.as_ref().and_then(|scan| {
-            if self.choice == ModelChoice::AudioOnly {
+            if self.stage_choice(check_live) == ModelChoice::AudioOnly {
                 return None;
             }
             if scan.below_speech_floor {
                 Some("local-hardware-memory-warning")
             } else {
                 scan.benchmarks
-                    .hardware_shortfall(self.choice, self.language, check_live)
+                    .hardware_shortfall(self.stage_choice(check_live), self.language, check_live)
                     .map(|shortfall| match shortfall {
                         calibration::HardwareShortfall::Memory => "local-tested-memory-warning",
                         calibration::HardwareShortfall::Live => "local-live-performance-warning",
@@ -447,34 +570,69 @@ impl ModelGuide {
         refine: bool,
         accelerator: Option<SpeechAccelerator>,
     ) -> ([Option<ModelCandidate>; 2], Vec<ModelCandidate>) {
-        let prior = (self.language, self.priority, self.choice);
+        let prior = (self.language, self.priority, self.choice, self.final_choice);
         self.set_initial_preferences(language, priority);
-        let mut stages = self.onboarding_stages();
+        let mut stages = self.onboarding_stages(accelerator);
         if !refine {
             stages[1] = None;
         }
         let downloads = self.onboarding_download_models(&stages, accelerator);
-        (self.language, self.priority, self.choice) = prior;
+        (self.language, self.priority, self.choice, self.final_choice) = prior;
         (stages, downloads)
     }
 
-    pub(super) fn onboarding_stages(&self) -> [Option<ModelCandidate>; 2] {
-        let final_target = self.scan.as_ref().and_then(|scan| {
-            estimated_candidate(
-                scan.models.iter().chain(&scan.downloads).filter(|m| {
-                    scan.benchmarks
-                        .may_try_automatic_model(m, self.language, false)
-                }),
-                ModelPreferences {
-                    priority: Priority::Detail,
-                    ..self.model_preferences()
-                },
-                scan.hardware,
-                false,
-            )
-            .cloned()
-        });
-        [self.automatic_candidate(true, true), final_target]
+    pub(super) fn onboarding_stages(
+        &self,
+        accelerator: Option<SpeechAccelerator>,
+    ) -> [Option<ModelCandidate>; 2] {
+        [true, false].map(|live| match self.stage_choice(live) {
+            ModelChoice::Automatic | ModelChoice::Cohere
+                if accelerator == Some(SpeechAccelerator::OpenVino) =>
+            {
+                let scan = self.scan.as_ref()?;
+                choose_model(
+                    scan.models
+                        .iter()
+                        .chain(&scan.downloads)
+                        .filter(|model| model.family.openvino_name().is_some()),
+                    None,
+                    self.model_preferences(),
+                    scan.setup_hardware,
+                )
+                .cloned()
+                .or_else(|| self.automatic_candidate(live, true))
+            }
+            choice
+                if matches!(choice, ModelChoice::Automatic | ModelChoice::Cohere)
+                    && self.wants_cohere(live, self.language) =>
+            {
+                self.scan
+                    .as_ref()
+                    .and_then(|scan| {
+                        choose_model(
+                            &scan.models,
+                            Some(Family::Turbo),
+                            self.model_preferences(),
+                            scan.setup_hardware,
+                        )
+                    })
+                    .or_else(|| self.cohere_backup_download())
+                    .cloned()
+                    .or_else(|| self.automatic_candidate(live, true))
+            }
+            ModelChoice::Automatic | ModelChoice::Cohere => self.automatic_candidate(live, true),
+            ModelChoice::Family(family)
+                if accelerator == Some(SpeechAccelerator::OpenVino)
+                    && family.openvino_name().is_none() =>
+            {
+                None
+            }
+            ModelChoice::Family(family) => self
+                .selected(Some(family), live)
+                .or_else(|| self.library_offer(family))
+                .cloned(),
+            ModelChoice::Custom | ModelChoice::AudioOnly => None,
+        })
     }
 
     pub(super) fn onboarding_download_models(
@@ -482,27 +640,12 @@ impl ModelGuide {
         stages: &[Option<ModelCandidate>; 2],
         accelerator: Option<SpeechAccelerator>,
     ) -> Vec<ModelCandidate> {
-        if self.choice != ModelChoice::Automatic {
+        if stages.iter().all(Option::is_none) {
             return Vec::new();
         }
         let Some(scan) = &self.scan else {
             return Vec::new();
         };
-        if accelerator == Some(SpeechAccelerator::OpenVino) {
-            let candidates = scan
-                .downloads
-                .iter()
-                .filter(|model| {
-                    matches!(
-                        model.family,
-                        Family::Base | Family::BaseEnglish | Family::Small | Family::SmallEnglish
-                    )
-                })
-                .cloned()
-                .collect::<Vec<_>>();
-            let selected = choose_model(&candidates, None, self.model_preferences(), scan.hardware);
-            return planned_speech_downloads(selected.into_iter().cloned().collect(), accelerator);
-        }
         let candidates = if accelerator.is_some() {
             stages.iter().flatten().cloned().collect()
         } else {
@@ -522,9 +665,14 @@ impl ModelGuide {
         let scan = self.scan.as_ref()?;
         let mut preference = self.model_preferences();
         if !family.supports(preference.language) {
-            preference.language = LanguagePreference::ENGLISH;
+            preference.language = LanguagePreference::Detect;
         }
-        choose_model(&scan.downloads, Some(family), preference, scan.hardware)
+        choose_model(
+            &scan.downloads,
+            Some(family),
+            preference,
+            scan.setup_hardware,
+        )
     }
 
     pub(super) fn library_rank(
@@ -565,33 +713,18 @@ impl ModelGuide {
         self.scan.as_ref()?.benchmarks.library_speed(family)
     }
 
-    pub fn preparing_parakeet(&self, live: bool) -> bool {
-        match self.choice {
-            ModelChoice::Family(Family::Parakeet) => true,
-            ModelChoice::Automatic => self
-                .selected(None, live)
-                .or_else(|| self.suggested_download(None, live))
-                .is_some_and(|model| model.family == Family::Parakeet),
-            _ => false,
-        }
-    }
-
-    pub fn parakeet_runtime(&self) -> Option<&(PathBuf, PathBuf)> {
-        self.scan.as_ref()?.parakeet_runtime.as_ref()
-    }
-
     fn catalog_model(
         &self,
         locale: Language,
         live: bool,
     ) -> Result<Option<&ModelCandidate>, String> {
-        let candidate = match self.choice {
-            ModelChoice::Automatic => self.automatic_estimate(live, false),
+        let candidate = match self.stage_choice(live) {
+            ModelChoice::Automatic | ModelChoice::Cohere => self.automatic_estimate(live, false),
             ModelChoice::Family(family) => self.selected_by_estimate(Some(family)),
             _ => return Ok(None),
         };
         let Some(model) = candidate else {
-            return Err(self.model_status(locale).to_owned());
+            return Err(self.model_status(locale, live).to_owned());
         };
         Ok(Some(model))
     }
@@ -599,11 +732,10 @@ impl ModelGuide {
     pub fn model_file(
         &self,
         custom: Option<&Path>,
-        mlx: bool,
         locale: Language,
         live: bool,
     ) -> Result<(PathBuf, Option<Family>), String> {
-        let (model, family) = if self.choice == ModelChoice::Custom {
+        let (model, family) = if self.stage_choice(live) == ModelChoice::Custom {
             (custom, None)
         } else {
             self.catalog_model(locale, live)?
@@ -612,13 +744,7 @@ impl ModelGuide {
                 })
         };
         model
-            .filter(|path| {
-                if mlx || family == Some(Family::Parakeet) {
-                    path.is_dir()
-                } else {
-                    path.is_file()
-                }
-            })
+            .filter(|path| path.is_file())
             .map(|path| (path.to_owned(), family))
             .ok_or_else(|| {
                 locale
@@ -627,15 +753,9 @@ impl ModelGuide {
             })
     }
 
-    fn model_status(&self, locale: Language) -> &'static str {
+    fn model_status(&self, locale: Language, _live: bool) -> &'static str {
         match &self.scan {
             None => locale.text("checking-installed-models"),
-            Some(scan)
-                if self.choice == ModelChoice::Family(Family::Parakeet)
-                    && scan.parakeet_runtime.is_none() =>
-            {
-                locale.text("parakeet-requires-the-bundled-cpu-engine-and")
-            }
             Some(scan) if scan.models.is_empty() => {
                 locale.text("find-the-folder-containing-your-models")
             }
@@ -645,6 +765,17 @@ impl ModelGuide {
 
     pub fn downloading(&self) -> bool {
         self.download.is_some()
+    }
+
+    pub(super) fn clear_onboarding_downloads(&mut self) {
+        self.onboarding_downloads.clear();
+    }
+
+    fn next_onboarding_model(&mut self, installing: bool, paused: bool) -> Option<ModelCandidate> {
+        if paused || installing || self.downloading() {
+            return None;
+        }
+        self.onboarding_downloads.pop_front()
     }
 
     pub(super) fn onboarding_downloads_pending(&self) -> bool {
@@ -673,7 +804,7 @@ impl ModelGuide {
                         .id("speech-model-download-failure")
                         .role(Role::Status)
                         .text_sm()
-                        .child(format!("{}, {error}", family_label(model.family, l))),
+                        .child(format!("{}, {error}", model.family.label())),
                 )
                 .child(button(
                     "retry-speech-model-download",
@@ -697,13 +828,13 @@ impl ModelGuide {
             format!(
                 "{} {}…",
                 locale.text("verifying-2"),
-                family_label(download.family, locale)
+                download.family.label()
             )
         } else {
             format!(
                 "{} {}, {} / {}",
                 locale.text("downloading-2"),
-                family_label(download.family, locale),
+                download.family.label(),
                 size_label(received, locale),
                 size_label(download.bytes, locale)
             )
@@ -714,7 +845,7 @@ impl ModelGuide {
             .gap_3()
             .child(crate::controls::download_progress(
                 "speech-download-status",
-                family_label(download.family, locale),
+                download.family.label(),
                 message,
                 (received < download.bytes).then_some((received, download.bytes)),
                 cx,
@@ -744,7 +875,7 @@ impl ModelGuide {
                 .into_iter()
                 .filter(|family| {
                     self.selected(Some(*family), live).is_some()
-                        || self.choice == ModelChoice::Family(*family)
+                        || self.stage_choice(live) == ModelChoice::Family(*family)
                         || self
                             .scan
                             .as_ref()
@@ -753,7 +884,7 @@ impl ModelGuide {
                 .map(|family| {
                     let available = family.supports(self.language)
                         && self.selected(Some(family), live).is_some();
-                    let name = family_label(family, locale);
+                    let name = family.label();
                     let label = if available {
                         name.to_owned()
                     } else {
@@ -762,14 +893,42 @@ impl ModelGuide {
                     (ModelChoice::Family(family), label.into(), available)
                 }),
         );
-        if self.choice == ModelChoice::Custom {
+        if sonafolio_speech::cohere_install::available()
+            || self.stage_choice(live) == ModelChoice::Cohere
+        {
+            let name = if live {
+                "Cohere Transcribe 2 Nano"
+            } else {
+                "Cohere Transcribe 2"
+            };
+            let size = self.cohere_download_bytes(live, true)
+                + self
+                    .cohere_backup_download()
+                    .map_or(0, |model| speech_model_download_bytes(model, None));
+            let label = if size == 0 {
+                name.to_string()
+            } else {
+                format!(
+                    "{name} ({} {})",
+                    locale.text("download"),
+                    size_label(size, locale)
+                )
+            };
+            model_options.push((
+                ModelChoice::Cohere,
+                label.into(),
+                sonafolio_speech::cohere_install::available()
+                    && cohere_target(ModelChoice::Cohere, self.language, live, false),
+            ));
+        }
+        if self.stage_choice(live) == ModelChoice::Custom {
             model_options.push((
                 ModelChoice::Custom,
                 locale.text("custom-local-model").into(),
                 true,
             ));
         }
-        if allow_audio_only || self.choice == ModelChoice::AudioOnly {
+        if allow_audio_only || self.stage_choice(live) == ModelChoice::AudioOnly {
             model_options.push((
                 ModelChoice::AudioOnly,
                 locale.text("audio-only").into(),
@@ -777,12 +936,20 @@ impl ModelGuide {
             ));
         }
         crate::controls::select(
-            "speech-model",
-            locale.text("transcription-model"),
-            Some(self.choice),
+            if live {
+                "speech-live-model"
+            } else {
+                "speech-final-model"
+            },
+            locale.text(if live {
+                "live-model-choice"
+            } else {
+                "final-model-choice"
+            }),
+            Some(self.stage_choice(live)),
             model_options,
             None,
-            Reader::set_model_choice,
+            move |reader, choice, cx| reader.set_model_choice(choice, live, cx),
             cx,
         )
     }
@@ -810,17 +977,22 @@ impl ModelGuide {
         cx: &mut Context<Reader>,
     ) -> impl IntoElement {
         let locale = language(cx);
-        let summary = match self.choice {
+        let summary = match self.stage_choice(live) {
+            ModelChoice::Cohere => if live {
+                "Cohere Transcribe 2 Nano"
+            } else {
+                "Cohere Transcribe 2"
+            }
+            .to_owned(),
+            ModelChoice::Automatic if self.cohere_installed(live).is_some() => {
+                locale.text("automatic").to_owned()
+            }
             ModelChoice::Automatic => self.selected(None, live).map_or_else(
                 || {
                     self.suggested_download(None, live).map_or_else(
-                        || self.model_status(locale).to_owned(),
+                        || self.model_status(locale, live).to_owned(),
                         |model| {
-                            format!(
-                                "{}, {}",
-                                locale.text("recommended-2"),
-                                family_label(model.family, locale)
-                            )
+                            format!("{}, {}", locale.text("recommended-2"), model.family.label())
                         },
                     )
                 },
@@ -832,16 +1004,16 @@ impl ModelGuide {
                         } else {
                             locale.text("selected-automatically")
                         },
-                        family_label(model.family, locale)
+                        model.family.label()
                     )
                 },
             ),
             ModelChoice::Family(family) if self.selected(Some(family), live).is_some() => {
-                family_label(family, locale).to_owned()
+                family.label().to_owned()
             }
             ModelChoice::Family(family) => format!(
                 "{}, {}",
-                family_label(family, locale),
+                family.label(),
                 if self.scan.is_none() {
                     locale.text("checking-availability")
                 } else {
@@ -868,7 +1040,9 @@ impl ModelGuide {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(self.render_model_picker(allow_audio_only, live, cx))
+                    .when(self.manual, |row| {
+                        row.child(self.render_model_picker(allow_audio_only, live, cx))
+                    })
                     .child(
                         button(
                             "speech-manual",
@@ -888,7 +1062,7 @@ impl ModelGuide {
                         .aria_expanded(self.manual),
                     ),
             );
-        if self.choice == ModelChoice::AudioOnly && !self.manual {
+        if self.stage_choice(live) == ModelChoice::AudioOnly && !self.manual {
             return view;
         }
         let languages = locale.text("transcription-language");
@@ -905,7 +1079,10 @@ impl ModelGuide {
             )
             .searchable(),
         ));
-        if matches!(self.choice, ModelChoice::Automatic | ModelChoice::Family(_)) {
+        if matches!(
+            self.stage_choice(live),
+            ModelChoice::Automatic | ModelChoice::Family(_)
+        ) {
             let priority = locale.text("preference");
             view = view.child(crate::controls::field(
                 priority,
@@ -929,7 +1106,7 @@ impl ModelGuide {
             ));
         }
         let visible = self.manual;
-        let candidate_family = match self.choice {
+        let candidate_family = match self.stage_choice(live) {
             ModelChoice::Automatic => Some(None),
             ModelChoice::Family(family) => Some(Some(family)),
             _ => None,
@@ -944,7 +1121,7 @@ impl ModelGuide {
                 format!(
                     "{} {}, {}",
                     locale.text("download"),
-                    family_label(model.family, locale),
+                    model.family.label(),
                     size_label(bytes, locale)
                 ),
                 move |reader, cx| reader.start_model_download(family, live, cx),
@@ -955,14 +1132,12 @@ impl ModelGuide {
             return view;
         }
         for (index, family) in Family::ALL.into_iter().enumerate() {
-            if !family.supports(self.language) {
+            if !family.supports(self.language) || !self.offers_speech(family) {
                 continue;
             }
             let available = self.selected(Some(family), live).is_some();
             let status = if self.scan.is_none() {
                 locale.text("checking-availability")
-            } else if family == Family::Parakeet && self.parakeet_runtime().is_none() {
-                locale.text("cpu-engine-unavailable")
             } else if available {
                 locale.text("ready")
             } else if self
@@ -974,7 +1149,7 @@ impl ModelGuide {
             } else {
                 locale.text("model-files-needed")
             };
-            let heading = format!("{}, {status}", family_label(family, locale));
+            let heading = format!("{}, {status}", family.label());
             let description = family_description(family, locale);
             let mut item = div()
                 .id(("speech-family-status", index))
@@ -1012,10 +1187,9 @@ fn estimated_candidate<'a>(
     // On the qualified desktop GPU class, the stock Turbo weights keep both
     // pilot languages within the live budget. Keep a smaller starting point
     // for constrained hardware until it has its own measurement.
-    let multilingual_gpu = preference.language == LanguagePreference::Detect
-        && hardware
-            .gpu_budget
-            .is_some_and(|budget| budget >= 8 * 1024 * 1024 * 1024);
+    let multilingual_gpu = hardware
+        .gpu_budget
+        .is_some_and(|budget| budget >= 8 * 1024 * 1024 * 1024);
     preference.priority = match (preference.priority, live) {
         (Priority::Balanced, true) if !multilingual_gpu => Priority::Speed,
         (Priority::Detail, true) => Priority::Balanced,
@@ -1095,17 +1269,6 @@ fn missing_stage_downloads(
     downloads
 }
 
-pub(super) fn family_label(family: Family, locale: Language) -> &'static str {
-    match family {
-        Family::TinyEnglish => locale.text("whisper-tiny-english"),
-        Family::BaseEnglish => locale.text("whisper-base-english"),
-        Family::SmallEnglish => locale.text("whisper-small-english"),
-        Family::MediumEnglish => locale.text("whisper-medium-english"),
-        Family::DistilEnglish => locale.text("distil-whisper-english"),
-        _ => family.label(),
-    }
-}
-
 fn speech_language_label(choice: LanguagePreference, locale: Language) -> &'static str {
     match choice {
         LanguagePreference::Detect => locale.text("detect-language"),
@@ -1142,19 +1305,9 @@ pub(super) fn priority_label(choice: Priority, locale: Language) -> &'static str
 
 pub(super) fn family_description(family: Family, locale: Language) -> &'static str {
     match family {
-        Family::TinyEnglish => locale.text("the-smallest-and-fastest-whisper-model-works"),
-        Family::Base | Family::BaseEnglish => {
-            locale.text("lightweight-transcription-for-less-powerful-computers")
-        }
-        Family::Small | Family::SmallEnglish => locale.text("quick-transcription-on-a-cpu"),
+        Family::Base => locale.text("lightweight-transcription-for-less-powerful-computers"),
+        Family::Small => locale.text("quick-transcription-on-a-cpu"),
         Family::Turbo => locale.text("everyday-transcription-with-accelerated-hardware"),
-        Family::Large => locale.text("more-detailed-transcription-for-difficult-recordings"),
-        Family::TheWhisper => locale.text("an-alternative-for-multilingual-recordings-try-it"),
-        Family::MediumEnglish => locale.text("a-more-detailed-english-model"),
-        Family::DistilEnglish => {
-            locale.text("fast-detailed-english-transcription-with-acceleration")
-        }
-        Family::Parakeet => locale.text("fast-cpu-transcription-for-25-european-languages"),
     }
 }
 
@@ -1237,7 +1390,10 @@ impl Reader {
         };
         self.download_speech_model(
             model,
-            Some(family.map_or(ModelChoice::Automatic, ModelChoice::Family)),
+            Some((
+                family.map_or(ModelChoice::Automatic, ModelChoice::Family),
+                live,
+            )),
             false,
             cx,
         );
@@ -1252,15 +1408,22 @@ impl Reader {
         self.start_next_onboarding_model_download(cx);
     }
 
-    fn start_next_onboarding_model_download(&mut self, cx: &mut Context<Reader>) {
-        if self.recording.model_guide.downloading() {
-            return;
+    pub(super) fn start_next_onboarding_model_download(&mut self, cx: &mut Context<Reader>) {
+        let paused = self.runtime_updates.settings.setup_paused;
+        while let Some(model) = self
+            .recording
+            .model_guide
+            .next_onboarding_model(self.local_setup.installing(), paused)
+        {
+            self.download_speech_model(model, None, true, cx);
+            if self.recording.model_guide.downloading() {
+                return;
+            }
+            // An earlier job may already have installed these weights.
         }
-        let Some(model) = self.recording.model_guide.onboarding_downloads.pop_front() else {
+        if !paused {
             self.finish_pending_setup_if_ready();
-            return;
-        };
-        self.download_speech_model(model, Some(ModelChoice::Automatic), true, cx);
+        }
     }
 
     pub(super) fn download_library_speech(&mut self, family: Family, cx: &mut Context<Self>) {
@@ -1328,11 +1491,12 @@ impl Reader {
                 };
                 reader.download_finished(
                     Download::SpeechModel,
-                    family_label(family, locale),
+                    family.label(),
                     outcome,
                     detail,
                     cx,
                 );
+                reader.start_next_onboarding_model_download(cx);
             });
         })
         .detach();
@@ -1341,7 +1505,7 @@ impl Reader {
     fn download_speech_model(
         &mut self,
         model: ModelCandidate,
-        select: Option<ModelChoice>,
+        select: Option<DownloadSelection>,
         onboarding: bool,
         cx: &mut Context<Self>,
     ) {
@@ -1356,7 +1520,11 @@ impl Reader {
             .unwrap_or(self.recording.engines.preference);
         let accelerator = match backend {
             Compute::CoreMl => Some(SpeechAccelerator::CoreMl),
-            Compute::OpenVinoNpu | Compute::OpenVinoGpu => Some(SpeechAccelerator::OpenVino),
+            Compute::OpenVinoNpu | Compute::OpenVinoGpu
+                if model.family.openvino_name().is_some() =>
+            {
+                Some(SpeechAccelerator::OpenVino)
+            }
             _ => None,
         };
         let model_bytes = model.download_bytes().unwrap_or_default();
@@ -1373,7 +1541,16 @@ impl Reader {
             cancelled: AtomicBool::new(false),
         });
         self.recording.model_guide.download = Some(Arc::clone(&download));
-        self.recording.model_guide.failed_download = None;
+        if !onboarding
+            || self
+                .recording
+                .model_guide
+                .failed_download
+                .as_ref()
+                .is_some_and(|(failed, _, _)| failed.path == model.path)
+        {
+            self.recording.model_guide.failed_download = None;
+        }
         self.status.clear();
         self.download_started(crate::notifications::Download::SpeechModel, cx);
         self.poll_model_download(cx);
@@ -1395,8 +1572,8 @@ impl Reader {
                 let l = language(cx);
                 let (outcome, detail) = match result {
                     Ok(()) => {
-                        if let Some(choice) = select {
-                            reader.set_model_choice(choice, cx);
+                        if let Some((choice, live)) = select {
+                            reader.set_model_choice(choice, live, cx);
                         }
                         reader.refresh_models_for_recording(cx);
                         reader.rescan_after_speech_model_download();
@@ -1427,12 +1604,12 @@ impl Reader {
                 };
                 reader.download_finished(
                     Download::SpeechModel,
-                    family_label(retry.family, l),
+                    retry.family.label(),
                     outcome,
                     detail,
                     cx,
                 );
-                if onboarding && outcome == Outcome::Ready {
+                if outcome == Outcome::Ready || !onboarding {
                     reader.start_next_onboarding_model_download(cx);
                 }
                 reader.refresh_model_library(cx);
@@ -1470,22 +1647,40 @@ impl Reader {
         }
     }
 
-    pub(super) fn set_model_choice(&mut self, choice: ModelChoice, cx: &mut Context<Self>) {
-        self.recording.model_guide.choice = choice;
+    pub(super) fn set_model_choice(
+        &mut self,
+        choice: ModelChoice,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let guide = &mut self.recording.model_guide;
+        if live || choice == ModelChoice::AudioOnly {
+            guide.choice = choice;
+        } else {
+            if guide.choice == ModelChoice::AudioOnly {
+                guide.choice = ModelChoice::Automatic;
+            }
+            guide.final_choice = choice;
+        }
         self.recording.model_guide.manual = false;
         self.status.clear();
+        if choice == ModelChoice::Cohere {
+            self.recording.model_guide.queue_cohere_backup();
+            self.queue_cohere_install(live, cx);
+        }
         self.save_preferences();
         cx.notify();
     }
 
     fn set_speech_language(&mut self, selection: LanguagePreference, cx: &mut Context<Self>) {
         let guide = &mut self.recording.model_guide;
-        guide.language = selection;
+        let previous = [guide.choice, guide.final_choice];
+        guide.set_initial_preferences(selection, guide.priority);
         self.status.clear();
-        if let ModelChoice::Family(family) = guide.choice
-            && !family.supports(selection)
+        if let Some(ModelChoice::Family(family)) = previous
+            .into_iter()
+            .find(|c| matches!(c, ModelChoice::Family(family) if !family.supports(selection)))
         {
-            guide.choice = ModelChoice::Automatic;
             self.status = language(cx).message(
                 "automatic-model-selection-is-on-cannot-use",
                 &[("value1", (family.label()).to_string())],
@@ -1520,21 +1715,18 @@ impl Reader {
     }
 
     fn scan_models_inner(&mut self, keep_current: bool, cx: &mut Context<Self>) {
-        let (mlx, compute) = self.recording.model_runtime();
-        let allow_parakeet = !mlx
-            && matches!(
-                self.recording.engines.preference,
-                Compute::Automatic | Compute::Cpu
-            );
+        let compute = self.recording.model_runtime();
         let calibration_inputs = calibration::Inputs {
-            mlx,
             engines: self.recording.calibration_engines(),
             fastflowlm_model: self.recording.engines.fastflowlm_model_directory(),
             drivers: self.recording.engines.calibration_device(),
         };
         let compute_preference = self.recording.engines.preference;
         let directory = self.speech_model_directory();
+        let cohere_root = default_models();
         let guide = &mut self.recording.model_guide;
+        guide.cohere_plan_pending =
+            cohere_root.is_some() && sonafolio_speech::cohere_install::available();
         // A runtime change or newer folder selection can finish while this scan is in flight.
         let scan_id = guide.begin_scan(keep_current);
         let speech_language = self
@@ -1548,20 +1740,43 @@ impl Reader {
                         directory.as_deref(),
                         compute,
                         compute_preference,
-                        allow_parakeet,
                         calibration_inputs,
                         speech_language,
                     )
                 })
                 .await;
-            _ = reader.update(cx, |reader, cx| {
-                let guide = &mut reader.recording.model_guide;
-                if guide.scan_id == scan_id {
+            let current = reader
+                .update(cx, |reader, cx| {
+                    let guide = &mut reader.recording.model_guide;
+                    if guide.scan_id != scan_id {
+                        return false;
+                    }
                     guide.scan = Some(scan);
                     reader.start_prepared_recording_link(cx);
                     reader.continue_onboarding_setup(cx);
                     reader.resume_automatic_refinement(cx);
                     reader.resume_deferred(cx);
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !current || !sonafolio_speech::cohere_install::available() {
+                return;
+            }
+            let Some(root) = cohere_root else {
+                return;
+            };
+            let cohere_plan = cx
+                .background_spawn(async move {
+                    sonafolio_speech::cohere_install::InstallPlan::inspect(&root)
+                })
+                .await;
+            _ = reader.update(cx, |reader, cx| {
+                let guide = &mut reader.recording.model_guide;
+                if guide.scan_id == scan_id {
+                    guide.cohere_plan = cohere_plan;
+                    guide.cohere_plan_pending = false;
+                    reader.continue_onboarding_setup(cx);
                     cx.notify();
                 }
             });
@@ -1575,6 +1790,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cohere_respects_qualification_language_and_pins() {
+        let french = LanguagePreference::FRENCH;
+        assert!(qualified_cohere("Apple M5", 24 * GIB));
+        assert!(qualified_cohere("Apple M4", 16 * GIB));
+        assert!(qualified_cohere("Apple M4", 24 * GIB));
+        for (cpu, ram) in [
+            ("Apple M5", 16),
+            ("Apple M4", 8),
+            ("Apple M4 Pro", 24),
+            ("AMD Ryzen", 64),
+            ("Intel", 64),
+            ("Qualcomm", 32),
+        ] {
+            assert!(!qualified_cohere(cpu, ram * GIB));
+        }
+        for live in [true, false] {
+            assert!(cohere_target(ModelChoice::Automatic, french, live, true));
+            assert!(!cohere_target(ModelChoice::Automatic, french, live, false));
+            assert!(cohere_target(ModelChoice::Cohere, french, live, false));
+            assert!(!cohere_target(
+                ModelChoice::Family(Family::Turbo),
+                french,
+                live,
+                true
+            ));
+            assert_eq!(
+                cohere_target(
+                    ModelChoice::Automatic,
+                    LanguagePreference::Detect,
+                    live,
+                    true
+                ),
+                !live
+            );
+        }
+    }
+
+    #[test]
     fn minimum_memory_warning_uses_known_total_ram_and_a_multilingual_cpu_model() {
         assert!(!below_speech_floor(0));
         assert!(below_speech_floor(768 * 1024 * 1024));
@@ -1584,7 +1837,7 @@ mod tests {
     #[test]
     fn onboarding_estimates_leave_the_current_model_preferences_intact() {
         let mut guide = ModelGuide {
-            choice: ModelChoice::Family(Family::BaseEnglish),
+            choice: ModelChoice::Family(Family::Base),
             language: LanguagePreference::ENGLISH,
             priority: Priority::Speed,
             ..Default::default()
@@ -1600,11 +1853,9 @@ mod tests {
             None,
             Compute::Cpu,
             Compute::Cpu,
-            false,
             calibration::Inputs {
                 engines: Vec::new(),
                 fastflowlm_model: None,
-                mlx: false,
                 drivers: String::new(),
             },
             LanguagePreference::Detect,
@@ -1615,9 +1866,192 @@ mod tests {
         };
         let first = guide.begin_scan(true);
         assert!(guide.scan_ready());
+        guide.cohere_plan_pending = true;
+        assert!(guide.scan_ready());
+        assert!(!guide.setup_plan_ready());
+        guide.cohere_plan_pending = false;
+        assert!(guide.setup_plan_ready());
         let second = guide.begin_scan(false);
         assert_ne!(first, second);
         assert!(!guide.scan_ready());
+    }
+
+    fn french_metal_scan(directory: &Path) -> ModelGuide {
+        ModelGuide {
+            language: LanguagePreference::FRENCH,
+            scan: Some(Scan::directory(
+                Some(directory),
+                Compute::Metal,
+                Compute::Automatic,
+                calibration::Inputs {
+                    engines: Vec::new(),
+                    fastflowlm_model: None,
+                    drivers: String::new(),
+                },
+                LanguagePreference::FRENCH,
+            )),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn fresh_profiles_only_offer_three_multilingual_whisper_downloads() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut guide = french_metal_scan(directory.path());
+        let scan = guide.scan.as_mut().unwrap();
+        scan.cohere_qualified = false;
+        scan.setup_hardware = HardwareBudget {
+            available_ram: 24 * GIB,
+            gpu_budget: Some(12 * GIB),
+            cpu_threads: 8,
+        };
+        scan.hardware = scan.setup_hardware;
+        for language in [
+            LanguagePreference::FRENCH,
+            LanguagePreference::ENGLISH,
+            LanguagePreference::Detect,
+        ] {
+            for priority in [Priority::Balanced, Priority::Speed, Priority::Detail] {
+                guide.set_initial_preferences(language, priority);
+                let offers = Family::ALL
+                    .into_iter()
+                    .filter_map(|family| guide.library_offer(family))
+                    .map(|model| model.path.file_name().unwrap().to_str().unwrap().to_owned())
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    offers,
+                    [
+                        "ggml-large-v3-turbo-q8_0.bin",
+                        "ggml-small-q8_0.bin",
+                        "ggml-base-q8_0.bin"
+                    ]
+                );
+                let (stages, intel) = guide.onboarding_plan(
+                    language,
+                    priority,
+                    true,
+                    Some(SpeechAccelerator::OpenVino),
+                );
+                assert_eq!(intel.len(), 1);
+                assert!(matches!(intel[0].family, Family::Base | Family::Small));
+                assert!(stages.iter().all(|stage| {
+                    stage
+                        .as_ref()
+                        .is_some_and(|model| model.family == intel[0].family)
+                }));
+                let (_, downloads) = guide.onboarding_plan(language, priority, true, None);
+                assert!(!downloads.is_empty());
+                for model in downloads {
+                    assert!(offers.iter().any(|name| model.path.ends_with(name)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn intel_setup_uses_turbo_for_cantonese_even_when_the_desktop_is_busy() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut guide = french_metal_scan(directory.path());
+        let scan = guide.scan.as_mut().unwrap();
+        scan.cohere_qualified = false;
+        scan.setup_hardware = HardwareBudget {
+            available_ram: 24 * GIB,
+            gpu_budget: Some(12 * GIB),
+            cpu_threads: 8,
+        };
+        scan.hardware.available_ram = GIB;
+        let cantonese = serde_json::from_str(r#""yue""#).unwrap();
+        let (_, models) = guide.onboarding_plan(
+            cantonese,
+            Priority::Balanced,
+            true,
+            Some(SpeechAccelerator::OpenVino),
+        );
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].family, Family::Turbo);
+        assert!(guide.library_offer(Family::Turbo).is_some());
+    }
+
+    #[test]
+    fn openvino_setup_keeps_compatible_stage_pins_and_skips_unsupported_weights() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut guide = french_metal_scan(directory.path());
+        guide.choice = ModelChoice::Family(Family::Base);
+        guide.final_choice = ModelChoice::Family(Family::Small);
+        let accelerator = Some(SpeechAccelerator::OpenVino);
+        let stages = guide.onboarding_stages(accelerator);
+        assert_eq!(
+            stages.map(|stage| stage.unwrap().family),
+            [Family::Base, Family::Small]
+        );
+        guide.final_choice = ModelChoice::Family(Family::Turbo);
+        let stages = guide.onboarding_stages(accelerator);
+        assert!(stages[1].is_none());
+        let downloads = guide.onboarding_download_models(&stages, accelerator);
+        assert_eq!(downloads.len(), 1);
+        assert_eq!(downloads[0].family, Family::Base);
+    }
+
+    #[test]
+    fn both_cohere_pickers_queue_only_one_turbo_backup() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut guide = french_metal_scan(directory.path());
+        guide.scan.as_mut().unwrap().setup_hardware = HardwareBudget {
+            available_ram: 24 * GIB,
+            gpu_budget: Some(12 * GIB),
+            cpu_threads: 10,
+        };
+        guide.queue_cohere_backup();
+        guide.queue_cohere_backup();
+        assert_eq!(guide.onboarding_downloads.len(), 1);
+        assert_eq!(guide.onboarding_downloads[0].family, Family::Turbo);
+    }
+
+    #[test]
+    fn cohere_setup_quotes_the_shared_engine_once() {
+        if !sonafolio_speech::cohere_install::available() || default_models().is_none() {
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let mut guide = french_metal_scan(directory.path());
+        guide.scan.as_mut().unwrap().cohere_qualified = true;
+        let resources = crate::runtime_setup::LocalSetup::cohere_onboarding_resources(
+            &guide,
+            LanguagePreference::FRENCH,
+            true,
+            true,
+        );
+        assert_eq!(resources.len(), 2);
+        assert_eq!(
+            resources.iter().map(|item| item.bytes()).sum::<u64>(),
+            sonafolio_speech::cohere_install::maximum_download_bytes(true, true)
+                + sonafolio_speech::cohere_install::maximum_download_bytes(false, false),
+        );
+        assert!(
+            crate::runtime_setup::LocalSetup::cohere_onboarding_resources(
+                &guide,
+                LanguagePreference::FRENCH,
+                true,
+                false,
+            )
+            .is_empty()
+        );
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    #[ignore = "requires a qualified Mac with installed models in an isolated profile"]
+    fn fresh_french_mac_selects_both_cohere_models_with_turbo_backup() {
+        let directory = default_models().unwrap();
+        let guide = french_metal_scan(&directory);
+        assert_eq!(guide.stage_choice(true), ModelChoice::Automatic);
+        assert_eq!(guide.stage_choice(false), ModelChoice::Automatic);
+        assert!(guide.scan.as_ref().unwrap().cohere_qualified);
+        for live in [true, false] {
+            let (library, model) = guide.cohere_installed(live).unwrap();
+            sonafolio_speech::cohere_install::verify(&library, &model, live).unwrap();
+        }
+        assert!(guide.turbo_fallback().is_some());
     }
 
     #[test]
@@ -1628,11 +2062,9 @@ mod tests {
                 Some(directory.path()),
                 Compute::OpenVinoNpu,
                 preference,
-                false,
                 calibration::Inputs {
                     engines: Vec::new(),
                     fastflowlm_model: None,
-                    mlx: false,
                     drivers: String::new(),
                 },
                 LanguagePreference::Detect,
@@ -1655,14 +2087,55 @@ mod tests {
     const GIB: u64 = 1024 * 1024 * 1024;
 
     #[test]
-    fn migrates_known_english_weights_and_keeps_custom_models() {
+    fn recognizes_catalog_weights_and_keeps_custom_models() {
         let legacy = Preferences::default();
-        let guide =
-            ModelGuide::from_preferences(&legacy, Some(Path::new("ggml-small.en-q8_0.bin")));
-        assert_eq!(guide.choice, ModelChoice::Family(Family::SmallEnglish));
-        assert_eq!(guide.language_code().as_deref(), Some("en"));
+        let guide = ModelGuide::from_preferences(&legacy, Some(Path::new("ggml-small-q8_0.bin")));
+        assert_eq!(guide.choice, ModelChoice::Family(Family::Small));
+        assert_eq!(guide.language_code(), None);
         let custom = ModelGuide::from_preferences(&legacy, Some(Path::new("other-model.bin")));
         assert_eq!(custom.choice, ModelChoice::Custom);
+    }
+
+    #[test]
+    fn onboarding_waits_for_local_install_without_losing_models() {
+        let models = catalog_models(Path::new("/models"));
+        let mut guide = ModelGuide {
+            onboarding_downloads: models[..2].to_vec().into(),
+            ..Default::default()
+        };
+        assert!(guide.next_onboarding_model(true, false).is_none());
+        assert!(guide.next_onboarding_model(false, true).is_none());
+        assert_eq!(
+            guide.next_onboarding_model(false, false).unwrap().path,
+            models[0].path
+        );
+        assert!(guide.next_onboarding_model(false, true).is_none());
+        guide.clear_onboarding_downloads();
+        assert!(guide.next_onboarding_model(false, false).is_none());
+        assert!(!guide.onboarding_downloads_pending());
+    }
+
+    #[test]
+    fn stage_pins_survive_save_and_language_changes_independently() {
+        let mut prefs = Preferences {
+            speech_language: LanguagePreference::ENGLISH,
+            speech_choice: Some(ModelChoice::Family(Family::Base)),
+            final_speech_choice: Some(ModelChoice::Family(Family::Turbo)),
+            ..Default::default()
+        };
+        let mut guide = ModelGuide::from_preferences(&prefs, None);
+        assert_eq!(guide.stage_choice(true), ModelChoice::Family(Family::Base));
+        assert_eq!(
+            guide.stage_choice(false),
+            ModelChoice::Family(Family::Turbo)
+        );
+        guide.set_initial_preferences(LanguagePreference::FRENCH, Priority::Balanced);
+        guide.save_to(&mut prefs);
+        assert_eq!(prefs.speech_choice, Some(ModelChoice::Family(Family::Base)));
+        assert_eq!(
+            prefs.final_speech_choice,
+            Some(ModelChoice::Family(Family::Turbo))
+        );
     }
 
     #[test]
@@ -1703,6 +2176,30 @@ mod tests {
         let (live, final_target) = stages(16 * GIB, Some(8 * GIB), 10, LanguagePreference::Detect);
         assert_eq!(live.family, Family::Turbo);
         assert_eq!(live.path, final_target.path);
+        let (french, _) = stages(16 * GIB, Some(8 * GIB), 10, LanguagePreference::FRENCH);
+        assert_eq!(
+            french.path, live.path,
+            "French must retain the multilingual live model"
+        );
+    }
+
+    #[test]
+    fn balanced_cpu_uses_base_live_and_small_for_minutes_when_both_fit() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut guide = french_metal_scan(directory.path());
+        let hardware = HardwareBudget {
+            available_ram: 8 * GIB,
+            gpu_budget: None,
+            cpu_threads: 8,
+        };
+        let scan = guide.scan.as_mut().unwrap();
+        scan.cohere_qualified = false;
+        scan.hardware = hardware;
+        scan.setup_hardware = hardware;
+        guide.set_initial_preferences(LanguagePreference::FRENCH, Priority::Balanced);
+        let stages = guide.onboarding_stages(None);
+        assert_eq!(stages[0].as_ref().unwrap().family, Family::Base);
+        assert_eq!(stages[1].as_ref().unwrap().family, Family::Small);
     }
 
     #[test]
@@ -1726,7 +2223,7 @@ mod tests {
             .unwrap()
         };
         assert_eq!(final_model(Priority::Balanced).family, Family::Small);
-        assert_eq!(final_model(Priority::Detail).family, Family::Large);
+        assert_eq!(final_model(Priority::Detail).family, Family::Turbo);
     }
 
     #[test]
@@ -1782,26 +2279,25 @@ mod tests {
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].path, final_target.path);
 
-        let guide = ModelGuide {
+        let mut guide = ModelGuide {
             language: preferences.language,
             priority: preferences.priority,
             scan: Some(Scan {
                 hardware,
+                setup_hardware: hardware,
+                cohere_qualified: false,
                 below_speech_floor: false,
                 device_label: String::new(),
                 installed_families: Default::default(),
                 models: vec![live.clone()],
                 downloads: models.clone(),
-                parakeet_runtime: None,
                 benchmarks: calibration::Benchmarks::discover(
                     &[],
                     calibration::Inputs {
                         engines: Vec::new(),
                         fastflowlm_model: None,
-                        mlx: false,
                         drivers: String::new(),
                     },
-                    None,
                     String::new(),
                     hardware,
                     preferences.language,
@@ -1814,6 +2310,21 @@ mod tests {
             guide.suggested_download(None, false).unwrap().path,
             final_target.path
         );
+        guide.choice = ModelChoice::Family(live.family);
+        guide.final_choice = ModelChoice::Family(final_target.family);
+        let stages = guide.onboarding_stages(None);
+        let downloads = guide.onboarding_download_models(&stages, None);
+        assert_eq!(downloads.len(), 1);
+        assert_eq!(downloads[0].family, final_target.family);
+        guide.choice = ModelChoice::Automatic;
+        guide.final_choice = ModelChoice::Automatic;
+        let expected = guide.onboarding_stages(None).map(|m| m.unwrap().path);
+        guide.scan.as_mut().unwrap().hardware.available_ram = 1;
+        assert_eq!(
+            guide.onboarding_stages(None).map(|m| m.unwrap().path),
+            expected
+        );
+        assert!(guide.automatic_estimate(true, false).is_none());
     }
 
     #[test]
@@ -1824,7 +2335,6 @@ mod tests {
                 backend: Compute::Cpu,
             },
             PathBuf::from("/models/ggml-base.bin"),
-            false,
             Some("en".to_owned()),
         );
         let same = live.clone();

@@ -1,4 +1,4 @@
-use super::{ModelGuide, family_label};
+use super::ModelGuide;
 use crate::{
     Reader,
     appearance::{Language, language},
@@ -32,12 +32,90 @@ use std::{
     time::Duration,
 };
 
+#[derive(serde::Serialize)]
+struct DeviceReport {
+    schema_version: u32,
+    operating_system: &'static str,
+    architecture: &'static str,
+    total_memory_bytes: u64,
+    cpu_threads: usize,
+    gpu_memory_budget_bytes: Option<u64>,
+    speech_tests: Vec<SpeechTestReport>,
+    last_manual_test_error: Option<TestIssue>,
+    privacy: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct SpeechTestReport {
+    model_family: String,
+    device_class: &'static str,
+    audio_seconds: f64,
+    final_seconds: f64,
+    live_seconds: Option<f64>,
+    peak_memory_bytes: u64,
+    peak_gpu_memory_bytes: Option<u64>,
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TestIssue {
+    MissingCues,
+    Engine,
+    TestUnavailable,
+}
+
+fn test_issue(result: &io::Result<Outcome>) -> Option<TestIssue> {
+    match result {
+        Ok(outcome) => outcome.first_failure.as_ref().map(|error| match error {
+            Diagnostic::MissingCues(_) => TestIssue::MissingCues,
+            Diagnostic::Engine(_) => TestIssue::Engine,
+        }),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => None,
+        Err(_) => Some(TestIssue::TestUnavailable),
+    }
+}
+
+fn device_report_json(
+    hardware: HardwareBudget,
+    results: &[(String, &Profile)],
+    last_manual_test_error: Option<TestIssue>,
+) -> String {
+    let speech_tests = results
+        .iter()
+        .map(|(model_family, profile)| SpeechTestReport {
+            model_family: model_family.clone(),
+            device_class: match reported_device(&profile.backend) {
+                Some(Device::Cpu) => "cpu",
+                Some(Device::Gpu) => "gpu",
+                Some(Device::Npu) => "npu",
+                None => "other",
+            },
+            audio_seconds: profile.audio_seconds,
+            final_seconds: profile.final_seconds,
+            live_seconds: profile.live_seconds,
+            peak_memory_bytes: profile.peak_ram_bytes,
+            peak_gpu_memory_bytes: profile.peak_gpu_bytes,
+        })
+        .collect();
+    serde_json::to_string_pretty(&DeviceReport {
+        schema_version: 1,
+        operating_system: std::env::consts::OS,
+        architecture: std::env::consts::ARCH,
+        total_memory_bytes: hardware.available_ram,
+        cpu_threads: hardware.cpu_threads,
+        gpu_memory_budget_bytes: hardware.gpu_budget,
+        speech_tests,
+        last_manual_test_error,
+        privacy: "Only hardware class, local timing/memory measurements and error categories are included. Audio, transcript, file paths, device identifiers, model paths, and raw errors are excluded.",
+    })
+    .expect("device report contains only serializable fields")
+}
+
 const TRANSCRIPTION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 pub(in crate::model_guide) struct Inputs {
     pub engines: Vec<Engine>,
     pub fastflowlm_model: Option<PathBuf>,
-    pub mlx: bool,
     pub drivers: String,
 }
 
@@ -85,7 +163,6 @@ impl Benchmarks {
     pub fn discover(
         models: &[ModelCandidate],
         inputs: Inputs,
-        parakeet: Option<&(PathBuf, PathBuf)>,
         device: String,
         hardware: HardwareBudget,
         speech_language: LanguagePreference,
@@ -152,10 +229,7 @@ impl Benchmarks {
                 }
                 continue;
             }
-            for model in models
-                .iter()
-                .filter(|model| model.family != Family::Parakeet)
-            {
+            for model in models {
                 if !crate::speech_engines::engine_supports_language(
                     engine.backend,
                     speech_language.code(),
@@ -170,27 +244,9 @@ impl Benchmarks {
                     whisper_configuration(
                         engine,
                         model.path.clone(),
-                        inputs.mlx,
                         speech_language.code().map(str::to_owned),
                     ),
                     Some(engine.clone()),
-                    hardware,
-                );
-            }
-        }
-        if let Some((helper, directory)) = parakeet {
-            let hardware = HardwareBudget {
-                gpu_budget: None,
-                ..hardware
-            };
-            for model in models
-                .iter()
-                .filter(|model| model.family == Family::Parakeet)
-            {
-                register(
-                    model,
-                    parakeet_configuration(helper, directory, model.path.clone()),
-                    None,
                     hardware,
                 );
             }
@@ -294,7 +350,7 @@ impl Benchmarks {
         live: bool,
     ) -> Option<HardwareShortfall> {
         let family = match choice {
-            ModelChoice::AudioOnly | ModelChoice::Custom => return None,
+            ModelChoice::AudioOnly | ModelChoice::Custom | ModelChoice::Cohere => return None,
             ModelChoice::Family(family) => Some(family),
             ModelChoice::Automatic => None,
         };
@@ -318,47 +374,25 @@ impl Benchmarks {
     fn for_selection(
         &self,
         family: Option<Family>,
-        language: LanguagePreference,
-        live: bool,
+        _language: LanguagePreference,
+        _live: bool,
     ) -> impl Iterator<Item = &Target> {
-        let skip_parakeet = family.is_none()
-            && matches!(
-                language,
-                LanguagePreference::Detect | LanguagePreference::ENGLISH
-            )
-            && self.targets.iter().any(|target| {
-                target.model.family != Family::Parakeet
-                    && target
-                        .profile
-                        .as_ref()
-                        .map_or(target.estimate_fits, |profile| {
-                            profile.bilingual_coverage(live) != Some(false)
-                                && target.eligible_factor(profile, live).is_some()
-                        })
-            });
-        self.targets.iter().filter(move |target| {
-            let qualified_parakeet_live = live
-                && language == LanguagePreference::Detect
-                && target
-                    .profile
-                    .as_ref()
-                    .is_some_and(|profile| profile.live_bilingual_coverage == Some(true));
-            family.is_none_or(|family| family == target.model.family)
-                && (!skip_parakeet
-                    || target.model.family != Family::Parakeet
-                    || qualified_parakeet_live)
-        })
+        self.targets
+            .iter()
+            .filter(move |target| family.is_none_or(|family| family == target.model.family))
     }
 
-    fn for_choice(&self, choice: ModelChoice) -> impl Iterator<Item = &Target> {
+    fn for_choices(&self, choices: [ModelChoice; 2]) -> impl Iterator<Item = &Target> {
         self.targets.iter().filter(move |target| {
-            !matches!(choice, ModelChoice::Family(family) if family != target.model.family)
-                && (target.estimate_fits
-                    || target
-                        .profile
-                        .as_ref()
-                        .and_then(|profile| target.eligible_factor(profile, false))
-                        .is_some())
+            choices.iter().any(|choice| {
+                *choice == ModelChoice::Automatic
+                    || *choice == ModelChoice::Family(target.model.family)
+            }) && (target.estimate_fits
+                || target
+                    .profile
+                    .as_ref()
+                    .and_then(|profile| target.eligible_factor(profile, false))
+                    .is_some())
         })
     }
 
@@ -392,10 +426,8 @@ impl Target {
     }
 
     fn accepts_backend(&self, backend: &str) -> bool {
-        match self.configuration.runtime {
-            Runtime::MlxWhisper => return backend == "mlx",
-            Runtime::WhisperOpenVino { device } => return backend == device.backend(),
-            _ => {}
+        if let Runtime::WhisperOpenVino { device } = self.configuration.runtime {
+            return backend == device.backend();
         }
         match self
             .engine
@@ -450,7 +482,7 @@ impl Target {
         // On Apple silicon, the model and decoder share RAM with Metal. The
         // process peak is a conservative proxy where a GPU peak is unavailable.
         if cfg!(all(target_os = "macos", target_arch = "aarch64"))
-            && (matches!(profile.backend.as_str(), "metal" | "coreml" | "mlx")
+            && (matches!(profile.backend.as_str(), "metal" | "coreml")
                 || (self.configuration.runtime == Runtime::WhisperCppCoreMl
                     && profile.backend == "npu"))
         {
@@ -473,7 +505,6 @@ fn with_headroom(bytes: u64) -> u64 {
 pub(crate) fn whisper_configuration(
     engine: &Engine,
     model: PathBuf,
-    mlx: bool,
     language: Option<String>,
 ) -> Configuration {
     Configuration {
@@ -481,9 +512,7 @@ pub(crate) fn whisper_configuration(
         model,
         language,
         prompt: None,
-        runtime: if mlx {
-            Runtime::MlxWhisper
-        } else if engine.backend == Compute::CoreMl {
+        runtime: if engine.backend == Compute::CoreMl {
             Runtime::WhisperCppCoreMl
         } else if engine.backend == Compute::OpenVinoNpu {
             Runtime::WhisperOpenVino {
@@ -520,24 +549,6 @@ pub(crate) fn fastflowlm_configuration(
     }
 }
 
-pub(crate) fn parakeet_configuration(
-    helper: &Path,
-    directory: &Path,
-    model: PathBuf,
-) -> Configuration {
-    Configuration {
-        executable: helper.to_owned(),
-        model,
-        language: None,
-        prompt: None,
-        runtime: Runtime::Parakeet {
-            directory: directory.to_owned(),
-        },
-        fallbacks: Vec::new(),
-        timeout: TRANSCRIPTION_TIMEOUT,
-    }
-}
-
 fn profile_path() -> Option<PathBuf> {
     Some(preference_file()?.parent()?.join("speech-calibration.json"))
 }
@@ -550,6 +561,7 @@ pub(super) struct CalibrationUi {
     details: bool,
     automatic_attempts: BTreeMap<String, u8>,
     automatic_session_attempts: usize,
+    last_manual_test_error: Option<TestIssue>,
 }
 
 const AUTOMATIC_CALIBRATION_SESSION_LIMIT: usize = 4;
@@ -585,7 +597,7 @@ impl Diagnostic {
         match self {
             Self::MissingCues(family) => locale.message(
                 "speech-test-missed-bilingual-cues",
-                &[("model", family_label(family, locale).into())],
+                &[("model", family.label().into())],
             ),
             Self::Engine(error) => error,
         }
@@ -609,9 +621,7 @@ impl ModelGuide {
                     .id("speech-calibration-heading")
                     .role(Role::Heading)
                     .aria_level(3)
-                    .text_size(gpui::px(16.))
-                    .line_height(gpui::px(22.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .map(crate::typography::group)
                     .child(locale.text("test-transcription-on-this-computer")),
             );
         let captions = &self.calibration;
@@ -643,7 +653,11 @@ impl ModelGuide {
         let Some(scan) = &self.scan else {
             return panel.child(status(locale.text("checking-installed-models").into()));
         };
-        let can_test = scan.benchmarks.for_choice(self.choice).next().is_some();
+        let can_test = scan
+            .benchmarks
+            .for_choices([self.choice, self.final_choice])
+            .next()
+            .is_some();
         if can_test && captions.picking.is_none() {
             panel = panel.child(button(
                 "speech-calibration-start",
@@ -666,15 +680,20 @@ impl ModelGuide {
             let Some(profile) = &target.profile else {
                 continue;
             };
-            let label = (
-                family_label(target.model.family, locale),
-                profile.backend.as_str(),
-            );
+            let label = (target.model.family.label(), profile.backend.as_str());
             let best = profiles.entry(label).or_insert((target, profile));
             // Present one result per visible model family and engine.
             if final_factor(profile) < final_factor(best.1) {
                 *best = (target, profile);
             }
+        }
+        if !profiles.is_empty() || captions.last_manual_test_error.is_some() {
+            panel = panel.child(button(
+                "export-device-test-report",
+                locale.text("export-computer-test").into(),
+                Reader::export_device_test_report,
+                cx,
+            ));
         }
         if !profiles.is_empty() {
             panel = panel.child(button(
@@ -700,7 +719,7 @@ impl ModelGuide {
                         .map(|(index, (target, profile))| {
                             let engine =
                                 describe_backend(&profile.backend, locale).unwrap_or_default();
-                            let model = family_label(target.model.family, locale);
+                            let model = target.model.family.label();
                             let time = profile.final_seconds;
                             let audio = profile.audio_seconds;
                             let memory = super::size_label(profile.peak_ram_bytes, locale);
@@ -746,9 +765,76 @@ fn status(label: String) -> impl IntoElement {
 }
 
 impl Reader {
+    fn export_device_test_report(&mut self, cx: &mut Context<Self>) {
+        let locale = language(cx);
+        let Some(scan) = self.recording.model_guide.scan.as_ref() else {
+            return;
+        };
+        let results = scan
+            .benchmarks
+            .targets
+            .iter()
+            .filter_map(|target| {
+                target
+                    .profile
+                    .as_ref()
+                    .map(|profile| (format!("{:?}", target.model.family), profile))
+            })
+            .collect::<Vec<_>>();
+        let issue = self
+            .recording
+            .model_guide
+            .calibration
+            .last_manual_test_error;
+        if results.is_empty() && issue.is_none() {
+            return;
+        }
+        let report = device_report_json(scan.setup_hardware, &results, issue);
+        let selection = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(locale.text("choose-computer-test-folder").into()),
+        });
+        cx.spawn(async move |reader, cx| {
+            let result = selection.await;
+            _ = reader.update(cx, |_, cx| {
+                let Ok(Ok(Some(paths))) = result else {
+                    return;
+                };
+                let Some(directory) = paths.into_iter().next() else {
+                    return;
+                };
+                let picked =
+                    cx.prompt_for_new_path(&directory, Some("sonafolio-computer-test.json"));
+                cx.spawn(async move |reader, cx| {
+                    let result = picked.await;
+                    _ = reader.update(cx, |reader, cx| {
+                        let message = match result {
+                            Ok(Ok(Some(path))) => std::fs::write(path, report)
+                                .map(|()| language(cx).text("computer-test-saved").to_owned())
+                                .unwrap_or_else(|_| {
+                                    language(cx).text("computer-test-save-failed").into()
+                                }),
+                            Ok(Ok(None)) => return,
+                            _ => language(cx).text("computer-test-save-failed").into(),
+                        };
+                        reader.recording.model_guide.calibration.message = message;
+                        cx.notify();
+                    });
+                })
+                .detach();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn calibrate_speech_if_idle(&mut self, cx: &mut Context<Self>) {
         if self.loading
-            || self.recording.model_guide.choice != ModelChoice::Automatic
+            || self.recording.model_guide.choice == ModelChoice::AudioOnly
+            || (self.recording.model_guide.choice != ModelChoice::Automatic
+                && (!self.recording.refine_after_recording
+                    || self.recording.model_guide.final_choice != ModelChoice::Automatic))
             || self.recording.busy_with_audio()
             || self.recording.downloading_tools()
             || self.local_setup.installing()
@@ -936,7 +1022,7 @@ impl Reader {
         };
         let targets = scan
             .benchmarks
-            .for_choice(guide.choice)
+            .for_choices([guide.choice, guide.final_choice])
             .cloned()
             .collect::<Vec<_>>();
         if targets.is_empty() {
@@ -960,6 +1046,11 @@ impl Reader {
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 let locale = language(cx);
+                reader
+                    .recording
+                    .model_guide
+                    .calibration
+                    .last_manual_test_error = test_issue(&result);
                 let message = match result {
                     Ok(result) => {
                         let successful = result.successful;
@@ -1035,6 +1126,54 @@ fn calibration_error(locale: Language, error: &io::Error) -> String {
         "could-not-test-transcription",
         &[("error", (error).to_string())],
     )
+}
+
+#[cfg(test)]
+mod device_report_tests {
+    use super::*;
+
+    #[test]
+    fn report_contains_only_allowlisted_hardware_and_measurements() {
+        let profile = Profile {
+            signature: "/home/example/private/meeting.flac|secret-model-path".into(),
+            backend: "vulkan-private-device-id".into(),
+            audio_seconds: 8.0,
+            final_seconds: 2.0,
+            load_seconds: Some(0.5),
+            live_seconds: Some(1.0),
+            final_bilingual_coverage: None,
+            live_bilingual_coverage: None,
+            peak_ram_bytes: 4096,
+            peak_gpu_bytes: Some(2048),
+            measured_at: 123,
+        };
+        let json = device_report_json(
+            HardwareBudget {
+                available_ram: 16_000,
+                gpu_budget: Some(8_000),
+                cpu_threads: 8,
+            },
+            &[("Turbo".into(), &profile)],
+            test_issue(&Ok(Outcome {
+                successful: 1,
+                attempted: 2,
+                first_failure: Some(Diagnostic::Engine("/home/example/private".into())),
+            })),
+        );
+        assert!(json.contains("\"last_manual_test_error\": \"engine\""));
+
+        assert!(json.contains("\"model_family\": \"Turbo\""));
+        assert!(json.contains("\"device_class\": \"other\""));
+        assert!(json.contains("\"final_seconds\": 2.0"));
+        for forbidden in [
+            "/home/example",
+            "meeting.flac",
+            "secret-model-path",
+            "private-device-id",
+        ] {
+            assert!(!json.contains(forbidden));
+        }
+    }
 }
 
 fn run_tests(
@@ -1183,7 +1322,7 @@ mod tests {
             path: "test-whisper".into(),
             backend: Compute::Cpu,
         };
-        let configuration = whisper_configuration(&engine, model.path.clone(), false, None);
+        let configuration = whisper_configuration(&engine, model.path.clone(), None);
         Target {
             model,
             configuration,
@@ -1216,7 +1355,7 @@ mod tests {
         engine.path = files.path().join("whisper");
         std::fs::write(&fast.model.path, b"model").unwrap();
         std::fs::write(&engine.path, b"helper").unwrap();
-        fast.configuration = whisper_configuration(engine, fast.model.path.clone(), false, None);
+        fast.configuration = whisper_configuration(engine, fast.model.path.clone(), None);
         fast.signature = calibration::signature(&fast.configuration, None, "").unwrap();
         fast.profile.as_mut().unwrap().final_bilingual_coverage = Some(false);
         let mut qualified = target(Family::Small, 2.0, 1.5);
@@ -1323,13 +1462,20 @@ mod tests {
     fn memory_backend_and_language_remain_constraints() {
         let mut bad = target(Family::Turbo, 0.25, 0.1);
         bad.profile.as_mut().unwrap().backend = "vulkan".into();
-        let mut oversized = target(Family::Large, 0.5, 0.2);
+        let mut oversized = target(Family::Small, 0.5, 0.2);
         oversized.profile.as_mut().unwrap().peak_ram_bytes = HARDWARE.available_ram;
         let mut untested = target(Family::Base, 1.0, 0.8);
         untested.profile = None;
+        untested.estimate_fits = false;
+        let mut french_only = target(Family::Small, 1.0, 1.0);
+        french_only
+            .profile
+            .as_mut()
+            .unwrap()
+            .final_bilingual_coverage = Some(false);
         let bench = Benchmarks {
             device: String::new(),
-            targets: vec![bad, oversized, untested, target(Family::Parakeet, 1.0, 1.0)],
+            targets: vec![bad, oversized, untested, french_only],
         };
         let detect = ModelPreferences {
             language: LanguagePreference::Detect,
@@ -1346,7 +1492,7 @@ mod tests {
                 .unwrap()
                 .model
                 .family,
-            Family::Parakeet
+            Family::Small
         );
     }
 
@@ -1356,7 +1502,7 @@ mod tests {
             path: "test-whisper-vulkan".into(),
             backend: Compute::Vulkan,
         };
-        gpu.configuration = whisper_configuration(&engine, gpu.model.path.clone(), false, None);
+        gpu.configuration = whisper_configuration(&engine, gpu.model.path.clone(), None);
         gpu.engine = Some(engine);
         let profile = gpu.profile.as_mut().unwrap();
         profile.backend = "vulkan".into();
@@ -1468,57 +1614,6 @@ mod tests {
     }
 
     #[test]
-    fn a_whisper_memory_overrun_leaves_parakeet_eligible_without_a_warning() {
-        let mut whisper = target(Family::Base, 1.0, 1.0);
-        whisper.estimate_fits = false;
-        whisper.profile.as_mut().unwrap().peak_ram_bytes = HARDWARE.available_ram;
-        let bench = Benchmarks {
-            device: String::new(),
-            targets: vec![whisper, target(Family::Parakeet, 1.0, 1.0)],
-        };
-        let preference = ModelPreferences {
-            language: LanguagePreference::ENGLISH,
-            priority: Priority::Balanced,
-        };
-        assert_eq!(
-            bench
-                .best(None, preference, HARDWARE, true)
-                .unwrap()
-                .model
-                .family,
-            Family::Parakeet
-        );
-        assert_eq!(
-            bench.hardware_shortfall(ModelChoice::Automatic, preference.language, true),
-            None
-        );
-    }
-
-    #[test]
-    fn proven_live_parakeet_precedes_timing_only_cpu_whisper() {
-        let whisper = target(Family::Base, 1.0, 0.5);
-        let mut parakeet = target(Family::Parakeet, 1.0, 0.5);
-        parakeet.profile.as_mut().unwrap().live_bilingual_coverage = Some(true);
-        let bench = Benchmarks {
-            device: String::new(),
-            targets: vec![whisper, parakeet],
-        };
-        let preference = ModelPreferences {
-            language: LanguagePreference::Detect,
-            priority: Priority::Balanced,
-        };
-        let family = |live| {
-            bench
-                .best(None, preference, HARDWARE, live)
-                .unwrap()
-                .model
-                .family
-        };
-        assert_eq!(family(true), Family::Parakeet);
-        assert_eq!(family(false), Family::Base);
-    }
-
-    #[test]
     fn slower_npu_wins_against_gpu_for_the_same_qualified_openvino_artifact() {
         let make_target = |device, compute: Compute, final_seconds| {
             let mut candidate = target(Family::Base, final_seconds, 1.0);
@@ -1546,6 +1641,16 @@ mod tests {
             language: LanguagePreference::FRENCH,
             priority: Priority::Balanced,
         };
+        let mut live = Benchmarks {
+            device: String::new(),
+            targets: vec![target(Family::Base, 0.1, 0.1)],
+        };
+        live.targets.extend(bench.targets.iter().cloned());
+        for expected in ["npu", "openvino-gpu", "cpu"] {
+            let selected = live.best(None, preference, HARDWARE, true).unwrap();
+            assert_eq!(selected.measured_backend(), Some(expected));
+            live.targets.pop();
+        }
         let selected = bench.best(None, preference, HARDWARE, false).unwrap();
         assert_eq!(selected.measured_backend(), Some("npu"));
 
@@ -1606,10 +1711,8 @@ mod tests {
                     backend: Compute::FastFlowLmNpu,
                 }],
                 fastflowlm_model: Some(fixture.path().to_owned()),
-                mlx: false,
                 drivers: String::new(),
             },
-            None,
             "test XDNA2 device".into(),
             HARDWARE,
             LanguagePreference::Detect,

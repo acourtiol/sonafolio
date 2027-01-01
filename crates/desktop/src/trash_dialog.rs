@@ -97,10 +97,14 @@ impl Reader {
                     .role(Role::Heading)
                     .aria_level(2)
                     .aria_label(heading)
-                    .text_2xl()
+                    .map(crate::typography::page)
                     .child(heading),
             )
-            .child(div().text_lg().child(target.title().to_owned()))
+            .child(
+                div()
+                    .map(crate::typography::group)
+                    .child(target.title().to_owned()),
+            )
             .child(div().text_sm().child(explanation))
             .when(!self.loading, |panel| {
                 panel.child(

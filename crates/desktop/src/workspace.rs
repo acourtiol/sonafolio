@@ -58,7 +58,7 @@ fn formatted_notes_view(
                     .when(segment.italic, |line| line.italic())
                     .when(segment.underline, |line| line.underline())
                     .when(block.kind == Kind::Title, |line| {
-                        line.font_family(DISPLAY).text_size(px(23.))
+                        line.font_weight(FontWeight::SEMIBOLD).text_size(px(24.))
                     })
                     .when(block.kind == Kind::Heading, |line| {
                         line.font_weight(FontWeight::SEMIBOLD).text_size(px(19.))
@@ -101,13 +101,10 @@ impl gpui::Render for Tooltip {
             .border_color(palette.border)
             .bg(palette.surface)
             .text_color(palette.text)
-            .text_sm()
+            .map(crate::typography::help)
             .child(self.0.clone())
     }
 }
-
-pub(super) const DISPLAY: &str = "Instrument Serif";
-pub(super) const BODY: &str = "Instrument Sans";
 
 pub(super) fn register_fonts(cx: &App) {
     if let Err(error) = cx.text_system().add_fonts(vec![
@@ -120,9 +117,6 @@ pub(super) fn register_fonts(cx: &App) {
         )),
         Cow::Borrowed(include_bytes!(
             "../../../assets/brand/InstrumentSans-700.ttf"
-        )),
-        Cow::Borrowed(include_bytes!(
-            "../../../assets/brand/InstrumentSerif-Regular.ttf"
         )),
     ]) {
         eprintln!("Sonafolio could not load its bundled typefaces: {error}");
@@ -271,9 +265,7 @@ pub(super) fn heading(id: &'static str, text: impl Into<String>) -> Stateful<Div
         .role(Role::Heading)
         .aria_level(2)
         .aria_label(text.clone())
-        .font_family(DISPLAY)
-        .text_size(px(27.))
-        .line_height(px(34.))
+        .map(crate::typography::page)
         .child(text)
 }
 
@@ -513,12 +505,13 @@ impl Reader {
             .items_center()
             .justify_between()
             .child(
-                div().flex().gap_2().items_center().child(mark(26.)).child(
-                    div()
-                        .font_family(DISPLAY)
-                        .text_size(px(23.))
-                        .child("Sonafolio"),
-                ),
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .children(self.application_menu_button(cx))
+                    .child(mark(26.))
+                    .child(div().map(crate::typography::section).child("Sonafolio")),
             )
             .when(
                 can_navigate
@@ -577,7 +570,7 @@ impl Reader {
                     .child(if self.nav_menu_open {
                         l.text("close-menu")
                     } else {
-                        "Menu"
+                        l.text("navigate-workspace")
                     }),
                 )
             });
@@ -673,6 +666,8 @@ impl Reader {
                     .gap_2()
                     .px_1()
                     .mb_6()
+                    .when(compact, |s| s.flex_col())
+                    .children(self.application_menu_button(cx))
                     .child(
                         action(
                             "toggle-rail",
@@ -700,12 +695,7 @@ impl Reader {
                         .child(mark(28.)),
                     )
                     .when(!compact, |s| {
-                        s.child(
-                            div()
-                                .font_family(DISPLAY)
-                                .text_size(px(29.))
-                                .child("Sonafolio"),
-                        )
+                        s.child(div().map(crate::typography::section).child("Sonafolio"))
                     }),
             );
         for (i, d) in [
@@ -1026,8 +1016,7 @@ impl Reader {
                         heading("notebook-title", book.title.clone())
                             .min_w_0()
                             .flex_1()
-                            .truncate()
-                            .when(narrow, |s| s.text_size(px(22.)).line_height(px(32.))),
+                            .truncate(),
                     )
                     .when(
                         !self.editing_notebook()
@@ -1401,8 +1390,7 @@ impl Reader {
                                 .text_color(p.muted)
                                 .child(caption),
                         ),
-                )
-                .child(glyph(icon!("arrow"), 18., p.muted)),
+                ),
             );
         }
         if !book.audio.is_empty() {

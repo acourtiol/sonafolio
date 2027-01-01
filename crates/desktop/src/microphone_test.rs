@@ -1,4 +1,4 @@
-//! Short, on-demand microphone check. Samples are only inspected for their level and discarded.
+//! On-demand microphone meter and explicit, volatile two-source setup preview.
 use crate::{Reader, appearance::language, button};
 use gpui::{Context, Role, div, prelude::*, relative};
 use sonafolio_capture::{AudioSource, Capture, CaptureEvent, RemoteTarget};
@@ -12,13 +12,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TEST_DURATION: Duration = Duration::from_secs(8);
+const TEST_DURATION: Duration = Duration::from_secs(10);
 const CAPTURE_QUEUE: usize = 4;
 const UI_POLL: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub(super) struct MicrophoneTest {
     current: Option<Arc<Job>>,
+    pub(super) offer_preview: bool,
     generation: u64,
 }
 
@@ -37,6 +38,7 @@ struct Progress {
     device: Option<String>,
     fallback: bool,
     error: Option<String>,
+    preview: Option<[String; 2]>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -44,6 +46,7 @@ enum State {
     #[default]
     Starting,
     Listening,
+    Decoding,
     Stopping,
     Finished,
     Cancelled,
@@ -65,7 +68,10 @@ impl MicrophoneTest {
                 .progress
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            if matches!(progress.state, State::Starting | State::Listening) {
+            if matches!(
+                progress.state,
+                State::Starting | State::Listening | State::Decoding
+            ) {
                 progress.state = State::Stopping;
             }
         }
@@ -86,6 +92,7 @@ impl Reader {
     pub(super) fn start_microphone_test(
         &mut self,
         requested: Option<String>,
+        config: Option<sonafolio_speech::Configuration>,
         cx: &mut Context<Self>,
     ) {
         if self.microphone_test.active()
@@ -108,7 +115,7 @@ impl Reader {
         let worker_job = Arc::clone(&job);
         let spawn = thread::Builder::new()
             .name("sonafolio-microphone-test".into())
-            .spawn(move || run_test(worker_job, requested));
+            .spawn(move || run_test(worker_job, requested, config));
         if let Err(error) = spawn {
             let mut progress = job
                 .progress
@@ -203,6 +210,7 @@ impl Reader {
             .unwrap_or_else(|error| error.into_inner());
         let mut section = div().id("microphone-test").flex().flex_col().gap_2();
         let status: String = match progress.state {
+            State::Decoding => locale.text("audio-check-decoding").into(),
             State::Starting => locale.text("opening-the-microphone").into(),
             State::Listening => locale.text("speak-to-check-the-live-level-no").into(),
             State::Stopping => locale.text("stopping-microphone-test").into(),
@@ -233,6 +241,20 @@ impl Reader {
                 .text_sm()
                 .child(status),
         );
+        if let Some(preview) = &progress.preview {
+            for (label, text) in ["playback-microphone", "meeting-audio"]
+                .into_iter()
+                .zip(preview)
+            {
+                section = section
+                    .child(div().text_sm().child(locale.text(label)))
+                    .child(div().text_sm().child(if text.is_empty() {
+                        locale.text("audio-check-empty").to_owned()
+                    } else {
+                        text.clone()
+                    }));
+            }
+        }
         if let Some(device) = &progress.device {
             let device_note = if progress.fallback {
                 locale.message(
@@ -275,19 +297,92 @@ impl Reader {
         Some(section)
     }
 
+    pub(super) fn setup_audio_check(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !self.microphone_test.offer_preview || self.recording.busy_with_audio() {
+            return None;
+        }
+        let locale = language(cx);
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(locale.text("audio-check-instructions"));
+        if self.microphone_test_running() {
+            panel = panel.child(self.microphone_test_action(cx));
+        } else {
+            panel = panel.child(
+                crate::controls::action_row()
+                    .child(button(
+                        "setup-test-sources",
+                        locale.text("audio-check-start").into(),
+                        Reader::start_setup_preview,
+                        cx,
+                    ))
+                    .child(button(
+                        "dismiss-test-sources",
+                        locale.text("close").into(),
+                        |reader, cx| {
+                            reader.microphone_test.offer_preview = false;
+                            reader.microphone_test.current = None;
+                            cx.notify();
+                        },
+                        cx,
+                    )),
+            );
+        }
+        Some(
+            panel
+                .children(self.microphone_test_details(cx))
+                .into_any_element(),
+        )
+    }
+
+    fn start_setup_preview(&mut self, cx: &mut Context<Self>) {
+        match self.recording.configuration_for(language(cx), true) {
+            Ok(Some(mut config)) => {
+                config.timeout = config.timeout.min(Duration::from_secs(20));
+                self.start_microphone_test(
+                    self.recording.selected_microphone_id(),
+                    Some(config),
+                    cx,
+                );
+            }
+            Ok(None) => {
+                self.status = language(cx).text("audio-check-needs-model").into();
+                cx.notify();
+            }
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+            }
+        }
+    }
+
     fn start_default_microphone_test(&mut self, cx: &mut Context<Self>) {
-        self.start_microphone_test(self.recording.selected_microphone_id(), cx);
+        self.start_microphone_test(self.recording.selected_microphone_id(), None, cx);
     }
 }
 
-fn run_test(job: Arc<Job>, requested: Option<String>) {
+fn run_test(
+    job: Arc<Job>,
+    requested: Option<String>,
+    config: Option<sonafolio_speech::Configuration>,
+) {
+    let target = if config.is_some() {
+        RemoteTarget::System
+    } else {
+        RemoteTarget::None
+    };
+    let mut tracks = [
+        sonafolio_recorder::AudioCheck::default(),
+        sonafolio_recorder::AudioCheck::default(),
+    ];
     if job.cancelled.load(Ordering::Acquire) {
         finish_capture(&job);
         return;
     }
     let (sender, receiver) = mpsc::sync_channel(CAPTURE_QUEUE);
-    let capture =
-        Capture::start_with_target_and_microphone(RemoteTarget::None, requested.as_deref(), sender);
+    let capture = Capture::start_with_target_and_microphone(target, requested.as_deref(), sender);
     let (capture, selected) = match capture {
         Ok(result) => result,
         Err(error) => {
@@ -320,20 +415,27 @@ fn run_test(job: Arc<Job>, requested: Option<String>) {
         progress.fallback = selected.fell_back_to_default;
     }
 
+    let listening = Instant::now();
     let mut level = 0;
-    while !job.cancelled.load(Ordering::Acquire) && job.started.elapsed() < TEST_DURATION {
+    while !job.cancelled.load(Ordering::Acquire) && listening.elapsed() < TEST_DURATION {
         match receiver.recv_timeout(Duration::from_millis(50)) {
-            Ok(CaptureEvent::Packet(packet)) if packet.source == AudioSource::Microphone => {
+            Ok(CaptureEvent::Packet(packet)) => {
+                if config.is_some() {
+                    let i = usize::from(packet.source == AudioSource::System);
+                    tracks[i].push(packet.sample_rate, &packet.samples);
+                }
+                if packet.source != AudioSource::Microphone {
+                    continue;
+                }
                 level = meter_level(&packet.samples, level);
                 job.progress
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .level = level;
             }
-            Ok(CaptureEvent::Fault {
-                source: AudioSource::Microphone,
-                message,
-            }) => {
+            Ok(CaptureEvent::Fault { source, message })
+                if source == AudioSource::Microphone || config.is_some() =>
+            {
                 let mut progress = job
                     .progress
                     .lock()
@@ -356,6 +458,34 @@ fn run_test(job: Arc<Job>, requested: Option<String>) {
     }
 
     drop(capture);
+    if let Some(config) = config
+        && !job.cancelled.load(Ordering::Acquire)
+        && job.progress.lock().unwrap_or_else(|e| e.into_inner()).state == State::Listening
+    {
+        job.progress.lock().unwrap_or_else(|e| e.into_inner()).state = State::Decoding;
+        let mut transcriber = sonafolio_speech::Transcriber::new(&config);
+        let mut preview = [String::new(), String::new()];
+        for (track, result) in tracks.into_iter().zip(&mut preview) {
+            if job.cancelled.load(Ordering::Acquire) {
+                break;
+            }
+            match track.preview(&mut transcriber, &job.cancelled) {
+                Ok(text) => *result = text,
+                Err(error) => {
+                    let mut progress = job.progress.lock().unwrap_or_else(|e| e.into_inner());
+                    if !job.cancelled.load(Ordering::Acquire) {
+                        progress.state = State::Failed;
+                        progress.error = Some(error.to_string());
+                    }
+                    break;
+                }
+            }
+        }
+        let mut progress = job.progress.lock().unwrap_or_else(|e| e.into_inner());
+        if progress.state == State::Decoding && !job.cancelled.load(Ordering::Acquire) {
+            progress.preview = Some(preview);
+        }
+    }
     finish_capture(&job);
 }
 
@@ -366,7 +496,7 @@ fn finish_capture(job: &Job) {
         .unwrap_or_else(|error| error.into_inner());
     if matches!(
         progress.state,
-        State::Listening | State::Starting | State::Stopping
+        State::Listening | State::Starting | State::Stopping | State::Decoding
     ) {
         progress.state = if job.cancelled.load(Ordering::Acquire) {
             State::Cancelled

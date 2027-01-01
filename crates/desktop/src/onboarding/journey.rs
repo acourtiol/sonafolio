@@ -129,12 +129,7 @@ impl Reader {
             .gap_2()
             .items_center()
             .child(workspace::mark(30.))
-            .child(
-                div()
-                    .font_family(workspace::DISPLAY)
-                    .text_size(px(29.))
-                    .child("Sonafolio"),
-            )
+            .child(div().map(crate::typography::section).child("Sonafolio"))
     }
 
     pub(super) fn connections_step(

@@ -2,7 +2,7 @@ use super::*;
 use crate::{appearance::colors, button, text_entry::TextEntry, timestamp};
 use crate::{
     localization::Language,
-    workspace::{DISPLAY, MediaIcon, glyph},
+    workspace::{MediaIcon, glyph},
 };
 use gpui::{
     AnyElement, App, Bounds, Entity, IntoElement, Render, TitlebarOptions, WeakEntity, Window,
@@ -628,6 +628,7 @@ impl Render for CompanionWindow {
         #[cfg(not(target_os = "macos"))]
         let transparent = false;
         let mut panel = div()
+            .map(crate::typography::body)
             .size_full()
             .flex()
             .flex_col()
@@ -758,8 +759,7 @@ impl Render for CompanionWindow {
                 })
                 .child(
                     div()
-                        .text_size(px(16.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .map(crate::typography::group)
                         .child(timestamp(progress.elapsed.as_millis() as u64)),
                 )
                 .when(!self.hidden, |status| {
@@ -786,9 +786,7 @@ impl Render for CompanionWindow {
             .when(!self.hidden, |header| {
                 header.child(
                     div()
-                        .font_family(DISPLAY)
-                        .text_size(px(21.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .map(crate::typography::section)
                         .truncate()
                         .child(title),
                 )
@@ -1091,8 +1089,7 @@ impl Render for CompanionWindow {
                     body = body
                         .child(
                             div()
-                                .text_size(px(16.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .map(crate::typography::group)
                                 .child(l.text("companion-private-notes")),
                         )
                         .child(crate::notebook_actions::note_formatting_toolbar(
@@ -1337,6 +1334,23 @@ impl Render for CompanionWindow {
                 }
             }
             Tab::Ask => {
+                let mut shortcuts = div().flex().flex_wrap().gap_1().w_full();
+                for (id, prompt, duration_ms) in [
+                    ("companion-catch-up", "companion-catch-up-prompt", 300_000),
+                    ("companion-explain", "companion-explain-prompt", 60_000),
+                ] {
+                    let question = l.text(prompt).to_string();
+                    shortcuts =
+                        shortcuts.child(Self::action(id, l.text(id), cx, move |v, _, c| {
+                            let _ = v.reader.update(c, |reader, c| {
+                                if reader.ask_live(question.clone(), c) {
+                                    let live = &mut reader.companion.live;
+                                    live.question_window = recent_window(&live.rows, duration_ms);
+                                }
+                            });
+                        }));
+                }
+                body = body.child(shortcuts);
                 body = body.child(self.question.clone()).child(Self::action(
                     "companion-submit",
                     l.text("companion-ask"),

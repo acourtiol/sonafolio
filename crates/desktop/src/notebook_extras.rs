@@ -11,7 +11,7 @@ use super::{
 };
 use gpui::{Context, Entity, Role, div, prelude::*};
 use sonafolio_assistant::{
-    SummaryError, SummaryPhase, calibration,
+    SummaryError, SummaryPhase,
     recap::{DraftRequest, RecapTemplate},
 };
 use sonafolio_notebook::{
@@ -358,7 +358,7 @@ impl NotebookExtras {
                     .id("notebook-extras-heading")
                     .role(Role::Heading)
                     .aria_level(2)
-                    .text_2xl()
+                    .map(crate::typography::page)
                     .child(title),
             );
         if !self.generating() && !setup.installing() {
@@ -1455,7 +1455,7 @@ impl Reader {
                                 requested_language,
                                 model_path: &assistant.model,
                                 model_sha256: assistant.sha256,
-                                model_context: calibration::CONTEXT,
+                                model_context: assistant.context,
                                 template,
                                 previous_structure: &previous_structure,
                             },

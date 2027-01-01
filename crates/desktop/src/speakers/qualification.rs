@@ -363,9 +363,7 @@ impl Reader {
                 .id("qualified-name-review")
                 .role(Role::Heading)
                 .aria_level(3)
-                .text_size(gpui::px(16.))
-                .line_height(gpui::px(22.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .map(crate::typography::group)
                 .aria_label(heading)
                 .child(heading),
         );
@@ -378,7 +376,7 @@ impl Reader {
             });
             let label = row.map_or_else(|| key.clone(), |row| speaker_label(row, locale));
             let name = &proposal.name.name;
-            let named = format!("{label} → {name}");
+            let named = format!("{label} ({name})");
             let choice = if proposal.selected {
                 format!("✓ {named}")
             } else {

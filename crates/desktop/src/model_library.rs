@@ -2,12 +2,12 @@ use super::{
     Reader,
     appearance::{Language, colors, language},
     button,
-    model_guide::{default_models, family_description, family_label, size_label},
+    model_guide::{default_models, family_description, size_label},
     runtime_setup::{assistant_memory, model_description, search_model_description},
 };
 use gpui::{Context, Div, Role, div, prelude::*, px};
 use sonafolio_speech::{
-    catalog::{AssistantModel, EmbeddingModel, Family, Priority, installed_models},
+    catalog::{AssistantModel, EmbeddingModel, Family, Priority},
     model_storage::{CatalogModel, ManagedDownloads, SlideTextModel},
 };
 use std::path::PathBuf;
@@ -101,7 +101,7 @@ struct Inventory {
 }
 
 impl Inventory {
-    fn scan(speech_folder: Option<PathBuf>, mlx: bool) -> Self {
+    fn scan(speech_folder: Option<PathBuf>) -> Self {
         let default = default_models().filter(|path| path.is_absolute());
         let bundled = std::env::current_exe()
             .ok()
@@ -115,10 +115,6 @@ impl Inventory {
                         .is_none_or(|bundle| !root.starts_with(bundle) && !bundle.starts_with(root))
             })
             .cloned();
-        let mlx_models = speech_folder
-            .as_deref()
-            .filter(|_| mlx)
-            .map_or_else(Vec::new, |root| installed_models(root, true));
         let rows = Task::ALL
             .into_iter()
             .flat_map(|task| task.models().into_iter().map(move |model| (task, model)))
@@ -136,9 +132,6 @@ impl Inventory {
                         .as_deref()
                         .is_some_and(|path| model.installed_in(path));
                 let active_install = match model {
-                    CatalogModel::Speech(family) if mlx => {
-                        mlx_models.iter().any(|entry| entry.family == family)
-                    }
                     CatalogModel::Speech(_) => speech_folder
                         .as_deref()
                         .is_some_and(|root| model.installed_in(root)),
@@ -175,7 +168,7 @@ pub(super) fn slide_model_label(model: SlideTextModel, locale: Language) -> &'st
 
 fn model_label(model: CatalogModel, locale: Language) -> &'static str {
     match model {
-        CatalogModel::Speech(family) => family_label(family, locale),
+        CatalogModel::Speech(family) => family.label(),
         CatalogModel::Assistant(model) => model.label(),
         CatalogModel::Search(model) => model.label(),
         CatalogModel::SlideText(model) => slide_model_label(model, locale),
@@ -220,11 +213,10 @@ impl Reader {
         self.model_library.removal = None;
         let scan_id = self.model_library.scan_id;
         let folder = self.speech_model_directory();
-        let (mlx, _) = self.recording.model_runtime();
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let inventory = cx
-                .background_spawn(async move { Inventory::scan(folder, mlx) })
+                .background_spawn(async move { Inventory::scan(folder) })
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 if reader.model_library.scan_id == scan_id {
@@ -356,28 +348,14 @@ impl Reader {
                         0,
                         match model {
                             AssistantModel::Gemma12B => 0,
-                            AssistantModel::Qwen35 => 1,
-                            AssistantModel::GemmaE4B => 2,
-                            AssistantModel::Qwen4B => 3,
+                            AssistantModel::Qwen4B => 1,
                         },
                     ),
                     _ => (0, self.local_setup.library_assistant_rank(model)),
                 };
                 (false, false, timing, rank, bytes)
             }
-            CatalogModel::Search(model) => {
-                let rank = if order == Order::Detail {
-                    match model {
-                        EmbeddingModel::BgeM3 => 0,
-                        EmbeddingModel::Qwen3 => 1,
-                        EmbeddingModel::Gemma => 2,
-                    }
-                } else {
-                    self.local_setup
-                        .library_search_rank(model, order == Order::Speed)
-                };
-                (false, false, 0, rank, bytes)
-            }
+            CatalogModel::Search(_) => (false, false, 0, 0, bytes),
             CatalogModel::SlideText(model) => {
                 let rank = usize::from(model.detailed() != (order == Order::Detail));
                 (false, false, 0, rank, bytes)
@@ -395,7 +373,10 @@ impl Reader {
                 .flex_wrap()
                 .items_center()
                 .gap_3()
-                .child(heading("model-library-title", locale.text("model-library"), 2).text_2xl())
+                .child(
+                    heading("model-library-title", locale.text("model-library"), 2)
+                        .map(crate::typography::page),
+                )
                 .child(crate::back_button(
                     "leave-model-library",
                     locale.text("back-to-settings").into(),
@@ -576,8 +557,16 @@ impl Reader {
             .iter()
             .enumerate()
             .filter(|(_, row)| {
+                let present = row.installed || row.managed.is_some();
                 row.task == state.task
-                    && (!state.installed_only || row.installed || row.managed.is_some())
+                    && (present
+                        || (!state.installed_only
+                            && match row.model {
+                                CatalogModel::Speech(family) => {
+                                    self.recording.model_guide.offers_speech(family)
+                                }
+                                _ => true,
+                            }))
             })
             .collect::<Vec<_>>();
         rows.sort_by_cached_key(|(_, row)| self.model_library_rank(row.model));
@@ -720,10 +709,8 @@ impl Reader {
                 );
             }
             if row.managed_here
-                && !self.recording.model_runtime().0
                 && self.recording.engines.cpu_engine().is_some()
                 && let CatalogModel::Speech(family) = model
-                && family != Family::Parakeet
             {
                 let update = locale.text("check-for-update");
                 availability = availability.child(

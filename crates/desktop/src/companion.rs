@@ -108,6 +108,12 @@ impl Connection {
     }
 }
 
+// Keep the evidence window fixed if transcription temporarily defers the question.
+fn recent_window(rows: &[Caption], duration_ms: u64) -> Option<(u64, u64)> {
+    let end = rows.iter().map(|row| row.end_ms).max()?;
+    Some((end.saturating_sub(duration_ms), end))
+}
+
 #[derive(Default)]
 struct Live {
     session: String,
@@ -126,6 +132,7 @@ struct Live {
     pending_notes: Option<String>,
     expanded: Option<(String, Vec<live::Item>)>,
     question: Option<String>,
+    question_window: Option<(u64, u64)>,
     answer: Vec<live::Item>,
     answer_ready: bool,
     job: Option<(bool, Arc<AtomicBool>)>,
@@ -356,7 +363,7 @@ impl Reader {
                 // A failed save can leave the preceding connection behind.
                 self.companion.connection = None;
             }
-            if self.companion.connection.as_ref().is_some_and(&owns) {
+            if self.companion.connection.as_ref().is_some_and(owns) {
                 return ok("pending");
             }
             if self.companion.connection.is_some() && self.recording.busy_with_audio() {
@@ -408,7 +415,7 @@ impl Reader {
             .companion
             .saved_connection
             .as_ref()
-            .is_some_and(&authorized)
+            .is_some_and(authorized)
         {
             if let Some(connection) = self.companion.saved_connection.as_ref()
                 && connection
@@ -877,6 +884,7 @@ impl Reader {
         {
             return false;
         }
+        live.question_window = None;
         live.question = Some(question);
         live.answer.clear();
         live.answer_ready = false;
@@ -917,8 +925,16 @@ impl Reader {
             (live.recap_offset + 24).min(live.rows.len())
         };
         let start = if is_question { 0 } else { live.recap_offset };
+        let window = if is_question && !expanding {
+            live.question_window.take()
+        } else {
+            None
+        };
         let rows: Vec<_> = live.rows[start..end]
             .iter()
+            .filter(|row| {
+                window.is_none_or(|(from, through)| row.end_ms > from && row.end_ms <= through)
+            })
             .map(|row| TranscriptLine {
                 at_ms: row.start_ms,
                 speaker: match row.source {
@@ -945,7 +961,7 @@ impl Reader {
         let pending_question = question.clone();
         // Give transcription first use of XDNA2 during capture. Starting another
         // FastFlowLM server can exhaust the driver's hardware contexts.
-        let root = if self.recording.model_runtime().1
+        let root = if self.recording.model_runtime()
             == sonafolio_speech::managed_runtime::Compute::FastFlowLmNpu
         {
             None
@@ -990,6 +1006,7 @@ impl Reader {
                             live.pending_notes = pending_question;
                         } else {
                             live.question = pending_question;
+                            live.question_window = window;
                         }
                         live.status = Some("companion-deferred");
                     }
@@ -1023,6 +1040,21 @@ impl Reader {
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
+
+    #[test]
+    fn coach_window_uses_latest_audio_across_sources_and_saturates() {
+        let caption = |end_ms| Caption {
+            source: CaptionSource::Meeting,
+            start_ms: end_ms - 100,
+            end_ms,
+            text: "Bonjour".to_owned(),
+            language: None,
+        };
+        assert_eq!(recent_window(&[], 60_000), None);
+        let rows = [caption(90_000), caption(45_000)];
+        assert_eq!(recent_window(&rows, 60_000), Some((30_000, 90_000)));
+        assert_eq!(recent_window(&rows, 300_000), Some((0, 90_000)));
+    }
 
     fn connection_fixture() -> Connection {
         let now = Instant::now();

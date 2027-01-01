@@ -110,7 +110,7 @@ impl PublishDialog {
                     .role(Role::Heading)
                     .aria_level(2)
                     .aria_label(title)
-                    .text_2xl()
+                    .map(crate::typography::page)
                     .child(title),
             )
             .child(locale.text("the-shared-copy-includes-the-transcript-saved"))
@@ -259,9 +259,7 @@ impl Reader {
                     .id("shared-notebook-settings-heading")
                     .role(Role::Heading)
                     .aria_level(3)
-                    .text_size(gpui::px(16.))
-                    .line_height(gpui::px(22.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .map(crate::typography::group)
                     .child(locale.text("shared-notebooks")),
             )
             .when_some(self.shared_folder.as_ref(), |panel, folder| {
@@ -583,9 +581,7 @@ pub(super) fn render_revision_feedback(
                 .id("shared-revision-feedback-heading")
                 .role(Role::Heading)
                 .aria_level(3)
-                .text_size(gpui::px(16.))
-                .line_height(gpui::px(22.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .map(crate::typography::group)
                 .child(locale.text("revision-feedback")),
         )
         .child(

@@ -1,7 +1,7 @@
 use super::{Reader, button, timestamp};
 use crate::{
     appearance::{colors, language},
-    workspace::{DISPLAY, glyph, icon},
+    workspace::{glyph, icon},
 };
 use gpui::{Context, FontWeight, ObjectFit, Role, div, img, prelude::*, px};
 use sonafolio_notebook::{Notebook, TranscriptRow};
@@ -225,9 +225,7 @@ impl Reader {
                             .role(Role::Heading)
                             .aria_level(2)
                             .aria_label(title)
-                            .font_family(DISPLAY)
-                            .text_size(px(28.))
-                            .line_height(px(34.))
+                            .map(crate::typography::page)
                             .child(title),
                     )
                     .when(count > 1, |s| s.child(frames))

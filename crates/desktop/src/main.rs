@@ -70,6 +70,7 @@ mod transcript_import;
 mod transcript_tools;
 mod trash_dialog;
 mod tray_integration;
+mod typography;
 mod vocabulary_editor;
 mod window_privacy;
 mod workspace;
@@ -123,8 +124,11 @@ actions!(
 actions!(notebook, [HideSonafolio]);
 
 struct Reader {
-    #[cfg(target_os = "macos")]
     menu_state: Option<menus::MenuState>,
+    #[cfg(windows)]
+    native_menu: Option<menus::NativeMenu>,
+    #[cfg(windows)]
+    native_menu_failure: Option<menus::MenuState>,
     agenda: agenda::Agenda,
     reminders: reminders::Reminders,
     appearance: AppearanceSettings,
@@ -370,8 +374,11 @@ impl Reader {
             today: true,
             overview_scroll: Default::default(),
             original_scroll: Default::default(),
-            #[cfg(target_os = "macos")]
             menu_state: None,
+            #[cfg(windows)]
+            native_menu: None,
+            #[cfg(windows)]
+            native_menu_failure: None,
             nav_menu_open: false,
             rail_collapsed: false,
             exports_open: false,
@@ -402,8 +409,11 @@ impl Reader {
                         preferences.refine_after_recording.unwrap_or(true),
                     )
                 })
-                .or_else(|| onboarding::first_run().then(onboarding::Onboarding::default)),
-            consent_notice: preferences.consent_notice.clone(),
+                .or_else(|| onboarding::first_run().then(onboarding::Onboarding::fresh)),
+            consent_notice: preferences
+                .consent_notice
+                .clone()
+                .filter(|notice| notice.explicit),
             settings_open: false,
             model_library: Default::default(),
             main_window: window.window_handle(),
@@ -1007,8 +1017,11 @@ impl Reader {
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(target_os = "macos")]
         self.sync_menus(cx);
+        #[cfg(windows)]
+        if let Some(menu) = &mut self.native_menu {
+            menu.remember_focus(window, cx);
+        }
         self.sync_library_catalog(cx);
         self.prepare_onboarding_name(cx);
         self.sync_overview(cx);
@@ -1299,7 +1312,7 @@ impl Render for Reader {
                         let suggestion = reader
                             .local_path
                             .as_ref()
-                            .and_then(|_| reader.transcript_tools.spelling_suggestion(row));
+                            .and_then(|_| reader.transcript_tools.spelling_suggestion(row, locale));
                         div()
                             .id(("transcript", index))
                             .role(Role::Button)
@@ -1395,7 +1408,7 @@ impl Render for Reader {
                             .role(Role::Heading)
                             .aria_level(2)
                             .aria_label(heading)
-                            .text_2xl()
+                            .map(crate::typography::page)
                             .child(heading),
                     )
                     .child(button(
@@ -1521,7 +1534,6 @@ impl Render for Reader {
             .gap_2()
             .px(px(if compact { 16. } else { 30. }))
             .py(px(if compact { 14. } else { 22. }))
-            .children(self.menu_bar(window, cx))
             .child(heading)
             .when_some(self.render_recording_link_stop(cx), |root, prompt| {
                 root.child(prompt)
@@ -1642,21 +1654,29 @@ impl Render for Reader {
             .on_action(cx.listener(|_, _: &Tab, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &BackTab, window, cx| window.focus_prev(cx)))
             .flex()
-            .when(narrow, |s| s.flex_col())
-            .when(!narrow, |s| s.flex_row())
+            .flex_col()
             .size_full()
             .relative()
-            .font_family(workspace::BODY)
-            .text_size(px(15.))
+            .map(typography::body)
             .bg(palette.background)
             .text_color(palette.text)
-            .when(self.onboarding.is_none() && !narrow, |root| {
-                root.child(self.workspace_rail(navigating, compact, cx))
-            })
-            .when(self.onboarding.is_none() && narrow, |root| {
-                root.child(self.mobile_navigation(navigating, cx))
-            })
-            .child(content)
+            .children(self.menu_bar(window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .when(narrow, |s| s.flex_col())
+                    .when(!narrow, |s| s.flex_row())
+                    .when(self.onboarding.is_none() && !narrow, |root| {
+                        root.child(self.workspace_rail(navigating, compact, cx))
+                    })
+                    .when(self.onboarding.is_none() && narrow, |root| {
+                        root.child(self.mobile_navigation(navigating, cx))
+                    })
+                    .child(content),
+            )
             .children(self.render_download_toast((width - px(36.)).max(px(0.)), cx))
     }
 }
@@ -1745,14 +1765,7 @@ where
         .text_color(palette.text)
         .hover(|style| style.bg(palette.selected))
         .focus_visible(|style| style.border_color(palette.accent))
-        .when(back, |b| {
-            b.gap_2()
-                .when(label.chars().count() > 6, |b| b.w(width + px(22.)))
-                .border_color(palette.accent)
-                .text_color(palette.accent)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child("←")
-        })
+        .when(back, |b| b.text_color(palette.accent))
         .child(controls::action_label(label))
 }
 
@@ -1786,6 +1799,11 @@ fn transcript_timestamp(book: &Notebook, elapsed: u64, style: TimestampStyle) ->
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(sonafolio_speech::cohere::HELPER))
+    {
+        std::process::exit(i32::from(sonafolio_speech::cohere::worker().is_err()));
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp")) {
         if let Err(error) = sonafolio_mcp::cli::serve(std::env::args_os().skip(2)) {
             eprintln!("{error}");

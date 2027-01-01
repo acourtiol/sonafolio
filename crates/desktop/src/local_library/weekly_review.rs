@@ -1,6 +1,6 @@
 use super::*;
 use crate::appearance::Palette;
-use crate::workspace::{self, DISPLAY};
+use crate::workspace;
 use chrono::{DateTime, Datelike, Duration, Local, Utc};
 use gpui::{AnyElement, FontWeight};
 use sha2::Digest;
@@ -321,11 +321,9 @@ impl Reader {
             .flex()
             .flex_col()
             .gap_2()
-            .p_3()
-            .rounded_lg()
-            .border_1()
+            .py_3()
+            .border_t_1()
             .border_color(palette.border)
-            .bg(palette.surface)
             .child(
                 div()
                     .flex()
@@ -339,8 +337,7 @@ impl Reader {
                             .flex_col()
                             .child(
                                 div()
-                                    .font_family(DISPLAY)
-                                    .text_size(px(24.))
+                                    .map(crate::typography::section)
                                     .child(locale.text("weekly-review-title")),
                             )
                             .child(

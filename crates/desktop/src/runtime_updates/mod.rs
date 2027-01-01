@@ -123,6 +123,13 @@ pub(super) struct Settings {
     pub(crate) setup_paused: bool,
 }
 
+impl Settings {
+    pub(super) fn approve_setup(&mut self) {
+        self.recommended = true;
+        self.setup_paused = false;
+    }
+}
+
 #[derive(Clone)]
 enum Offer {
     Component(components::Component),
@@ -216,8 +223,13 @@ enum Work {
 }
 
 impl Manager {
-    pub(super) fn should_plan(&self) -> bool {
+    pub(super) fn can_offer_background_setup(&self) -> bool {
         !self.planned && self.settings.mode == Mode::Automatic && !self.settings.setup_paused
+    }
+
+    fn should_plan(&self) -> bool {
+        // Automatic updates alone do not authorize a new model download.
+        self.settings.recommended && self.can_offer_background_setup()
     }
 
     fn offer_is_authorized(&self, id: &str, revision: u64) -> bool {
@@ -639,7 +651,7 @@ impl Reader {
             self.runtime_updates.scan_requested = true;
         } else if rocm_selected || !self.runtime_updates.requested_components.is_empty() {
             self.runtime_updates.scan_requested = true;
-        } else if sonafolio_speech::supports_mlx()
+        } else if sonafolio_speech::is_apple_silicon()
             && self.recording.engines.preference
                 == sonafolio_speech::managed_runtime::Compute::CoreMl
             && active_path("speech-coreml").is_none()
@@ -685,7 +697,6 @@ impl Reader {
     }
 
     pub(super) fn request_recommended_runtime_packs(&mut self, cx: &mut Context<Self>) {
-        self.runtime_updates.settings.recommended = true;
         self.runtime_updates.retry_after = 0;
         self.runtime_updates.scan_requested = true;
         self.runtime_updates.authorize_scan = Some(
@@ -694,7 +705,6 @@ impl Reader {
                 .map(str::to_owned)
                 .collect(),
         );
-        self.save_preferences();
         self.start_runtime_updates(cx);
         self.runtime_tick(cx);
     }
@@ -898,7 +908,7 @@ impl Reader {
             .then(|| self.recording.engines.onboarding_fastflowlm_asset())
             .flatten();
         let guide = &self.recording.model_guide;
-        let mut stages = guide.onboarding_stages();
+        let mut stages = guide.onboarding_stages(accelerator);
         if !self.recording.refine_after_recording {
             stages[1] = None;
         }
@@ -918,7 +928,7 @@ impl Reader {
                     })
             }
             Resource::WhisperRuntime(_) => !settings.removed.contains("speech-fastflowlm"),
-            Resource::LiteRt(_) => false,
+            Resource::Cohere { .. } | Resource::LiteRt(_) => false,
             Resource::SlideText(m) => allowed(CatalogModel::SlideText(*m)),
         });
         let bytes = models
@@ -946,26 +956,11 @@ impl Reader {
             cx.notify();
             return;
         }
-        let first = !self.runtime_updates.settings.recommended;
-        self.runtime_updates.settings.recommended = true;
-        self.runtime_updates.scan_requested |= first || bytes > 0;
-        if first && let Err(e) = self.try_save_preferences() {
-            self.runtime_updates.settings.recommended = false;
-            self.status = e.to_string();
-            cx.notify();
-            return;
-        }
+        self.runtime_updates.scan_requested |= bytes > 0;
         if models.is_empty() && resources.is_empty() {
             return;
         }
-        if accelerator.is_some() {
-            self.local_setup
-                .set_onboarding_speech_models(models.clone());
-        }
-        if fast.is_none() {
-            self.start_onboarding_model_downloads(models, cx);
-        }
-        self.local_setup_recommended(resources, cx);
+        self.local_setup_recommended(resources, models, cx);
         cx.notify();
     }
 
@@ -1314,13 +1309,18 @@ mod tests {
     #[test]
     fn background_setup_honors_manual_and_paused_preferences() {
         let mut manager = Manager::new(serde_json::from_str("{}").unwrap());
+        assert!(manager.can_offer_background_setup());
+        assert!(!manager.should_plan());
+        manager.settings.approve_setup();
+        let saved = serde_json::to_string(&manager.settings).unwrap();
+        let mut manager = Manager::new(serde_json::from_str(&saved).unwrap());
         assert!(manager.should_plan());
         manager.planned = true;
         assert!(!manager.should_plan());
         for json in [
-            r#"{"mode":"manual"}"#,
-            r#"{"mode":"notify"}"#,
-            r#"{"setupPaused":true}"#,
+            r#"{"recommended":true,"mode":"manual"}"#,
+            r#"{"recommended":true,"mode":"notify"}"#,
+            r#"{"recommended":true,"setupPaused":true}"#,
         ] {
             let manager = Manager::new(serde_json::from_str(json).unwrap());
             assert!(!manager.should_plan());

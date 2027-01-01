@@ -112,7 +112,7 @@ impl DetailsEditor {
                     .id("details-heading")
                     .role(Role::Heading)
                     .aria_level(2)
-                    .text_2xl()
+                    .map(crate::typography::page)
                     .child(locale.text("session-details")),
             )
             .when_some(

@@ -467,7 +467,7 @@ pub(super) fn local_whisper_candidates()
     }
     let mut candidates: Vec<_> = directories
         .iter()
-        .flat_map(|directory| sonafolio_speech::catalog::installed_models(directory, false))
+        .flat_map(|directory| sonafolio_speech::catalog::installed_models(directory))
         .filter(|model| model.path.extension().is_some_and(|ext| ext == "bin"))
         .collect();
     candidates.sort_by(|left, right| {

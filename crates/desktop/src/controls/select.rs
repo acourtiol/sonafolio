@@ -170,7 +170,7 @@ impl<T: Clone + Eq + 'static> RenderOnce for Select<T> {
             .px_3()
             .min_h(px(36.))
             .py(px(6.))
-            .text_sm()
+            .map(crate::typography::control)
             .rounded_md()
             .border_1()
             .border_color(if focus.is_focused(window) {

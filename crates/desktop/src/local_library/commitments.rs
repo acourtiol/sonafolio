@@ -1,5 +1,5 @@
 use super::*;
-use crate::workspace::{self, DISPLAY};
+use crate::workspace;
 use gpui::{AnyElement, FontWeight};
 #[cfg(test)]
 use sonafolio_notebook::Participant;
@@ -176,8 +176,7 @@ impl Reader {
                     .gap_2()
                     .child(
                         div()
-                            .font_family(DISPLAY)
-                            .text_size(px(27.))
+                            .map(crate::typography::section)
                             .child(locale.text("your-commitments")),
                     )
                     .when(!library.collections.is_empty(), |row| {
@@ -328,11 +327,9 @@ impl Reader {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .p_3()
-                    .rounded_lg()
-                    .border_1()
+                    .py_3()
+                    .border_b_1()
                     .border_color(p.border)
-                    .bg(p.surface)
                     .child(
                         div()
                             .flex_1()

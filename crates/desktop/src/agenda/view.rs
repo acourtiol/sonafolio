@@ -1,8 +1,7 @@
 use super::{Meeting, Reader, Scope, event_instant, event_time, language, store::invitation_hash};
 use crate::{
     appearance::{Language, colors},
-    button,
-    workspace::{self, DISPLAY, glyph, icon},
+    button, workspace,
 };
 use chrono::{DateTime, Local, Utc};
 use gpui::{Context, Div, FontWeight, Role, div, prelude::*, px};
@@ -517,8 +516,7 @@ impl Reader {
                 v.child(
                     div()
                         .flex_1()
-                        .text_size(px(19.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .map(crate::typography::section)
                         .child(l.text("agenda")),
                 )
             })
@@ -694,8 +692,7 @@ impl Reader {
                 .rounded_md()
                 .hover(|s| s.bg(p.selected))
                 .focus_visible(|s| s.bg(p.selected))
-                .child(text)
-                .child(glyph(icon!("arrow"), 15., p.muted)),
+                .child(text),
             );
             if !self.recording.busy_with_audio() {
                 let key = m.id.clone();
@@ -799,8 +796,7 @@ impl Reader {
             ))
             .child(
                 div()
-                    .font_family(DISPLAY)
-                    .text_size(px(32.))
+                    .map(crate::typography::page)
                     .child(display_title(event, l)),
             )
             .child(
@@ -835,13 +831,11 @@ impl Reader {
         if let Some(saved) = brief {
             let mut card = div()
                 .w_full()
-                .p_4()
+                .py_4()
                 .flex()
                 .flex_col()
                 .gap_2()
-                .bg(p.surface)
-                .rounded_lg()
-                .border_1()
+                .border_t_1()
                 .border_color(p.border)
                 .child(
                     div()
@@ -973,9 +967,8 @@ impl Reader {
                 panel = panel.child(
                     div()
                         .w_full()
-                        .p_4()
-                        .rounded_lg()
-                        .border_1()
+                        .py_4()
+                        .border_t_1()
                         .border_color(p.border)
                         .flex()
                         .flex_col()

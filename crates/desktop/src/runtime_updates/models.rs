@@ -44,9 +44,7 @@ impl Reader {
         else {
             return false;
         };
-        if self.recording.model_runtime().0
-            || !self.recording.model_guide.has_managed_whisper(&directory)
-        {
+        if !self.recording.model_guide.has_managed_whisper(&directory) {
             return false;
         }
         self.runtime_updates.next_model_check = current.saturating_add(3600);
@@ -62,12 +60,11 @@ impl Reader {
             let job_cancel = Arc::clone(&cancel);
             let (changed, checked_all) = cx
                 .background_spawn(async move {
-                    let installed = installed_models(&directory, false);
+                    let installed = installed_models(&directory);
                     let families = Family::ALL.into_iter().filter(|family| {
-                        *family != Family::Parakeet
-                            && installed.iter().any(|model| {
-                                model.family == *family && model.download_bytes().is_some()
-                            })
+                        installed.iter().any(|model| {
+                            model.family == *family && model.download_bytes().is_some()
+                        })
                     });
                     let mut changed = false;
                     let mut checked = false;

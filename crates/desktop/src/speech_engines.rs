@@ -375,7 +375,7 @@ impl SpeechEngines {
         }
         automatic_order(
             &self.graphics,
-            sonafolio_speech::supports_mlx(),
+            sonafolio_speech::is_apple_silicon(),
             self.fastflowlm_engine_available(),
             self.engine(Compute::OpenVinoNpu).is_some(),
             self.engine(Compute::OpenVinoGpu).is_some(),
@@ -404,7 +404,7 @@ impl SpeechEngines {
         }
         automatic_order(
             &self.graphics,
-            sonafolio_speech::supports_mlx(),
+            sonafolio_speech::is_apple_silicon(),
             self.fastflowlm_engine_available(),
             self.engine(Compute::OpenVinoNpu).is_some(),
             self.engine(Compute::OpenVinoGpu).is_some(),
@@ -514,7 +514,7 @@ impl SpeechEngines {
     pub fn suggested_runtime_pack_ids(&self) -> Vec<String> {
         // Decide before filtering installed engines. An installed Metal engine
         // must not turn CPU into the next automatic download.
-        if sonafolio_speech::supports_mlx() {
+        if sonafolio_speech::is_apple_silicon() {
             return apple_speech_pack(self.preference)
                 .filter(|backend| self.engine(*backend).is_none())
                 .and_then(|backend| runtime_update_id(backend, &self.graphics))
@@ -571,7 +571,7 @@ impl SpeechEngines {
     fn best_acceleration(&self, excluding: Option<Compute>) -> Option<Engine> {
         automatic_order(
             &self.graphics,
-            sonafolio_speech::supports_mlx(),
+            sonafolio_speech::is_apple_silicon(),
             self.fastflowlm_engine_available(),
             self.engine(Compute::OpenVinoNpu).is_some(),
             self.engine(Compute::OpenVinoGpu).is_some(),
@@ -593,7 +593,7 @@ impl SpeechEngines {
             if self.preference == Compute::Automatic || primary.backend == Compute::FastFlowLmNpu {
                 automatic_order(
                     &self.graphics,
-                    sonafolio_speech::supports_mlx(),
+                    sonafolio_speech::is_apple_silicon(),
                     self.fastflowlm_engine_available(),
                     false,
                     false,
@@ -776,9 +776,7 @@ impl SpeechEngines {
                 .id("transcription-engines-heading")
                 .role(Role::Heading)
                 .aria_level(3)
-                .text_size(gpui::px(16.))
-                .line_height(gpui::px(22.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .map(crate::typography::group)
                 .child(locale.text("transcription-engines")),
         );
         if self.installing() {
@@ -810,7 +808,7 @@ impl SpeechEngines {
                 || (backend == Compute::Cuda && self.graphics.nvidia.is_some())
                 || (backend == Compute::OpenVinoNpu && self.intel_npu_present)
                 || (backend == Compute::OpenVinoGpu && self.graphics.intel.is_some())
-                || (sonafolio_speech::supports_mlx()
+                || (sonafolio_speech::is_apple_silicon()
                     && matches!(backend, Compute::Metal | Compute::CoreMl))
                 || self.engine(backend).is_some();
             if !available && backend != self.preference {
@@ -980,7 +978,6 @@ pub(super) fn describe_backend(backend: &str, locale: Language) -> Option<String
         "metal" => "Metal",
         "cuda" => "CUDA",
         "rocm" => "ROCm",
-        "mlx" => "MLX Whisper",
         "coreml" => "Core ML",
         "npu" => "NPU",
         "openvino-gpu" => "OpenVINO GPU",
@@ -1310,7 +1307,7 @@ pub(super) fn graphics_memory(available_ram: u64, backend: Compute) -> Option<u6
         Compute::OpenCl => graphics().adreno,
         Compute::Hexagon => None,
         Compute::Rocm => rocm_memory_budget(&graphics()),
-        Compute::Automatic if sonafolio_speech::supports_mlx() => {
+        Compute::Automatic if sonafolio_speech::is_apple_silicon() => {
             apple_graphics_memory(available_ram)
         }
         Compute::Automatic | Compute::Vulkan => graphics().available,
@@ -1755,6 +1752,57 @@ mod tests {
             automatic_order(&hw, false, false, false, false),
             [Compute::Hexagon, Compute::OpenCl]
         );
+    }
+
+    #[test]
+    fn automatic_hardware_matrix_places_available_npu_before_gpu_routes() {
+        let intel = Graphics {
+            available: Some(8 * GIB),
+            intel: Some(8 * GIB),
+            ..Graphics::default()
+        };
+        assert_eq!(
+            automatic_order(&intel, false, false, true, true),
+            [Compute::OpenVinoNpu, Compute::OpenVinoGpu, Compute::Vulkan]
+        );
+
+        let nvidia = Graphics {
+            available: Some(16 * GIB),
+            nvidia: Some(8 * GIB),
+            ..Graphics::default()
+        };
+        assert_eq!(
+            automatic_order(&nvidia, false, false, true, false),
+            [Compute::OpenVinoNpu, Compute::Cuda, Compute::Vulkan]
+        );
+
+        let snapdragon = Graphics {
+            available: Some(8 * GIB),
+            adreno: Some(8 * GIB),
+            hexagon: true,
+            ..Graphics::default()
+        };
+        assert_eq!(
+            automatic_order(&snapdragon, false, false, false, false),
+            [Compute::Hexagon, Compute::OpenCl]
+        );
+        let adreno_only = Graphics {
+            hexagon: false,
+            ..snapdragon
+        };
+        assert_eq!(
+            automatic_order(&adreno_only, false, false, false, false),
+            [Compute::OpenCl]
+        );
+        assert_eq!(
+            automatic_order(&nvidia, false, false, false, false),
+            [Compute::Cuda, Compute::Vulkan]
+        );
+        assert_eq!(
+            automatic_order(&intel, false, false, false, true),
+            [Compute::OpenVinoGpu, Compute::Vulkan]
+        );
+        assert!(automatic_order(&Graphics::default(), false, false, false, false).is_empty());
     }
 
     #[test]

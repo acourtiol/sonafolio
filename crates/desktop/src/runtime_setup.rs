@@ -8,7 +8,6 @@ use super::{
     speech_engines::graphics_memory,
 };
 use gpui::{AnyElement, Context, Role, div, prelude::*};
-use serde::Deserialize;
 use sonafolio_app_updates::runtimes::InstallProgress;
 use sonafolio_assistant::SummaryRuntime;
 use sonafolio_speech::{
@@ -88,17 +87,9 @@ pub(super) enum AssistantTask {
     Summary,
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) enum LegacySummaryModel {
-    #[default]
-    FollowQuestions,
-    Automatic,
-    Model(AssistantModel),
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum Resource {
+    Cohere { nano: bool, bytes: u64 },
     LiteRt(&'static str),
     Package(&'static Package),
     WhisperRuntime(&'static RuntimeAsset),
@@ -115,6 +106,13 @@ struct Transfer {
 }
 
 impl Resource {
+    pub(super) fn cohere(nano: bool, bytes: u64) -> Option<Self> {
+        if !sonafolio_speech::cohere_install::available() || models_root().is_none() {
+            return None;
+        }
+        Some(Self::Cohere { nano, bytes })
+    }
+
     pub(super) fn package_id(self) -> Option<String> {
         match self {
             Self::Package(package) => runtime_component_id(package),
@@ -128,6 +126,7 @@ impl Resource {
                 .package_id()
                 .and_then(|id| sonafolio_app_updates::runtimes::catalog::cached_bytes(&id))
                 .unwrap_or(package.bytes),
+            Self::Cohere { bytes, .. } => bytes,
             Self::WhisperRuntime(asset) => asset.bytes,
             Self::Model(model) => model.bytes(),
             Self::EmbeddingModel(model) => model.bytes(),
@@ -146,6 +145,8 @@ impl Resource {
             Self::WhisperRuntime(asset) if asset.backend == Compute::Cuda => {
                 locale.text("nvidia-cuda-transcription")
             }
+            Self::Cohere { nano: true, .. } => "Cohere Transcribe 2 Nano",
+            Self::Cohere { nano: false, .. } => "Cohere Transcribe 2",
             Self::WhisperRuntime(_) => locale.text("whisper-engine"),
             Self::Model(model) => model.label(),
             Self::EmbeddingModel(model) => model.label(),
@@ -199,6 +200,13 @@ impl Resource {
                     cancelled,
                     received,
                 )
+            }
+            Self::Cohere { nano, bytes } => {
+                let root = models_root().ok_or_else(missing_folder)?;
+                sonafolio_speech::cohere_install::install_with_limit(
+                    &root, nano, cancelled, received, bytes,
+                )?;
+                Ok(root)
             }
             Self::WhisperRuntime(asset) => sonafolio_speech::managed_runtime::install(
                 &runtime_root().ok_or_else(missing_folder)?,
@@ -268,7 +276,7 @@ fn accelerator_profile(
 
 fn accelerator_choices(name: &'static str) -> &'static [&'static str] {
     match name {
-        "amd-e2b" => &["amd-12b", "amd-e4b", "amd-e2b"],
+        "amd-e2b" => &["amd-12b", "amd-e2b"],
         "intel-ptl" => &["intel-ptl-12b", "intel-ptl"],
         "intel-lnl" => &["intel-lnl-12b", "intel-lnl"],
         "apple" => &["apple"],
@@ -404,17 +412,46 @@ impl Inventory {
 }
 
 impl LocalSetup {
+    fn handle_cohere_failure(&mut self, needs_recheck: bool) {
+        if needs_recheck {
+            self.onboarding_failed |= self.onboarding_active;
+            self.onboarding_resources.clear();
+            self.onboarding_speech_models.clear();
+        } else {
+            self.onboarding_resources
+                .retain(|resource| !matches!(resource, Resource::Cohere { .. }));
+        }
+    }
+
+    pub(super) fn cohere_onboarding_resources(
+        guide: &crate::model_guide::ModelGuide,
+        language: sonafolio_speech::catalog::LanguagePreference,
+        refine_after_recording: bool,
+        eligible: bool,
+    ) -> Vec<Resource> {
+        let mut resources = Vec::new();
+        if eligible {
+            for live in [true, false] {
+                if (live || refine_after_recording)
+                    && guide.wants_cohere(live, language)
+                    && let Some(resource) = Resource::cohere(
+                        live,
+                        guide.cohere_download_bytes(live, resources.is_empty()),
+                    )
+                {
+                    resources.push(resource);
+                }
+            }
+        }
+        resources
+    }
+
     pub fn from_preferences(preferences: &Preferences) -> Self {
         Self {
             custom: preferences.summary.clone(),
             custom_media: preferences.ffmpeg.clone(),
             compute: preferences.assistant_compute.unwrap_or_default(),
-            model: preferences
-                .assistant_model
-                .or(match preferences.legacy_summary_model {
-                    LegacySummaryModel::Model(model) => Some(model),
-                    _ => None,
-                }),
+            model: preferences.assistant_model,
             priority: preferences.assistant_priority,
             semantic: preferences.semantic_search,
             inventory: Inventory::default(),
@@ -484,45 +521,37 @@ impl LocalSetup {
             .map(Resource::WhisperRuntime)
             .collect();
         if self.model().is_none()
-            && let Some(model) = self.model_order().into_iter().next()
+            && let Some(model) = self.assistant_download_choice()
         {
             resources.push(Resource::Model(model));
         }
-        if self.compute == Compute::Automatic
-            && self.installed_engine(Compute::Hexagon).is_some()
+        let installed = self.engine().map(|(backend, _)| backend);
+        let package = installed
+            .is_none()
+            .then(|| self.recommended_engine())
+            .flatten();
+        let backend = installed.or_else(|| package.map(|p| p.backend));
+        let needs_cpu = backend.is_some_and(|backend| {
+            (cfg!(target_os = "linux") && !matches!(backend, Compute::Cpu | Compute::Automatic))
+                || backend == Compute::Hexagon
+        });
+        if needs_cpu
             && self.installed_engine(Compute::Cpu).is_none()
             && let Some(cpu) =
                 runtime_tools::available(Tool::Assistant).find(|p| p.backend == Compute::Cpu)
         {
             resources.push(Resource::Package(cpu));
         }
-        if self.engine().is_none()
-            && let Some(package) = self.recommended_engine()
-        {
-            if cfg!(target_os = "linux")
-                && package.backend != Compute::Cpu
-                && self.installed_engine(Compute::Cpu).is_none()
-                && let Some(cpu) =
-                    runtime_tools::available(Tool::Assistant).find(|p| p.backend == Compute::Cpu)
-            {
-                resources.push(Resource::Package(cpu));
-            }
+        if let Some(package) = package {
             resources.push(Resource::Package(package));
         }
         if self.semantic.enabled
             && self.embedding_model().is_none()
-            && let Some(model) = self
-                .semantic
-                .model
-                .or_else(|| self.automatic_embedding_models().into_iter().next())
+            && let Some(model) = self.embedding_download_choice()
         {
             resources.push(Resource::EmbeddingModel(model));
         }
         resources
-    }
-
-    pub(super) fn set_onboarding_speech_models(&mut self, models: Vec<ModelCandidate>) {
-        self.onboarding_speech_models = models;
     }
 
     pub fn semantic_enabled(&self) -> bool {
@@ -534,7 +563,6 @@ impl LocalSetup {
             return None;
         }
         let (model, weights) = self.embedding_model()?;
-        self.embedding_engine_for(model)?;
         let cpu_executable = self.embedding_engine()?.to_owned();
         let accelerators = if self
             .custom
@@ -544,13 +572,17 @@ impl LocalSetup {
         {
             Vec::new()
         } else {
-            ordered_engines(self.embedding_candidates(model), |backend| {
+            let routes = ordered_engines(self.embedding_candidates(model), |backend| {
                 self.inventory.benchmarks.search_ms(backend, model)
-            })
-            .into_iter()
-            .filter(|(backend, _)| *backend != Compute::Cpu)
-            .map(|(backend, path)| (backend, path.to_owned()))
-            .collect()
+            });
+            if routes.is_empty() {
+                return None;
+            }
+            routes
+                .into_iter()
+                .filter(|(backend, _)| *backend != Compute::Cpu)
+                .map(|(backend, path)| (backend, path.to_owned()))
+                .collect()
         };
         Some(semantic_search::Configuration {
             accelerators,
@@ -558,33 +590,6 @@ impl LocalSetup {
             weights: weights.to_owned(),
             model,
             device: self.inventory.device.clone(),
-        })
-    }
-
-    fn embedding_engine_for(&self, model: EmbeddingModel) -> Option<(PathBuf, Option<Compute>)> {
-        if let Some(path) = self
-            .custom
-            .executable
-            .as_deref()
-            .filter(|path| embedding_engine(path))
-        {
-            return Some((path.to_owned(), None));
-        }
-        ordered_engines(self.embedding_candidates(model), |backend| {
-            self.inventory.benchmarks.search_ms(backend, model)
-        })
-        .into_iter()
-        .next()
-        .or_else(|| {
-            (self.semantic.model == Some(model))
-                .then(|| self.embedding_engine().map(|path| (Compute::Cpu, path)))
-                .flatten()
-        })
-        .map(|(backend, path)| {
-            (
-                path.to_owned(),
-                (backend != Compute::Cpu).then_some(backend),
-            )
         })
     }
 
@@ -627,49 +632,17 @@ impl LocalSetup {
     }
 
     fn embedding_model(&self) -> Option<(EmbeddingModel, &Path)> {
-        let installed = |model| {
-            self.inventory
-                .embedding_models
-                .iter()
-                .find_map(|(candidate, path)| {
-                    (*candidate == model && path.is_file()).then_some((model, path.as_path()))
-                })
-        };
-        if let Some(model) = self.semantic.model {
-            return installed(model);
-        }
-        self.automatic_embedding_models()
-            .into_iter()
-            .filter_map(installed)
-            .min_by_key(|(model, _)| {
-                self.embedding_engine_for(*model)
-                    .map_or((true, Device::Cpu), |(_, backend)| {
-                        (false, device_priority(backend.unwrap_or(Compute::Cpu)))
-                    })
-            })
+        self.inventory
+            .embedding_models
+            .iter()
+            .find(|(_, path)| path.is_file())
+            .map(|(model, path)| (*model, path.as_path()))
     }
 
-    fn automatic_embedding_models(&self) -> Vec<EmbeddingModel> {
-        let order = if self.inventory.available_ram >= 8 * GIB {
-            [
-                EmbeddingModel::Qwen3,
-                EmbeddingModel::BgeM3,
-                EmbeddingModel::Gemma,
-            ]
-        } else {
-            EmbeddingModel::ALL
-        };
-        let mut eligible: Vec<_> = order
-            .into_iter()
-            .filter(|model| self.inventory.available_ram >= model.bytes() * 2 + GIB)
-            .collect();
-        if self.priority == Priority::Speed {
-            eligible.sort_by_key(|model| model.bytes());
-            if self.managed_embeddings() {
-                calibration::order_measured(&mut eligible, |model| self.search_speed(model));
-            }
-        }
-        eligible
+    fn embedding_download_choice(&self) -> Option<EmbeddingModel> {
+        let model = EmbeddingModel::Qwen3;
+        (self.inventory.total_ram.max(self.inventory.available_ram) >= model.bytes() * 2 + GIB)
+            .then_some(model)
     }
 
     pub fn render_semantic_search(&self, cx: &mut Context<Reader>) -> impl IntoElement {
@@ -685,9 +658,7 @@ impl LocalSetup {
                     .id("semantic-search-heading")
                     .role(Role::Heading)
                     .aria_level(3)
-                    .text_size(gpui::px(16.))
-                    .line_height(gpui::px(22.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .map(crate::typography::group)
                     .aria_label(title)
                     .child(title),
             )
@@ -714,8 +685,7 @@ impl LocalSetup {
             );
         }
         if self.embedding_engine().is_none()
-            && let Some(package) = runtime_tools::available(Tool::Assistant)
-                .min_by_key(|package| package.backend != Compute::Cpu)
+            && let Some(package) = self.recommended_engine()
         {
             section = section.child(button(
                 "install-local-search-engine",
@@ -724,54 +694,10 @@ impl LocalSetup {
                 cx,
             ));
         }
-        let automatic = match self
-            .embedding_model()
-            .filter(|_| self.semantic.model.is_none())
+        if self.embedding_model().is_none()
+            && let Some(model) = self.embedding_download_choice()
         {
-            Some((model, _)) => locale.message(
-                "runtime-setup-automatic",
-                &[("value1", (model.label()).to_string())],
-            ),
-            None => locale.text("automatic").to_owned(),
-        };
-        let options = std::iter::once((None, automatic.into(), true))
-            .chain(EmbeddingModel::ALL.into_iter().map(|model| {
-                let detail = if self
-                    .inventory
-                    .embedding_models
-                    .iter()
-                    .any(|(installed, _)| *installed == model)
-                {
-                    locale.text("runtime-setup-installed").to_owned()
-                } else {
-                    size_label(model.bytes(), locale)
-                };
-                (
-                    Some(model),
-                    format!("{}, {detail}", model.label()).into(),
-                    true,
-                )
-            }))
-            .collect();
-        let label = locale.text("search-model");
-        section = section.child(crate::controls::field(
-            label,
-            crate::controls::select(
-                "semantic-search-model",
-                label,
-                Some(self.semantic.model),
-                options,
-                None,
-                Reader::select_semantic_model,
-                cx,
-            ),
-        ));
-        if self.embedding_model().is_none() {
-            section = section.child(embedding_download(
-                self.semantic.model.unwrap_or(EmbeddingModel::Gemma),
-                0,
-                cx,
-            ));
+            section = section.child(embedding_download(model, 0, cx));
         }
         section
     }
@@ -839,11 +765,15 @@ impl LocalSetup {
                     self.compute,
                     Compute::Rocm | Compute::Hexagon | Compute::OpenCl
                 ))
-                .then(|| self.automatic_engines().next())
+                .then(|| {
+                    self.automatic_engines()
+                        .min_by_key(|(backend, _)| device_priority(*backend))
+                })
                 .flatten()
             })
         } else {
-            self.automatic_engines().next()
+            self.automatic_engines()
+                .min_by_key(|(backend, _)| device_priority(*backend))
         }
     }
 
@@ -910,35 +840,6 @@ impl LocalSetup {
         }
     }
 
-    pub(super) fn library_search_rank(&self, model: EmbeddingModel, by_speed: bool) -> usize {
-        let mut order = EmbeddingModel::ALL;
-        if by_speed || self.priority == Priority::Speed {
-            order.sort_by_key(|model| model.bytes());
-            if self.managed_embeddings() {
-                calibration::order_measured(&mut order, |model| self.search_speed(model));
-            }
-        } else if self.inventory.available_ram >= 8 * GIB {
-            order = [
-                EmbeddingModel::Qwen3,
-                EmbeddingModel::BgeM3,
-                EmbeddingModel::Gemma,
-            ];
-        }
-        order
-            .iter()
-            .position(|candidate| *candidate == model)
-            .unwrap_or_default()
-    }
-
-    fn search_speed(&self, model: EmbeddingModel) -> Option<u64> {
-        self.inventory
-            .benchmarks
-            .preferred_engine(self.embedding_candidates(model), |backend| {
-                self.inventory.benchmarks.search_ms(backend, model)
-            })
-            .map(|(_, elapsed)| elapsed)
-    }
-
     fn assistant_route<'a>(
         &'a self,
         default: InstalledEngine<'a>,
@@ -984,16 +885,7 @@ impl LocalSetup {
                     || measured(*backend)
                         .is_none_or(|ms| u128::from(ms) <= LIVE_ASSISTANT_ATTEMPT.as_millis())
             });
-        let mut candidates: Vec<_> = eligible.collect();
-        candidates.sort_by_cached_key(|(backend, _)| {
-            let device = device_priority(*backend);
-            (
-                device == Device::Cpu,
-                measured(*backend).unwrap_or(u64::MAX),
-                device,
-            )
-        });
-        let mut ordered = candidates.into_iter();
+        let mut ordered = ordered_engines(eligible, measured).into_iter();
         Some(AssistantRoute {
             primary: ordered.next()?,
             fallbacks: ordered.collect(),
@@ -1008,6 +900,7 @@ impl LocalSetup {
                 .inventory
                 .acceleration
                 .iter()
+                .filter(|(_, budget)| *budget >= assistant_memory(AssistantModel::Qwen4B.bytes()))
                 .filter_map(|&(backend, _)| package_for(backend))
                 .min_by_key(|package| device_priority(package.backend))
                 .or_else(|| package_for(Compute::Metal))
@@ -1028,7 +921,30 @@ impl LocalSetup {
                 >= assistant_memory(AssistantModel::Gemma12B.bytes())
     }
 
+    fn assistant_download_choice(&self) -> Option<AssistantModel> {
+        if let Some(model) = self.model {
+            return Some(model);
+        }
+        let budget = self
+            .inventory
+            .acceleration
+            .iter()
+            .map(|(_, budget)| *budget)
+            .chain([self.inventory.total_ram, self.inventory.available_ram])
+            .max()?;
+        self.model_order_for(true).into_iter().find(|model| {
+            assistant_memory(model.bytes()) <= budget
+                && !(self.automatic_assistant()
+                    && self.reserve_unified_memory()
+                    && !compact_assistant(*model))
+        })
+    }
+
     fn model_order(&self) -> Vec<AssistantModel> {
+        self.model_order_for(false)
+    }
+
+    fn model_order_for(&self, download: bool) -> Vec<AssistantModel> {
         if let Some(model) = self.model {
             return vec![model];
         }
@@ -1037,6 +953,12 @@ impl LocalSetup {
             .map(|(backend, _)| backend)
             .or_else(|| self.recommended_engine().map(|package| package.backend));
         let accelerated = match engine {
+            // A busy desktop should not change the download. Runtime eligibility
+            // still uses the available working set when the model is opened.
+            Some(Compute::Metal) if download && self.inventory.total_ram > 0 => {
+                graphics_memory(self.inventory.total_ram, Compute::Metal)
+                    .unwrap_or_else(|| self.acceleration_budget(Compute::Metal))
+            }
             Some(Compute::Automatic) => self
                 .inventory
                 .acceleration
@@ -1047,7 +969,13 @@ impl LocalSetup {
             Some(backend) => self.acceleration_budget(backend),
             None => 0,
         };
-        let mut order = preferred_models(accelerated, self.inventory.available_ram, self.priority);
+        let ram = self.inventory.total_ram.max(self.inventory.available_ram);
+        let mut order = preferred_models(accelerated, ram, self.priority);
+        for &(model, _) in &self.inventory.models {
+            if !order.contains(&model) && assistant_memory(model.bytes()) <= ram.max(accelerated) {
+                order.push(model);
+            }
+        }
         if self.compute == Compute::Automatic
             && self.priority == Priority::Balanced
             && self.reserve_unified_memory()
@@ -1075,6 +1003,12 @@ impl LocalSetup {
                         .map(|elapsed| (device_priority(engine), elapsed))
                 }
             });
+        }
+        if download
+            && self.automatic_assistant()
+            && accelerated >= assistant_memory(AssistantModel::Qwen4B.bytes())
+        {
+            order.retain(|model| assistant_memory(model.bytes()) <= accelerated);
         }
         order
     }
@@ -1124,7 +1058,6 @@ impl LocalSetup {
         if self.compute == Compute::Automatic {
             routes.min_by_key(|(route, model, _)| {
                 let backend = route.primary.0;
-                let cpu = device_priority(backend) == Device::Cpu;
                 let time = model.and_then(|m| {
                     self.inventory.benchmarks.generation_ms(
                         backend,
@@ -1134,13 +1067,13 @@ impl LocalSetup {
                     )
                 });
                 // For writing, keep the strongest fitting model in preference order.
-                // For live tasks, use the fastest measured model that met the deadline.
+                // Within a device tier, prefer the fastest eligible model for live tasks.
                 let latency = if live || self.priority == Priority::Speed {
                     time.unwrap_or(u64::MAX)
                 } else {
                     0
                 };
-                (cpu, latency)
+                (device_priority(backend), latency)
             })
         } else {
             routes.next()
@@ -1220,8 +1153,18 @@ impl LocalSetup {
         for (backend, executable) in route.fallbacks {
             runtime = runtime.with_startup_fallback(assistant_runtime(backend, executable));
         }
+        let context = if !live
+            && task == AssistantTask::Summary
+            && route.primary.0 == Compute::Metal
+            && choice == Some(AssistantModel::Gemma12B)
+            && self.inventory.total_ram >= 24 * GIB
+        {
+            16_384
+        } else {
+            sonafolio_assistant::calibration::CONTEXT
+        };
         Some(AssistantEngine {
-            context: sonafolio_assistant::calibration::CONTEXT,
+            context,
             runtime,
             model: model.to_owned(),
             sha256: choice.map(AssistantModel::sha256),
@@ -1270,9 +1213,7 @@ impl LocalSetup {
                 .id("assistant-setup-heading")
                 .role(Role::Heading)
                 .aria_level(3)
-                .text_size(gpui::px(16.))
-                .line_height(gpui::px(22.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .map(crate::typography::group)
                 .child(locale.text("local-assistant")),
         );
         if self.scanning && !self.ready() {
@@ -1353,29 +1294,32 @@ impl LocalSetup {
                 panel = panel.child(locale.text("assistant-model-memory-unavailable"));
             }
         } else if !busy && (engine.is_some() || advanced) {
-            let choice = self.model_order()[0];
-            let size = size_label(choice.bytes(), locale);
-            let name = choice.label();
-            let label = if self.model.is_none() {
-                locale.message(
-                    "download-recommended-model",
-                    &[("name", (name).to_string()), ("size", (size).to_string())],
-                )
+            if let Some(choice) = self.assistant_download_choice() {
+                let size = size_label(choice.bytes(), locale);
+                let name = choice.label();
+                let label = if self.model.is_none() {
+                    locale.message(
+                        "download-recommended-model",
+                        &[("name", (name).to_string()), ("size", (size).to_string())],
+                    )
+                } else {
+                    locale.message(
+                        "runtime-setup-download",
+                        &[("name", (name).to_string()), ("size", (size).to_string())],
+                    )
+                };
+                panel = panel.child(
+                    button(
+                        "assistant-download-model",
+                        label,
+                        move |reader, cx| reader.install_local(Resource::Model(choice), cx),
+                        cx,
+                    )
+                    .disabled(self.installing()),
+                );
             } else {
-                locale.message(
-                    "runtime-setup-download",
-                    &[("name", (name).to_string()), ("size", (size).to_string())],
-                )
-            };
-            panel = panel.child(
-                button(
-                    "assistant-download-model",
-                    label,
-                    move |reader, cx| reader.install_local(Resource::Model(choice), cx),
-                    cx,
-                )
-                .disabled(self.installing()),
-            );
+                panel = panel.child(locale.text("assistant-model-memory-unavailable"));
+            }
         }
         if !busy {
             if advanced {
@@ -1398,7 +1342,6 @@ impl LocalSetup {
                     let title = locale.text(match name {
                         "intel-ptl-12b" | "intel-lnl-12b" => "intel-large-assistant",
                         "amd-12b" => "amd-large-assistant",
-                        "amd-e4b" => "amd-medium-assistant",
                         "amd-e2b" => "amd-local-assistant",
                         "apple" => "apple-local-assistant",
                         "nvidia" => "nvidia-local-assistant",
@@ -1466,12 +1409,11 @@ impl LocalSetup {
                             _ => "litert-live-detail",
                         };
                         panel = panel.child(div().text_sm().child(locale.text(detail)));
-                        for &choice in choices {
+                        for &choice in accelerator_choices(name) {
                             let (id, label) = match choice {
                                 "amd-12b" | "intel-ptl-12b" | "intel-lnl-12b" => {
                                     ("install-large-assistant", "intel-large-download")
                                 }
-                                "amd-e4b" => ("install-amd-e4b", "amd-medium-download"),
                                 "nvidia" => ("install-litert-assistant", "litert-nvidia-download"),
                                 _ => ("install-litert-assistant", "litert-assistant-download"),
                             };
@@ -1778,38 +1720,20 @@ fn embedding_download(
 }
 
 fn preferred_models(accelerated: u64, ram: u64, priority: Priority) -> Vec<AssistantModel> {
-    let quality = [
-        AssistantModel::Gemma12B,
-        AssistantModel::Qwen35,
-        AssistantModel::GemmaE4B,
-    ];
-    let fits = |model: AssistantModel, budget| assistant_memory(model.bytes()) <= budget;
-    if priority != Priority::Balanced {
-        let mut order: Vec<_> = quality
-            .into_iter()
-            .filter(|model| fits(*model, accelerated.max(ram)))
-            .chain(std::iter::once(AssistantModel::Qwen4B))
-            .collect();
-        if priority == Priority::Speed {
-            order.sort_by_key(|model| model.bytes());
-        }
-        return order;
+    use AssistantModel::{Gemma12B, Qwen4B};
+    let needed = assistant_memory(Gemma12B.bytes());
+    if accelerated.max(ram) < needed {
+        return vec![Qwen4B];
     }
-    quality
-        .into_iter()
-        .filter(|model| fits(*model, accelerated))
-        .chain(std::iter::once(AssistantModel::Qwen4B))
-        .chain(
-            quality
-                .into_iter()
-                .rev()
-                .filter(|model| !fits(*model, accelerated) && fits(*model, ram)),
-        )
-        .collect()
+    if priority == Priority::Detail || (priority == Priority::Balanced && accelerated >= needed) {
+        vec![Gemma12B, Qwen4B]
+    } else {
+        vec![Qwen4B, Gemma12B]
+    }
 }
 
 fn compact_assistant(model: AssistantModel) -> bool {
-    matches!(model, AssistantModel::Qwen4B | AssistantModel::GemmaE4B)
+    model == AssistantModel::Qwen4B
 }
 
 pub(super) fn assistant_memory(bytes: u64) -> u64 {
@@ -1826,10 +1750,8 @@ fn ordered_engines<'a>(
 ) -> Vec<InstalledEngine<'a>> {
     let mut engines: Vec<_> = engines.collect();
     engines.sort_by_cached_key(|(backend, _)| {
-        (
-            device_priority(*backend),
-            measured(*backend).unwrap_or(u64::MAX),
-        )
+        let time = measured(*backend);
+        (device_priority(*backend), time.unwrap_or(u64::MAX))
     });
     engines
 }
@@ -1857,19 +1779,13 @@ fn assistant_runtime(backend: Compute, executable: &Path) -> SummaryRuntime {
 pub(super) fn model_description(model: AssistantModel, locale: Language) -> &'static str {
     match model {
         AssistantModel::Qwen4B => locale.text("fast-answers-with-less-memory"),
-        AssistantModel::GemmaE4B => locale.text("everyday-summaries-for-french-and-mixed-language"),
-        AssistantModel::Qwen35 => {
-            locale.text("detailed-multilingual-answers-on-a-capable-computer")
-        }
         AssistantModel::Gemma12B => locale.text("detailed-summaries-and-answers-best-with-a"),
     }
 }
 
 pub(super) fn search_model_description(model: EmbeddingModel, locale: Language) -> &'static str {
     match model {
-        EmbeddingModel::Gemma => locale.text("compact-multilingual-search"),
         EmbeddingModel::Qwen3 => locale.text("multilingual-search-with-a-larger-index"),
-        EmbeddingModel::BgeM3 => locale.text("multilingual-search-with-the-largest-index"),
     }
 }
 
@@ -2102,6 +2018,7 @@ impl Reader {
     pub(super) fn local_setup_recommended(
         &mut self,
         resources: Vec<Resource>,
+        models: Vec<ModelCandidate>,
         cx: &mut Context<Self>,
     ) {
         let setup = &mut self.local_setup;
@@ -2109,8 +2026,39 @@ impl Reader {
         setup.onboarding_pending = true;
         setup.onboarding_failed = false;
         setup.onboarding_resources = resources.into();
+        self.recording.model_guide.clear_onboarding_downloads();
+        setup.onboarding_speech_models.clear();
+        // Only defer weights when the accepted plan actually installs a speech runtime.
+        if setup
+            .onboarding_resources
+            .iter()
+            .any(|r| matches!(r, Resource::WhisperRuntime(_)))
+        {
+            setup.onboarding_speech_models = models;
+        } else {
+            self.start_onboarding_model_downloads(models, cx);
+        }
         self.save_preferences();
         self.install_next_onboarding_resource(cx);
+    }
+
+    pub(super) fn queue_cohere_install(&mut self, live: bool, cx: &mut Context<Self>) {
+        let bytes = self.recording.model_guide.cohere_download_bytes(live, true);
+        let setup = &mut self.local_setup;
+        let pending = setup
+            .onboarding_resources
+            .iter()
+            .copied()
+            .chain(setup.transfer.iter().map(|t| t.resource))
+            .any(|r| matches!(r, Resource::Cohere { nano, .. } if nano == live));
+        if !pending && let Some(resource) = Resource::cohere(live, bytes) {
+            setup.onboarding_resources.push_back(resource);
+            setup.onboarding_active = true;
+        }
+        if !setup.installing() {
+            self.install_next_onboarding_resource(cx);
+            self.start_next_onboarding_model_download(cx);
+        }
     }
 
     fn install_next_onboarding_resource(&mut self, cx: &mut Context<Self>) {
@@ -2174,13 +2122,6 @@ impl Reader {
         cx.notify();
     }
 
-    fn select_semantic_model(&mut self, model: Option<EmbeddingModel>, cx: &mut Context<Self>) {
-        self.stop_related_search(cx);
-        self.local_setup.semantic.model = model;
-        self.save_preferences();
-        cx.notify();
-    }
-
     fn select_assistant_model(&mut self, model: Option<AssistantModel>, cx: &mut Context<Self>) {
         if self.assistant.generating()
             || self.chat_working()
@@ -2196,7 +2137,7 @@ impl Reader {
         cx.notify();
     }
 
-    fn install_local(&mut self, resource: Resource, cx: &mut Context<Self>) {
+    pub(super) fn install_local(&mut self, resource: Resource, cx: &mut Context<Self>) {
         if self.loading
             || self.recording.busy_with_audio()
             || self.local_setup.installing()
@@ -2251,8 +2192,16 @@ impl Reader {
                     && result
                         .as_ref()
                         .is_err_and(|error| error.kind() != io::ErrorKind::Interrupted);
-                let continue_setup = succeeded || keep_cpu;
-                if !continue_setup && reader.local_setup.onboarding_active {
+                let cohere_failed = failed && matches!(resource, Resource::Cohere { .. });
+                let cohere_recheck = result.as_ref().err().is_some_and(|error| {
+                    error.get_ref().is_some_and(|cause| {
+                        cause.is::<sonafolio_speech::cohere_install::RecheckRequired>()
+                    })
+                });
+                let continue_setup = !cohere_recheck && (succeeded || keep_cpu || cohere_failed);
+                if cohere_failed {
+                    reader.local_setup.handle_cohere_failure(cohere_recheck);
+                } else if !continue_setup && reader.local_setup.onboarding_active {
                     reader.local_setup.onboarding_failed = true;
                 }
                 use crate::notifications::{Download, Outcome};
@@ -2261,6 +2210,14 @@ impl Reader {
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                         (Outcome::Cancelled, None)
                     }
+                    Err(_) if cohere_recheck => (
+                        Outcome::Failed,
+                        Some(locale.text("cohere-download-recheck").to_owned()),
+                    ),
+                    Err(_) if cohere_failed => (
+                        Outcome::Failed,
+                        Some(locale.text("cohere-install-fallback").to_owned()),
+                    ),
                     Err(error) => (
                         Outcome::Failed,
                         Some(
@@ -2275,9 +2232,17 @@ impl Reader {
                         ),
                     ),
                 };
-                if failed {
+                if failed && !cohere_recheck {
                     reader.local_setup.failed_download =
                         detail.clone().map(|message| (resource, message));
+                }
+                if cohere_recheck {
+                    reader.recording.model_guide.invalidate_cohere_plan();
+                } else if succeeded && let Resource::Cohere { nano, .. } = resource {
+                    reader.recording.model_guide.record_cohere_install(nano);
+                }
+                if cohere_recheck {
+                    reader.status = locale.text("cohere-download-recheck").into();
                 }
                 reader.download_finished(
                     Download::Local,
@@ -2286,13 +2251,19 @@ impl Reader {
                     detail,
                     cx,
                 );
-                if whisper_runtime {
+                if whisper_runtime && succeeded {
                     reader.recording.engines.refresh(cx);
                     let models = std::mem::take(&mut reader.local_setup.onboarding_speech_models);
                     if !models.is_empty() {
                         reader.start_onboarding_model_downloads(models, cx);
                     }
                     reader.scan_models(cx);
+                }
+                if matches!(resource, Resource::Cohere { .. }) {
+                    reader.scan_models(cx);
+                }
+                if !cohere_recheck {
+                    reader.start_next_onboarding_model_download(cx);
                 }
                 reader.refresh_model_library(cx);
                 if reader.local_setup.onboarding_active && continue_setup {
@@ -2333,6 +2304,8 @@ impl Reader {
         self.local_setup.onboarding_active = false;
         self.local_setup.onboarding_resources.clear();
         self.local_setup.onboarding_pending = false;
+        self.local_setup.onboarding_speech_models.clear();
+        self.recording.model_guide.clear_onboarding_downloads();
         self.save_preferences();
         if let Some(job) = &self.local_setup.transfer {
             job.cancelled.store(true, Ordering::Relaxed);
@@ -2347,6 +2320,7 @@ impl Reader {
             && !self.recording.model_guide.onboarding_downloads_pending()
         {
             self.local_setup.onboarding_pending = false;
+            self.microphone_test.offer_preview = true;
             self.status = self
                 .appearance
                 .language
@@ -2362,6 +2336,8 @@ impl Reader {
             self.runtime_updates.settings.setup_paused = true;
         }
         self.local_setup.onboarding_pending = false;
+        self.local_setup.onboarding_speech_models.clear();
+        self.recording.model_guide.clear_onboarding_downloads();
         self.save_preferences();
     }
 
@@ -2387,6 +2363,49 @@ pub(super) fn connection_guidance(error: &io::Error, locale: Language) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_cohere_skips_later_cohere_jobs_but_keeps_fallbacks() {
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.onboarding_resources = [
+            Resource::Cohere {
+                nano: true,
+                bytes: 42,
+            },
+            Resource::Model(AssistantModel::Qwen4B),
+            Resource::Cohere {
+                nano: false,
+                bytes: 27,
+            },
+            Resource::EmbeddingModel(EmbeddingModel::Qwen3),
+        ]
+        .into();
+        setup.handle_cohere_failure(false);
+        assert_eq!(setup.onboarding_resources.len(), 2);
+        assert!(matches!(setup.onboarding_resources[0], Resource::Model(_)));
+        assert!(matches!(
+            setup.onboarding_resources[1],
+            Resource::EmbeddingModel(_)
+        ));
+    }
+
+    #[test]
+    fn changed_cohere_quote_stops_the_setup_queue_for_new_consent() {
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.onboarding_active = true;
+        setup.onboarding_resources = [
+            Resource::Cohere {
+                nano: false,
+                bytes: 27,
+            },
+            Resource::Model(AssistantModel::Qwen4B),
+        ]
+        .into();
+        setup.handle_cohere_failure(true);
+        assert!(setup.onboarding_failed);
+        assert!(setup.onboarding_resources.is_empty());
+        assert!(setup.onboarding_speech_models.is_empty());
+    }
 
     #[test]
     fn accelerator_choices_are_gated_by_host_and_device() {
@@ -2432,10 +2451,7 @@ mod tests {
             accelerator_choices("intel-ptl"),
             ["intel-ptl-12b", "intel-ptl"]
         );
-        assert_eq!(
-            accelerator_choices("amd-e2b"),
-            ["amd-12b", "amd-e4b", "amd-e2b"]
-        );
+        assert_eq!(accelerator_choices("amd-e2b"), ["amd-12b", "amd-e2b"]);
         assert!(accelerator_choices("unknown").is_empty());
     }
 
@@ -2457,7 +2473,7 @@ mod tests {
     }
 
     #[test]
-    fn recommended_embeddings_follow_memory_priority_and_explicit_selection() {
+    fn fresh_embeddings_use_one_model_and_honor_explicit_selection() {
         let mut setup = LocalSetup::from_preferences(&Preferences::default());
         let recommendation = |setup: &LocalSetup| {
             setup
@@ -2469,13 +2485,102 @@ mod tests {
                 })
         };
         setup.inventory.available_ram = 4 * GIB;
-        assert_eq!(recommendation(&setup), Some(EmbeddingModel::Gemma));
+        assert_eq!(recommendation(&setup), Some(EmbeddingModel::Qwen3));
         setup.inventory.available_ram = 16 * GIB;
         assert_eq!(recommendation(&setup), Some(EmbeddingModel::Qwen3));
         setup.priority = Priority::Speed;
-        assert_eq!(recommendation(&setup), Some(EmbeddingModel::Gemma));
-        setup.semantic.model = Some(EmbeddingModel::BgeM3);
-        assert_eq!(recommendation(&setup), Some(EmbeddingModel::BgeM3));
+        assert_eq!(recommendation(&setup), Some(EmbeddingModel::Qwen3));
+        assert_eq!(recommendation(&setup), Some(EmbeddingModel::Qwen3));
+    }
+
+    #[test]
+    fn fresh_setup_offers_compact_generation_and_one_search_model() {
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.inventory.total_ram = 16 * GIB;
+        setup.inventory.available_ram = 8 * GIB;
+        assert_eq!(
+            AssistantModel::ALL,
+            [AssistantModel::Qwen4B, AssistantModel::Gemma12B]
+        );
+        assert_eq!(EmbeddingModel::ALL, [EmbeddingModel::Qwen3]);
+        assert_eq!(
+            setup.assistant_download_choice(),
+            Some(AssistantModel::Qwen4B)
+        );
+        assert_eq!(
+            setup.embedding_download_choice(),
+            Some(EmbeddingModel::Qwen3)
+        );
+    }
+
+    #[test]
+    fn download_checks_capacity_without_using_free_ram_as_a_model_preference() {
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.inventory.total_ram = 4 * GIB;
+        assert_eq!(setup.assistant_download_choice(), None);
+        setup.inventory.total_ram = 16 * GIB;
+        setup.inventory.available_ram = GIB;
+        assert_eq!(
+            setup.assistant_download_choice(),
+            Some(AssistantModel::Qwen4B)
+        );
+        assert_eq!(
+            setup.embedding_download_choice(),
+            Some(EmbeddingModel::Qwen3)
+        );
+    }
+
+    #[test]
+    fn automatic_download_prefers_a_model_that_fits_the_selected_gpu() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = directory.path().join("llama-server");
+        std::fs::write(&engine, b"runtime").unwrap();
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.inventory.total_ram = 32 * GIB;
+        setup.inventory.available_ram = 24 * GIB;
+        setup.priority = Priority::Detail;
+        setup.inventory.assistant_engines = vec![(Compute::Vulkan, engine)];
+        setup.inventory.acceleration = vec![(Compute::Vulkan, 6 * GIB)];
+        assert_eq!(
+            setup.assistant_download_choice(),
+            Some(AssistantModel::Qwen4B)
+        );
+        setup.inventory.acceleration = vec![(Compute::Vulkan, 16 * GIB)];
+        assert_eq!(
+            setup.assistant_download_choice(),
+            Some(AssistantModel::Gemma12B)
+        );
+    }
+
+    #[test]
+    fn onboarding_repairs_a_missing_cpu_runtime_for_an_installed_accelerator() {
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join("llama-server");
+        std::fs::write(&executable, b"runtime").unwrap();
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        let Some(cpu) =
+            runtime_tools::available(Tool::Assistant).find(|p| p.backend == Compute::Cpu)
+        else {
+            return;
+        };
+        for backend in [Compute::Hexagon, Compute::Vulkan] {
+            setup.inventory.acceleration = vec![(backend, 8 * GIB)];
+            setup.inventory.assistant_engines = vec![(backend, executable.clone())];
+            let has_cpu = |setup: &LocalSetup| {
+                setup.onboarding_download_resources([]).iter().any(
+                    |resource| matches!(resource, Resource::Package(p) if p.backend == cpu.backend),
+                )
+            };
+            assert_eq!(
+                has_cpu(&setup),
+                backend == Compute::Hexagon || cfg!(target_os = "linux")
+            );
+            setup
+                .inventory
+                .assistant_engines
+                .push((cpu.backend, executable.clone()));
+            assert!(!has_cpu(&setup));
+        }
     }
 
     #[test]
@@ -2487,7 +2592,7 @@ mod tests {
         if let Some(gpu) =
             runtime_tools::available(Tool::Assistant).find(|p| p.backend != Compute::Cpu)
         {
-            setup.inventory.acceleration.push((gpu.backend, 4 * GIB));
+            setup.inventory.acceleration.push((gpu.backend, 6 * GIB));
             assert_eq!(setup.recommended_engine().unwrap().backend, gpu.backend);
         }
     }
@@ -2520,7 +2625,7 @@ mod tests {
         );
         assert_eq!(
             preferred_models(8 * GIB, 12 * GIB, balanced)[0],
-            AssistantModel::GemmaE4B
+            AssistantModel::Qwen4B
         );
         assert_eq!(
             preferred_models(0, 8 * GIB, balanced)[0],
@@ -2560,9 +2665,67 @@ mod tests {
         setup.inventory.acceleration = vec![(Compute::Metal, 12 * GIB)];
         setup.inventory.available_ram = 12 * GIB;
         setup.inventory.total_ram = 16 * GIB;
-        assert_eq!(setup.model_order()[0], AssistantModel::GemmaE4B);
+        assert_eq!(setup.model_order()[0], AssistantModel::Qwen4B);
         setup.priority = Priority::Detail;
         assert_eq!(setup.model_order()[0], AssistantModel::Gemma12B);
+        assert_eq!(
+            setup.assistant_download_choice(),
+            Some(AssistantModel::Qwen4B)
+        );
+    }
+
+    #[test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn metal_download_is_stable_when_free_memory_changes() {
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.inventory.total_ram = 24 * GIB;
+        setup.compute = Compute::Metal;
+        setup.inventory.available_ram = 20 * GIB;
+        setup.inventory.acceleration = vec![(Compute::Metal, 16 * GIB)];
+        let choice = setup.assistant_download_choice();
+        assert!(choice.is_some());
+        setup.inventory.available_ram = 5 * GIB;
+        setup.inventory.acceleration = vec![(Compute::Metal, 4 * GIB)];
+        assert_eq!(setup.assistant_download_choice(), choice);
+        assert_eq!(setup.model_order()[0], AssistantModel::Qwen4B);
+    }
+
+    #[test]
+    fn longer_metal_context_is_reserved_for_post_meeting_minutes() {
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("llama-server");
+        let model = temp.path().join("12b.gguf");
+        for file in [&executable, &model] {
+            std::fs::write(file, b"fixture").unwrap();
+        }
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        setup.inventory.assistant_engines = vec![(Compute::Metal, executable)];
+        setup.inventory.acceleration = vec![(Compute::Metal, 16 * GIB)];
+        setup.inventory.available_ram = 16 * GIB;
+        setup.inventory.total_ram = 24 * GIB;
+        setup.inventory.models = vec![(AssistantModel::Gemma12B, model)];
+        setup.model = Some(AssistantModel::Gemma12B);
+        let baseline = sonafolio_assistant::calibration::CONTEXT;
+        assert_eq!(
+            setup.assistant(AssistantTask::Summary).unwrap().context,
+            16_384
+        );
+        assert_eq!(
+            setup
+                .live_assistant(AssistantTask::Summary)
+                .unwrap()
+                .context,
+            baseline
+        );
+        assert_eq!(
+            setup.assistant(AssistantTask::Question).unwrap().context,
+            baseline
+        );
+        setup.inventory.total_ram = 16 * GIB;
+        assert_eq!(
+            setup.assistant(AssistantTask::Summary).unwrap().context,
+            baseline
+        );
     }
 
     #[test]
@@ -2641,6 +2804,62 @@ mod tests {
     }
 
     #[test]
+    fn automatic_assistant_uses_the_best_fitting_device_before_model_rank() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = |name| {
+            let path = directory.path().join(name);
+            std::fs::write(&path, b"fixture").unwrap();
+            path
+        };
+        let mut setup = LocalSetup::from_preferences(&Preferences::default());
+        let small = AssistantModel::Qwen4B;
+        let large = AssistantModel::Gemma12B;
+        setup.inventory.available_ram = 32 * GIB;
+        setup.inventory.acceleration = vec![
+            (Compute::Vulkan, 16 * GIB),
+            (Compute::Hexagon, assistant_memory(small.bytes())),
+        ];
+        setup.inventory.assistant_engines = vec![
+            (Compute::Vulkan, file("gpu")),
+            (Compute::Cpu, file("cpu")),
+            (Compute::Hexagon, file("npu")),
+        ];
+        setup.inventory.models = vec![(large, file("large")), (small, file("small"))];
+        setup.priority = Priority::Detail;
+        for live in [true, false] {
+            let (route, model, _) = setup
+                .routed_assistant(AssistantTask::Question, live)
+                .unwrap();
+            assert_eq!(model, Some(small));
+            assert_eq!(route.primary.0, Compute::Hexagon);
+            assert_eq!(
+                route.fallbacks.iter().map(|r| r.0).collect::<Vec<_>>(),
+                [Compute::Vulkan, Compute::Cpu]
+            );
+        }
+        setup.model = Some(large);
+        assert_eq!(
+            setup
+                .routed_assistant(AssistantTask::Question, false)
+                .unwrap()
+                .0
+                .primary
+                .0,
+            Compute::Vulkan
+        );
+        setup.compute = Compute::Cpu;
+        assert_eq!(
+            setup
+                .routed_assistant(AssistantTask::Question, true)
+                .unwrap()
+                .0
+                .primary
+                .0,
+            Compute::Cpu
+        );
+    }
+
+    #[test]
     fn automatic_generation_prefers_a_gpu_capable_model_over_cpu_only_detail() {
         let directory = tempfile::tempdir().unwrap();
         let fixture = |name| {
@@ -2685,23 +2904,19 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, b"runtime").unwrap();
         }
-        let model = EmbeddingModel::Gemma;
+        let model = EmbeddingModel::Qwen3;
         let weights = directory.path().join("embedding.gguf");
         let file = std::fs::File::create(&weights).unwrap();
         file.set_len(model.bytes()).unwrap();
         let mut setup = LocalSetup::from_preferences(&Preferences::default());
         setup.inventory.available_ram = 16 * GIB;
-        let large = EmbeddingModel::Qwen3;
-        let large_weights = directory.path().join("large.gguf");
-        std::fs::write(&large_weights, b"model").unwrap();
-        setup.inventory.embedding_models = vec![(large, large_weights), (model, weights)];
+        setup.inventory.embedding_models = vec![(model, weights)];
         setup.inventory.assistant_engines = vec![
             (Compute::Cpu, cpu),
             (Compute::Rocm, rocm.clone()),
             (Compute::Vulkan, vulkan.clone()),
         ];
         let budget = model.bytes() + GIB;
-        assert!(large.bytes() + GIB > budget);
         setup.inventory.acceleration = vec![(Compute::Vulkan, budget), (Compute::Rocm, budget)];
         let config = setup.semantic_configuration().unwrap();
         assert_eq!(config.model, model);
@@ -2709,26 +2924,19 @@ mod tests {
             config.accelerators,
             [(Compute::Vulkan, vulkan), (Compute::Rocm, rocm)]
         );
-        setup.semantic.model = Some(large);
-        let pinned = setup.semantic_configuration().unwrap();
-        assert_eq!(pinned.model, large);
-        assert!(pinned.accelerators.is_empty());
+        setup.inventory.acceleration = vec![(Compute::Vulkan, budget - 1)];
+        let fallback = setup.semantic_configuration().unwrap();
+        assert!(fallback.accelerators.is_empty());
+        assert_eq!(fallback.cpu_executable, config.cpu_executable);
+        setup.inventory.available_ram = GIB;
+        assert!(setup.semantic_configuration().is_none());
     }
 
     #[test]
-    fn explicit_embedding_model_keeps_cpu_available_under_the_automatic_budget() {
-        let directory = tempfile::tempdir().unwrap();
-        let cpu = directory.path().join("llama-server");
-        std::fs::write(&cpu, b"runtime").unwrap();
+    fn search_download_requires_room_for_cpu_fallback() {
         let mut setup = LocalSetup::from_preferences(&Preferences::default());
-        setup.inventory.available_ram = GIB;
-        setup.inventory.assistant_engines = vec![(Compute::Cpu, cpu.clone())];
-        assert!(setup.embedding_engine_for(EmbeddingModel::Qwen3).is_none());
-        setup.semantic.model = Some(EmbeddingModel::Qwen3);
-        assert_eq!(
-            setup.embedding_engine_for(EmbeddingModel::Qwen3),
-            Some((cpu, None))
-        );
+        setup.inventory.total_ram = GIB;
+        assert_eq!(setup.embedding_download_choice(), None);
     }
 
     #[test]
@@ -2771,24 +2979,15 @@ mod tests {
     }
 
     #[test]
-    fn legacy_summary_model_migrates_to_the_shared_assistant_choice() {
-        let legacy = serde_json::json!({"summaryModel": {"model": AssistantModel::Gemma12B}});
-        let preferences = serde_json::from_value(legacy.clone()).unwrap();
-        let fallback = LocalSetup::from_preferences(&preferences);
-        assert_eq!(fallback.model, Some(AssistantModel::Gemma12B));
-
-        let mut both = legacy;
-        both["assistantModel"] = serde_json::to_value(AssistantModel::Qwen4B).unwrap();
-        let preferences = serde_json::from_value(both).unwrap();
-        let preferred = LocalSetup::from_preferences(&preferences);
-        assert_eq!(preferred.model, Some(AssistantModel::Qwen4B));
-
-        let mut saved = preferences;
-        fallback.save_to(&mut saved);
-        let serialized = serde_json::to_value(&saved).unwrap();
-        assert!(serialized.get("summaryModel").is_none());
-        let reloaded = LocalSetup::from_preferences(&serde_json::from_value(serialized).unwrap());
-        assert_eq!(reloaded.model, Some(AssistantModel::Gemma12B));
+    fn shared_assistant_choice_round_trips() {
+        let mut preferences = Preferences::default();
+        let mut setup = LocalSetup::from_preferences(&preferences);
+        setup.model = Some(AssistantModel::Gemma12B);
+        setup.save_to(&mut preferences);
+        let saved = serde_json::to_value(&preferences).unwrap();
+        assert!(saved.get("summaryModel").is_none());
+        let reloaded = LocalSetup::from_preferences(&serde_json::from_value(saved).unwrap());
+        assert_eq!(reloaded.model, setup.model);
     }
 
     #[test]

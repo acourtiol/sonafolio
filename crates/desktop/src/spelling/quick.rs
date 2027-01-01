@@ -63,7 +63,7 @@ impl QuickCorrection {
                 }
             }))
             .child(div().flex_1().min_w_0().child(self.from.clone()))
-            .child("→")
+            .child(language(cx).text("correction-link"))
             .child(div().flex_1().min_w_0().child(self.to.clone()))
     }
 

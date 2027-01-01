@@ -2,9 +2,7 @@ use super::{
     OpenedFolder, Reader,
     assistant_queue::Waiting,
     button,
-    model_guide::{
-        ModelGuide, fastflowlm_configuration, parakeet_configuration, whisper_configuration,
-    },
+    model_guide::{ModelGuide, fastflowlm_configuration, whisper_configuration},
     notebook_extras::moment_action,
     open_folder,
     preferences::{Preferences, RuntimeFiles},
@@ -20,10 +18,7 @@ use gpui::{
     AnyElement, ClipboardItem, Context, Entity, FontWeight, PathPromptOptions, Role, Task, div,
     prelude::*,
 };
-use sonafolio_assistant::{
-    calibration,
-    recap::{DraftRequest, RecapTemplate},
-};
+use sonafolio_assistant::recap::{DraftRequest, RecapTemplate};
 use sonafolio_notebook::{
     MomentKind, Notebook,
     matters::{self, MatterIndexEntry},
@@ -36,10 +31,9 @@ use sonafolio_recorder::{
 };
 use sonafolio_speech::{
     Configuration, Runtime,
-    catalog::{Family, ModelChoice, model_family},
+    catalog::{Family, ModelChoice},
     has_coreml_encoder,
     managed_runtime::Compute,
-    supports_mlx,
 };
 use std::{
     collections::BTreeMap,
@@ -167,6 +161,7 @@ pub(super) struct RecordingPanel {
     collection_menu: bool,
     matter_ids: Vec<String>,
     microphone: Option<String>,
+    microphone_disabled: bool,
     microphone_inventory: Option<MicrophoneInventory>,
     scanning_microphones: bool,
     microphone_error: Option<String>,
@@ -192,11 +187,9 @@ pub(super) struct RecordingPanel {
     show_legacy_pairing: bool,
     process_choices: Option<AppChoices>,
     executable: Option<PathBuf>,
-    other_speech: RuntimeFiles,
     pub(super) model: Option<PathBuf>,
     pub(super) model_guide: ModelGuide,
     pub(super) engines: SpeechEngines,
-    mlx: bool,
     pub(super) active: Option<Recording>,
     pub(super) deferred: bool,
     transcription_cancelled: bool,
@@ -300,6 +293,60 @@ struct AudioSwitch {
     resolved: ResolvedAudio,
 }
 
+fn transcript_notice(
+    result: &sonafolio_recorder::retranscribe::Retranscribed,
+    locale: Language,
+) -> Option<String> {
+    let mut notice = if result.used_whisper_fallback {
+        locale.text("cohere-used-whisper").to_owned()
+    } else {
+        String::new()
+    };
+    if let Some(warning) = &result.warning {
+        if !notice.is_empty() {
+            notice.push(' ');
+        }
+        notice.push_str(warning);
+    }
+    (!notice.is_empty()).then_some(notice)
+}
+
+fn refinement_input_error(
+    error: &std::io::Error,
+) -> Option<sonafolio_recorder::retranscribe::RefinementInputError> {
+    error
+        .get_ref()?
+        .downcast_ref::<sonafolio_recorder::retranscribe::RefinementInputError>()
+        .copied()
+}
+
+fn refinement_input_notice(error: &std::io::Error, locale: Language) -> Option<String> {
+    use sonafolio_recorder::retranscribe::RefinementInputError;
+    let key = match refinement_input_error(error)? {
+        RefinementInputError::MissingTrack(_) => "refinement-missing-audio",
+        RefinementInputError::InvalidVersions => "refinement-invalid-history",
+        RefinementInputError::InvalidSources => "refinement-invalid-sources",
+    };
+    Some(locale.text(key).into())
+}
+
+fn clear_invalid_refinement_marker(
+    path: &Path,
+    error: &std::io::Error,
+    locale: Language,
+) -> Option<String> {
+    let notice = refinement_input_notice(error, locale)?;
+    let _ = sonafolio_recorder::retranscribe::clear_automatic_refinement_pending(path);
+    Some(notice)
+}
+
+// A content validation failure will recur on reopen with the same input.
+// Preserve the current transcript and let the user choose a manual retry.
+fn retry_refinement_on_reopen(error: &sonafolio_assistant::SummaryError) -> bool {
+    !matches!(error, sonafolio_assistant::SummaryError::Io(error)
+        if error.kind() == std::io::ErrorKind::InvalidData || refinement_input_error(error).is_some())
+}
+
 fn quick_scope_allowed(target: RemoteTarget, accepted_system_audio: bool) -> bool {
     target != RemoteTarget::System || accepted_system_audio
 }
@@ -307,6 +354,102 @@ fn quick_scope_allowed(target: RemoteTarget, accepted_system_audio: bool) -> boo
 #[cfg(test)]
 mod quick_start_tests {
     use super::*;
+
+    #[test]
+    fn invalid_final_text_does_not_trigger_an_endless_retry() {
+        use std::io::{Error, ErrorKind};
+        for (kind, retry) in [(ErrorKind::InvalidData, false), (ErrorKind::TimedOut, true)] {
+            let error = sonafolio_assistant::SummaryError::Io(Error::from(kind));
+            assert_eq!(retry_refinement_on_reopen(&error), retry);
+        }
+    }
+
+    #[test]
+    fn refinement_input_warnings_are_localized_and_other_io_errors_still_retry() {
+        use sonafolio_recorder::retranscribe::RefinementInputError;
+        use std::io::{Error, ErrorKind};
+        for (cause, kind, expected_en, expected_fr) in [
+            (
+                RefinementInputError::MissingTrack("Remote"),
+                ErrorKind::NotFound,
+                "A saved audio track is missing.",
+                "Une piste audio enregistrée est introuvable.",
+            ),
+            (
+                RefinementInputError::InvalidVersions,
+                ErrorKind::InvalidData,
+                "The transcript history is invalid.",
+                "L’historique des transcriptions est invalide.",
+            ),
+            (
+                RefinementInputError::InvalidSources,
+                ErrorKind::InvalidData,
+                "The saved audio track list is invalid.",
+                "La liste des pistes audio enregistrées est invalide.",
+            ),
+        ] {
+            let error = Error::new(kind, cause);
+            assert_eq!(refinement_input_error(&error), Some(cause));
+            assert!(
+                refinement_input_notice(&error, Language::ENGLISH)
+                    .unwrap()
+                    .starts_with(expected_en)
+            );
+            assert!(
+                refinement_input_notice(&error, Language::FRENCH)
+                    .unwrap()
+                    .starts_with(expected_fr)
+            );
+            assert!(!retry_refinement_on_reopen(
+                &sonafolio_assistant::SummaryError::Io(error)
+            ));
+        }
+        for kind in [
+            ErrorKind::NotFound,
+            ErrorKind::PermissionDenied,
+            ErrorKind::TimedOut,
+        ] {
+            let error = Error::from(kind);
+            assert!(refinement_input_notice(&error, Language::ENGLISH).is_none());
+            assert!(retry_refinement_on_reopen(
+                &sonafolio_assistant::SummaryError::Io(error)
+            ));
+        }
+    }
+
+    #[test]
+    fn only_known_invalid_refinement_inputs_clear_the_pending_marker() {
+        use sonafolio_recorder::retranscribe::{
+            RefinementInputError, automatic_refinement_pending, mark_automatic_refinement_pending,
+        };
+        use std::io::{Error, ErrorKind};
+        let root = tempfile::tempdir().unwrap();
+        mark_automatic_refinement_pending(root.path()).unwrap();
+        let temporary_error = Error::from(ErrorKind::NotFound);
+        assert!(
+            clear_invalid_refinement_marker(root.path(), &temporary_error, Language::FRENCH)
+                .is_none()
+        );
+        assert!(automatic_refinement_pending(root.path()));
+        let error = Error::new(
+            ErrorKind::NotFound,
+            RefinementInputError::MissingTrack("Remote"),
+        );
+        assert!(
+            clear_invalid_refinement_marker(root.path(), &error, Language::FRENCH)
+                .unwrap()
+                .contains("transcription")
+        );
+        assert!(!automatic_refinement_pending(root.path()));
+        mark_automatic_refinement_pending(root.path()).unwrap();
+        let error = Error::new(ErrorKind::InvalidData, RefinementInputError::InvalidSources);
+        assert!(
+            clear_invalid_refinement_marker(root.path(), &error, Language::FRENCH)
+                .unwrap()
+                .contains("pistes audio")
+        );
+        assert!(!automatic_refinement_pending(root.path()));
+    }
 
     #[test]
     fn pending_saves_do_not_own_the_capture_slot_or_replace_a_later_meeting() {
@@ -430,17 +573,7 @@ fn audio_source_status(id: &'static str, source: String) -> AnyElement {
 
 impl RecordingPanel {
     pub fn from_preferences(preferences: &Preferences) -> Self {
-        let mlx = preferences.use_mlx && supports_mlx();
-        let (whisper, mlx_files) = match &preferences.mlx_speech {
-            Some(mlx_files) => (preferences.speech.clone(), mlx_files.clone()),
-            None if preferences.use_mlx => (RuntimeFiles::default(), preferences.speech.clone()),
-            None => (preferences.speech.clone(), RuntimeFiles::default()),
-        };
-        let (active, other_speech) = if mlx {
-            (mlx_files, whisper)
-        } else {
-            (whisper, mlx_files)
-        };
+        let active = preferences.speech.clone();
         let model_guide = ModelGuide::from_preferences(preferences, active.model.as_deref());
         let compute = preferences
             .speech_compute
@@ -483,9 +616,7 @@ impl RecordingPanel {
             quick_start: false,
             executable: active.executable,
             model: active.model,
-            other_speech,
             model_guide,
-            mlx,
             engines: SpeechEngines::from_preference(compute),
             ..Self::default()
         }
@@ -507,75 +638,27 @@ impl RecordingPanel {
             executable: self.executable.clone(),
             model: self.model.clone(),
         };
-        if self.mlx {
-            preferences.speech = self.other_speech.clone();
-            preferences.mlx_speech = Some(active);
-        } else {
-            preferences.speech = active;
-            preferences.mlx_speech = Some(self.other_speech.clone());
-        }
+        preferences.speech = active;
         preferences.cpu_only = self.engines.preference == Compute::Cpu;
         preferences.speech_compute = Some(self.engines.preference);
-        preferences.use_mlx = self.mlx;
         self.model_guide.save_to(preferences);
     }
 
     pub fn custom_whisper(&self) -> Option<&Path> {
-        if self.mlx {
-            &self.other_speech.executable
-        } else {
-            &self.executable
-        }
-        .as_deref()
+        self.executable.as_deref()
     }
 
-    pub fn model_runtime(&self) -> (bool, Compute) {
-        let compute = if self.mlx {
-            Compute::Metal
-        } else {
-            self.engines
-                .resolve(self.custom_whisper())
-                .map_or(Compute::Cpu, |engine| engine.backend)
-        };
-        (self.mlx, compute)
-    }
-
-    fn has_alternate_mlx_setup(&self) -> bool {
-        supports_mlx()
-            && self
-                .other_speech
-                .model
-                .as_ref()
-                .is_some_and(|path| path.is_dir())
-            && self
-                .other_speech
-                .executable
-                .clone()
-                .or_else(|| std::env::var_os("SONAFOLIO_MLX_PYTHON").map(PathBuf::from))
-                .is_some_and(|path| path.is_absolute() && path.is_file())
+    pub fn model_runtime(&self) -> Compute {
+        self.resolve_whisper()
+            .map_or(Compute::Cpu, |engine| engine.backend)
     }
 
     fn resolve_whisper(&self) -> Option<Engine> {
-        if self.mlx {
-            self.executable
-                .clone()
-                .or_else(|| std::env::var_os("SONAFOLIO_MLX_PYTHON").map(PathBuf::from))
-                .filter(|path| path.is_absolute() && path.is_file())
-                .map(|path| Engine {
-                    path,
-                    backend: Compute::Metal,
-                })
-        } else {
-            self.engines.resolve(self.custom_whisper())
-        }
+        self.engines.resolve(self.custom_whisper())
     }
 
     pub fn calibration_engines(&self) -> Vec<Engine> {
-        if self.mlx {
-            self.resolve_whisper().into_iter().collect()
-        } else {
-            self.engines.calibration_engines(self.custom_whisper())
-        }
+        self.engines.calibration_engines(self.custom_whisper())
     }
 
     fn needs_live_transcription(&self) -> bool {
@@ -685,6 +768,7 @@ impl RecordingPanel {
         }
         let progress = recording.progress();
         (progress.phase == Phase::Recording
+            && progress.microphone_included
             && !progress.microphone_mute_pending
             && !progress.microphone_device_muted)
             .then_some(progress.microphone_muted)
@@ -830,26 +914,88 @@ impl RecordingPanel {
     ) -> Result<Option<Configuration>, String> {
         self.configuration_for(locale, self.needs_live_transcription())
     }
-    fn configuration_for(
+    fn cohere_configuration(&self, live: bool) -> Option<Configuration> {
+        if !matches!(
+            self.engines.preference,
+            Compute::Automatic | Compute::Metal | Compute::Vulkan
+        ) {
+            return None;
+        }
+        let (library, model) = self.model_guide.cohere_installed(live)?;
+        let language = self.model_guide.language_code();
+        // Keep a qualifying NPU route ahead of a GPU-only candidate.
+        if self.model_guide.stage_choice(live) == ModelChoice::Automatic
+            && self
+                .model_guide
+                .calibrated_configuration(live)
+                .is_some_and(|(config, engine)| {
+                    matches!(
+                        config.runtime,
+                        Runtime::FastFlowLmWhisper { .. }
+                            | Runtime::WhisperOpenVino {
+                                device: sonafolio_speech::OpenVinoDevice::Npu
+                            }
+                            | Runtime::WhisperCppCoreMl
+                    ) && self.configuration_available(&config, engine.as_ref())
+                })
+        {
+            return None;
+        }
+        let turbo = self.model_guide.turbo_fallback()?;
+        let engine = self.engines.resolve_for_model(
+            self.custom_whisper(),
+            &turbo,
+            language.as_deref(),
+            false,
+            |engine| self.model_guide.allows_engine(&turbo, engine, live),
+        )?;
+        let mut fallback = whisper_configuration(&engine, turbo, language.clone());
+        self.set_speech_fallbacks(&mut fallback, &engine, live);
+        Some(Configuration {
+            executable: std::env::current_exe().ok()?,
+            model,
+            language,
+            prompt: None,
+            timeout: fallback.timeout,
+            fallbacks: vec![],
+            runtime: Runtime::Cohere {
+                library,
+                device: if cfg!(target_os = "macos") {
+                    "metal"
+                } else {
+                    "vulkan"
+                }
+                .into(),
+                nano: live,
+                fallback: Box::new(fallback),
+            },
+        })
+    }
+
+    pub(super) fn configuration_for(
         &self,
         locale: Language,
         live: bool,
     ) -> Result<Option<Configuration>, String> {
-        if self.model_guide.choice == ModelChoice::AudioOnly {
+        if self.model_guide.stage_choice(live) == ModelChoice::AudioOnly {
             return Ok(None);
+        }
+        if (live || matches!(self.setup, AudioSetup::Retranscribe(_)))
+            && let Some(config) = self.cohere_configuration(live)
+        {
+            return Ok(Some(config));
         }
         if let Some((mut configuration, engine)) = self.model_guide.calibrated_configuration(live)
             && self.configuration_available(&configuration, engine.as_ref())
         {
-            if let Some(engine) = engine.as_ref().filter(|_| !self.mlx) {
+            if let Some(engine) = engine.as_ref() {
                 self.set_speech_fallbacks(&mut configuration, engine, live);
             }
             return Ok(Some(configuration));
         }
-        if !self.mlx
-            && self.engines.preference == Compute::FastFlowLmNpu
+        if self.engines.preference == Compute::FastFlowLmNpu
             && matches!(
-                self.model_guide.choice,
+                self.model_guide.stage_choice(live),
                 ModelChoice::Automatic | ModelChoice::Family(Family::Turbo)
             )
             && let Some(engine) = self
@@ -866,37 +1012,27 @@ impl RecordingPanel {
             self.set_speech_fallbacks(&mut configuration, &engine, live);
             return Ok(Some(configuration));
         }
-        let (model, family) =
-            self.model_guide
-                .model_file(self.model.as_deref(), self.mlx, locale, live)?;
-        if family == Some(Family::Parakeet) {
-            let (helper, directory) = self.model_guide.parakeet_runtime().ok_or_else(|| {
-                locale
-                    .text("the-parakeet-cpu-engine-is-unavailable")
-                    .to_owned()
-            })?;
-            return Ok(Some(parakeet_configuration(helper, directory, model)));
-        }
+        let (model, family) = self
+            .model_guide
+            .model_file(self.model.as_deref(), locale, live)?;
         let allowed = |engine: &Engine| {
             self.engines.preference != Compute::Automatic
                 || self.model_guide.allows_engine(&model, engine, live)
         };
-        let engine = (if self.mlx {
-            self.resolve_whisper().filter(allowed)
-        } else {
-            self.engines.resolve_for_model(
+        let engine = self
+            .engines
+            .resolve_for_model(
                 self.custom_whisper(),
                 &model,
                 self.model_guide.language_code().as_deref(),
                 family == Some(Family::Turbo),
                 allowed,
             )
-        })
-        .ok_or_else(|| {
-            locale
-                .text("choose-a-transcription-engine-before-proceeding")
-                .to_owned()
-        })?;
+            .ok_or_else(|| {
+                locale
+                    .text("choose-a-transcription-engine-before-proceeding")
+                    .to_owned()
+            })?;
         if engine.backend == Compute::CoreMl && !has_coreml_encoder(&model) {
             return Err(locale
                 .text("download-the-matching-core-ml-encoder-for")
@@ -922,11 +1058,9 @@ impl RecordingPanel {
                 self.model_guide.language_code(),
             )
         } else {
-            whisper_configuration(&engine, model, self.mlx, self.model_guide.language_code())
+            whisper_configuration(&engine, model, self.model_guide.language_code())
         };
-        if !self.mlx {
-            self.set_speech_fallbacks(&mut configuration, &engine, live);
-        }
+        self.set_speech_fallbacks(&mut configuration, &engine, live);
         Ok(Some(configuration))
     }
 
@@ -972,8 +1106,6 @@ impl RecordingPanel {
             return false;
         }
         let model_available = match &configuration.runtime {
-            sonafolio_speech::Runtime::Parakeet { directory } => directory.is_dir(),
-            sonafolio_speech::Runtime::MlxWhisper => configuration.model.is_dir(),
             sonafolio_speech::Runtime::FastFlowLmWhisper { .. } => self
                 .engines
                 .fastflowlm_model_directory()
@@ -994,12 +1126,21 @@ impl RecordingPanel {
         }
     }
 
-    fn refinement_speech_configuration(&self) -> Option<Configuration> {
-        let (mut configuration, engine) = self.model_guide.refinement_configuration()?;
+    fn refinement_speech_configuration(&self, locale: Language) -> Option<Configuration> {
+        if let Some(config) = self.cohere_configuration(false) {
+            return Some(config);
+        }
+        if self.model_guide.final_choice != ModelChoice::Automatic {
+            return self.configuration_for(locale, false).ok().flatten();
+        }
+        let Some((mut configuration, engine)) = self.model_guide.refinement_configuration() else {
+            // The same weights can still decode a complete recording with more context.
+            return self.configuration_for(locale, false).ok().flatten();
+        };
         if !self.configuration_available(&configuration, engine.as_ref()) {
             return None;
         }
-        if let Some(engine) = engine.as_ref().filter(|_| !self.mlx) {
+        if let Some(engine) = engine.as_ref() {
             self.set_speech_fallbacks(&mut configuration, engine, false);
         }
         Some(configuration)
@@ -1314,9 +1455,7 @@ impl RecordingPanel {
                     crate::workspace::heading("live-meeting-title", name)
                         .min_w_0()
                         .flex_1()
-                        .truncate()
-                        .text_size(gpui::px(24.))
-                        .line_height(gpui::px(34.)),
+                        .truncate(),
                 )
                 .child(button(
                     "capture-open-notebooks",
@@ -1367,7 +1506,14 @@ impl RecordingPanel {
             let mut buttons = div().flex().flex_wrap().items_center().gap_3();
             if !self.stopping && matches!(progress.phase, Phase::Recording | Phase::Paused) {
                 let paused = progress.phase == Phase::Paused;
-                if progress.microphone_mute_pending {
+                if !progress.microphone_included {
+                    buttons = buttons.child(
+                        div()
+                            .id("capture-meeting-only")
+                            .role(Role::Status)
+                            .child(locale.text("recording-meeting-audio-only")),
+                    );
+                } else if progress.microphone_mute_pending {
                     let pending = if progress.microphone_muted {
                         locale.text("opening-microphone")
                     } else {
@@ -1426,20 +1572,23 @@ impl RecordingPanel {
                     .child(buttons),
             );
             if matches!(progress.phase, Phase::Recording | Phase::Paused) && !self.stopping {
-                let mut meters = div().flex().flex_wrap().gap_4().child(audio_meter(
-                    "mic-level",
-                    if progress.microphone_muted {
-                        locale.text("microphone-muted")
-                    } else {
-                        "Microphone"
-                    },
-                    if progress.phase == Phase::Paused {
-                        0
-                    } else {
-                        progress.levels.microphone
-                    },
-                    cx,
-                ));
+                let mut meters = div().flex().flex_wrap().gap_4();
+                if progress.microphone_included {
+                    meters = meters.child(audio_meter(
+                        "mic-level",
+                        if progress.microphone_muted {
+                            locale.text("microphone-muted")
+                        } else {
+                            "Microphone"
+                        },
+                        if progress.phase == Phase::Paused {
+                            0
+                        } else {
+                            progress.levels.microphone
+                        },
+                        cx,
+                    ));
+                }
                 if let Some(level) = progress.levels.meeting {
                     meters = meters.child(audio_meter(
                         "meeting-level",
@@ -1640,7 +1789,10 @@ impl RecordingPanel {
                     Role::Alert,
                     locale.text("microphone-audio-stopped-arriving-check-the-selected"),
                 ))
-            } else if progress.microphone_muted || progress.microphone_device_muted {
+            } else if !progress.microphone_included
+                || progress.microphone_muted
+                || progress.microphone_device_muted
+            {
                 None
             } else if health.microphone_silent {
                 Some((
@@ -1709,7 +1861,8 @@ impl RecordingPanel {
                         .child(notice),
                 );
             }
-            if progress.microphone_muted
+            if progress.microphone_included
+                && progress.microphone_muted
                 && matches!(progress.phase, Phase::Recording | Phase::Paused)
             {
                 let muted = locale.text("your-microphone-is-muted-in-sonafolio");
@@ -1906,6 +2059,16 @@ impl RecordingPanel {
                 .children(self.title_input.clone())
                 .children(self.render_title_suggestion(cx))
                 .child(self.render_meeting_audio_picker(false, cx))
+                .child(crate::controls::switch(
+                    "capture-microphone-enabled",
+                    locale.text("include-microphone-in-recording"),
+                    !self.microphone_disabled,
+                    |reader, enabled, cx| {
+                        reader.recording.microphone_disabled = !enabled;
+                        cx.notify();
+                    },
+                    cx,
+                ))
                 .when(
                     self.meeting_audio.preference() == Some(AudioPreference::Browser),
                     |s| s.children(reader.render_chrome_setup(cx)),
@@ -2056,13 +2219,11 @@ impl RecordingPanel {
             );
         }
         let live = self.needs_live_transcription();
-        let parakeet = self.model_guide.preparing_parakeet(live);
         let measured_engine = self
             .model_guide
             .calibrated_backend(live)
-            .filter(|_| !parakeet)
             .and_then(|backend| describe_backend(backend, locale));
-        let show_engine_setup = !self.mlx && !parakeet && measured_engine.is_none();
+        let show_engine_setup = measured_engine.is_none();
         panel = panel.child(
             div()
                 .flex()
@@ -2080,67 +2241,36 @@ impl RecordingPanel {
                     ))
                 })
                 .child(self.model_guide.render(is_recording || is_import, live, cx))
-                .when(self.model_guide.choice != ModelChoice::AudioOnly, |panel| {
-                    panel
-                        .when(is_recording, |panel| {
-                            panel.child(self.live_caption_option(cx))
-                        })
-                        .when(parakeet, |panel| {
-                            let note = locale.text("parakeet-uses-the-cpu-and-detects-the");
-                            panel.child(
-                                div()
-                                    .id("capture-parakeet-mode")
-                                    .role(Role::Note)
-                                    .aria_label(note)
-                                    .text_sm()
-                                    .child(note),
-                            )
-                        })
-                        .when_some(measured_engine, |panel, engine| {
-                            let note = locale
-                                .message("tested-engine", &[("engine", (engine).to_string())]);
-                            panel.child(
-                                div()
-                                    .id("capture-tested-engine")
-                                    .role(Role::Note)
-                                    .aria_label(note.clone())
-                                    .text_sm()
-                                    .child(note),
-                            )
-                        })
-                        .when(show_engine_setup, |panel| {
-                            panel.child(self.engines.render_setup(self.custom_whisper(), cx))
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .when(self.mlx || self.has_alternate_mlx_setup(), |row| {
-                                    row.child(button(
-                                        "capture-speech-runtime",
-                                        if self.mlx {
-                                            locale.text("engine-mlx-whisper")
-                                        } else if parakeet {
-                                            locale.text("switch-to-mlx-whisper")
-                                        } else {
-                                            locale.text("engine-whisper-cpp")
-                                        }
-                                        .into(),
-                                        Reader::toggle_speech_runtime,
-                                        cx,
-                                    ))
-                                })
-                                .when(!self.mlx, |row| {
-                                    row.child(button(
-                                        "capture-engine-settings",
-                                        locale.text("engine-settings").into(),
-                                        Reader::show_settings,
-                                        cx,
-                                    ))
-                                }),
-                        )
-                }),
+                .when(
+                    self.model_guide.stage_choice(live) != ModelChoice::AudioOnly,
+                    |panel| {
+                        panel
+                            .when(is_recording, |panel| {
+                                panel.child(self.live_caption_option(cx))
+                            })
+                            .when_some(measured_engine, |panel, engine| {
+                                let note = locale
+                                    .message("tested-engine", &[("engine", (engine).to_string())]);
+                                panel.child(
+                                    div()
+                                        .id("capture-tested-engine")
+                                        .role(Role::Note)
+                                        .aria_label(note.clone())
+                                        .text_sm()
+                                        .child(note),
+                                )
+                            })
+                            .when(show_engine_setup, |panel| {
+                                panel.child(self.engines.render_setup(self.custom_whisper(), cx))
+                            })
+                            .child(div().flex().flex_wrap().gap_2().child(button(
+                                "capture-engine-settings",
+                                locale.text("engine-settings").into(),
+                                Reader::show_settings,
+                                cx,
+                            )))
+                    },
+                ),
         );
         panel.when(!is_recording, |s| {
             s.child(self.render_audio_setup_actions(cx))
@@ -2194,7 +2324,18 @@ impl RecordingPanel {
                 let missing_playback = matches!(self.setup, AudioSetup::Record)
                     && self.meeting_audio.preference() == Some(AudioPreference::Automatic)
                     && self.automatic_route == Some(AutomaticRoute::Unavailable);
-                if pending_process || missing_playback {
+                let missing_meeting_only_source = matches!(self.setup, AudioSetup::Record)
+                    && self.microphone_disabled
+                    && !self.browser_companion
+                    && self.meeting_audio.preference() == Some(AudioPreference::Microphone);
+                if missing_meeting_only_source {
+                    actions.child(audio_source_status(
+                        "capture-start-unavailable",
+                        locale
+                            .text("choose-a-meeting-audio-source-for-meeting-only-recording")
+                            .into(),
+                    ))
+                } else if pending_process || missing_playback {
                     let message = if pending_process {
                         locale.text("choose-an-available-app-to-start-recording")
                     } else {
@@ -3252,30 +3393,6 @@ impl Reader {
         }
     }
 
-    fn toggle_speech_runtime(&mut self, cx: &mut Context<Self>) {
-        self.recording.mlx = !self.recording.mlx;
-        let next = std::mem::replace(
-            &mut self.recording.other_speech,
-            RuntimeFiles {
-                executable: self.recording.executable.take(),
-                model: self.recording.model.take(),
-            },
-        );
-        self.recording.executable = next.executable;
-        self.recording.model = next.model;
-        self.recording.model_guide.choice = self
-            .recording
-            .model
-            .as_deref()
-            .map_or(ModelChoice::Automatic, |path| {
-                model_family(path).map_or(ModelChoice::Custom, ModelChoice::Family)
-            });
-        self.status.clear();
-        self.scan_models(cx);
-        self.save_preferences();
-        cx.notify();
-    }
-
     pub(super) fn clear_custom_whisper(&mut self, cx: &mut Context<Self>) {
         if self.recording.engines.installing()
             || self.recording.model_guide.testing_models()
@@ -3283,11 +3400,7 @@ impl Reader {
         {
             return;
         }
-        if self.recording.mlx {
-            self.recording.other_speech.executable = None;
-        } else {
-            self.recording.executable = None;
-        }
+        self.recording.executable = None;
         self.recording.engines.preference = Compute::Automatic;
         if self.recording.visible || self.settings_open {
             self.scan_models(cx);
@@ -3437,6 +3550,7 @@ impl Reader {
             browser_companion: self.recording.browser_companion,
             provisional_chrome_start: origin == RecordingOrigin::Chrome,
             microphone: self.recording.microphone.clone(),
+            microphone_enabled: !self.recording.microphone_disabled,
             live_captions: self.recording.live_captions,
             matter_ids: self.recording.matter_ids.clone(),
             identity: self.local_identity.clone(),
@@ -3699,6 +3813,7 @@ impl Reader {
                     None => return,
                 }
             };
+            let voices = active.progress().live_speaker_spans;
             let result = cx
                 .background_spawn(async move {
                     let finished = active.finish()?;
@@ -3729,16 +3844,36 @@ impl Reader {
                     reader.forget_failed_companion(&id);
                 }
                 match result {
-                    Ok((path, notebook, notice, empty, queued)) => {
+                    Ok((path, notebook, mut notice, empty, queued)) => {
                         reader.refresh_drive_backup_jobs(cx);
                         reader
                             .diagnostics
                             .recording_saved(empty || notice.is_some());
-                        if !queued
-                            && (!requested
-                                || cancelled
-                                || !reader.queue_automatic_refinement(&path, &notebook, cx))
-                        {
+                        let refinement_queued = if !queued && requested && !cancelled {
+                            match reader.queue_automatic_refinement(&path, &notebook, voices, cx) {
+                                Ok(queued) => queued,
+                                Err(error) => {
+                                    let locale = language(cx);
+                                    let refinement_notice = refinement_input_notice(&error, locale)
+                                        .unwrap_or_else(|| {
+                                            locale.message(
+                                                "automatic-transcript-refinement-failed",
+                                                &[("error", error.to_string())],
+                                            )
+                                        });
+                                    if let Some(notice) = &mut notice {
+                                        notice.push(' ');
+                                        notice.push_str(&refinement_notice);
+                                    } else {
+                                        notice = Some(refinement_notice);
+                                    }
+                                    false
+                                }
+                            }
+                        } else {
+                            false
+                        };
+                        if !queued && !refinement_queued {
                             reader.queue_new_slide_recognition(&path, &notebook, cx);
                             reader.queue_recording_speakers(&path, &notebook, cx);
                             reader.queue_automatic_recap(&path, &notebook, cx);
@@ -3822,7 +3957,7 @@ impl Reader {
                     )?;
                     let notebook = Notebook::open_version(&path, &result.version)?;
                     let _ = std::fs::remove_file(path.join(DEFERRED));
-                    Ok::<_, std::io::Error>((notebook, result.warning))
+                    Ok::<_, std::io::Error>((notebook, result))
                 })
                 .await;
             _ = reader.update(cx, |reader, cx| {
@@ -3830,18 +3965,13 @@ impl Reader {
                 reader.recording.job_cancel = None;
                 reader.recording.transcript_progress = None;
                 match result {
-                    Ok((notebook, warning)) => {
+                    Ok((notebook, result)) => {
                         reader.recording.visible = false;
                         reader.show_notebook(notebook);
-                        reader.status = warning.map_or_else(
-                            || language(cx).text("new-transcript-version-saved").into(),
-                            |warning| {
-                                format!(
-                                    "{} {warning}",
-                                    language(cx).text("new-transcript-version-saved")
-                                )
-                            },
-                        );
+                        reader.status =
+                            transcript_notice(&result, language(cx)).unwrap_or_else(|| {
+                                language(cx).text("new-transcript-version-saved").into()
+                            });
                         reader.queue_automatic_speakers(cx);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
@@ -3936,23 +4066,22 @@ impl Reader {
         &mut self,
         path: &Path,
         notebook: &Notebook,
+        voices: Arc<Vec<sonafolio_recorder::LiveSpeakerSpan>>,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.recording.refine_after_recording || notebook.audio.is_empty() {
-            return false;
+    ) -> std::io::Result<bool> {
+        if !self.recording.refine_after_recording {
+            return Ok(false);
         }
-        let Some(config) = self.recording.refinement_speech_configuration() else {
-            return false;
+        let Some(config) = self.recording.refinement_speech_configuration(language(cx)) else {
+            return Ok(false);
         };
-        let needed = sonafolio_recorder::retranscribe::automatic_refinement_needed(path, &config)
-            .unwrap_or(false);
-        if !needed
-            || sonafolio_recorder::retranscribe::mark_automatic_refinement_pending(path).is_err()
-        {
-            return false;
+        let needed = sonafolio_recorder::retranscribe::automatic_refinement_needed(path, &config)?;
+        if !needed {
+            return Ok(false);
         }
-        self.start_automatic_refinement(path.to_owned(), notebook.clone(), config, cx);
-        true
+        sonafolio_recorder::retranscribe::mark_automatic_refinement_pending(path)?;
+        self.start_automatic_refinement(path.to_owned(), notebook.clone(), config, voices, cx);
+        Ok(true)
     }
 
     // A separate queue from optional quality refinement. Only process unedited v1
@@ -4003,7 +4132,7 @@ impl Reader {
                     return;
                 }
                 for (path, book, config) in ready {
-                    reader.start_automatic_refinement(path, book, config, cx);
+                    reader.start_automatic_refinement(path, book, config, Arc::default(), cx);
                 }
             });
         })
@@ -4031,15 +4160,20 @@ impl Reader {
         let Some(notebook) = self.notebook.clone() else {
             return;
         };
-        let Some(config) = self.recording.refinement_speech_configuration() else {
+        let Some(config) = self.recording.refinement_speech_configuration(language(cx)) else {
             return;
         };
         match sonafolio_recorder::retranscribe::automatic_refinement_needed(&path, &config) {
-            Ok(true) => self.start_automatic_refinement(path, notebook, config, cx),
+            Ok(true) => self.start_automatic_refinement(path, notebook, config, Arc::default(), cx),
             Ok(false) => {
                 let _ = sonafolio_recorder::retranscribe::clear_automatic_refinement_pending(&path);
             }
-            Err(_) => {}
+            Err(error) => {
+                if let Some(notice) = clear_invalid_refinement_marker(&path, &error, language(cx)) {
+                    self.status = notice;
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -4048,6 +4182,7 @@ impl Reader {
         path: PathBuf,
         original: Notebook,
         config: Configuration,
+        voices: Arc<Vec<sonafolio_recorder::LiveSpeakerSpan>>,
         cx: &mut Context<Self>,
     ) {
         if self.recording.automatic_refinement.contains_key(&path) {
@@ -4072,10 +4207,11 @@ impl Reader {
                     cx,
                     |_| {},
                     move |cancelled| {
-                        sonafolio_recorder::retranscribe::retranscribe_automatically_with_progress(
+                        sonafolio_recorder::retranscribe::retranscribe_after_capture(
                             &work_path,
                             &config,
                             &cancelled,
+                            &voices,
                             |event| {
                                 update_transcript_activity(&activity, event);
                             },
@@ -4090,8 +4226,10 @@ impl Reader {
                     .automatic_refinement
                     .remove(&path)
                     .is_some_and(|job| job.handle.interrupted_by_recording());
+                let mut notice = None;
                 let (notebook, clear_pending, error) = match result {
                     Ok(Some(result)) => {
+                        notice = transcript_notice(&result, locale);
                         let notebook = Notebook::open_version(&path, &result.version).ok();
                         (notebook, true, None)
                     }
@@ -4115,7 +4253,24 @@ impl Reader {
                     {
                         (None, true, None)
                     }
-                    Err(error) => (None, false, Some(error.to_string())),
+                    Err(error) => {
+                        let notice = match &error {
+                            sonafolio_assistant::SummaryError::Io(error) => {
+                                refinement_input_notice(error, locale)
+                            }
+                            _ => None,
+                        };
+                        (
+                            None,
+                            !retry_refinement_on_reopen(&error),
+                            Some(notice.unwrap_or_else(|| {
+                                locale.message(
+                                    "automatic-transcript-refinement-failed",
+                                    &[("error", error.to_string())],
+                                )
+                            })),
+                        )
+                    }
                 };
                 if notebook.is_some() {
                     let _ = std::fs::remove_file(path.join(DEFERRED));
@@ -4144,10 +4299,9 @@ impl Reader {
                     reader.show_notebook(notebook);
                 }
                 if let Some(error) = error {
-                    reader.status = locale.message(
-                        "automatic-transcript-refinement-failed",
-                        &[("error", (error).to_string())],
-                    );
+                    reader.status = error;
+                } else if let Some(notice) = notice {
+                    reader.status = notice;
                 }
                 cx.notify();
             });
@@ -4245,7 +4399,7 @@ impl Reader {
                                 requested_language,
                                 model_path: &engine.model,
                                 model_sha256: engine.sha256,
-                                model_context: calibration::CONTEXT,
+                                model_context: engine.context,
                                 template,
                                 previous_structure: &previous_structure,
                             },

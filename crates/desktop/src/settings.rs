@@ -225,16 +225,18 @@ impl Reader {
             .gap_2()
             .child(
                 div()
-                    .id("audio-retention-heading")
-                    .role(Role::Heading)
-                    .aria_level(3)
-                    .text_size(gpui::px(16.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .aria_label(heading)
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(heading)
+                    .child(
+                        div()
+                            .id("audio-retention-heading")
+                            .role(Role::Heading)
+                            .aria_level(3)
+                            .map(crate::typography::group)
+                            .aria_label(heading)
+                            .child(heading),
+                    )
                     .child(crate::controls::help("retention-help", explanation, cx)),
             )
             .child(choices)
@@ -506,8 +508,7 @@ impl Reader {
                     .id("settings-section-heading")
                     .role(Role::Heading)
                     .aria_level(2)
-                    .text_xl()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .map(crate::typography::section)
                     .child(self.settings_section.label(locale)),
             );
         let group = || {
@@ -528,8 +529,7 @@ impl Reader {
                             .id("settings-inventory")
                             .role(Role::Heading)
                             .aria_level(3)
-                            .text_size(gpui::px(16.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .map(crate::typography::group)
                             .child(locale.text("meeting-settings-index")),
                     );
                     for (i, (setting, hint)) in [
@@ -578,12 +578,10 @@ impl Reader {
                             .px_3()
                             .py_2()
                             .min_h(gpui::px(44.))
-                            .bg(palette.surface)
-                            .rounded_md()
-                            .border_1()
+                            .border_b_1()
                             .border_color(palette.border)
                             .hover(|s| s.bg(palette.selected))
-                            .focus_visible(|s| s.border_color(palette.accent))
+                            .focus_visible(|s| s.border_1().border_color(palette.accent))
                             .tooltip(move |_, c| {
                                 c.new(|_| crate::workspace::Tooltip(locale.text(hint).into()))
                                     .into()
@@ -600,8 +598,7 @@ impl Reader {
                                     .text_sm()
                                     .text_color(palette.muted)
                                     .child(value),
-                            )
-                            .child(div().text_xl().text_color(palette.accent).child("›")),
+                            ),
                         );
                     }
                     index
@@ -688,8 +685,7 @@ impl Reader {
                                 .id("recording-settings-heading")
                                 .role(Role::Heading)
                                 .aria_level(3)
-                                .text_size(gpui::px(16.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .map(crate::typography::group)
                                 .child(locale.text("recording-recording")),
                         )
                         .child(self.recording.render_microphone(self, cx))
@@ -888,7 +884,11 @@ impl Reader {
                             .render_settings(recording.custom_whisper(), cx),
                     )
                     .child(crate::controls::field(
-                        l.text("transcription-model"),
+                        l.text("live-model-choice"),
+                        recording.model_guide.render_model_picker(false, true, cx),
+                    ))
+                    .child(crate::controls::field(
+                        l.text("final-model-choice"),
                         recording.model_guide.render_model_picker(false, false, cx),
                     )),
             )
@@ -986,8 +986,7 @@ impl Reader {
                     .id("reader-timestamp-heading")
                     .role(Role::Heading)
                     .aria_level(3)
-                    .text_size(gpui::px(16.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .map(crate::typography::group)
                     .aria_label(title)
                     .child(title),
             )
@@ -1005,8 +1004,7 @@ impl Reader {
                 .id("capture-privacy-heading")
                 .role(Role::Heading)
                 .aria_level(3)
-                .text_size(gpui::px(16.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .map(crate::typography::group)
                 .aria_label(heading)
                 .child(heading),
         );

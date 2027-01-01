@@ -194,7 +194,7 @@ impl CapturePad {
                             .id("capture-pad-heading")
                             .role(Role::Heading)
                             .aria_level(3)
-                            .text_lg()
+                            .map(crate::typography::section)
                             .child(l.text("private-notepad")),
                     )
                     .children(actions),

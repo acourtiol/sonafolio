@@ -20,6 +20,7 @@ pub(super) enum TrayAction {
     Stop,
     OpenLibrary,
     Quit,
+    Native(usize),
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -264,24 +265,34 @@ mod native {
                     actions.push(TrayAction::Open);
                 }
             }
-            while let Ok(event) = MenuEvent::receiver().try_recv() {
-                let action = match event.id().as_ref() {
-                    OPEN => Some(TrayAction::Open),
-                    COMPANION => Some(TrayAction::Companion),
-                    START => Some(TrayAction::Start),
-                    MICROPHONE if muted.is_some() => Some(TrayAction::Microphone),
-                    PAUSE_RESUME => Some(TrayAction::PauseResume),
-                    STOP => Some(TrayAction::Stop),
-                    OPEN_LIBRARY => Some(TrayAction::OpenLibrary),
-                    QUIT => Some(TrayAction::Quit),
-                    _ => None,
-                };
-                if let Some(action) = action.filter(|action| action_allowed(*action, phase)) {
-                    actions.push(action);
-                }
-            }
+            actions.extend(drain_menu_actions(phase, muted));
             actions
         }
+    }
+
+    pub fn drain_menu_actions(phase: Option<Phase>, muted: Option<bool>) -> Vec<TrayAction> {
+        let mut actions = Vec::new();
+        while let Ok(event) = MenuEvent::receiver().try_recv() {
+            if let Some(index) = super::native_menu_index(event.id().as_ref()) {
+                actions.push(TrayAction::Native(index));
+                continue;
+            }
+            let action = match event.id().as_ref() {
+                OPEN => Some(TrayAction::Open),
+                COMPANION => Some(TrayAction::Companion),
+                START => Some(TrayAction::Start),
+                MICROPHONE if muted.is_some() => Some(TrayAction::Microphone),
+                PAUSE_RESUME => Some(TrayAction::PauseResume),
+                STOP => Some(TrayAction::Stop),
+                OPEN_LIBRARY => Some(TrayAction::OpenLibrary),
+                QUIT => Some(TrayAction::Quit),
+                _ => None,
+            };
+            if let Some(action) = action.filter(|action| action_allowed(*action, phase)) {
+                actions.push(action);
+            }
+        }
+        actions
     }
 
     fn icon_pixels(phase: Option<Phase>) -> Vec<u8> {
@@ -350,9 +361,17 @@ mod native {
             Vec::new()
         }
     }
+
+    pub fn drain_menu_actions(_: Option<Phase>, _: Option<bool>) -> Vec<TrayAction> {
+        Vec::new()
+    }
 }
 
 pub(super) use native::StatusTray;
+
+pub(super) fn drain_menu_actions(phase: Option<Phase>, muted: Option<bool>) -> Vec<TrayAction> {
+    native::drain_menu_actions(phase, muted)
+}
 
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 fn phase_label(phase: Option<Phase>, locale: Language) -> &'static str {
@@ -376,7 +395,13 @@ fn action_allowed(action: TrayAction, phase: Option<Phase>) -> bool {
         TrayAction::Open | TrayAction::Companion | TrayAction::OpenLibrary | TrayAction::Quit => {
             true
         }
+        TrayAction::Native(_) => true,
     }
+}
+
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
+fn native_menu_index(id: &str) -> Option<usize> {
+    id.strip_prefix("sonafolio.native.")?.parse().ok()
 }
 
 #[cfg(test)]
@@ -419,5 +444,14 @@ mod tests {
             phase_label(Some(Phase::Recording), Language::FRENCH),
             "Enregistrement"
         );
+    }
+
+    #[test]
+    fn native_menu_events_decode_only_stable_menu_ids() {
+        assert_eq!(native_menu_index("sonafolio.native.0"), Some(0));
+        assert_eq!(native_menu_index("sonafolio.native.27"), Some(27));
+        assert_eq!(native_menu_index("sonafolio.native.-1"), None);
+        assert_eq!(native_menu_index("sonafolio.tray.quit"), None);
+        assert_eq!(native_menu_index("sonafolio.native.invalid"), None);
     }
 }

@@ -4,6 +4,8 @@ use workspace::Destination;
 #[derive(Clone, Copy, Debug, PartialEq, gpui::Action)]
 #[action(no_json)]
 pub(super) enum Command {
+    #[cfg(windows)]
+    ApplicationMenu,
     About,
     Settings,
     Updates,
@@ -25,11 +27,11 @@ pub(super) enum Command {
     ShowAll,
 }
 use Command::*;
-#[cfg(target_os = "macos")]
 pub(super) type MenuState = (
     appearance::Language,
     Option<sonafolio_recorder::Phase>,
     Option<bool>,
+    bool,
     bool,
     bool,
     bool,
@@ -65,6 +67,10 @@ fn bindings(mac: bool) -> Vec<KeyBinding> {
             companion::SelectTab(i),
             Some("MeetingCompanion"),
         ));
+    }
+    #[cfg(windows)]
+    if !mac {
+        keys.push(KeyBinding::new("f10", ApplicationMenu, Some("Notebook")));
     }
     let recording = Some("RecordingControls || MeetingCompanion");
     keys.extend([
@@ -121,6 +127,43 @@ fn bindings(mac: bool) -> Vec<KeyBinding> {
     ]);
     keys
 }
+
+#[cfg(any(test, windows))]
+fn native_label(name: &str, action: &dyn gpui::Action, keys: &[KeyBinding]) -> String {
+    // Win32 treats '&' as a mnemonic marker and a tab as a shortcut column.
+    let mut label = name.replace('&', "&&");
+    if let Some(binding) = keys
+        .iter()
+        .find(|binding| binding.action().partial_eq(action))
+    {
+        label.push('\t');
+        label.push_str(&shortcut(binding));
+    }
+    label
+}
+
+fn shortcut(binding: &KeyBinding) -> String {
+    let mut label = String::new();
+    for (index, key) in binding.keystrokes().iter().enumerate() {
+        if index != 0 {
+            label.push(' ');
+        }
+        let m = key.modifiers();
+        for (active, prefix) in [
+            (m.control, "Ctrl+"),
+            (m.alt, "Alt+"),
+            (m.shift, "Shift+"),
+            (m.platform, "Win+"),
+        ] {
+            if active {
+                label.push_str(prefix);
+            }
+        }
+        label.push_str(&key.key().to_uppercase());
+    }
+    label
+}
+
 impl Reader {
     fn menu_blocked(&self) -> bool {
         self.onboarding.is_some()
@@ -132,6 +175,8 @@ impl Reader {
     }
     pub(super) fn menu_command(&mut self, cmd: &Command, w: &mut Window, c: &mut Context<Self>) {
         match cmd {
+            #[cfg(windows)]
+            ApplicationMenu => self.open_application_menu(gpui::point(px(16.), px(50.)), w, c),
             About => {
                 drop(w.prompt(
                     gpui::PromptLevel::Info,
@@ -210,7 +255,19 @@ impl Reader {
             .active
             .as_ref()
             .is_some_and(|r| r.progress().phase == sonafolio_recorder::Phase::Paused);
+        let file = vec![
+            item("new-recording", Record),
+            item("menu-import", Import).disabled(blocked || self.recording.busy_with_audio()),
+            item("menu-export", Export).disabled(blocked || self.notebook.is_none()),
+        ];
+        #[cfg(target_os = "macos")]
         let mut app = vec![item("menu-about", About), item("settings", Settings)];
+        #[cfg(not(target_os = "macos"))]
+        let mut app = {
+            let mut entries = file;
+            entries.extend([Item::separator(), item("settings", Settings)]);
+            entries
+        };
         if sonafolio_app_updates::official_release_supported() {
             app.push(item("app-updates", Updates))
         }
@@ -222,13 +279,18 @@ impl Reader {
             item("menu-show", ShowAll),
         ]);
         app.push(Item::action(t("tray-quit-sonafolio"), QuitApp));
+        #[cfg(not(target_os = "macos"))]
+        let file = app;
+        let help = vec![
+            #[cfg(not(target_os = "macos"))]
+            item("menu-about", About),
+            item("menu-guide", Guide),
+            item("menu-diagnostics", Diagnostics),
+        ];
         vec![
+            #[cfg(target_os = "macos")]
             Menu::new("Sonafolio").items(app),
-            Menu::new(t("menu-file")).items([
-                item("new-recording", Record),
-                item("menu-import", Import).disabled(blocked || self.recording.busy_with_audio()),
-                item("menu-export", Export).disabled(blocked || self.notebook.is_none()),
-            ]),
+            Menu::new(t("menu-file")).items(file),
             Menu::new(t("menu-edit")).items([
                 Item::os_action(t("menu-undo"), edit::Undo, OsAction::Undo),
                 Item::os_action(t("menu-redo"), edit::Redo, OsAction::Redo),
@@ -269,14 +331,10 @@ impl Reader {
                 item("menu-minimize", Minimize),
                 item("menu-fullscreen", Fullscreen),
             ]),
-            Menu::new(t("menu-help")).items([
-                item("menu-guide", Guide),
-                item("menu-diagnostics", Diagnostics),
-            ]),
+            Menu::new(t("menu-help")).items(help),
         ]
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) fn sync_menus(&mut self, c: &mut Context<Self>) {
         let key = (
             language(c),
@@ -286,22 +344,133 @@ impl Reader {
             self.notebook.is_some(),
             self.chrome_owns_recording(),
             self.menu_blocked(),
+            self.quit_after_saving,
         );
         if self.menu_state != Some(key) {
-            self.menu_state = Some(key);
-            c.set_menus(self.menus(c));
+            #[cfg(windows)]
+            if self.native_menu_failure == Some(key) {
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            {
+                c.set_menus(self.menus(c));
+                self.menu_state = Some(key);
+            }
+            #[cfg(windows)]
+            {
+                let menus = self.menus(c);
+                let result = if let Some(menu) = &mut self.native_menu {
+                    menu.update(menus, self.quit_after_saving)
+                } else {
+                    NativeMenu::new(menus, self.quit_after_saving, c.focus_handle())
+                        .map(|menu| self.native_menu = Some(menu))
+                };
+                match result {
+                    Ok(()) => {
+                        self.menu_state = Some(key);
+                        self.native_menu_failure = None;
+                    }
+                    Err(error) => {
+                        self.native_menu_failure = Some(key);
+                        eprintln!("Could not create the native application menu: {error}");
+                    }
+                }
+            }
+            #[cfg(not(any(target_os = "macos", windows)))]
+            {
+                self.menu_state = Some(key);
+            }
         }
     }
+    pub(super) fn application_menu_button(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        #[cfg(not(windows))]
+        {
+            let _ = cx;
+            None
+        }
+        #[cfg(windows)]
+        {
+            let menu = self.native_menu.as_ref()?;
+            let label = language(cx).text("application-menu");
+            let p = colors(cx);
+            let mut dots = div().flex().gap(px(3.)).items_center();
+            for _ in 0..3 {
+                dots = dots.child(div().size(px(3.)).rounded_full().bg(p.text));
+            }
+            Some(
+                gpui_base::Button::new("application-menu")
+                    .track_focus(&menu.trigger)
+                    .accessibility_label(label)
+                    .tooltip(move |_, cx| cx.new(|_| workspace::Tooltip(label.into())).into())
+                    .size(px(30.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .hover(|s| s.bg(p.selected))
+                    .focus_visible(|s| s.border_1().border_color(p.text))
+                    .child(dots)
+                    .on_click(cx.listener(|reader, event: &gpui::ClickEvent, window, cx| {
+                        reader.open_application_menu(event.position(), window, cx);
+                    }))
+                    .into_any_element(),
+            )
+        }
+    }
+
+    #[cfg(windows)]
+    fn open_application_menu(
+        &self,
+        point: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use tray_icon::menu::ContextMenu;
+        let Some(menu) = self.native_menu.as_ref() else {
+            return;
+        };
+        let popup = menu.popup.clone();
+        let handle = window.window_handle();
+        if menu.trigger.is_focused(window)
+            && let Some(previous) = menu.previous.as_ref().and_then(|handle| handle.upgrade())
+        {
+            window.focus(&previous, cx);
+        }
+        let position = tray_icon::dpi::LogicalPosition::new(f32::from(point.x), f32::from(point.y));
+        // TrackPopupMenu pumps messages, including GPUI foreground tasks.
+        // Release the App borrow before entering that nested event loop.
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(hwnd)) = cx.update_window(handle, |_, window, _| NativeMenu::hwnd(window))
+            else {
+                return;
+            };
+            // SAFETY: the foreground task just resolved this live HWND
+            // and does not yield before passing it to the native menu.
+            unsafe { popup.show_context_menu_for_hwnd(hwnd, Some(position.into())) };
+        })
+        .detach();
+    }
+
     pub(super) fn menu_bar(
         &self,
         window: &Window,
         c: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        if cfg!(target_os = "macos") {
+        #[cfg(windows)]
+        if self.native_menu.is_some() {
+            return None;
+        }
+        if cfg!(target_os = "macos") || self.onboarding.is_some() {
             return None;
         }
         let p = colors(c);
         let mut bar = gpui_base::Toolbar::new("app-menu")
+            .aria_label(language(c).text("application-menu"))
+            .flex_shrink_0()
+            .px_2()
             .flex()
             .flex_wrap()
             .border_b_1()
@@ -315,14 +484,7 @@ impl Reader {
                 .map(|item| match item {
                     Item::Action { action, .. } => window
                         .highest_precedence_binding_for_action(action.as_ref())
-                        .map(|binding| {
-                            binding
-                                .keystrokes()
-                                .iter()
-                                .map(|key| key.display(c.platform_info().os).to_string())
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        }),
+                        .map(|binding| shortcut(&binding)),
                     _ => None,
                 })
                 .collect();
@@ -396,6 +558,146 @@ impl Reader {
     }
 }
 
+#[cfg(windows)]
+pub(super) struct NativeMenu {
+    trigger: gpui::FocusHandle,
+    previous: Option<gpui::WeakFocusHandle>,
+    popup: tray_icon::menu::Menu,
+    submenus: Vec<tray_icon::menu::Submenu>,
+    entries: Vec<Vec<Option<tray_icon::menu::MenuItem>>>,
+    actions: Vec<Box<dyn gpui::Action>>,
+}
+
+#[cfg(windows)]
+impl NativeMenu {
+    pub(super) fn remember_focus(&mut self, window: &Window, cx: &App) {
+        if !self.trigger.is_focused(window) {
+            self.previous = window.focused(cx).map(|handle| handle.downgrade());
+        }
+    }
+
+    fn new(menus: Vec<Menu>, quitting: bool, trigger: gpui::FocusHandle) -> Result<Self, String> {
+        use tray_icon::menu::{Menu as Native, MenuItem, Submenu};
+        let native = Native::new();
+        let keys = bindings(false);
+        let mut submenus = Vec::new();
+        let mut entries = Vec::new();
+        let mut actions = Vec::new();
+        for configured in menus {
+            let submenu = Submenu::new(configured.name, true);
+            let mut submenu_entries = Vec::new();
+            for entry in configured.items {
+                match entry {
+                    Item::Action {
+                        name,
+                        action,
+                        disabled,
+                        ..
+                    } => {
+                        let id = native_menu_id(actions.len());
+                        let label = native_label(&name, action.as_ref(), &keys);
+                        let item = MenuItem::with_id(&id, label, !disabled && !quitting, None);
+                        submenu.append(&item).map_err(|error| error.to_string())?;
+                        submenu_entries.push(Some(item));
+                        actions.push(action);
+                    }
+                    Item::Separator => {
+                        let separator = tray_icon::menu::PredefinedMenuItem::separator();
+                        submenu
+                            .append(&separator)
+                            .map_err(|error| error.to_string())?;
+                        submenu_entries.push(None);
+                    }
+                    _ => {}
+                }
+            }
+            native.append(&submenu).map_err(|error| error.to_string())?;
+            submenus.push(submenu);
+            entries.push(submenu_entries);
+        }
+        Ok(Self {
+            trigger,
+            previous: None,
+            popup: native,
+            submenus,
+            entries,
+            actions,
+        })
+    }
+
+    fn hwnd(window: &Window) -> Result<isize, String> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let raw = HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;
+        match raw.as_raw() {
+            RawWindowHandle::Win32(handle) => Ok(handle.hwnd.get() as isize),
+            _ => Err("GPUI did not provide a Win32 window handle".into()),
+        }
+    }
+
+    fn update(&mut self, menus: Vec<Menu>, quitting: bool) -> Result<(), String> {
+        if menus.len() != self.submenus.len() || menus.len() != self.entries.len() {
+            return Err("native menu structure changed".into());
+        }
+        for (configured, native_entries) in menus.iter().zip(&self.entries) {
+            if configured.items.len() != native_entries.len()
+                || configured
+                    .items
+                    .iter()
+                    .zip(native_entries)
+                    .any(|(entry, native_entry)| {
+                        !matches!(
+                            (entry, native_entry),
+                            (Item::Action { .. }, Some(_)) | (Item::Separator, None)
+                        )
+                    })
+            {
+                return Err("native menu item structure changed".into());
+            }
+        }
+        let keys = bindings(false);
+        let mut action_index = 0;
+        for (index, configured) in menus.into_iter().enumerate() {
+            let submenu = &self.submenus[index];
+            let configured_entries = configured.items;
+            submenu.set_text(configured.name);
+            for (entry, native_entry) in configured_entries.into_iter().zip(&self.entries[index]) {
+                match (entry, native_entry) {
+                    (
+                        Item::Action {
+                            name,
+                            action,
+                            disabled,
+                            ..
+                        },
+                        Some(native_item),
+                    ) => {
+                        let label = native_label(&name, action.as_ref(), &keys);
+                        native_item.set_text(label);
+                        native_item.set_enabled(!disabled && !quitting);
+                        self.actions[action_index] = action;
+                        action_index += 1;
+                    }
+                    (Item::Separator, None) => {}
+                    _ => unreachable!("native menu shape was checked before updating"),
+                }
+            }
+        }
+        if action_index != self.actions.len() {
+            return Err("native menu action count changed".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn action(&self, index: usize) -> Option<Box<dyn gpui::Action>> {
+        self.actions.get(index).map(|action| action.boxed_clone())
+    }
+}
+
+#[cfg(windows)]
+fn native_menu_id(index: usize) -> String {
+    format!("sonafolio.native.{index}")
+}
+
 #[test]
 fn shortcuts_resolve_in_the_intended_windows() {
     for mac in [true, false] {
@@ -411,4 +713,16 @@ fn shortcuts_resolve_in_the_intended_windows() {
         assert_eq!(matches("Notebook RecordingControls"), 3);
         assert_eq!(matches("MeetingCompanion"), 3);
     }
+}
+
+#[test]
+fn native_shortcut_labels_use_bindings_even_without_active_key_context() {
+    let keys = bindings(false);
+    assert_eq!(native_label("Record", &Record, &keys), "Record\tCtrl+N");
+    assert_eq!(
+        native_label("Import", &Import, &keys),
+        "Import\tCtrl+Shift+I"
+    );
+    assert_eq!(native_label("Stop", &Stop, &keys), "Stop\tCtrl+Shift+R");
+    assert_eq!(native_label("A & B", &About, &keys), "A && B");
 }

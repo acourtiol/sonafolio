@@ -4,7 +4,7 @@ use crate::{
     recording,
     status_tray::{StatusTray, TrayAction},
 };
-use gpui::{AnyWindowHandle, App, Context, Window};
+use gpui::{AnyWindowHandle, App, AppContext, Context, Window};
 use sonafolio_recorder::Phase;
 use std::time::Duration;
 
@@ -39,19 +39,15 @@ impl Reader {
         });
         self.system_tray = StatusTray::new().inspect_err(|e| eprintln!("{e}")).ok();
         let handle = window.window_handle();
-        cx.spawn(async move |reader, cx| {
+        cx.spawn(async move |entity, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(180))
                     .await;
-                let result = reader.update(cx, |reader, cx| {
-                    if reader.quit_after_saving {
-                        if reader.request_application_quit(cx) {
-                            cx.quit();
-                        }
-                        return;
-                    }
-                    reader.poll_system_tray(handle, cx);
+                let result = cx.update_window(handle, |_, window, app| {
+                    let _ = entity.update(app, |reader, cx| {
+                        reader.poll_system_tray(window, handle, cx);
+                    });
                 });
                 if result.is_err() {
                     break;
@@ -61,7 +57,14 @@ impl Reader {
         .detach();
     }
 
-    fn poll_system_tray(&mut self, handle: AnyWindowHandle, cx: &mut Context<Self>) {
+    fn poll_system_tray(
+        &mut self,
+        window: &mut Window,
+        handle: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(not(windows))]
+        let _ = window;
         let phase = self
             .recording
             .active
@@ -72,19 +75,28 @@ impl Reader {
             .busy_with_audio()
             .then_some(Phase::Finalizing));
         let muted = self.recording.microphone_for_meeting_reminder();
-        let Some(tray) = &mut self.system_tray else {
-            return;
+        let actions = if let Some(tray) = &mut self.system_tray {
+            tray.set_state(
+                phase,
+                muted,
+                language(cx),
+                self.recording
+                    .active
+                    .as_ref()
+                    .map(|r| r.progress().elapsed.as_secs()),
+            );
+            tray.drain_actions()
+        } else {
+            // The Windows menu shares the event queue but works without a tray icon.
+            crate::status_tray::drain_menu_actions(phase, muted)
         };
-        tray.set_state(
-            phase,
-            muted,
-            language(cx),
-            self.recording
-                .active
-                .as_ref()
-                .map(|r| r.progress().elapsed.as_secs()),
-        );
-        for action in tray.drain_actions() {
+        if self.quit_after_saving {
+            if self.request_application_quit(cx) {
+                cx.quit();
+            }
+            return;
+        }
+        for action in actions {
             match action {
                 TrayAction::Open => {
                     activate_main_window(handle, cx);
@@ -131,6 +143,18 @@ impl Reader {
                     } else if !self.quit_after_saving {
                         activate_main_window(handle, cx);
                     }
+                }
+                TrayAction::Native(index) => {
+                    #[cfg(windows)]
+                    if let Some(action) = self
+                        .native_menu
+                        .as_ref()
+                        .and_then(|menu| menu.action(index))
+                    {
+                        window.dispatch_action(action, cx);
+                    }
+                    #[cfg(not(windows))]
+                    let _ = index;
                 }
             }
         }

@@ -193,6 +193,10 @@ impl LocalLibrary {
             1 => locale.text("recovered-one-recording").to_owned(),
             count => locale.message("recovered-recordings", &[("count", (count).to_string())]),
         };
+        if report.recovered_legacy {
+            status.push(' ');
+            status.push_str(locale.text("legacy-recovery-warning"));
+        }
         if let Some(issue) = report.issues.first() {
             if !status.is_empty() {
                 status.push(' ');
@@ -608,19 +612,12 @@ impl Reader {
                         palette.accent,
                     )),
             )
-            .child(description)
-            .child(crate::workspace::glyph(
-                crate::workspace::icon!("arrow"),
-                16.,
-                palette.muted,
-            ));
+            .child(description);
             let mut row = div()
                 .flex()
                 .flex_col()
                 .w_full()
-                .rounded_lg()
-                .bg(palette.surface)
-                .border_1()
+                .border_b_1()
                 .border_color(palette.border)
                 .child(
                     div()
@@ -667,15 +664,10 @@ impl Reader {
                     .flex_col()
                     .items_start()
                     .gap_3()
-                    .p_5()
-                    .rounded_lg()
-                    .bg(palette.surface)
-                    .border_1()
-                    .border_color(palette.border)
+                    .py_5()
                     .child(
                         div()
-                            .font_family(crate::workspace::DISPLAY)
-                            .text_size(gpui::px(29.))
+                            .map(crate::typography::section)
                             .child(locale.text("start-your-first-notebook")),
                     )
                     .child(
@@ -1034,9 +1026,7 @@ impl LocalLibrary {
                     .id("local-review-heading")
                     .role(Role::Heading)
                     .aria_level(3)
-                    .text_size(gpui::px(16.))
-                    .line_height(gpui::px(22.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .map(crate::typography::group)
                     .child(locale.text("needs-review")),
             );
         for (index, item) in self.review_queue.iter().take(20).enumerate() {

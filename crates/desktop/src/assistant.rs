@@ -8,7 +8,7 @@ use super::{
     runtime_setup::{AssistantTask, LocalSetup},
 };
 use crate::appearance::{Language as UiLanguage, language};
-use gpui::{ClipboardItem, Context, FontWeight, Role, div, prelude::*};
+use gpui::{ClipboardItem, Context, Role, div, prelude::*};
 use sonafolio_assistant::{
     SummaryError, SummaryGenerator, SummaryPhase, SummaryProgress, SummaryRequest, SummaryStore,
     SummaryVersion, TranscriptLine,
@@ -215,7 +215,7 @@ impl AssistantPanel {
                     .id("summary-title")
                     .role(Role::Heading)
                     .aria_level(2)
-                    .text_2xl()
+                    .map(crate::typography::page)
                     .child(language(cx).text("meeting-summary")),
             );
         let Some(source) = &self.source else {
@@ -228,9 +228,7 @@ impl AssistantPanel {
                     .id("summary-notebook")
                     .role(Role::Heading)
                     .aria_level(3)
-                    .text_size(gpui::px(16.))
-                    .line_height(gpui::px(22.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .map(crate::typography::group)
                     .aria_label(source.title.clone())
                     .child(source.title.clone()),
             );
@@ -495,8 +493,7 @@ pub(super) fn render_markdown(markdown: &str) -> impl IntoElement {
             content = content.child(
                 div()
                     .mt_2()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .map(crate::typography::section)
                     .child(heading.trim().to_owned()),
             );
         } else if let Some(item) = line.strip_prefix("* ").or_else(|| line.strip_prefix("- ")) {
@@ -580,6 +577,15 @@ pub(super) fn assistant_error(error: &SummaryError, locale: UiLanguage) -> Strin
                 .into(),
             "The model could not finish this draft. No revision was saved." => locale
                 .text("assistant-error-the-model-could-not-finish-this-draft")
+                .into(),
+            "The local model could not finish a recap with complete source coverage and valid timestamps. No revision was saved." => locale
+                .text("assistant-error-the-local-model-could-not-finish-a-recap-with-complete-source-coverage")
+                .into(),
+            "The local model context is too small for complete recap notes." => locale
+                .text("assistant-error-the-local-model-context-is-too-small-for-complete-recap-notes")
+                .into(),
+            "The complete transcript notes exceed this local model's context limit. Choose a model with a larger context window." => locale
+                .text("assistant-error-the-complete-transcript-notes-exceed-this-model-context")
                 .into(),
             "Add notes or record speech before drafting a recap." => locale
                 .text("assistant-error-add-notes-or-record-speech-before-drafting")

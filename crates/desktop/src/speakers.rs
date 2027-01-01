@@ -194,7 +194,7 @@ impl Reader {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(div().text_lg().child(title))
+                .child(div().map(crate::typography::group).child(title))
                 .when_some(notice, |row, notice| {
                     row.child(
                         div()

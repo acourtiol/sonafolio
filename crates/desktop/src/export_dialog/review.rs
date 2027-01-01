@@ -257,8 +257,7 @@ impl MinutesReview {
                         .id("minutes-preview-title")
                         .role(Role::Heading)
                         .aria_level(2)
-                        .font_family(crate::workspace::DISPLAY)
-                        .text_size(gpui::px(25.))
+                        .map(crate::typography::page)
                         .child(preview),
                 )
                 .child(

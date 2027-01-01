@@ -247,9 +247,7 @@ impl Reader {
                     .id("diagnostics-heading")
                     .role(Role::Heading)
                     .aria_level(3)
-                    .text_size(gpui::px(16.))
-                    .line_height(gpui::px(22.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .map(crate::typography::group)
                     .aria_label("Diagnostics")
                     .child("Diagnostics"),
             )

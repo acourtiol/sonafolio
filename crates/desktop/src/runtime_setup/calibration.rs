@@ -691,9 +691,7 @@ impl Reader {
                         .id(id)
                         .role(Role::Heading)
                         .aria_level(3)
-                        .text_size(gpui::px(16.))
-                        .line_height(gpui::px(22.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .map(crate::typography::group)
                         .aria_label(title.clone())
                         .child(title),
                 )
@@ -953,13 +951,9 @@ mod tests {
 
     #[test]
     fn measured_order_uses_the_matching_workload_and_engine() {
-        use AssistantModel::{Gemma12B, GemmaE4B, Qwen4B, Qwen35};
+        use AssistantModel::{Gemma12B, Qwen4B};
         let mut tests = Benchmarks::default();
-        for (model, signature, seconds) in [
-            (Qwen4B, "a", 8_000),
-            (GemmaE4B, "b", 3_000),
-            (Gemma12B, "c", 1_000),
-        ] {
+        for (model, signature, seconds) in [(Qwen4B, "a", 8_000), (Gemma12B, "c", 1_000)] {
             tests.targets.push(Target {
                 engine: Compute::Vulkan,
                 model: BenchmarkModel::Generation(model),
@@ -978,7 +972,7 @@ mod tests {
                 },
             });
         }
-        let initial = [Qwen4B, Qwen35, GemmaE4B, Gemma12B];
+        let initial = [Qwen4B, Gemma12B];
         let mut order = initial;
         order_measured(&mut order, |model| {
             tests.generation_ms(Compute::Vulkan, model, AssistantTask::Summary, u64::MAX)
@@ -987,7 +981,7 @@ mod tests {
         order_measured(&mut order, |model| {
             tests.generation_ms(Compute::Vulkan, model, AssistantTask::Question, u64::MAX)
         });
-        assert_eq!(order, [GemmaE4B, Qwen35, Qwen4B, Gemma12B]);
+        assert_eq!(order, [Qwen4B, Gemma12B]);
     }
 
     #[test]
@@ -1005,7 +999,7 @@ mod tests {
     #[test]
     fn known_measurements_are_skipped_only_for_the_exact_signature_and_backend() {
         let mut tests = Benchmarks::default();
-        let model = AssistantModel::GemmaE4B;
+        let model = AssistantModel::Qwen4B;
         tests.targets.push(Target {
             engine: Compute::Vulkan,
             model: BenchmarkModel::Generation(model),
@@ -1067,7 +1061,7 @@ mod tests {
     fn automatic_routes_reserve_cpu_within_workload_and_memory_budgets() {
         let fixture = tempfile::tempdir().unwrap();
         let mut setup = LocalSetup::from_preferences(&Preferences::default());
-        let model = AssistantModel::GemmaE4B;
+        let model = AssistantModel::Qwen4B;
         setup.model = Some(model);
         setup.inventory.available_ram = 32 * GIB;
         setup.inventory.acceleration = vec![(Compute::Cuda, 16 * GIB), (Compute::Vulkan, 16 * GIB)];
@@ -1169,12 +1163,12 @@ mod tests {
     }
 
     #[test]
-    fn live_and_final_work_can_use_different_models_and_engines() {
+    fn qualified_npu_precedes_faster_gpu_for_live_and_final_tasks() {
         let fixture = tempfile::tempdir().unwrap();
         let mut setup = LocalSetup::from_preferences(&Preferences::default());
         setup.inventory.available_ram = 24 * GIB;
         setup.inventory.total_ram = 32 * GIB;
-        let small = AssistantModel::GemmaE4B;
+        let small = AssistantModel::Qwen4B;
         let large = AssistantModel::Gemma12B;
         for model in [small, large] {
             let path = fixture.path().join(model.sha256());
@@ -1198,7 +1192,7 @@ mod tests {
                 for task in Task::GENERATION {
                     let inference_ms = match (backend, model) {
                         (Compute::Cpu, _) => 5,
-                        (Compute::Hexagon, AssistantModel::GemmaE4B) => 500,
+                        (Compute::Hexagon, AssistantModel::Qwen4B) => 500,
                         (Compute::Vulkan, AssistantModel::Gemma12B) => 2500,
                         _ => 4000,
                     };
@@ -1224,7 +1218,19 @@ mod tests {
             (route.primary.0, model.unwrap())
         };
         assert_eq!(route(true), (Compute::Hexagon, small));
-        assert_eq!(route(false), (Compute::Vulkan, large));
+        assert_eq!(route(false), (Compute::Hexagon, large));
+        setup
+            .inventory
+            .benchmarks
+            .profiles
+            .retain(|p| p.measurement.backend != Compute::Hexagon.as_str());
+        let (live, _, _) = setup
+            .routed_assistant(AssistantTask::Summary, true)
+            .unwrap();
+        // Losing a timing measurement does not invalidate a qualified device.
+        assert_eq!(live.primary.0, Compute::Hexagon);
+        assert_eq!(live.fallbacks[0].0, Compute::Vulkan);
+        assert_eq!(live.fallbacks[1].0, Compute::Cpu);
     }
 
     #[test]

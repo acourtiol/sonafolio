@@ -3,9 +3,9 @@ use crate::{
     Reader,
     appearance::{Language, colors, language},
     controls::{field, select},
-    model_guide::{family_label, size_label},
+    model_guide::size_label,
     recording::{AudioPreference, render_audio_preference},
-    runtime_setup::Resource,
+    runtime_setup::{LocalSetup, Resource},
     secondary_button,
 };
 use gpui::{Context, div, prelude::*};
@@ -13,20 +13,97 @@ pub(crate) use journey::Progress;
 use journey::Step;
 use serde::{Deserialize, Serialize};
 use sonafolio_speech::catalog::{LanguagePreference, Priority};
-use sonafolio_speech::{SpeechAccelerator, catalog::ModelCandidate, managed_runtime::RuntimeAsset};
+use sonafolio_speech::{SpeechAccelerator, catalog::ModelCandidate};
 use std::path::PathBuf;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ConsentNotice {
+    #[serde(default)]
+    pub(super) explicit: bool,
     acknowledged_at_utc: String,
     app_version: String,
+}
+
+impl Onboarding {
+    pub(super) fn fresh() -> Self {
+        Self {
+            refine_after_recording: true,
+            ..Self::default()
+        }
+    }
+
+    fn speech_download_rows(&self, l: Language) -> Vec<(String, String)> {
+        let mut rows = Vec::new();
+        let mut cohere = [false; 2];
+        let labels = [l.text("during-the-meeting"), l.text("final-transcript")];
+        for resource in &self.estimated_resources {
+            if let Resource::Cohere { nano, bytes } = *resource {
+                let stage = usize::from(!nano);
+                cohere[stage] = true;
+                let detail = if bytes == 0 {
+                    l.text("installed").into()
+                } else {
+                    size_label(bytes, l)
+                };
+                rows.push((format!("{} ({})", labels[stage], resource.label(l)), detail));
+            }
+        }
+        // The same Whisper download can serve both stages, including as a backup.
+        let shared = matches!(&self.stages, [Some(live), Some(final_model)] if live.path == final_model.path);
+        for (stage, model) in self.stages.iter().enumerate() {
+            let Some(model) = model else { continue };
+            if shared && stage == 1 {
+                continue;
+            }
+            let label = if shared {
+                match cohere {
+                    [true, true] => l.text("setup-backup-model"),
+                    [false, false] => l.text("setup-both-stages"),
+                    [false, true] => labels[0],
+                    [true, false] => labels[1],
+                }
+            } else if cohere[stage] {
+                l.text("setup-backup-model")
+            } else {
+                labels[stage]
+            };
+            let detail = self
+                .estimated_models
+                .iter()
+                .find(|file| file.path == model.path)
+                .map_or_else(
+                    || l.text("installed").into(),
+                    |download| {
+                        size_label(
+                            crate::model_guide::speech_model_download_bytes(
+                                download,
+                                self.openvino_recommended
+                                    .then_some(SpeechAccelerator::OpenVino),
+                            ),
+                            l,
+                        )
+                    },
+                );
+            rows.push((format!("{label} ({})", model.family.label()), detail));
+        }
+        rows
+    }
+
+    fn accepted_notice(&self) -> Option<ConsentNotice> {
+        self.notice_acknowledged.then(|| ConsentNotice {
+            explicit: true,
+            acknowledged_at_utc: chrono::Utc::now().to_rfc3339(),
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        })
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Onboarding {
     pub requested: Option<PathBuf>,
     return_to_workspace: bool,
+    notice_acknowledged: bool,
     pub(super) language: LanguagePreference,
     refine_after_recording: bool,
     priority: Priority,
@@ -39,7 +116,6 @@ pub(super) struct Onboarding {
     stages: [Option<ModelCandidate>; 2],
     estimated_resources: Vec<Resource>,
     fastflowlm_recommended: bool,
-    estimated_fastflowlm_runtime: Option<&'static RuntimeAsset>,
     openvino_recommended: bool,
     estimated_device: Option<String>,
     advanced: bool,
@@ -154,8 +230,7 @@ impl Reader {
                         ))
                         .child(
                             div()
-                                .text_size(gpui::px(19.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .map(crate::typography::section)
                                 .child(size_label(bytes, l)),
                         ),
                 )
@@ -168,7 +243,7 @@ impl Reader {
                 .flex()
                 .flex_col()
                 .items_start();
-            let later = if self.runtime_updates.should_plan() {
+            let later = if self.runtime_updates.can_offer_background_setup() {
                 "setup-background"
             } else {
                 "setup-defer"
@@ -187,7 +262,7 @@ impl Reader {
                     cx,
                 ));
             }
-            setup = setup.child(timing);
+            setup = setup.when(draft.advanced, |view| view.child(timing));
         }
         let defer = draft.estimated_bytes.is_none()
             || (draft.background && draft.estimated_bytes != Some(0));
@@ -204,26 +279,29 @@ impl Reader {
                 "onboarding-heading",
                 l.text("set-up-sonafolio"),
             ))
-            .child(
-                crate::controls::action_row()
-                    .child(crate::button(
-                        "welcome-audio-now",
-                        l.text("record-audio-now").into(),
-                        Reader::onboarding_audio_now,
-                        cx,
-                    ))
-                    .child(crate::controls::help(
-                        "setup-record-help",
-                        l.text("setup-audio-description"),
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(p.muted)
-                            .child(l.text("let-participants-know-before-you-record")),
-                    ),
-            )
+            .child(div().text_sm().child(l.text("setup-purpose-local")))
+            .when(self.consent_notice.is_none(), |body| {
+                body.child(crate::controls::checkbox(
+                    "acknowledge-recording-notice",
+                    l.text("let-participants-know-before-you-record"),
+                    draft.notice_acknowledged,
+                    |reader, cx| {
+                        if let Some(draft) = &mut reader.onboarding {
+                            draft.notice_acknowledged = !draft.notice_acknowledged;
+                            cx.notify();
+                        }
+                    },
+                    cx,
+                ))
+            })
+            .when(self.consent_notice.is_some(), |body| {
+                body.child(
+                    div()
+                        .text_sm()
+                        .text_color(p.muted)
+                        .child(l.text("recording-reminder")),
+                )
+            })
             .child(
                 section()
                     .child(crate::controls::section_title(
@@ -231,38 +309,9 @@ impl Reader {
                         l.text("transcription"),
                     ))
                     .child(self.onboarding_speech_language(draft, cx))
-                    .child(self.onboarding_priority(draft, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .min_w_0()
-                            .child(crate::controls::switch(
-                                "onboarding-refine-after-recording",
-                                l.text("refine-after-recording"),
-                                draft.refine_after_recording,
-                                |reader, checked, cx| {
-                                    if let Some(draft) = &mut reader.onboarding {
-                                        draft.refine_after_recording = checked;
-                                        reader.save_preferences();
-                                        reader.continue_onboarding_setup(cx);
-                                        cx.notify();
-                                    }
-                                },
-                                cx,
-                            ))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_sm()
-                                    .text_color(p.muted)
-                                    .child(l.text("refine-after-recording-help")),
-                            ),
-                    )
                     .child(crate::controls::disclosure(
                         "welcome-advanced-toggle",
-                        l.text("setup-source"),
+                        l.text("advanced-options"),
                         draft.advanced,
                         |reader, cx| {
                             if let Some(draft) = &mut reader.onboarding {
@@ -273,7 +322,50 @@ impl Reader {
                         cx,
                     ))
                     .when(draft.advanced, |body| {
-                        body.child(self.onboarding_advanced(draft, cx))
+                        body.child(self.onboarding_priority(draft, cx))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .min_w_0()
+                                    .child(crate::controls::switch(
+                                        "onboarding-refine-after-recording",
+                                        l.text("refine-after-recording"),
+                                        draft.refine_after_recording,
+                                        |reader, checked, cx| {
+                                            if let Some(draft) = &mut reader.onboarding {
+                                                draft.refine_after_recording = checked;
+                                                reader.save_preferences();
+                                                reader.start_onboarding_setup(cx);
+                                                cx.notify();
+                                            }
+                                        },
+                                        cx,
+                                    ))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .text_sm()
+                                            .text_color(p.muted)
+                                            .child(l.text("refine-after-recording-help")),
+                                    ),
+                            )
+                            .child(self.onboarding_advanced(draft, cx))
+                            .child(
+                                crate::controls::action_row()
+                                    .child(crate::button(
+                                        "welcome-audio-now",
+                                        l.text("record-audio-now").into(),
+                                        Reader::onboarding_audio_now,
+                                        cx,
+                                    ))
+                                    .child(crate::controls::help(
+                                        "setup-record-help",
+                                        l.text("setup-audio-description"),
+                                        cx,
+                                    )),
+                            )
                     }),
             )
             .child(setup)
@@ -283,29 +375,35 @@ impl Reader {
                     .border_t_1()
                     .border_color(p.border)
                     .justify_between()
-                    .child(secondary_button(
-                        "welcome-connections",
-                        l.text("connections-and-name").into(),
-                        |reader, cx| reader.go_to_setup_step(Step::Connections, cx),
-                        cx,
-                    ))
-                    .child(crate::workspace::primary(
-                        "welcome-local-setup",
-                        l.text(if draft.estimated_bytes.is_none() {
-                            "setup-skip-scan"
-                        } else {
-                            "continue"
-                        })
-                        .into(),
-                        move |reader, cx| {
-                            if defer {
-                                reader.finish_onboarding(cx)
-                            } else {
-                                reader.confirm_onboarding_setup(cx)
-                            }
-                        },
-                        cx,
-                    )),
+                    .when(draft.advanced, |row| {
+                        row.child(secondary_button(
+                            "welcome-connections",
+                            l.text("connections-and-name").into(),
+                            |reader, cx| reader.go_to_setup_step(Step::Connections, cx),
+                            cx,
+                        ))
+                    })
+                    .when(draft.estimated_bytes.is_some() || draft.advanced, |row| {
+                        row.child(crate::workspace::primary(
+                            "welcome-local-setup",
+                            match draft.estimated_bytes {
+                                Some(bytes) if bytes > 0 && !defer => l.message(
+                                    "setup-confirm-size",
+                                    &[("size", size_label(bytes, l))],
+                                ),
+                                Some(_) => l.text("continue").to_owned(),
+                                None => l.text("setup-skip-scan").to_owned(),
+                            },
+                            move |reader, cx| {
+                                if defer {
+                                    reader.finish_onboarding(cx)
+                                } else {
+                                    reader.confirm_onboarding_setup(cx)
+                                }
+                            },
+                            cx,
+                        ))
+                    }),
             );
 
         div()
@@ -466,38 +564,8 @@ impl Reader {
         cx: &gpui::App,
     ) -> gpui::Div {
         let mut details = div().flex().flex_col().gap_1();
-        for (stage, model) in draft.stages.iter().enumerate() {
-            let Some(model) = model else {
-                continue;
-            };
-            let label = if stage == 0 {
-                l.text("during-the-meeting")
-            } else {
-                l.text("final-transcript")
-            };
-            let detail = draft
-                .estimated_models
-                .iter()
-                .find(|file| file.path == model.path)
-                .map_or_else(
-                    || l.text("installed").into(),
-                    |download| {
-                        size_label(
-                            crate::model_guide::speech_model_download_bytes(
-                                download,
-                                draft
-                                    .openvino_recommended
-                                    .then_some(SpeechAccelerator::OpenVino),
-                            ),
-                            l,
-                        )
-                    },
-                );
-            details = details.child(setup_row(
-                format!("{label} ({})", family_label(model.family, l)),
-                detail,
-                cx,
-            ));
+        for (label, detail) in draft.speech_download_rows(l) {
+            details = details.child(setup_row(label, detail, cx));
         }
         for (id, bytes) in &draft.estimated_packs {
             details = details.child(setup_row(
@@ -507,16 +575,22 @@ impl Reader {
             ));
         }
         for resource in &draft.estimated_resources {
-            details = details.child(setup_row(
-                resource.label(l),
-                size_label(resource.bytes(), l),
-                cx,
-            ));
+            if !matches!(resource, Resource::Cohere { .. }) {
+                details = details.child(setup_row(
+                    resource.label(l),
+                    size_label(resource.bytes(), l),
+                    cx,
+                ));
+            }
         }
         details
     }
 
-    fn accept_onboarding(&mut self, cx: &mut Context<Self>) -> Option<Onboarding> {
+    fn accept_onboarding(
+        &mut self,
+        approve_downloads: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Onboarding> {
         let draft = self.onboarding.take()?;
         // Save the proposed configuration before touching live models or the pending audio setup.
         let mut next = self.current_preferences();
@@ -529,6 +603,11 @@ impl Reader {
         {
             next.speech_choice = Some(ModelChoice::Automatic);
         }
+        if let Some(ModelChoice::Family(family)) = next.final_speech_choice
+            && !family.supports(draft.language)
+        {
+            next.final_speech_choice = Some(ModelChoice::Automatic);
+        }
         next.recording_audio = Some(draft.meeting_audio);
         next.prefer_browser_audio = draft.meeting_audio == AudioPreference::Browser;
         if let Some(name) = draft
@@ -539,10 +618,10 @@ impl Reader {
         {
             next.local_identity.name = name.trim().chars().take(200).collect();
         }
-        next.consent_notice = Some(ConsentNotice {
-            acknowledged_at_utc: chrono::Utc::now().to_rfc3339(),
-            app_version: env!("CARGO_PKG_VERSION").to_owned(),
-        });
+        next.consent_notice = next.consent_notice.or_else(|| draft.accepted_notice());
+        if approve_downloads {
+            next.runtime_updates.approve_setup();
+        }
         if let Err(error) = next.save() {
             self.onboarding = Some(draft);
             self.status = language(cx).message(
@@ -552,6 +631,7 @@ impl Reader {
             cx.notify();
             return None;
         }
+        self.runtime_updates.settings = next.runtime_updates;
         self.local_identity = next.local_identity;
         self.consent_notice = next.consent_notice;
         self.recording.refine_after_recording = draft.refine_after_recording;
@@ -566,15 +646,24 @@ impl Reader {
     }
 
     fn finish_onboarding(&mut self, cx: &mut Context<Self>) {
-        if let Some(draft) = self.accept_onboarding(cx)
-            && !draft.return_to_workspace
-        {
+        let background = self.runtime_updates.can_offer_background_setup()
+            && self
+                .onboarding
+                .as_ref()
+                .is_some_and(|draft| draft.background && draft.estimated_bytes.is_some());
+        let Some(draft) = self.accept_onboarding(background, cx) else {
+            return;
+        };
+        if background {
+            self.request_recommended_runtime_packs(cx);
+        }
+        if !draft.return_to_workspace {
             self.open_at_startup(draft.requested, cx);
         }
     }
 
     fn onboarding_audio_now(&mut self, cx: &mut Context<Self>) {
-        if let Some(draft) = self.accept_onboarding(cx) {
+        if let Some(draft) = self.accept_onboarding(false, cx) {
             if self.settings_open {
                 self.close_settings(cx);
                 if self.settings_open {
@@ -645,24 +734,41 @@ impl Reader {
         let Some(draft) = self.onboarding.as_ref() else {
             return;
         };
+        let fastflowlm_asset = draft
+            .fastflowlm_recommended
+            .then(|| self.recording.engines.onboarding_fastflowlm_asset())
+            .flatten();
+        let cohere_eligible = fastflowlm_asset.is_none()
+            && !draft.openvino_recommended
+            && self.recording.engines.preference
+                == sonafolio_speech::managed_runtime::Compute::Automatic;
+        let guide = &self.recording.model_guide;
+        if cohere_eligible
+            && (guide.wants_cohere(true, draft.language)
+                || (draft.refine_after_recording && guide.wants_cohere(false, draft.language)))
+            && !guide.setup_plan_ready()
+        {
+            return;
+        }
         let npu_accelerator = draft
             .openvino_recommended
             .then_some(SpeechAccelerator::OpenVino);
-        let accelerator_models_recommended = npu_accelerator.is_some();
         let (stages, models) = self.recording.model_guide.onboarding_plan(
             draft.language,
             draft.priority,
             draft.refine_after_recording,
             npu_accelerator,
         );
-        let fastflowlm_asset = self
-            .onboarding
-            .as_ref()
-            .filter(|draft| draft.fastflowlm_recommended)
-            .and_then(|_| self.recording.engines.onboarding_fastflowlm_asset());
-        let resources = self
+        let mut resources = self
             .local_setup
             .onboarding_download_resources(fastflowlm_asset);
+        let cohere = LocalSetup::cohere_onboarding_resources(
+            &self.recording.model_guide,
+            draft.language,
+            draft.refine_after_recording,
+            cohere_eligible,
+        );
+        resources.splice(0..0, cohere);
         let device = self
             .recording
             .model_guide
@@ -696,36 +802,26 @@ impl Reader {
         draft.estimated_models = models;
         draft.estimated_resources = resources;
         draft.estimated_device = device;
-        draft.estimated_fastflowlm_runtime = fastflowlm_asset;
-        self.local_setup
-            .set_onboarding_speech_models(if accelerator_models_recommended {
-                draft.estimated_models.clone()
-            } else {
-                Vec::new()
-            });
         self.status.clear();
         cx.notify();
     }
 
     fn confirm_onboarding_setup(&mut self, cx: &mut Context<Self>) {
-        if let Some(size) = self.onboarding.as_ref().and_then(|d| d.estimated_bytes)
-            && !self.setup_space_available(size)
-        {
+        let Some(size) = self.onboarding.as_ref().and_then(|d| d.estimated_bytes) else {
+            return;
+        };
+        if !self.setup_space_available(size) {
             self.status = language(cx).text("setup-space").into();
             cx.notify();
             return;
         }
-        let Some(draft) = self.accept_onboarding(cx) else {
+        let Some(draft) = self.accept_onboarding(true, cx) else {
             return;
         };
         self.runtime_updates.planned = true;
-        self.runtime_updates.settings.setup_paused = false;
-        self.runtime_updates.planned_bytes = draft.estimated_bytes.unwrap_or_default();
+        self.runtime_updates.planned_bytes = size;
         self.request_recommended_runtime_packs(cx);
-        if draft.estimated_fastflowlm_runtime.is_none() {
-            self.start_onboarding_model_downloads(draft.estimated_models, cx);
-        }
-        self.local_setup_recommended(draft.estimated_resources, cx);
+        self.local_setup_recommended(draft.estimated_resources, draft.estimated_models, cx);
         if !draft.return_to_workspace {
             self.open_at_startup(draft.requested, cx);
         }
@@ -736,6 +832,74 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_setup_enables_the_final_pass_without_accepting_the_notice() {
+        let draft = Onboarding::fresh();
+        assert!(draft.refine_after_recording);
+        assert!(draft.accepted_notice().is_none());
+        let old: ConsentNotice =
+            serde_json::from_str(r#"{"acknowledgedAtUtc":"2026","appVersion":"1"}"#).unwrap();
+        assert!(!old.explicit);
+    }
+
+    #[test]
+    fn setup_actions_do_not_imply_acknowledgement() {
+        let mut draft = Onboarding {
+            setup_requested: true,
+            ..Default::default()
+        };
+        assert!(draft.accepted_notice().is_none());
+        draft.notice_acknowledged = true;
+        assert!(draft.accepted_notice().is_some());
+        draft.notice_acknowledged = false;
+        assert!(draft.accepted_notice().is_none());
+    }
+
+    #[test]
+    fn setup_lists_each_speech_file_once_with_its_actual_role() {
+        let model = sonafolio_speech::catalog::catalog_models(std::path::Path::new("models"))
+            .into_iter()
+            .find(|m| m.family == sonafolio_speech::catalog::Family::Turbo)
+            .unwrap();
+        let mut draft = Onboarding {
+            stages: [Some(model.clone()), Some(model.clone())],
+            estimated_models: vec![model],
+            ..Default::default()
+        };
+        let rows = draft.speech_download_rows(Language::ENGLISH);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "Live and final transcription (Whisper Turbo)");
+        assert_eq!(
+            draft.speech_download_rows(Language::FRENCH)[0].0,
+            "Transcription en direct et finale (Whisper Turbo)"
+        );
+        draft.estimated_resources.push(Resource::Cohere {
+            nano: false,
+            bytes: 2_352_361_856,
+        });
+        let rows = draft.speech_download_rows(Language::FRENCH);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, "Transcription finale (Cohere Transcribe 2)");
+        assert_eq!(rows[1].0, "Pendant la réunion (Whisper Turbo)");
+        draft.estimated_resources.insert(
+            0,
+            Resource::Cohere {
+                nano: true,
+                bytes: 0,
+            },
+        );
+        let rows = draft.speech_download_rows(Language::ENGLISH);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].0, "During the meeting (Cohere Transcribe 2 Nano)");
+        assert_eq!(rows[0].1, "installed");
+        assert_eq!(rows[1].1, "2.4 GB");
+        assert_eq!(rows[2].0, "Backup model (Whisper Turbo)");
+        assert_eq!(
+            draft.speech_download_rows(Language::FRENCH)[2].0,
+            "Modèle de secours (Whisper Turbo)"
+        );
+    }
 
     #[test]
     fn download_sizes_use_the_language_of_the_setup_screen() {

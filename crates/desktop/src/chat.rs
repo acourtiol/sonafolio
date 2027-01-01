@@ -997,6 +997,50 @@ struct AskJob {
     text: Arc<Mutex<AskText>>,
 }
 
+fn personal_microphone_is_identified(path: &Path, book: &Notebook) -> bool {
+    let local_count = std::fs::read(path.join("meta.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|meta| meta.get("localCount").and_then(serde_json::Value::as_u64));
+    let mut local = book
+        .participants
+        .iter()
+        .filter(|person| person.side == "Local");
+    let Some(person) = local.next() else {
+        return false;
+    };
+    local_count == Some(1)
+        && book.transcript.iter().any(|row| row.source == "Local")
+        && person.is_self
+        && !person.name.trim().is_empty()
+        && local.next().is_none()
+        && book
+            .transcript
+            .iter()
+            .filter(|row| row.source == "Local")
+            .all(|row| {
+                row.speaker_participant_id
+                    .as_deref()
+                    .is_none_or(|speaker| speaker == person.id)
+            })
+}
+
+fn microphone_only_notebook(path: &Path, mut book: Notebook) -> Option<Notebook> {
+    if !personal_microphone_is_identified(path, &book) {
+        return None;
+    }
+    book.transcript.retain(|row| row.source == "Local");
+    Some(book)
+}
+
+fn microphone_scope_matches(active: bool, original_prompt: Option<&str>, current: &str) -> bool {
+    active && original_prompt == Some(current)
+}
+
+fn create_microphone_feedback_thread(scope: &Path, name: &str) -> io::Result<String> {
+    ChatStore::create_thread(scope, name).map(|(_, id)| id)
+}
+
 pub(super) struct ChatPanel {
     scope: ChatScope,
     title: String,
@@ -1007,6 +1051,9 @@ pub(super) struct ChatPanel {
     archived_visible: bool,
     focus_input: bool,
     recent_pair: bool,
+    microphone_feedback_available: bool,
+    microphone_only_question: bool,
+    microphone_scope_prompt: Option<String>,
     evidence: Option<EvidencePreview>,
     showing_transcript: bool,
     previous_tools: Option<super::library_tools::LibraryTools>,
@@ -1045,7 +1092,7 @@ impl ChatPanel {
                 .id("questions-heading")
                 .role(Role::Heading)
                 .aria_level(2)
-                .text_2xl()
+                .map(crate::typography::page)
                 .child({
                     let title = &self.title;
                     language(cx).message("ask-about", &[("title", (title).to_string())])
@@ -1095,7 +1142,11 @@ impl ChatPanel {
                     .rounded_md()
                     .p_3()
                     .bg(colors(cx).surface)
-                    .child(div().text_lg().child(evidence.book.title.clone()))
+                    .child(
+                        div()
+                            .map(crate::typography::group)
+                            .child(evidence.book.title.clone()),
+                    )
                     .child(div().text_sm().child(format!(
                         "{}{}, {}",
                         evidence.source_label,
@@ -1215,6 +1266,47 @@ impl ChatPanel {
                     move |r, cx| r.choose_chat_recipe(prompt, false, cx),
                     cx,
                 ));
+            }
+            if matches!(self.scope, ChatScope::Meeting { .. }) && self.microphone_feedback_available
+            {
+                for (i, (label, prompt)) in [
+                    (
+                        l.text("my-communication-feedback"),
+                        l.text("review-my-microphone-contributions"),
+                    ),
+                    (
+                        l.text("suggest-clearer-phrasing"),
+                        l.text("suggest-clearer-phrasing-for-my-contributions"),
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    recipes = recipes.child(button(
+                        ("chat-microphone-recipe", i),
+                        label.into(),
+                        move |r, cx| r.choose_microphone_recipe(prompt, cx),
+                        cx,
+                    ));
+                }
+                panel = panel.child(
+                    div()
+                        .text_sm()
+                        .text_color(colors(cx).muted)
+                        .child(l.text("personal-microphone-feedback-available")),
+                );
+                if microphone_scope_matches(
+                    self.microphone_only_question,
+                    self.microphone_scope_prompt.as_deref(),
+                    self.question.read(cx).value().trim(),
+                ) {
+                    panel = panel.child(
+                        div()
+                            .text_sm()
+                            .text_color(colors(cx).muted)
+                            .child(l.text("microphone-only-scope-active")),
+                    );
+                }
             }
             if matches!(self.scope, ChatScope::Matter { .. }) {
                 recipes = recipes.child(button(
@@ -1478,7 +1570,7 @@ fn render_line(line: &AnswerLine, key: String, cx: &mut Context<Reader>) -> impl
             } else {
                 timestamp(reference.start_ms)
             };
-            let time = format!("Source {location}");
+            let time = language(cx).message("chat-source-location", &[("location", location)]);
             citations = citations.child(button(
                 gpui::SharedString::from(format!("chat-evidence-{key}-{index}")),
                 time,
@@ -1621,6 +1713,7 @@ impl Reader {
             return;
         }
         let folder = scope.folder();
+        let feedback_scope = scope.clone();
         self.refresh_local_setup(cx);
         self.playback = None;
         self.loading = true;
@@ -1628,12 +1721,22 @@ impl Reader {
         cx.notify();
         cx.spawn(async move |reader, cx| {
             let result = cx
-                .background_spawn(async move { ChatStore::load(&folder) })
+                .background_spawn(async move {
+                    let log = ChatStore::load(&folder)?;
+                    let microphone_feedback_available = match &feedback_scope {
+                        ChatScope::Meeting { path, version, .. } => {
+                            Notebook::open_version(path, version)
+                                .is_ok_and(|book| personal_microphone_is_identified(path, &book))
+                        }
+                        ChatScope::Matter { .. } | ChatScope::Library { .. } => false,
+                    };
+                    Ok::<_, io::Error>((log, microphone_feedback_available))
+                })
                 .await;
             _ = reader.update(cx, |reader, cx| {
                 reader.loading = false;
                 match result {
-                    Ok(log) => {
+                    Ok((log, microphone_feedback_available)) => {
                         let selected = log
                             .chats
                             .iter()
@@ -1651,6 +1754,9 @@ impl Reader {
                             archived_visible: false,
                             focus_input: true,
                             recent_pair: false,
+                            microphone_feedback_available,
+                            microphone_only_question: false,
+                            microphone_scope_prompt: None,
                             evidence: None,
                             showing_transcript: false,
                             previous_tools: None,
@@ -1703,6 +1809,8 @@ impl Reader {
         {
             panel.selected = Some(id.to_owned());
             panel.renaming = None;
+            panel.microphone_only_question = false;
+            panel.microphone_scope_prompt = None;
             panel.conversation_scroll.scroll_to_bottom();
             cx.notify();
         }
@@ -1766,6 +1874,10 @@ impl Reader {
         {
             ordinal += 1;
         }
+        if let Some(panel) = &mut self.chat {
+            panel.microphone_only_question = false;
+            panel.microphone_scope_prompt = None;
+        }
         self.change_chat(
             move |folder| {
                 let (log, id) = ChatStore::create_thread(folder, &format!("Chat {ordinal}"))?;
@@ -1812,6 +1924,8 @@ impl Reader {
                         if let Some(panel) = &mut reader.chat {
                             panel.log = log;
                             panel.selected = id;
+                            panel.microphone_only_question = false;
+                            panel.microphone_scope_prompt = None;
                             panel.archived_visible |= panel
                                 .selected_thread()
                                 .is_some_and(|thread| thread.archived);
@@ -1835,10 +1949,29 @@ impl Reader {
 
     fn choose_chat_recipe(&mut self, prompt: &str, recent_pair: bool, cx: &mut Context<Self>) {
         if let Some(panel) = &mut self.chat {
+            panel.microphone_only_question = false;
+            panel.microphone_scope_prompt = None;
             if panel.recent_pair != recent_pair {
                 panel.selected = None;
             }
             panel.recent_pair = recent_pair;
+            panel
+                .question
+                .update(cx, |input, cx| input.set_value(prompt, cx));
+            panel.focus_input = true;
+            cx.notify();
+        }
+    }
+
+    fn choose_microphone_recipe(&mut self, prompt: &str, cx: &mut Context<Self>) {
+        if let Some(panel) = &mut self.chat {
+            if !panel.microphone_feedback_available || !panel.can_ask() {
+                return;
+            }
+            panel.recent_pair = false;
+            panel.selected = None;
+            panel.microphone_only_question = true;
+            panel.microphone_scope_prompt = Some(prompt.to_owned());
             panel
                 .question
                 .update(cx, |input, cx| input.set_value(prompt, cx));
@@ -1877,6 +2010,15 @@ impl Reader {
             return;
         }
         let recent_pair = panel.recent_pair;
+        let microphone_only_question = microphone_scope_matches(
+            panel.microphone_only_question,
+            panel.microphone_scope_prompt.as_deref(),
+            &question,
+        );
+        if !microphone_only_question {
+            panel.microphone_only_question = false;
+            panel.microphone_scope_prompt = None;
+        }
         let scope = panel.scope.clone();
         let semantic_config = self.local_setup.semantic_configuration();
         let configured_identity = self.local_identity.name.clone();
@@ -1916,7 +2058,14 @@ impl Reader {
                             .into();
                     },
                     move |cancelled| {
-                        if is_open_actions_intent(&question) {
+                            if microphone_only_question
+                                && !matches!(&scope, ChatScope::Meeting { .. })
+                            {
+                                return Err(SummaryError::Invalid(
+                                    "Personal microphone feedback requires one meeting.".into(),
+                                ));
+                            }
+                            if !microphone_only_question && is_open_actions_intent(&question) {
                             return answer_open_actions(
                                 &scope,
                                 &question,
@@ -1927,6 +2076,16 @@ impl Reader {
                                 locale,
                             );
                         }
+                            let thread_id = if microphone_only_question {
+                                Some(
+                                    create_microphone_feedback_thread(
+                                        &scope.folder(),
+                                        locale.text("microphone-feedback-conversation"),
+                                    )?,
+                                )
+                            } else {
+                                thread_id
+                            };
                         let assistant =
                             assistant.map_err(|error| SummaryError::Invalid(error.to_owned()))?;
                         let prior_log = ChatStore::load(&scope.folder())?;
@@ -1934,9 +2093,14 @@ impl Reader {
                             Some(id) => prior_log.chats.iter().find(|thread| thread.id == id),
                             None => prior_log.chats.iter().find(|thread| !thread.archived),
                         };
-                        let follow_up =
-                            sonafolio_assistant::question::follow_up_hints(&question, prior_thread);
-                        let named = collection::for_question(&scope, &question);
+                        let follow_up = if microphone_only_question {
+                            FollowUpHints::default()
+                        } else {
+                            sonafolio_assistant::question::follow_up_hints(&question, prior_thread)
+                        };
+                        let named = (!microphone_only_question)
+                            .then(|| collection::for_question(&scope, &question))
+                            .flatten();
                         let PreparedQuestionContext {
                             notebooks,
                             unavailable,
@@ -1953,6 +2117,25 @@ impl Reader {
                             &cancelled,
                             locale,
                         )?;
+                        let (notebooks, sources, ranked) = if microphone_only_question {
+                            let ChatScope::Meeting { path, .. } = &scope else {
+                                return Err(SummaryError::Invalid(
+                                    "Personal microphone feedback requires one meeting.".into(),
+                                ));
+                            };
+                            let notebooks = notebooks
+                                .into_iter()
+                                .filter_map(|book| microphone_only_notebook(path, book))
+                                .collect::<Vec<_>>();
+                            if notebooks.is_empty() {
+                                return Err(SummaryError::Invalid(
+                                    "This meeting does not have a uniquely identified personal microphone track.".into(),
+                                ));
+                            }
+                            (notebooks, Vec::new(), Vec::new())
+                        } else {
+                            (notebooks, sources, ranked)
+                        };
                         answer_with_retrieval_coverage(
                             QuestionRequest {
                                 scope_dir: &scope.folder(),
@@ -2006,6 +2189,7 @@ impl Reader {
                             panel.selected = Some(thread_id);
                             panel.question = new_question(cx);
                             panel.focus_input = true;
+                            panel.microphone_only_question = false;
                             panel.conversation_scroll.scroll_to_bottom();
                         }
                         Err(SummaryError::Cancelled) if was_interrupted => {
@@ -2199,6 +2383,116 @@ mod evidence_scope_tests {
             r#"{"seq":0,"kind":"segment","source":"Remote","startMs":3000,"endMs":5500,"text":"The budget was 5000 euros."}"#,
         ).unwrap();
         Notebook::open(&path).unwrap()
+    }
+
+    #[test]
+    fn microphone_feedback_requires_one_named_self_track_and_filters_all_other_audio() {
+        assert!(microphone_scope_matches(
+            true,
+            Some("original preset"),
+            "original preset"
+        ));
+        assert!(!microphone_scope_matches(
+            true,
+            Some("original preset"),
+            "What did the client decide?"
+        ));
+        let root = tempfile::tempdir().unwrap();
+        session(root.path(), "personal", "personal", &[]);
+        let path = root.path().join("sessions/personal");
+        fs::write(
+            path.join("meta.json"),
+            serde_json::json!({
+                "schemaVersion": 2,
+                "title": "personal",
+                "localCount": 1,
+                "participants": [
+                    {"id":"self","side":"Local","name":"Camille","isSelf":true},
+                    {"id":"other","side":"Remote","name":"Morgan","isSelf":false}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            path.join("transcript.jsonl"),
+            concat!(
+                "{\"seq\":0,\"kind\":\"segment\",\"source\":\"Local\",\"startMs\":100,\"endMs\":900,\"text\":\"I suggest we review the schedule.\"}\n",
+                "{\"seq\":1,\"kind\":\"segment\",\"source\":\"Remote\",\"startMs\":1000,\"endMs\":1900,\"text\":\"The budget is 5000 euros.\"}"
+            ),
+        )
+        .unwrap();
+        let book = Notebook::open(&path).unwrap();
+        assert!(personal_microphone_is_identified(&path, &book));
+        let filtered = microphone_only_notebook(&path, book).unwrap();
+        assert_eq!(filtered.transcript.len(), 1);
+        assert_eq!(filtered.transcript[0].source, "Local");
+        assert_eq!(
+            filtered.transcript[0].text,
+            "I suggest we review the schedule."
+        );
+
+        fs::write(
+            path.join("meta.json"),
+            serde_json::json!({
+                "schemaVersion": 2,
+                "title": "personal",
+                "localCount": 2,
+                "participants": [{"id":"self","side":"Local","name":"Camille","isSelf":true}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let ambiguous = Notebook::open(&path).unwrap();
+        assert!(microphone_only_notebook(&path, ambiguous).is_none());
+
+        fs::write(
+            path.join("meta.json"),
+            serde_json::json!({
+                "schemaVersion": 2,
+                "title": "personal",
+                "localCount": 1,
+                "participants": [{"id":"self","side":"Local","name":"Camille","isSelf":true}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            path.join("transcript.jsonl"),
+            r#"{"seq":0,"kind":"segment","source":"Local","startMs":100,"endMs":900,"text":"I suggest we review the schedule."}"#,
+        )
+        .unwrap();
+        fs::write(
+            path.join("edits.json"),
+            r#"{"schemaVersion":2,"splits":{"0":{"parts":[{"text":"I suggest we review the schedule.","startMs":100,"speakerParticipantId":"other"}]}}}"#,
+        )
+        .unwrap();
+        let assigned_to_other = Notebook::open(&path).unwrap();
+        assert!(!personal_microphone_is_identified(
+            &path,
+            &assigned_to_other
+        ));
+    }
+
+    #[test]
+    fn microphone_feedback_uses_a_fresh_thread_instead_of_prior_chat_history() {
+        let scope = tempfile::tempdir().unwrap();
+        let (_, prior_id) = ChatStore::create_thread(scope.path(), "Earlier chat").unwrap();
+        let fresh_id = create_microphone_feedback_thread(scope.path(), "Feedback").unwrap();
+        assert_ne!(prior_id, fresh_id);
+        let log = ChatStore::load(scope.path()).unwrap();
+        assert!(
+            log.chats
+                .iter()
+                .find(|thread| thread.id == prior_id)
+                .is_some()
+        );
+        assert!(
+            log.chats
+                .iter()
+                .find(|thread| thread.id == fresh_id)
+                .is_some_and(|thread| thread.turns.is_empty())
+        );
     }
 
     fn citation(book: &Notebook) -> EvidenceReference {

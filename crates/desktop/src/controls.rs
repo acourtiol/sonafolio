@@ -31,8 +31,7 @@ pub(super) fn action_label(text: impl Into<SharedString>) -> gpui::Div {
         .flex_shrink(1.)
         .whitespace_normal()
         .text_center()
-        .text_size(px(14.))
-        .line_height(px(19.))
+        .map(crate::typography::control)
         .child(text.into())
 }
 
@@ -51,16 +50,7 @@ pub(super) fn metadata(values: Vec<String>, cx: &gpui::App) -> gpui::Div {
             values
                 .into_iter()
                 .filter(|v| !v.is_empty())
-                .enumerate()
-                .map(|(index, value)| {
-                    div()
-                        .min_w_0()
-                        .max_w_full()
-                        .when(index > 0, |item| {
-                            item.pl_2().border_l_1().border_color(p.border)
-                        })
-                        .child(value)
-                }),
+                .map(|value| div().min_w_0().max_w_full().child(value)),
         )
 }
 
@@ -70,9 +60,7 @@ pub(super) fn section_title(id: &'static str, text: &'static str) -> impl IntoEl
         .role(gpui::Role::Heading)
         .aria_level(3)
         .aria_label(text)
-        .text_size(px(19.))
-        .line_height(px(25.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .map(crate::typography::section)
         .child(text)
 }
 
@@ -96,12 +84,7 @@ pub(super) fn field(label: impl Into<SharedString>, control: impl IntoElement) -
         .items_center()
         .justify_between()
         .gap_2()
-        .child(
-            div()
-                .text_size(px(14.))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .child(label.into()),
-        )
+        .child(div().map(crate::typography::control).child(label.into()))
         .child(control)
 }
 
@@ -137,7 +120,7 @@ where
         .border_color(gpui::transparent_black())
         .focus_visible(|style| style.border_color(palette.accent))
         .cursor_pointer()
-        .text_sm()
+        .map(crate::typography::control)
         .text_color(palette.text)
         .child(
             div()
@@ -199,7 +182,7 @@ pub(super) fn checkbox(
         .border_color(gpui::transparent_black())
         .focus_visible(|style| style.border_color(p.accent))
         .cursor_pointer()
-        .text_sm()
+        .map(crate::typography::control)
         .child(
             div()
                 .size(px(17.))
@@ -253,7 +236,7 @@ pub(super) fn radio(
         .focus_visible(|style| style.border_color(p.accent))
         .hover(|style| style.bg(p.selected))
         .cursor_pointer()
-        .text_sm()
+        .map(crate::typography::control)
         .child(
             div()
                 .size(px(16.))
@@ -370,10 +353,12 @@ pub(super) fn download_progress(
 
 pub(crate) fn help(id: &'static str, text: &'static str, cx: &gpui::App) -> impl IntoElement {
     let p = colors(cx);
+    let help_label = crate::appearance::language(cx).text("menu-help");
     gpui_base::Popover::new(id)
         .trigger_with(move |_, _, _| {
             gpui_base::Button::new((id, 0usize))
-                .accessibility_label(text)
+                .accessibility_label(help_label)
+                .aria_description(text)
                 .size(px(26.))
                 .rounded_full()
                 .border_1()
@@ -384,6 +369,7 @@ pub(crate) fn help(id: &'static str, text: &'static str, cx: &gpui::App) -> impl
                 .text_color(p.muted)
                 .hover(|s| s.bg(p.selected))
                 .focus_visible(|s| s.border_color(p.accent))
+                .map(crate::typography::help)
                 .child("?")
                 .into_any_element()
         })
@@ -395,7 +381,8 @@ pub(crate) fn help(id: &'static str, text: &'static str, cx: &gpui::App) -> impl
                 .p_3()
                 .bg(p.surface)
                 .text_color(p.text)
-                .text_sm()
+                .map(crate::typography::help)
+                .text_left()
                 .child(text)
         })
 }

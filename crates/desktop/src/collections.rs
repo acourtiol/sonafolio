@@ -71,7 +71,7 @@ impl CollectionTool {
                 .id("collections-heading")
                 .role(Role::Heading)
                 .aria_level(2)
-                .text_2xl()
+                .map(crate::typography::page)
                 .child(title),
         );
         if !self.message.is_empty() {
@@ -333,7 +333,11 @@ impl CollectionTool {
             .min_h_0()
             .gap_3()
             .overflow_y_scroll()
-            .child(div().text_xl().child(selected.matter.name.clone()));
+            .child(
+                div()
+                    .map(crate::typography::section)
+                    .child(selected.matter.name.clone()),
+            );
         if let Some(reference) = &selected.matter.reference {
             content = content.child(div().text_sm().child(reference.clone()));
         }
@@ -388,7 +392,11 @@ impl CollectionTool {
             .flex()
             .gap_2()
             .items_center()
-            .child(div().text_xl().child(selected.matter.name.clone()))
+            .child(
+                div()
+                    .map(crate::typography::section)
+                    .child(selected.matter.name.clone()),
+            )
             .child(button(
                 "collection-done-choosing",
                 language(cx).text("done").into(),

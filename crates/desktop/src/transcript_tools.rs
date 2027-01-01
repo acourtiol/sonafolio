@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 pub(super) struct TranscriptTools {
     find: Option<Find>,
     hints: Vec<sonafolio_notebook::vocabulary::SpellingHint>,
+    prompt_terms: Vec<String>,
     clipboard_rows: Option<BTreeSet<usize>>,
     anchor: Option<usize>,
 }
@@ -32,17 +33,45 @@ struct Find {
 }
 
 impl TranscriptTools {
-    pub(super) fn spelling_suggestion(&self, row: &TranscriptRow) -> Option<(String, String)> {
+    pub(super) fn spelling_suggestion(
+        &self,
+        row: &TranscriptRow,
+        locale: Language,
+    ) -> Option<(String, String)> {
         if row.marker || row.split || row.insertion_id.is_some() || row.original_text.is_some() {
             return None;
         }
-        self.hints.iter().find_map(|hint| {
-            let range = hint.suggestion(&row.text)?;
-            let label = format!("{} → {} ?", &row.text[range.clone()], hint.preferred);
-            let mut text = row.text.clone();
-            text.replace_range(range, &hint.preferred);
-            Some((label, text))
-        })
+        self.hints
+            .iter()
+            .find_map(|hint| {
+                let range = hint.suggestion(&row.text)?;
+                let label = locale.message(
+                    "correction-proposal",
+                    &[
+                        ("heard", row.text[range.clone()].to_owned()),
+                        ("correct", hint.preferred.to_owned()),
+                    ],
+                );
+                let mut text = row.text.clone();
+                text.replace_range(range, &hint.preferred);
+                Some((label, text))
+            })
+            .or_else(|| {
+                let (range, preferred) = sonafolio_notebook::vocabulary::prompt_term_suggestion(
+                    &row.text,
+                    &self.prompt_terms,
+                )?;
+                let label = locale.message(
+                    "correction-proposal",
+                    &[
+                        ("heard", row.text[range.clone()].to_owned()),
+                        ("correct", preferred.to_owned()),
+                    ],
+                );
+                let mut text = row.text.clone();
+                text.replace_range(range, &preferred);
+                Some((label, text))
+            })
     }
 
     pub(crate) fn search_term(&self) -> &str {
@@ -79,17 +108,33 @@ impl Reader {
         if self.local_path.is_none() {
             return;
         }
+        let Some(book) = &self.notebook else { return };
+        let Some(session) = self.local_path.clone() else {
+            return;
+        };
+        let session_for_check = session.clone();
+        let matter_ids = book.matter_ids.clone();
         self.transcript_tools.hints.clear();
+        self.transcript_tools.prompt_terms.clear();
         cx.spawn(async move |reader, cx| {
-            let hints = cx
-                .background_spawn(async {
-                    sonafolio_notebook::vocabulary::store::VocabularyStore::local()
+            let (hints, prompt_terms) = cx
+                .background_spawn(async move {
+                    let hints = sonafolio_notebook::vocabulary::store::VocabularyStore::local()
                         .and_then(|store| store.spelling_hints())
-                        .unwrap_or_default()
+                        .unwrap_or_default();
+                    let prompt_terms = sonafolio_notebook::vocabulary::prompt_terms_for_session(
+                        &session,
+                        &matter_ids,
+                    );
+                    (hints, prompt_terms)
                 })
                 .await;
             _ = reader.update(cx, |r, c| {
+                if r.local_path.as_ref() != Some(&session_for_check) {
+                    return;
+                }
                 r.transcript_tools.hints = hints;
+                r.transcript_tools.prompt_terms = prompt_terms;
                 c.notify();
             });
         })

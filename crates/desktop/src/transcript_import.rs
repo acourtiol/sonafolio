@@ -82,9 +82,7 @@ impl TranscriptImport {
                     .id("transcript-import-title")
                     .role(Role::Heading)
                     .aria_level(3)
-                    .text_size(gpui::px(16.))
-                    .line_height(gpui::px(22.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .map(crate::typography::group)
                     .child(locale.text("import-transcript")),
             )
             .child(locale.text("srt-webvtt-text-markdown-granola-csv-and"))
@@ -135,9 +133,7 @@ impl TranscriptImport {
                     .id("transcript-import-preview-title")
                     .role(Role::Heading)
                     .aria_level(3)
-                    .text_size(gpui::px(16.))
-                    .line_height(gpui::px(22.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .map(crate::typography::group)
                     .child(if matches!(preview, ImportPreview::Batch(_)) {
                         locale.text("transcript-import-batch-completed")
                     } else {
@@ -206,10 +202,13 @@ impl TranscriptImport {
                             ("value2", (rows.len()).to_string()),
                         ],
                     ))
-                    .child(div().text_lg().child(row.title.clone()))
+                    .child(div().map(crate::typography::group).child(row.title.clone()))
                     .when(!row.date.is_empty(), |panel| panel.child(row.date.clone()))
                     .when(!row.participants.is_empty(), |panel| {
-                        panel.child(format!("Participants: {}", row.participants))
+                        panel.child(locale.message(
+                            "granola-participants",
+                            &[("names", row.participants.clone())],
+                        ))
                     })
                     .when(!row.summary.is_empty(), |panel| {
                         panel.child(
@@ -244,7 +243,11 @@ impl TranscriptImport {
                             ("value2", (events.len()).to_string()),
                         ],
                     ))
-                    .child(div().text_lg().child(event.title.clone()))
+                    .child(
+                        div()
+                            .map(crate::typography::group)
+                            .child(event.title.clone()),
+                    )
                     .child(event.private_notes())
                     .child(locale.text("this-creates-a-notebook-with-private-event"))
                     .child(self.preview_controls(*selected, events.len(), false, cx));

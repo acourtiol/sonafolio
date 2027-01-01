@@ -242,6 +242,23 @@ mod tests {
     }
 
     #[test]
+    fn published_controls_use_plain_labels() {
+        for language in Language::published() {
+            for key in [
+                "companion-catch-up",
+                "companion-explain",
+                "setup-confirm-size",
+            ] {
+                let label = language.message(key, &[("size", "1 GB".into())]);
+                assert!(!label.contains(['·', '→', '←']), "{key}: {label}");
+                if key == "setup-confirm-size" {
+                    assert!(label.contains("1 GB"));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn locale_selection_and_plural_messages() {
         assert_eq!(Language::matching("fr_CA.UTF-8"), Some(Language::FRENCH));
         assert_eq!(Language::matching("en-GB"), Some(Language::ENGLISH));
