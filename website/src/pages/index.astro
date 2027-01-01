@@ -7,23 +7,23 @@ let desktopRelease = { available: false };
 try {
   desktopRelease = JSON.parse(await readFile(resolve(process.cwd(), ".generated/desktop-release.json"), "utf8"));
 } catch {
-  // Local builds and unqualified releases use the same safe installation guide fallback.
+  // Keep the installation guide available when release metadata is missing.
 }
 ---
 
-<SiteLayout title="Sonafolio" description="Record meetings, review transcripts, and keep notes and decisions together in Sonafolio.">
+<SiteLayout title="Sonafolio" description="Record meetings, check the transcript and draft minutes on your computer.">
   <main class="frame home" id="main">
     <section class="hero" aria-labelledby="home-title">
       <div class="hero-copy">
-        <h1 id="home-title">A notebook for your meetings</h1>
-        <p>Record a meeting on your computer. When you review a decision, jump back to the conversation that led to it.</p>
+        <h1 id="home-title">Record and review your meetings</h1>
+        <p>Take notes during the call. Afterward, review the transcript and draft minutes beside the original conversation.</p>
         <div class="install-actions">
-          <a class="button" href="/docs/install/">Set up recording</a>
+          <a class="button" href="/docs/install/">Install Sonafolio</a>
         </div>
         <aside class="install-notice" aria-label="Installation warnings">
-          <p>Apple hasn’t notarized Sonafolio. Windows lists the installer’s publisher as unknown. Check the download before you open it.</p>
-          <a href="/docs/install/#macos">Mac opening instructions</a>
-          <a href="/docs/install/#windows">Windows security prompts</a>
+          <p>Mac and Windows may show a security prompt. Check the installer before opening it.</p>
+          <a href="/docs/install/#macos">Open Sonafolio on a Mac</a>
+          <a href="/docs/install/#windows">Open Setup on Windows</a>
         </aside>
         {desktopRelease.available ? (
           <details class="download-panel">
@@ -46,12 +46,12 @@ try {
         <a class="screenshot" href="/screenshots/notebook.webp" aria-label="Open the notebook screenshot at full size">
           <img src="/screenshots/notebook.webp" width="1060" height="740" alt="The Sonafolio notebook shows private notes alongside a recap draft and timestamped actions and decisions.">
         </a>
-        <figcaption>Sonafolio showing a sample meeting</figcaption>
+        <figcaption>Sample meeting</figcaption>
       </figure>
     </section>
 
     <section class="review" id="notebook" aria-labelledby="review-title">
-      <h2 id="review-title">Review what happened</h2>
+      <h2 id="review-title">Review a saved meeting</h2>
       <div class="feature-grid">
         <article class="feature">
           <a class="screenshot" href="/screenshots/transcript.webp" aria-label="Open the transcript screenshot at full size">
@@ -59,7 +59,7 @@ try {
           </a>
           <div class="feature-copy">
             <h3>Correct the transcript</h3>
-            <p>Search the transcript for a name, correct its spelling and save it for your next meeting. Select a timestamp to hear the original audio if you kept it.</p>
+            <p>Correct a name and save the spelling for future meetings. Select a timestamp to replay the audio you kept.</p>
           </div>
         </article>
         <article class="feature">
@@ -68,7 +68,7 @@ try {
           </a>
           <div class="feature-copy">
             <h3>Revisit a slide</h3>
-            <p>Open a captured presentation alongside the transcript. Read the slide text or jump to the discussion.</p>
+            <p>Read a captured slide beside the transcript or open the discussion at the time it appeared.</p>
           </div>
         </article>
       </div>
@@ -77,28 +77,18 @@ try {
     <section class="calendar" id="calendar" aria-labelledby="calendar-title">
       <div class="calendar-copy">
         <h2 id="calendar-title">Connect Google Calendar</h2>
-        <p>Open <strong>Settings → Connections</strong> and choose <strong>Connect Google Calendar</strong>. Agenda shows the next 14 days from your primary calendar. By default, you’ll see only events with call links. Choose <strong>All events</strong> to see other appointments. Open an event to prepare a brief on your device.</p>
-        <p>Use an official desktop installer to connect with read-only access to events on calendars you own. You can also choose <strong>Use a calendar link</strong> in Agenda.</p>
-        <a href="/privacy/#google-data">How Sonafolio handles Calendar data</a>
+        <p>See upcoming calls in Agenda and prepare a brief on this computer. Use Google sign-in or a private calendar link.</p>
+        <a href="/docs/user-guide/#agenda-and-calendar">Set up Agenda</a>
       </div>
-      <a class="screenshot" href="/screenshots/agenda.webp" aria-label="Open the Agenda screenshot at full size">
-        <img src="/screenshots/agenda.webp" width="1060" height="450" loading="lazy" decoding="async" alt="Agenda explains calendar access and offers Google Account connections and a calendar link.">
-      </a>
+      <div class="calendar-options">
+        <p>Sonafolio requests read-only access to events on calendars you own. Review the data it uses before connecting. <a href="/privacy/#google-data">Calendar privacy</a></p>
+      </div>
     </section>
 
     <section class="drive" id="drive" aria-labelledby="drive-title">
       <h2 id="drive-title">Copy notebooks with Google Drive</h2>
-      <div class="drive-options">
-        <div>
-          <h3>Windows and macOS</h3>
-          <p>Use Google Drive for desktop to sync a dedicated folder. In Sonafolio, choose the folder under <strong>Settings → Connections → Shared notebooks</strong>. Open a completed notebook, then choose <strong>Publish to shared folder</strong>. On the second computer, open the same folder and choose <strong>Get a local working copy</strong>.</p>
-        </div>
-        <div>
-          <h3>Linux</h3>
-          <p>Choose <strong>Full notebook backup</strong> to save a ZIP. Transfer it through Drive in your browser, then open it in Sonafolio with <strong>Restore backup</strong>.</p>
-        </div>
-      </div>
-      <p class="drive-note">A copy can include private notes, transcripts, slides, and retained media. Check the folder’s sharing settings and keep your active recording library on a local disk.</p>
+      <p>Publish a completed notebook to a Drive-synced folder on Windows or macOS. On Linux, transfer a backup ZIP through Drive in your browser.</p>
+      <p class="drive-note">A copy can include private notes and retained audio. Check the folder's permissions before publishing. <a href="/docs/user-guide/#share-a-copy-with-google-drive">Share a notebook through Drive</a></p>
     </section>
   </main>
 </SiteLayout>
@@ -114,12 +104,12 @@ try {
       if (!format) return;
       const note = document.querySelector(".install-notice p");
       if (note && format !== "dmg" && !format.startsWith("exe")) {
-        note.textContent = "Installing on another computer? Check the first-launch instructions for Mac and Windows.";
+        note.textContent = "Check the Linux requirements before launching the AppImage.";
       }
       if (note && format === "dmg") {
-        note.textContent = "Apple hasn’t notarized Sonafolio. Your Mac may block the first launch or ask for recording permissions again after an update.";
+        note.textContent = "macOS may ask you to allow Sonafolio on first launch or reapprove recording access after an update.";
       } else if (note && format.startsWith("exe")) {
-        note.textContent = "The Windows installer is unsigned. SmartScreen may show “Windows protected your PC” when you open it.";
+        note.textContent = "The Windows installer is unsigned. SmartScreen may show \"Windows protected your PC\" when you open it.";
       }
       const link = list.querySelector<HTMLAnchorElement>(`[data-format="${format}"]`);
       const linux = format === "linux" || format === "linux-arm64";
