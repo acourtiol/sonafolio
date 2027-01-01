@@ -10,6 +10,21 @@
       "library": "transcribe.dll",
       "bytes": 18044508,
       "sha256": "d30604227513b5b6545544940806379b5d4e2349efd47265d4db6611cdab453f"
+    },
+    "macos-x86_64-cpu": {
+      "library": "libtranscribe.dylib",
+      "bytes": 1913238,
+      "sha256": "0b5382a82b973c6d2bed58a6fb309af0eb863fc3296a220d5f548dc2c7c3967f"
+    },
+    "linux-x86_64-cpu-vulkan": {
+      "library": "libtranscribe.so",
+      "bytes": 22614272,
+      "sha256": "6c5825c73f98f7413c66450fabb31e9c3213434f9491356aa78e09ea8964da6d"
+    },
+    "linux-aarch64-cpu-vulkan": {
+      "library": "libtranscribe.so",
+      "bytes": 18271700,
+      "sha256": "22f68478b923c78cb3a9bd2e7a014dc3f978397db81cffc379d47c53299184f4"
     }
   },
   "models": {

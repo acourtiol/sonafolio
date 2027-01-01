@@ -17,24 +17,8 @@ use std::{
 };
 
 pub(crate) const VERSION: &str = "0.6.0";
-const MAC_ARCHIVE: Asset = Asset {
-    bytes: 2_823_711,
-    sha256: "fd0449374270bf29e38669dbb503d9ab646b0ee6f04a6fff208f2e76c41bde2a",
-    url: "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-macos-arm64-metal.tar.gz",
-    directory: "transcribe-native-macos-arm64-metal",
-    library: "libtranscribe.dylib",
-};
-#[cfg_attr(
-    not(all(target_os = "windows", target_arch = "x86_64")),
-    allow(dead_code)
-)]
-const WINDOWS_ARCHIVE: Asset = Asset {
-    bytes: 18_044_508,
-    sha256: "d30604227513b5b6545544940806379b5d4e2349efd47265d4db6611cdab453f",
-    url: "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-windows-x86_64-cpu-vulkan.tar.gz",
-    directory: "transcribe-native-windows-x86_64-cpu-vulkan",
-    library: "transcribe.dll",
-};
+mod packages;
+use packages::*;
 const STANDARD: ModelAsset = ModelAsset {
     bytes: 2_352_361_856,
     sha256: "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
@@ -50,6 +34,7 @@ const NANO: ModelAsset = ModelAsset {
 
 #[derive(Clone, Copy)]
 struct Asset {
+    files: &'static [FilePin],
     bytes: u64,
     sha256: &'static str,
     url: &'static str,
@@ -72,160 +57,23 @@ struct FilePin {
     sha256: &'static str,
 }
 
-#[cfg_attr(
-    not(all(target_os = "macos", target_arch = "aarch64")),
-    allow(dead_code)
-)]
-const MAC_FILES: &[FilePin] = &[
-    FilePin {
-        name: "contract.json",
-        bytes: 113,
-        sha256: "3b8503be3b694e566aafa96f43ae55ea3d7427f5a8ef557d1adb1da7074cf80a",
-    },
-    FilePin {
-        name: "libggml-base.dylib",
-        bytes: 691_520,
-        sha256: "4ddd148cde174dd8f40c326ec81e1e372acdf719f05a933d7e61b4bc5f0a727c",
-    },
-    FilePin {
-        name: "libggml-cpu.dylib",
-        bytes: 934_816,
-        sha256: "de4e9eeb20f2fba16342332fd962edab619e2569e08ab242a194f133f3ef4ddd",
-    },
-    FilePin {
-        name: "libggml-metal.dylib",
-        bytes: 6_040_848,
-        sha256: "cd8fb672ad573d4f51e7cf026c6ec6529ae08a22e6c4393fbcd7c74b26f8445e",
-    },
-    FilePin {
-        name: "libggml.dylib",
-        bytes: 72_976,
-        sha256: "9c8788ee3bf70bce6fcdaac3f7857a21ceb51a75cf7f96bef005d9efc31327e2",
-    },
-    FilePin {
-        name: "libtranscribe.dylib",
-        bytes: 2_131_104,
-        sha256: "210a84a56b5541a6c7180cd644c97ff0366ed563ec0b1f6f47fe1287e497bea3",
-    },
-];
+fn platform_asset(os: &str, arch: &str) -> io::Result<Asset> {
+    match (os, arch) {
+        ("macos", "aarch64") => Ok(MAC_ARCHIVE),
+        ("windows", "x86_64") => Ok(WINDOWS_ARCHIVE),
+        ("macos", "x86_64") => Ok(INTEL_MAC_ARCHIVE),
+        ("linux", "x86_64") => Ok(LINUX_X64_ARCHIVE),
+        ("linux", "aarch64") => Ok(LINUX_ARM_ARCHIVE),
 
-#[cfg_attr(
-    not(all(target_os = "windows", target_arch = "x86_64")),
-    allow(dead_code)
-)]
-const WINDOWS_FILES: &[FilePin] = &[
-    FilePin {
-        name: "contract.json",
-        bytes: 125,
-        sha256: "659cb55b27f41e0a29821c6bc389139da5c2a9c7fa15a8211b59383cfb93b985",
-    },
-    FilePin {
-        name: "ggml-base.dll",
-        bytes: 712_192,
-        sha256: "1b654f23ed4e0a931966564eae842cbc592baa99ff186abf3c1f79faa472ba9c",
-    },
-    FilePin {
-        name: "ggml-cpu-alderlake.dll",
-        bytes: 1_114_624,
-        sha256: "7f403f19221aec401ac729d56b92a2e81ed349dc5cd85e155dd07b1fe5f7f269",
-    },
-    FilePin {
-        name: "ggml-cpu-cannonlake.dll",
-        bytes: 1_232_896,
-        sha256: "9213efa90456d00d7b638a19809ced43f1a0b3e2de76170a7483336e925e18d5",
-    },
-    FilePin {
-        name: "ggml-cpu-cascadelake.dll",
-        bytes: 1_235_456,
-        sha256: "fe92aafc4d3070afcb7e3880fafa746e8e2bbd309daddf27ae35e379b3feefc1",
-    },
-    FilePin {
-        name: "ggml-cpu-haswell.dll",
-        bytes: 1_116_160,
-        sha256: "45b56ae5547a86bb27ac4298fae6cb1a9444be6975fe99198192636b0ecd201e",
-    },
-    FilePin {
-        name: "ggml-cpu-icelake.dll",
-        bytes: 1_235_456,
-        sha256: "1c085e030e136b525521b595f98219a2704f9e93526b67de673016e2d40ae3ba",
-    },
-    FilePin {
-        name: "ggml-cpu-sandybridge.dll",
-        bytes: 1_094_144,
-        sha256: "5e9f9f9245db70a63aaf5fdfa7459ea66d46f7bb23083b871484e2fcdbe15858",
-    },
-    FilePin {
-        name: "ggml-cpu-skylakex.dll",
-        bytes: 1_232_896,
-        sha256: "f3742dd33d3546df7d54bf19202190dbf38d8269646bc0e840d7b655f5781cf8",
-    },
-    FilePin {
-        name: "ggml-cpu-sse42.dll",
-        bytes: 861_184,
-        sha256: "db4ff45b3fd9fa8b8f371760cdb98aed53a3141c77e7b53b1938239979061a81",
-    },
-    FilePin {
-        name: "ggml-cpu-x64.dll",
-        bytes: 862_208,
-        sha256: "c636957d6b10291e8af897e33328534d5ae39fef4abbf5629da22143aa8de3eb",
-    },
-    FilePin {
-        name: "ggml-vulkan.dll",
-        bytes: 43_355_648,
-        sha256: "fa8b8b13655cca70476c1792ad749aee3e2a60d2b376dea1c9979b2beeeefca2",
-    },
-    FilePin {
-        name: "ggml.dll",
-        bytes: 61_440,
-        sha256: "c2e0953c4ec01f71a0dfb991382d8c2d240a63ade24ec390d36dfb3319fe495a",
-    },
-    FilePin {
-        name: "transcribe.dll",
-        bytes: 2_636_288,
-        sha256: "5b6e946a852b995b1e2454c105bc418a5af30628e203d83e57ab4e6a55b852e7",
-    },
-];
-
-fn asset() -> io::Result<Asset> {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    {
-        Ok(MAC_ARCHIVE)
-    }
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    {
-        Ok(WINDOWS_ARCHIVE)
-    }
-    #[cfg(not(any(
-        all(target_os = "macos", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
-    )))]
-    {
-        Err(io::Error::new(
+        _ => Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Cohere transcribe.cpp is not qualified for this platform.",
-        ))
+            "No native transcribe.cpp package for this platform.",
+        )),
     }
 }
 
-fn file_pins() -> io::Result<&'static [FilePin]> {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    {
-        Ok(MAC_FILES)
-    }
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    {
-        Ok(WINDOWS_FILES)
-    }
-    #[cfg(not(any(
-        all(target_os = "macos", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
-    )))]
-    {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Cohere transcribe.cpp is not qualified for this platform.",
-        ))
-    }
+fn asset() -> io::Result<Asset> {
+    platform_asset(std::env::consts::OS, std::env::consts::ARCH)
 }
 
 fn model(nano: bool) -> ModelAsset {
@@ -246,7 +94,8 @@ pub fn paths(root: &Path, nano: bool) -> io::Result<(PathBuf, PathBuf)> {
     let asset = asset()?;
     let library = engine_dir(root).join(asset.library);
     let weights = root.join(model(nano).file);
-    let library_pin = file_pins()?
+    let library_pin = asset
+        .files
         .iter()
         .find(|f| f.name == asset.library)
         .ok_or_else(|| invalid("Native library pin is missing."))?;
@@ -430,7 +279,7 @@ impl InstallPlan {
 
     pub fn inspect(root: &Path) -> Option<Self> {
         let asset = asset().ok()?;
-        let pins = file_pins().ok()?;
+        let pins = asset.files;
         // Several model scans can overlap at startup. Serialize the expensive
         // checks and reuse their result while the file metadata stays unchanged.
         let mut cache = PLAN_CACHE.lock().unwrap_or_else(|error| error.into_inner());
@@ -612,7 +461,7 @@ fn extract_archive(
 ) -> io::Result<()> {
     let decoder = GzDecoder::new(file);
     let mut archive = tar::Archive::new(decoder);
-    let pins = file_pins()?;
+    let pins = asset.files;
     let mut seen = HashSet::new();
     let mut total = 0u64;
     for item in archive.entries()? {
@@ -695,22 +544,22 @@ fn extract_archive(
 }
 
 fn verify_directory(directory: &Path, asset: Asset, cancelled: &AtomicBool) -> io::Result<()> {
-    let pins = file_pins()?;
+    let pins = asset.files;
     verify_engine_tree(directory, pins)?;
     for pin in pins {
         verify_file(&directory.join(pin.name), pin.bytes, pin.sha256, cancelled)?;
     }
     let contract = fs::read(directory.join("contract.json"))?;
     // The pinned file hash above also covers whitespace and platform line endings.
-    let (backend, lane) = if asset.directory == MAC_ARCHIVE.directory {
-        ("metal", "metal")
-    } else {
-        ("vulkan", "cpu-vulkan")
+    let (backends, lane): (&[&str], _) = match asset.directory {
+        "transcribe-native-macos-arm64-metal" => (&["metal", "cpu"], "metal"),
+        "transcribe-native-macos-x86_64-cpu" => (&["cpu"], "cpu"),
+        _ => (&["vulkan", "cpu"], "cpu-vulkan"),
     };
     let expected = serde_json::json!({
         "version": VERSION,
         "header_hash": "bbf5386cbd965136",
-        "backends": [backend, "cpu"],
+        "backends": backends,
         "lane": lane,
     });
     if serde_json::from_slice::<serde_json::Value>(&contract)? != expected {
@@ -819,10 +668,27 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(pins["version"], VERSION);
-        for (target, archive) in [
-            ("macos-arm64-metal", MAC_ARCHIVE),
-            ("windows-x86_64-cpu-vulkan", WINDOWS_ARCHIVE),
+        assert!(platform_asset("windows", "aarch64").is_err());
+        for (os, arch, target) in [
+            ("macos", "aarch64", "macos-arm64-metal"),
+            ("windows", "x86_64", "windows-x86_64-cpu-vulkan"),
+            ("macos", "x86_64", "macos-x86_64-cpu"),
+            ("linux", "x86_64", "linux-x86_64-cpu-vulkan"),
+            ("linux", "aarch64", "linux-aarch64-cpu-vulkan"),
         ] {
+            let archive = platform_asset(os, arch).unwrap();
+            assert!(
+                archive
+                    .files
+                    .iter()
+                    .any(|file| file.name == archive.library)
+            );
+            assert!(
+                archive
+                    .files
+                    .iter()
+                    .any(|file| file.name == "contract.json")
+            );
             let pin = &pins["engines"][target];
             assert_eq!(pin["bytes"], archive.bytes);
             assert_eq!(pin["sha256"], archive.sha256);
@@ -970,7 +836,7 @@ mod tests {
         let root = directory.path();
         let engine = engine_dir(root);
         fs::create_dir_all(&engine).unwrap();
-        for pin in file_pins().unwrap() {
+        for pin in asset().unwrap().files {
             File::create(engine.join(pin.name))
                 .unwrap()
                 .set_len(pin.bytes)
@@ -987,7 +853,8 @@ mod tests {
 
     #[test]
     fn engine_tree_rejects_unpinned_dynamic_libraries() {
-        if let Ok(pins) = file_pins() {
+        if let Ok(asset) = asset() {
+            let pins = asset.files;
             let directory = tempfile::tempdir().unwrap();
             for pin in pins {
                 File::create(directory.path().join(pin.name))
@@ -1070,7 +937,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn engine_tree_rejects_symlinked_sidecars() {
-        if let Ok(pins) = file_pins() {
+        if let Ok(asset) = asset() {
+            let pins = asset.files;
             let directory = tempfile::tempdir().unwrap();
             for pin in pins {
                 File::create(directory.path().join(pin.name))
@@ -1097,7 +965,17 @@ mod tests {
     fn pinned_archive_extracts_to_a_verified_native_tree() {
         let archive_path = std::env::var_os("SONAFOLIO_TEST_COHERE_ARCHIVE")
             .expect("set SONAFOLIO_TEST_COHERE_ARCHIVE");
-        let asset = asset().unwrap();
+        let archive_path = PathBuf::from(archive_path);
+        let asset = [
+            MAC_ARCHIVE,
+            WINDOWS_ARCHIVE,
+            INTEL_MAC_ARCHIVE,
+            LINUX_X64_ARCHIVE,
+            LINUX_ARM_ARCHIVE,
+        ]
+        .into_iter()
+        .find(|asset| archive_path.ends_with(asset.url.rsplit('/').next().unwrap()))
+        .unwrap_or_else(|| asset().unwrap());
         let mut file = File::open(archive_path).unwrap();
         verify_contents(
             &mut file,
@@ -1114,8 +992,8 @@ mod tests {
         extract_archive(file, asset, &engine, &AtomicBool::new(false)).unwrap();
         verify_directory(&engine, asset, &AtomicBool::new(false)).unwrap();
         let library = engine.join(asset.library);
-        let manifest = file_pins()
-            .unwrap()
+        let manifest = asset
+            .files
             .iter()
             .find(|pin| pin.name == "contract.json")
             .unwrap();
@@ -1131,8 +1009,10 @@ mod tests {
         let received = AtomicU64::new(asset.bytes);
         install_engine(root.path(), asset, 0, &AtomicBool::new(false), &received).unwrap();
         assert_eq!(received.load(Ordering::Relaxed), 0);
-        let plan = InstallPlan::inspect(root.path()).unwrap();
-        assert_eq!(plan.engine_bytes(), 0);
-        assert_eq!(plan.bytes(false), STANDARD.bytes);
+        if super::asset().is_ok_and(|native| native.directory == asset.directory) {
+            let plan = InstallPlan::inspect(root.path()).unwrap();
+            assert_eq!(plan.engine_bytes(), 0);
+            assert_eq!(plan.bytes(false), STANDARD.bytes);
+        }
     }
 }

@@ -20,6 +20,9 @@ PINS = json.loads(Path(__file__).with_name("cohere-pins.json").read_text(encodin
 VERSION = PINS["version"]
 ENGINES = {
     ("Darwin", "arm64"): "macos-arm64-metal",
+    ("Darwin", "x86_64"): "macos-x86_64-cpu",
+    ("Linux", "x86_64"): "linux-x86_64-cpu-vulkan",
+    ("Linux", "aarch64"): "linux-aarch64-cpu-vulkan",
     ("Windows", "amd64"): "windows-x86_64-cpu-vulkan",
 }
 
@@ -156,8 +159,8 @@ def main():
         parser.error("Invalid thread count")
     host = platform.system(), platform.machine().lower()
     if sys.version_info < (3, 13) or host not in ENGINES:
-        parser.error("Use Python 3.13+ on macOS ARM64 or Windows x64")
-    if args.device not in ("cpu", "metal" if host[0] == "Darwin" else "vulkan"):
+        parser.error("Use Python 3.13+ on a platform listed in ENGINES")
+    if args.device != "cpu" and not ENGINES[host].endswith("-" + args.device):
         parser.error("Unsupported device on this platform")
     target = ENGINES[host]
     engine = PINS["engines"][target]

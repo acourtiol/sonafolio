@@ -1,6 +1,6 @@
 # Qualify transcription, speakers and desktop menus
 
-The Cohere harness loads the publisher library in a child process on macOS ARM64 or Windows x64. Use a developer Python environment for the harness.
+The Cohere harness loads the publisher library in a child process on Apple silicon, Intel Macs, Windows x64 and Linux x64 or ARM64. Use a developer Python environment for the harness.
 
 Use Python 3.13 in a private, local scratch directory with
 `transcribe-cpp==0.6.0` and `numpy==2.6.0`. Use an absolute script path and
@@ -13,6 +13,9 @@ inference. Use the original archive, including its dependencies and licenses.
 | --- | --- |
 | Mac Metal | [v0.6.0 macOS ARM64](https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-macos-arm64-metal.tar.gz) |
 | Windows Vulkan | [v0.6.0 Windows x64](https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-windows-x86_64-cpu-vulkan.tar.gz) |
+| Intel Mac CPU | [v0.6.0 archive](https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-macos-x86_64-cpu.tar.gz) |
+| Linux x64 Vulkan | [v0.6.0 archive](https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz) |
+| Linux ARM64 Vulkan | [v0.6.0 archive](https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-linux-aarch64-cpu-vulkan.tar.gz) |
 | Standard Q8 | [Pinned GGUF](https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q8_0.gguf) |
 | Nano Q8 | [Pinned GGUF](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf) |
 
@@ -20,7 +23,7 @@ inference. Use the original archive, including its dependencies and licenses.
 
 Convert copies of retained tracks with FFmpeg using `-ar 16000 -ac 1 -c:a pcm_s16le`.
 Preserve the originals. Pass each meeting's tracks as separate WAV files
-and use a new output directory per run. Set `--device vulkan` on Windows.
+and use a new output directory per run. Use `--device vulkan` on Windows or Linux with a compatible driver. Use `--device cpu` on Intel Macs and to check CPU fallback on other systems.
 
 ```sh
 python "$script" "$archive" "$standard" final remote.wav local.wav remote.wav --device metal --language fr
