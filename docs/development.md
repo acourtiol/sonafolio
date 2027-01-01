@@ -1,17 +1,19 @@
 # Development
 
-Sonafolio's desktop app runs on Windows 11 and Linux (x64 and ARM64), and on Macs with Apple silicon running macOS 15 or later. CI builds with stable Rust. The workspace manifest declares the minimum Rust version.
+Sonafolio's desktop app runs on Windows 11 and Linux (x64 and ARM64), and on Macs with Apple silicon running macOS 15 or later. The repository pins Rust 1.101.0 in `rust-toolchain.toml` for local development and CI. The workspace manifest declares the minimum Rust version supported by its dependencies.
 
 ## Run and test
 
-From the repository root, run the desktop app and workspace tests with Cargo.
+From the repository root, run the desktop app and workspace checks. Include `--workspace` so Cargo tests the desktop crate.
 
 ```sh
-cargo run -p sonafolio-desktop -- /path/to/session
+cargo run --locked -p sonafolio-desktop -- /path/to/session
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
-Omit the session path to start without opening a notebook.
+Omit `-- /path/to/session` to open the default workspace.
 
 ## Google files
 
@@ -23,7 +25,7 @@ Use a test account to pick a presentation from a shared drive. Check the citatio
 
 ## Windows
 
-Build on Windows with the Windows SDK shader compiler available to Cargo.
+Build on Windows with the Windows SDK shader compiler on the build path.
 
 ```powershell
 cargo build --locked --release -p sonafolio-desktop
@@ -42,7 +44,7 @@ sh packaging/macos/bundle.sh target/release/sonafolio-desktop "target/Sonafolio.
 open "target/Sonafolio.app"
 ```
 
-Native capture and MLX inference need a run on Apple silicon hardware.
+Native capture and Metal inference need a run on Apple silicon hardware.
 
 ## Linux
 
@@ -56,10 +58,11 @@ sudo apt-get install cmake pkg-config libasound2-dev libfontconfig1-dev libfreet
 
 ## Build the website
 
-The Pages workflow uses Node 26 and Python 3.15. From the repository root, activate a Python virtual environment and run the same build locally.
+Use Node 26 and a Python 3.15 virtual environment to match the Pages workflow. From the repository root, build the site first and then the docs.
 
 ```sh
 npm ci --prefix website
+node --test website/scripts/*.test.mjs
 npm run build --prefix website
 python -m pip install -r requirements-docs.txt
 zensical build --strict --clean
@@ -91,28 +94,16 @@ sonafolio-sync <shared-folder> <library-uuid> <item-uuid> resolve <chosen-revisi
 
 For a local MCP client, use the configuration from **Settings → Connections → MCP server**. Developers can also run the standalone server against a specific folder with `sonafolio-mcp --storage-root FOLDER`. See the app's client and collection controls in the user guide. [External tools](user-guide.md#external-tools)
 
-## Build and release notes
+## Prepare a release
 
-The packaging guide covers installer builds, runtimes, signing, release rehearsals, and publication. [Packaging and release](https://github.com/acourtiol/sonafolio/blob/main/packaging/README.md)
+Build installers and run a rehearsal on the target operating systems. Follow the packaging guide for release checks, signing and publication. [Packaging and release](https://github.com/acourtiol/sonafolio/blob/main/packaging/README.md)
 
 ## Runtime compatibility
 
 Use the [publisher audit](https://github.com/acourtiol/sonafolio/actions/workflows/dependency-audit.yml) to check runtime versions. The app verifies archive sizes and hashes before installation. If recent llama.cpp builds omit Linux ROCm, the resolver checks the pinned release. When updating Sherpa ONNX, verify the helper’s C declarations against the new headers on all five targets.
 
-## Qualify capture permissions on macOS 27.3
-
-Use a fresh macOS account and the packaged app in Applications. Record the OS build, signing identity, app version and results. Use a test meeting with synthetic slides. Repeat on the previous macOS version to cover the older Accessibility controls.
-
-1. Open Recording & presentations. Check that viewing the page does not trigger a system prompt. Leave native screen access disabled. From the Chrome Web Store companion, capture a tab and pin a slide. Confirm the selected tab is the only image saved.
-2. Open the native window picker and deny access. Verify the app offers recovery and keeps the audio session usable. Follow the screen recording link, reveal Sonafolio in Finder and add it if missing. Save the session before any required relaunch. Reopen the picker and check that the new status appears.
-3. In separate Zoom and Teams meetings, confirm a cropped preview. Change slides twice and pin one unchanged frame. Verify timestamps, recognized text and transcript navigation. Check that the crop excludes the gallery and that a new meeting requires confirmation again.
-4. Leave Full Disk Access off. With speaker cues and mute reminders disabled, verify that slide capture never needs app control. Enable Teams cues, then follow [Apple’s scoped access guidance](https://support.apple.com/en-us/149699) to choose Teams only. Check both denial and temporary approval using Ask First. Repeat for mute reminders with one meeting app running.
-5. Revoke Teams access or let it expire. Verify that cues stop without stale names or a false mute warning, that no global permission is shown as granted, and that slide capture remains independent. Reapprove access and retry. Repeat microphone denial and recovery separately.
-
-For unattended tests, use synthetic frames with audio input disabled. For live tests, have someone present who can stop recording if a permission prompt interrupts automation.
-
 ## Desktop interface dependencies
 
-Follow the [design guide](https://github.com/acourtiol/sonafolio/blob/main/DESIGN.md) for typography, spacing and responsive layout. GPUI Base 1.1 uses the `gpui-pre` feature with GPUI 0.3. Keep a single GPUI core in the dependency graph. The platform crate pins `unicode-properties` to 0.1.3. Test dismissal while a popup is still opening because window creation is asynchronous.
+Follow the [design guide](https://github.com/acourtiol/sonafolio/blob/main/DESIGN.md) for typography, spacing and responsive layout. GPUI Base 1.1 uses `gpui-pre` with GPUI 0.3. Keep one GPUI core in the dependency graph. The platform crate pins `unicode-properties` to 0.1.3. Test dismissal while a popup is still opening because window creation is asynchronous.
 
 GPUI Base supplies desktop controls and popovers. GPUI handles application menus on macOS, where AppKit hosts the status menu built with muda through tray-icon. Calendar descriptions use [linkify](https://github.com/robinst/linkify) by Robin Stocker (MIT or Apache-2.0) to identify URL candidates. The browser bridge validates the provider and meeting identity locally.

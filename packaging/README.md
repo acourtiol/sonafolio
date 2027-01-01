@@ -1,9 +1,6 @@
-# Native runtime builds
+# Runtime packaging and releases
 
-This reference covers runtime packaging, optional inference backends and
-desktop release qualification. For installing Sonafolio, start with the
-[installation guide](../docs/install.md). For end-user help, see the
-[main README](../README.md).
+Use these commands to build native helpers and qualify a desktop release. For the packaged app, follow [Install Sonafolio](../docs/install.md).
 
 ## Transcription
 
@@ -43,43 +40,13 @@ desktop executable. Separate publisher tools may still need the system
 
 ## Runtime updates
 
-Sonafolio reads release metadata from each publisher and verifies the download against its recorded digest before extraction. It sends no meeting content to runtime or model publishers. Before activating a CUDA, ROCm or Vulkan speech update on Windows or Linux, the app checks that the staged build can transcribe a sample on the requested backend. If the check fails, the current engine stays active. The [runtime publisher workflow](../.github/workflows/dependency-audit.yml) audits versions and exercises Linux downloads on a standard runner.
+Sonafolio stages a downloaded runtime after checking the publisher's digest. Before activating a new CUDA, ROCm or Vulkan speech runtime on Windows or Linux, it checks that the staged build transcribes a sample on the requested device. Failed checks leave the current engine active. [Publisher version audit](../.github/workflows/dependency-audit.yml)
 
-Desktop installers leave speaker inference out of the application bundle. The
-[speaker runtime workflow](https://github.com/acourtiol/sonafolio-runtimes/actions/workflows/speaker-runtime-packs.yml)
-checks the latest stable Sherpa-ONNX release daily. It compares the C API
-declarations used by Sonafolio, builds a matched helper for each platform and
-runs the speaker fixture before publishing a `runtime-speakers-v1-*` release.
-Sonafolio downloads the matching helper and native libraries from that channel
-and downloads the speaker models directly from their publisher. Models keep
-their existing pins so saved voice profiles keep the same embedding identity.
+The speaker workflow checks Sherpa-ONNX releases against the C declarations used by Sonafolio. It builds and tests a matching helper per platform, then publishes the helper and libraries in a `runtime-speakers-v1-*` release. Sonafolio downloads the pinned speaker models separately so saved voices keep the same embedding format. [Speaker runtime workflow](https://github.com/acourtiol/sonafolio-runtimes/actions/workflows/speaker-runtime-packs.yml)
 
-On Apple Silicon, installation tests Core ML for each speaker workload. On
-Linux x86-64 with an NVIDIA driver, Sonafolio can fetch the matching CUDA 12
-SDK directly from Sherpa-ONNX. It uses the NVIDIA driver and CUDA libraries
-on the system. Qualification must observe the requested ONNX provider running
-the required graphs on a public speech fixture. The accelerated route must also
-match CPU output across several speech windows and meet the workload's latency
-budget. The voice probe allows 300 ms for its three embedding windows. The
-diarization probe allows up to twice the CPU runtime on the same short clip.
-Core ML controls which compute units run its operations. The two workloads
-qualify separately and fall back to CPU when no accelerated route passes.
+The macOS workflow publishes compatible publisher runtimes through `runtime-macos-v1-*` releases. GitHub Actions signs the checksums. Sonafolio verifies the release digests and the local Mach-O signatures. Ad hoc app builds use ad hoc packs. A Developer ID app requires packs signed by the same team. [macOS runtime workflow](https://github.com/acourtiol/sonafolio-runtimes/actions/workflows/macos-runtime-packs.yml)
 
-The [macOS runtime workflow](https://github.com/acourtiol/sonafolio-runtimes/actions/workflows/macos-runtime-packs.yml)
-builds the missing compatible runtime packages from publisher sources and
-publishes them under the independent `runtime-macos-v1-*` stable channel.
-It signs the checksums in GitHub Actions. Sonafolio verifies the release
-artifact digests and the local Mach-O signatures. A Developer ID distribution
-requires runtime packs signed by the same team. The default ad-hoc app uses
-ad-hoc packs and retains its existing signing policy.
-
-The model library can check a downloaded single-file Whisper model for a new
-publisher revision. Sonafolio verifies the immutable artifact and runs local
-transcription before selecting it. The original weights remain available for
-paired accelerator models. Assistant, voice embeddings and multi-file
-accelerator models retain their qualified pins.
-
-**Settings → Models & hardware → Local runtime updates** controls runtime checks separately from desktop app updates. Automatic mode stages verified replacements while the app is idle, runs a local health check and switches versions after the check passes. Notification mode waits for the user's install command. Manual mode waits for an explicit check. Runtimes are stored in the user's local application data directory. Installing a component requires a network connection. Previously installed components work offline. Automatic mode can compare installed transcription engines with the built-in spoken sample and assistant engines with short test prompts. Measurements stay on the device and are keyed to the driver, executable and model.
+For device and model qualification, see [Automatic runtime routing](../docs/runtime-routing-decisions.md). For desktop update settings, see [Local engines and models](../docs/local-engines.md#runtime-and-model-updates).
 
 ## Optional transcription runtimes
 
@@ -132,51 +99,33 @@ on Apple silicon or CPU, Vulkan, CUDA or ROCm on Windows and x86-64 Linux.
 4. Restrict the `production` environment to version tags. Only the publish job records a deployment. For builds, create a separate `google-oauth-release` environment permitting only `main` and protected version tags. Set its `SONAFOLIO_GOOGLE_CLIENT_ID` and `SONAFOLIO_GOOGLE_CLIENT_SECRET` secrets. Set the environment variable `SONAFOLIO_GOOGLE_EXPECTED_CLIENT_ID` to the approved production Desktop client ID. Keep the client JSON outside the repo. Use a Testing project and `python packaging/with-google-client.py /path/to/desktop-client.json cargo build --locked --release -p sonafolio-desktop` for local checks.
 5. After approval, dispatch **Build and release Sonafolio** from `main` with `rehearse_release` enabled. The packaged `--verify-google-oauth` check validates local client configuration. Install the rehearsal artifacts on each supported OS and link a fresh Google account to check for normal consent, events and invitations, restart, refusal, revocation, and reconnect. Verify the Drive folder and ZIP round trips. Then set the environment variable `SONAFOLIO_GOOGLE_OAUTH_APPROVED` to `true` in `google-oauth-release` before tagging. Monitor Calendar API errors and reconnect with the same grant after day seven. [Google refresh-token behavior](https://developers.google.com/identity/protocols/oauth2#expiration)
 
-Sonafolio uses Google Drive for desktop through a selected folder. On Linux, use a local backup ZIP and the Drive website. [Drive setup](https://sonafolio.acourtiol.com/#drive)
-
 ## Public release qualification
 
-Build each package on a runner with the matching operating system and processor. The desktop workflow covers Windows and Linux on x64 and ARM64, plus macOS on Apple silicon. Branch builds upload preview artifacts. Dispatch **Build and release Sonafolio** on `main` with **rehearse_release** enabled. Rehearsals and tags run the same release checks and produce the Sigstore-verified `signed-installers` artifact. The certificate identifies the workflow ref. Verify a successful rehearsal before tagging. A matching version tag publishes the verified installer set. Windows and macOS use the `SonafolioDesktop` package ID. A change of installation identity requires running the full installer.
+Build and test on matching operating systems and processors. Qualify the Apple silicon DMG, both Windows Setup executables and both Linux AppImages. Linux targets Ubuntu 24.04 or compatible systems. AppImages exercise MCP and Chrome native messaging without a FUSE mount. Windows and macOS use the `SonafolioDesktop` package ID. Changing the installation identity requires a full install.
 
-Starting with 1.2, publish five installers. Build a DMG for Apple silicon, separate Windows Setup executables for x64 and ARM64, and an AppImage for each Linux architecture. Test each Windows installer on its native runner. Linux builds target Ubuntu 24.04 or later. Each native AppImage runs the MCP handshake and Chrome host checks without a FUSE mount.
+1. Dispatch **Build and release Sonafolio** from `main` with `rehearse_release` enabled. The rehearsal runs the release gates and creates a Sigstore-verified `signed-installers` artifact.
+2. Install the rehearsal artifacts with fresh profiles. Record a synthetic meeting, review its transcript and minutes, restore a backup and test the update path. Check that an external MCP client cannot read an excluded collection. Use the [Chrome qualification checklist](../browser/chrome/tests/QUALIFICATION.md) for tab capture.
+3. On Windows, test slide recognition in both English and French from an installed app. If Automatic cannot use Windows OCR, check Tesseract 5. Windows App SDK `TextRecognizer` uses a different path. Check package identity, model readiness and fallback on the target device before enabling it. [Windows OCR support](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr) · [Windows AI OCR](https://learn.microsoft.com/en-us/windows/ai/apis/text-recognition)
+4. Use the [runtime qualification commands](qualification/README.md) for changes to speech or speakers. Keep meeting content on the test device. CI verifies the packaged build. Accelerator routing requires measurement on target hardware.
 
-A 1.1.2 client expects seven installers. Install the first release with this layout manually. Keep the matching AppImage in a permanent location and refresh Chrome and MCP registrations if you move it.
+### Publish a tagged desktop release
 
-The signed `releases.installers.json` feed binds each AppImage to its exact filename, byte count and SHA-256 digest. Linux verifies the current AppImage against its original signed feed before replacing it on request. Keep earlier release assets available for verification. Windows and macOS use the matching Velopack channel.
+1. Set the version in `crates/desktop/Cargo.toml` and update `Cargo.lock`. Confirm that the release checks ran against the intended commit. Protect version tags with repository rules.
+2. Confirm that the required runtime packs are available. If this is the first Apple silicon runtime release, publish the packs from the runtime repository before tagging. With approved Calendar access and rehearsal results, set `SONAFOLIO_GOOGLE_OAUTH_APPROVED` in the protected release environment. Push a matching `vMAJOR.MINOR.PATCH` tag on the qualified desktop commit.
+3. The workflow signs `SHA256SUMS` with GitHub OIDC and Sigstore. The publish job verifies the signature and local digests, uploads to a GitHub draft, then verifies the uploaded digests before publishing. Retry failed draft uploads. Keep the published bytes and earlier installer feeds available for update verification.
+4. Verify the download links after Pages deploys. The site waits for the full installer set. If automatic deployment fails, dispatch **Public site** on `main`. [Installer verification](../docs/install.md#verify-a-download)
 
-On a clean install of each supported platform, record a synthetic meeting, review its transcript, restore a local backup, and test the update path. Confirm that an external MCP client cannot read an excluded collection. [Browser companion checks](../browser/chrome/tests/QUALIFICATION.md)
+The DMG contains an ad hoc-signed app. The Windows Setup files are unsigned. The signed release checksums cover five installers, three full Velopack packages, four feeds and four feed signatures. The Ed25519 signatures bind the feed filename and bytes. Linux verifies the current AppImage against its original signed installer feed before replacing it. Windows and macOS use their matching Velopack feed. Ship a transition release before changing the pinned public key.
 
-On Windows, run slide recognition with English and French images from the installed app. The Setup EXE uses Velopack, and Microsoft's documented desktop support for `Windows.Media.Ocr` requires package identity. Check Tesseract 5 if Automatic cannot use Windows OCR. Windows App SDK `TextRecognizer` is a candidate for compatible Copilot+ PCs. Qualify its package identity, model readiness and fallback on physical hardware before enabling it. [Windows OCR support](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr) · [Windows AI OCR](https://learn.microsoft.com/en-us/windows/ai/apis/text-recognition)
+Sigstore records the signing workflow identity, repository and tag and a checksum commitment in a public log, even for private repositories. GitHub limits access to the release assets according to repository visibility. [Sigstore signing](https://docs.sigstore.dev/cosign/signing/overview/)
 
-### Publish the desktop and Chrome releases
+### Publish the Chrome companion
 
-1. Prepare the version in the desktop Cargo manifest and lockfile. Keep the Chrome manifest version independent so the companion and desktop can receive updates separately.
-2. After Google approves Calendar access, run a signed rehearsal from `main` and qualify the installers with the production OAuth client. Enable `SONAFOLIO_GOOGLE_OAUTH_APPROVED` in the protected release environment after those checks pass.
-3. Tag the qualified commit `vX.Y.Z` using the desktop version. The workflow publishes both Windows installers, the macOS DMG and both AppImages with signed checksums, then dispatches Pages. The Pages job waits for the complete installer set before refreshing the download links.
-4. Configure the Chrome Web Store publishing identity and run the read-only access check from `main`. Use a `chrome-vX.Y.Z` tag that matches the extension manifest. Google reviews the submission before publishing it. Verify the Store listing and the native host connection from an installed desktop build. [Chrome Store release steps](../browser/chrome/STORE.md)
-
-### Qualify local inference backends
-
-Qualify new candidates on representative hardware with the same recordings. Rank them on workload quality, end-to-end latency and memory use with recording active. Use NPU, GPU and CPU preference for comparable results. Record the model and provider versions, confirm where inference executed, and exercise fallback on a machine without the accelerator. Keep inference and recording data on the device. CI package checks establish installability. Device measurements require the relevant hardware.
-
-Sherpa qualifies live voice matching and diarization independently. Core ML on Apple silicon and CUDA on supported Linux NVIDIA hosts can be selected when the helper establishes output parity and acceptable latency. Nemotron is an experimental candidate.
-
-### Publish a tagged release
-
-1. Set the desktop package version in `crates/desktop/Cargo.toml`, review the changes and merge them to the intended release commit. Protect version tags in repository rules so only trusted maintainers can create them.
-2. Publish the Apple Silicon runtime packs first if the repository has none. Run **macOS runtime packs** on `main` with **publish** enabled after qualifying its build. Push a matching `vMAJOR.MINOR.PATCH` tag on the desktop release commit on `main`. Pull requests, branch pushes and manual runs build installable artifacts. Tag pushes and release rehearsals run the signing job after all platforms succeed.
-3. The signing job uses GitHub OIDC and Sigstore’s public service to sign the four SHA-256 checksums. It verifies the tag-specific certificate identity, issuer, signature and every installer. The tag-only publish job downloads the signed artifact, rechecks its signature and digests, uploads the files to a draft, verifies their digests on GitHub, then publishes. A failed draft upload can be retried. Published files keep their original bytes.
-4. The publish workflow dispatches **Public site** on `main`. Verify the platform download links after deployment. If dispatch or deployment fails, run **Public site** on `main` manually before sharing the installation guide. Sigstore's public transparency log records the workflow identity, repository and tag and a checksum commitment, including for a private repository. Release assets themselves follow the repository's visibility. A release needs the existing GitHub repository and its Actions token. Sigstore issues a short-lived certificate for each run. [Install and verify a release](../docs/install.md) · [Keyless signing](https://docs.sigstore.dev/cosign/signing/overview/)
-
-The workflow uses standard GitHub-hosted runners. GitHub provides them free for public repositories. [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
-
-The default DMG carries a locally verifiable ad-hoc signature on its app. The Windows Setup executables have no Authenticode signature. Linux users can verify the signed release checksums. The release job signs the Windows x64, Windows ARM64 and macOS ARM64 Velopack feeds with the repository's Ed25519 key. Each signature binds the channel filename and exact feed bytes. The release checksum bundle covers the five installers, three full Velopack packages, four feeds and four signatures. For a key rotation, ship a transition release before changing the pinned public key.
-
-Dependabot checks Cargo and GitHub Actions weekly. The **Runtime publisher versions** workflow compares native build pins with publisher indexes every Monday and writes the results to the run summary. Desktop releases check the signed catalog according to the user's runtime update settings. Build-time pins stay reproducible until an updated archive and its compatibility have been verified.
+Use a `chrome-vX.Y.Z` tag that matches the extension manifest. Configure the Chrome Web Store publishing identity and run the read-only access check from `main` before tagging. Verify the listing and the native messaging connection from a desktop install after Google approves the submission. [Chrome Store release steps](../browser/chrome/STORE.md)
 
 ## Publishing the runtime catalog
 
-Desktop releases use vX.Y.Z in this repository. Chrome tags use chrome-vX.Y.Z and the Web Store handles distribution. [Sonafolio runtimes](https://github.com/acourtiol/sonafolio-runtimes) publishes stable helper releases and makes only the signed catalog Latest. Its workflows build reviewed source commits pinned in the workflow files. Version 1.0 clients need a one-time installer upgrade for this channel.
+The runtime repository publishes helper archives and marks only the signed catalog as Latest. Its workflows build source commits pinned in the workflow files. Version 1.0 clients need a one-time installer upgrade to use this channel. [Sonafolio runtimes](https://github.com/acourtiol/sonafolio-runtimes)
 
 Use a dedicated Ed25519 signing key in the runtime repository. Keep the private PEM in the GitHub Actions secret `SONAFOLIO_RUNTIME_SIGNING_KEY` and the matching raw public key as 64 hex characters in the repository variable `SONAFOLIO_RUNTIME_PUBLIC_KEY`. Copy only its public value to the app repository variable `SONAFOLIO_STABLE_RUNTIME_PUBLIC_KEY`. The app pins that public key at compile time. The app repository's original key pair remains dedicated to desktop updates. Local builds without it use the existing upstream providers. Production release verification requires a valid signed catalog.
 
@@ -185,4 +134,6 @@ Use a dedicated Ed25519 signing key in the runtime repository. Keep the private 
 3. Check the signed catalog with `python3 packaging/release/runtime_catalog.py verify` on a runner with OpenSSL 3, GitHub CLI access and the public key. Run a desktop release rehearsal before tagging. For a local metadata check use `cargo run --locked -p sonafolio-app-updates --example resolve-catalog -- macos-arm64`.
 4. Run `cargo test --locked -p sonafolio-desktop online_speaker_upgrade -- --ignored` to test the published speaker pack in temporary storage. The test probes both voice and diarization. Verify physical devices and drivers separately before claiming an accelerator is qualified.
 
-The copied command launches the built-in stdio server with `--mcp`. Update client configurations that reference an old packaged server path.
+New catalog clients require four assets in each catalog release: `runtime-catalog-v1.json`, its `.sig`, `runtime-catalog-v1.expiry.json`, and its `.sig`. The expiry sidecar is Ed25519-signed under its own filename domain and binds the catalog SHA-256 and release revision. It includes issue and expiry times with a maximum 30-day lifetime. Missing, invalid, expired, digest-mismatched, or revision-mismatched metadata rejects catalog use. The original v1 JSON and signature bytes remain unchanged, so older desktop clients can continue reading a release that also contains the sidecar. Catalog expiry gates new runtime lookups only. It does not uninstall or disable runtimes already installed on a user's machine.
+
+Deploy the runtime publisher before distributing a desktop build that requires expiry. Run **Runtime catalog** with publication enabled and verify all four assets with that build. Scheduled runs and runs triggered by successful pack builds publish when records change or the current sidecar expires within seven days.

@@ -1,6 +1,6 @@
 # Translate Sonafolio
 
-Sonafolio's desktop interface uses [Fluent](https://projectfluent.org/) files in [crates/desktop/locales](https://github.com/acourtiol/sonafolio/tree/main/crates/desktop/locales). You can propose translations on GitHub without writing Rust or signing up for a translation service.
+Edit the desktop interface text in the Fluent catalogs. You can propose changes directly on GitHub. [Desktop locales](https://github.com/acourtiol/sonafolio/tree/main/crates/desktop/locales) · [Fluent syntax](https://projectfluent.org/)
 
 ## Fix a translation
 
@@ -12,9 +12,9 @@ Use the English catalog for the source text and the French catalog for another e
 
 ## Add a language
 
-1. Create a file named for the language's [BCP 47 tag](https://www.w3.org/International/articles/language-tags/), such as `pt-BR.ftl` or `zh-Hant.ftl`.
+1. Name the new file with the language’s BCP 47 tag, such as `pt-BR.ftl` or `zh-Hant.ftl`. [Language tags](https://www.w3.org/International/articles/language-tags/)
 2. Set `locale-name` to the language's name as its speakers write it. Copy the message IDs you want to translate from `en.ftl`. Leave entries without a translation out of the draft. The preview uses English for those entries.
-3. Open a pull request, even if it covers only part of the interface. A maintainer can add the tag to `published.txt` after the catalog is complete and the interface has been reviewed.
+3. Open a pull request, even if it covers only part of the interface. A maintainer adds the tag to `published.txt` after checking the complete catalog in the interface.
 
 The first languages we'd like help with are Spanish, German, Italian, Brazilian Portuguese, Polish, Turkish, Ukrainian, Hindi, Japanese, Korean, and Simplified and Traditional Chinese. Contributions for other languages are welcome.
 

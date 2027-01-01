@@ -6,21 +6,22 @@ site_url = "https://sonafolio.acourtiol.com/docs/"
 site_dir = "website/dist/docs"
 docs_dir = "docs"
 repo_url = "https://github.com/acourtiol/sonafolio"
-repo_name = "acourtiol/sonafolio"
+repo_name = "Sonafolio"
 edit_uri = "edit/main/docs/"
 strict = true
 nav = [
-  { "Back to Sonafolio" = "https://sonafolio.acourtiol.com/" },
+  { "Start here" = "README.md" },
   { "Install" = "install.md" },
   { "User guide" = "user-guide.md" },
+  { "Première réunion Teams en français" = "premiere-reunion.md" },
   { "Chrome capture" = "chrome-capture.md" },
-  { "Documentation index" = "README.md" },
-  { "Reference" = [
-    "local-engines.md",
-  ] },
+  { "Local engines and models" = "local-engines.md" },
   { "Development" = [
     "development.md",
     "translating.md",
+    "runtime-routing-decisions.md",
+    "local-runtime-benchmarks.md",
+    "voice-qualification.md",
     { "Packaging and release" = "https://github.com/acourtiol/sonafolio/blob/main/packaging/README.md" },
   ] },
 ]

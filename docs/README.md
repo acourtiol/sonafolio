@@ -1,18 +1,12 @@
-# Documentation
+# Sonafolio help
 
-## Use Sonafolio
+Use Sonafolio to keep a meeting's recordings, transcript and notes in one notebook on your computer.
 
-- [Install the desktop app](install.md) for platform requirements, first launch and updates.
-- [User guide](user-guide.md) for recordings, notebooks, Calendar and Drive.
-- [Chrome capture](chrome-capture.md) for slides and audio from a Meet or Teams web tab.
+- [Install the desktop app](install.md) and handle system prompts on your computer.
+- [Record your first meeting](user-guide.md#your-first-meeting) and review the draft minutes.
+- [Enregistrer une réunion Teams en français](premiere-reunion.md).
+- [Record a Chrome meeting tab](chrome-capture.md) with the companion.
 
-## Reference
+The [user guide](user-guide.md) also covers Calendar, notebook backups and external tools. See [Local engines and models](local-engines.md) for hardware requirements and downloads.
 
-- [Local engines and models](local-engines.md) covers hardware support, downloads, and updates.
-
-## Development and release
-
-- [Development guide](development.md) covers builds and contributor workflows.
-- [Native runtime packaging](https://github.com/acourtiol/sonafolio/blob/main/packaging/README.md) covers runtime builds and installer qualification.
-- [Synthetic Teams accessibility fixture](https://github.com/acourtiol/sonafolio/blob/main/crates/capture/tests/fixtures/README.md) describes the Windows UI Automation test provider.
-- [Google client crate](https://github.com/acourtiol/sonafolio/blob/main/crates/google/README.md) describes OAuth and Calendar helpers.
+To contribute, start with the [development guide](development.md) or [translation guide](translating.md). Open **Development** in the sidebar for qualification and release procedures.

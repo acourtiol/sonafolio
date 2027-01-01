@@ -4,17 +4,16 @@ For installation, first-launch prompts, and platform-specific requirements, see 
 
 ## Your first meeting
 
-Choose **New recording** to create a private notepad, add a title, check the selected audio source, and start recording. Give Sonafolio access to your microphone or system audio when your operating system asks.
+1. Finish the model downloads before joining the call. Check **Settings**, then **Downloads**. If you know the meeting language, select it in **Transcription language** and leave both models on **Automatic**.
+2. Allow microphone and meeting audio access when prompted. On the audio check screen, play a short spoken sample, choose **Test both sources for 10 seconds** and say a different sentence into the microphone. Check the two results. The test hears all computer audio, so close other audio sources first.
+3. Choose **New recording**, give the meeting a title and select its audio source. Leave the microphone enabled to include your own voice. Ask participants before starting. Keep the audio if you want to replay the call or improve the transcript after it ends.
+4. Choose **Stop and save**. Wait for the final transcript and private recap when those options are enabled. Open a timestamp to check a name, amount, decision or assignment against the conversation. If the recap uses excerpts, check the omitted parts before sharing.
 
-After setup, Sonafolio downloads recommended tools and models for this computer. This can take several gigabytes. Check progress and retry downloads in **Settings → Downloads**. Automatic mode also fills in missing recommendations after an upgrade when the app is idle. You can still open recording setup while downloads run. In 1.2.1, open **Advanced options** to review the files and audio source. If your setup screen shows **Download details** and **Which audio will I record?**, use those controls instead. The **Test microphone** check shows input levels and does not save audio.
+[Première réunion Teams en français](premiere-reunion.md) · [Prepare and send minutes](#send-minutes)
 
-Choose **Transcription language** in recording setup or during first use. Choose automatic detection if the meeting switches languages. For a fixed language, Sonafolio selects a compatible model. Whisper Large-v3 and Turbo offer up to 100 languages. Parakeet detects speech automatically within its 25-language coverage.
+Choose automatic detection if you don't know the meeting language. The final pass can switch to Whisper when it cannot identify the language from the live transcript. Change live and final models under **Advanced options**. **Follow transcript language** sets the language of the assistant's draft.
 
-Use **Output language** in the assistant panel to choose the language of a summary or recap. **Follow transcript language** is the default. Writing quality depends on the selected assistant model and language.
-
-Recordings and transcripts are saved in your local library. A new library starts in the Sonafolio folder in your home directory. You can open a different library from the app. Disk encryption depends on your operating system and storage settings.
-
-Open **Settings → General → Meeting preferences** to review your name, vocabulary and saved voices. Find audio retention under **Recording & presentations** and connected services under **Connections**. Your name and voice samples are separate. Changing the global vocabulary affects all meetings on this computer.
+Sonafolio saves recordings and transcripts in your local library. A new library starts in the Sonafolio folder in your home directory. You can open a different library from the app. Disk protection depends on your operating system and storage settings.
 
 ## Write and review notes
 
@@ -22,31 +21,30 @@ During recording, write in the private notepad. The bottom controls show the act
 
 After saving, **Notes** shows your private notes alongside decisions, actions and any recap draft. In a narrow window, switch between **Private notes** and **Recap**. Choose **View source** to see a transcript excerpt beside a claim. Use **Check transcript** to see the full exchange or **Play from here** if you kept audio. **Return to recap** takes you back to the excerpt. **Ask about this** starts an editable question about this meeting. You can remove the quoted text before submitting. An unlinked time may have more than one matching speaker or no available transcript.
 
-| Desktop shortcut | Action |
-| --- | --- |
-| Ctrl+, | Open Settings |
-| Ctrl+N | Open recording setup |
-| Ctrl+Shift+T | Toggle the live transcript, or switch between saved notes and transcript |
-| Ctrl+Shift+P | Pause or resume capture |
-| Ctrl+Shift+L | Collapse or expand the sidebar on a wide window |
+During a recording, select a phrase in **Notes** or place the cursor on a line. Choose **Expand selection or line**. Check the draft against the linked timestamps, especially names and assignments. **Add to notes** appends the draft and keeps your original text.
 
-Additional shortcuts in version 1.2 and later
+## Menus and keyboard shortcuts
+
+On Windows, select the three dots at the top left or press **F10** in the main window. On Linux, use the menu bar above the sidebar. On macOS, use the system menu bar and replace **Ctrl** with **Command** in the shortcuts below.
 
 | Shortcut | Action |
 | --- | --- |
-| Ctrl+Shift+M | Mute or unmute your microphone in Sonafolio |
-| Ctrl+Shift+R | Stop and save the recording |
+| Ctrl+, | Open Settings |
+| Ctrl+N | Open recording setup |
+| Ctrl+Shift+M | Mute or unmute the Sonafolio microphone |
+| Ctrl+Shift+P | Pause or resume capture |
+| Ctrl+Shift+R | Stop and save |
 | Ctrl+Shift+K | Open the meeting companion |
-| Ctrl+1 through Ctrl+3 | Open Today, Agenda or Meetings in the main window |
-| Ctrl+1 through Ctrl+5 | Choose a tab in the desktop companion, from Notes to Ask |
+| Ctrl+Shift+T | Toggle live captions or switch between saved notes and transcript |
+| Ctrl+Shift+L | Collapse or expand the sidebar on a wide window |
+| Ctrl+1 through Ctrl+3 | Open Today, Agenda or Meetings |
+| Ctrl+1 through Ctrl+5 | Choose a tab in the desktop companion |
 | Ctrl+Shift+I / Ctrl+Shift+E | Import / export |
 | F1 | Open this guide |
 
-On macOS use Command in place of Ctrl. The sidebar also collapses when you select the Sonafolio mark.
-
 ## Agenda and Calendar
 
-Open **Settings → Connections** and choose **Connect Google Calendar**. Google sign-in opens in your browser. Sonafolio requests read-only access to events on calendars you own. Agenda shows the next 14 days from your primary calendar. It can use event titles and details to show upcoming meetings and prepare a brief on this computer.
+Open **Settings → Connections** and choose **Connect Google Calendar**. Sign in through the browser, then return to Sonafolio. The app asks for read-only access to events on calendars you own and shows the next 14 days from your primary calendar. If sign-in is unavailable, choose **Use a calendar link** in Agenda to subscribe with a private iCalendar address. Treat that link like a password.
 
 **Today** and **Agenda** start in **Calls**. Google Meet, Zoom and Teams links identify calls. Choose **All events** for other timed appointments. When calls overlap, choose **Record** beside the one you want. The general recording button starts a separate meeting when several calls are due.
 
@@ -54,7 +52,7 @@ Choose **••• → Hide event** or **Hide series** to silence reminders and 
 
 Select an event title to open its details. Choose **Prepare on this device** to create a brief with your local assistant. **Use in new recording** adds the event and brief to a new notebook. Disconnect Calendar from **Settings → Connections**. This clears the saved credential and unsaved Agenda data. [Calendar privacy details](https://sonafolio.acourtiol.com/privacy/#google-data)
 
-You can also choose **Use a calendar link** to subscribe with a private iCalendar address. Treat that link like a password. On **Today**, turn on **Remind me before meetings** to see a reminder in the ten minutes before a visible call while Sonafolio is open.
+On **Today**, turn on **Remind me before meetings** for a reminder in the ten minutes before a visible call while Sonafolio is open.
 
 ## Record
 
@@ -62,7 +60,7 @@ For back-to-back calls, stop the first recording and choose **New recording** as
 
 Sonafolio can capture a microphone and system audio. On Linux, system audio uses the default PulseAudio or PipeWire-Pulse monitor. The recording setup lets you choose **Microphone only**, **System audio**, **Chrome meeting tab**, **Teams desktop**, or another app when that source is supported. Check the source before recording because system audio can include notifications and other apps.
 
-With live captions enabled, the recording screen and companion show provisional labels when the local voice matcher is available. The microphone uses your configured name. On the meeting track, several short voice samples can support the same label. If no single voice covers at least 60% of a caption, you see the audio source. Check names after the meeting, especially with overlapping speech or a shared microphone.
+See [live speaker labels](#live-speaker-labels) to show provisional names next to captions. Review them after the meeting, especially if people spoke over each other or shared a microphone.
 
 Use the notepad while recording. Mark decisions, actions, questions, or bookmarks as they come up. The recording screen shows separate input levels. Select the microphone to mute or unmute it. A red microphone with a slash shows that Sonafolio has muted the input. Select the pause bars to pause, the triangle to resume, or the square to stop and save. On Windows and macOS, the notification area or menu bar keeps recording controls available when the main window is closed.
 
@@ -72,7 +70,7 @@ If you requested transcription and the model is unavailable, Sonafolio can start
 
 Choose **Capture shared presentation** and select the Zoom or Teams window that shows the shared content. On Linux, choose the window in the system picker when recording starts. In the preview, draw a rectangle around the presentation and confirm it. Use the pin control to keep a particular frame. If the window changes size, confirm the area again. Stop presentation capture when the presenter finishes sharing so you don’t capture the returning gallery view.
 
-On macOS open **Settings → Recording & presentations** to check screen recording, microphone and optional Accessibility access. Use **Show Sonafolio in Finder** and the **+** button in System Settings if the app is missing. Return to Sonafolio and reopen the picker. On macOS 27.3 or later, optional Teams speaker cues and mute reminders use per-app access. In **Privacy & Security → System & App Protection Override**, add Sonafolio with **+**, choose **Choose Apps**, select just the meeting app and choose **Ask First**. Approve the request when using the feature. Temporary access can expire. Slides alone require neither this override nor Full Disk Access.
+If the Mac picker cannot see a window, open **Recording & presentations** in Sonafolio Settings and check screen recording access. Use **Show Sonafolio in Finder** and add Sonafolio with **+** in System Settings if it is missing. Return to the app and reopen the picker. Slide capture requires screen access. Reserve the app protection override for [optional meeting cues](#mute-with-the-meeting).
 
 On Linux the system picker requires an XDG ScreenCast portal with window support, Python GI, GStreamer and PipeWire.
 
@@ -88,11 +86,15 @@ Open a completed notebook to read and correct the transcript. You can add or spl
 
 With automatic speaker detection enabled, Sonafolio analyzes retained speech tracks after transcription. This full pass can revise the provisional speaker groups. Automatic recaps wait for queued speaker analysis and slide text, then read the updated notebook. If a recognizer fails, the recap can use the remaining evidence. Select the languages you use in **Review this device's setup** and check the recommendations for live and final transcription.
 
-When you’re the only person listed on the microphone and the call has a separate meeting track, Sonafolio keeps the name you recorded with. If you shared the microphone, open **People** and run speaker detection on the microphone track. You can specify how many people spoke.
+### Review speaker names
 
-The transcript shows possible matches from saved voices. In a collection, Sonafolio checks the roster first. Outside a collection, only strong matches appear automatically. Use **Search all saved voices** in **People** to check other candidates. Confirm the name before using it in a recap.
+If you shared a microphone, open **People** and run speaker detection on that track. You can specify how many people spoke. Otherwise Sonafolio keeps your recording name on your separate microphone track.
 
-Use **Session details** to change the title or description. Use **People** to listen to a speaker sample and review proposed names. Choose **Remember this voice** to use a name in future meetings. [Speaker name checks](voice-qualification.md)
+Listen to the speaker sample in **People** before confirming a suggested name. In a collection, Sonafolio checks the roster first. Elsewhere, it shows strong matches from saved voices. Use **Search all saved voices** to see more candidates. Choose **Remember this voice** to make it available for future meetings. Review confirmed names before using them in a recap.
+
+### Organize the notebook
+
+Use **Session details** to edit the title or description.
 
 **Notebook moments** keeps decisions, actions, questions, and bookmarks alongside their source. Enter a date or a phrase such as “tomorrow” when you set an action’s deadline. Sonafolio interprets relative dates from the meeting date and shows the original wording. **Today → Your commitments** lists open actions assigned to you, including actions in meetings outside a collection. Turn on **Remind me about due commitments** on **Today** for a daily reminder while Sonafolio is open. In a recurring meeting’s Agenda details, **Open from earlier meetings** links to the original actions and questions.
 
@@ -120,7 +122,7 @@ Sonafolio can prepare a brief from a calendar event using related meetings and i
 
 **Meeting timeline** brings speech, slides, and marked moments together. You can also ask questions about a notebook or collection and write summaries.
 
-**Related passages** and **Ask library** can search the current local library. In **Search meetings**, use **Import a document…** to add a text PDF, Word document (.docx), PowerPoint presentation (.pptx), Markdown, or plain-text file. Search results open the matching page. Select up to six pages for a question, then enter it under **Ask about selected pages**. You can select pages across different searches and open the source page beside each answer. This uses the local assistant. Use **Save this search** to rerun the same words and filters. Search indexes and models stay on this computer. Collection access limits which recordings external MCP tools can read.
+**Related passages** and **Ask library** can search the current local library. In **Search meetings**, use **Import a document…** to add a text PDF, Word document (.docx), PowerPoint presentation (.pptx), Markdown, or plain-text file. Search results open the matching page. Select up to six pages for a question, then enter it under **Ask about selected pages**. You can select pages across different searches and open the source page beside each answer. This uses the local assistant. Use **Save this search** to run the same words and filters again. Search indexes and models stay on this computer.
 
 ### Earlier meetings and Drive files
 
@@ -154,21 +156,29 @@ Open a shared revision and use **Revision feedback** to leave a comment about th
 
 Concurrent edits appear as separate shared revisions. Open the revision you want to keep and choose **Make this version current**. Sonafolio preserves the earlier branches.
 
-On Linux, save a full backup ZIP and transfer it with the Drive website in your browser. Restore the ZIP in Sonafolio. The app does not directly link a Google Drive account. [Drive setup](https://sonafolio.acourtiol.com/#drive)
+On Linux, save a full backup ZIP, transfer it through Drive in your browser and choose **Restore backup** on the other computer.
 
 ## Meeting companion
 
 Starting a desktop recording opens **Meeting companion** by default. Keep browsing your notebooks or Agenda in the main window. Closing the companion leaves capture running. Reopen it from the recording bar or tray. Move the window beside your call and use **Hide content** when sharing your display. The companion stays above ordinary windows on Mac and Windows. On Mac, click the Sonafolio status icon for recording controls or choose **Meeting companion** to bring it forward over a fullscreen call. Use **Show content** to return to your notes after hiding them. In **Notes**, select text and use the formatting toolbar for emphasis, headings, lists and checklists. On narrow windows, hover over a tab icon to see its name.
 
-In desktop version 1.2, the microphone button stays beside Pause and Stop. With Sonafolio focused, use **Ctrl+Shift+M** on Windows and Linux or **Command+Shift+M** on Mac. The desktop app also accepts **Alt+A** on Windows and Linux or **Command+Shift+A** on Mac. Outside text fields, **Ctrl+D** or **Command+D** works too. These shortcuts affect only the recording microphone. Meeting audio continues.
+While the call is visible, use **Prep** to read the meeting brief, **Notes** to write and **Transcript** to follow the discussion. **Summary** refreshes while you view it. Open **Ask** for **Catch up (5 min)** and **Explain this (1 min)**. Select a timestamp in the answer to check the source.
 
-To mute the recording when you mute the call, enable **Settings → Recording & presentations → Mute with meeting**. On Mac, allow Accessibility access for Teams, Zoom or Webex. On Windows the meeting app must report its microphone state to Windows. In the updated Chrome companion, enable **Meeting cues → Microphone and presentation cues** for the selected tab. Detection can lag or miss a change if controls are hidden or ambiguous. Check for the crossed-out microphone before speaking privately. Unmute in Sonafolio to record your voice again.
+### Mute with the meeting
 
-Use **Notes**, **Prep**, **Transcript**, **Summary**, and **Ask** while the call is visible. The transcript and assistant run on your device. Summary catches up from captured speech and refreshes while you view it. Open a timestamp to see the source. Stop saves the meeting to your local library.
+The Sonafolio microphone button mutes your voice in the recording. Meeting audio continues. To have Sonafolio follow the meeting app's microphone state, enable **Mute with meeting** in **Settings**, under **Recording & presentations**.
 
-Choose **Settings → Recording & presentations → Live speaker labels** for the next recording. **Automatic** uses the local speaker runtime when there are at least eight available CPU threads and 8 GiB of available memory. **On** runs when the runtime is available. The transcript can show your configured name on the microphone track, match enrolled voices on the meeting track, or use labels such as **Person 1**. Short or ambiguous turns can stay unlabeled.
+- On macOS, allow Accessibility access for Teams, Zoom or Webex. On macOS 27.3 or later, go to **Privacy & Security**, then **System & App Protection Override** for per-app access. Add Sonafolio, choose **Choose Apps**, select the meeting app and choose **Ask First**. Approve the request when the feature needs it. Temporary access can expire.
+- On Windows, the meeting app must report its microphone state to Windows.
+- In the Chrome companion, enable **Microphone and presentation cues** under **Meeting cues** for the selected tab.
 
-In Chrome, the Sonafolio side panel is the companion for Google Meet, Teams web, and Zoom Web App. Connect the Chrome profile once, then start from the panel in each meeting. Closing the panel leaves an approved capture running. [Chrome companion setup](chrome-capture.md)
+A hidden or ambiguous meeting control can delay a mute update. Check that the Sonafolio microphone shows a slash before speaking privately. Unmute in Sonafolio to record your voice again.
+
+### Live speaker labels
+
+In **Settings**, open **Recording & presentations** and find **Live speaker labels**. **Automatic** uses the local speaker runtime when eight CPU threads and 8 GiB of memory are available. **On** uses it when installed. The microphone shows your configured name. The meeting track can show a saved voice name or a label such as **Person 1**. Short or ambiguous segments can show only the audio source.
+
+For the Chrome side panel, see [Chrome companion setup](chrome-capture.md).
 
 ## External tools
 
@@ -182,6 +192,8 @@ The local server uses standard input and output. A connected AI client may send 
 
 ## Updates and troubleshooting
 
-Open **Settings → Downloads → App updates** to check for a new Sonafolio release. On Windows and Apple silicon, turn on **Download updates automatically** to download signed updates while the app is idle. Save your work and choose **Restart and apply** when ready. Linux users install an updated package from the release page.
+For desktop updates, see [App updates](install.md#app-updates). In **Settings**, open **Downloads** to check progress or retry a model or runtime download. If a repair needs more space than the original estimate, review the new setup size before retrying.
 
-Open **Settings → Downloads** to check progress or retry a runtime or model download. For recording problems, open **Diagnostics** in Sonafolio and copy the latest error for a support request. Do not send recordings, calendar links, or access tokens with a report.
+If the transcript is empty, check both input meters and the audio test. With retained audio, try **Re-transcribe** after a compatible model is ready. If Sonafolio reports a missing audio track or invalid transcript history, the original transcript stays available for review. Restore the complete notebook from backup before trying again.
+
+For recording problems, open **Diagnostics** and copy the error along with the Sonafolio and OS versions. Remove meeting names, links, notes and credentials before reporting the issue. [Report an issue](https://github.com/acourtiol/sonafolio/issues/new)
