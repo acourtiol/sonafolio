@@ -40,9 +40,25 @@ if ($env:SONAFOLIO_VERIFY_GOOGLE_OAUTH -eq 'true') {
     if ($probe.ExitCode -ne 0) { throw 'Installed Google OAuth client validation failed.' }
 }
 if ($SmokeLaunch) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SonafolioMenuCheck {
+    [DllImport("user32.dll")] public static extern IntPtr GetMenu(IntPtr window);
+}
+'@
     $app = Start-Process -FilePath (Join-Path $current 'sonafolio-desktop.exe') -PassThru
     try {
         if ($app.WaitForExit(5000)) { throw "Installed Sonafolio exited during startup with $($app.ExitCode)." }
+        # GPUI DirectComposition can leave an attached Win32 menu strip blank.
+        # Windows uses a native popup from the application menu button instead.
+        $app.Refresh()
+        if ($app.MainWindowHandle -eq [IntPtr]::Zero) {
+            throw 'The main window did not appear.'
+        }
+        if ([SonafolioMenuCheck]::GetMenu($app.MainWindowHandle) -ne [IntPtr]::Zero) {
+            throw 'Unexpected permanent menu strip on Windows.'
+        }
     } finally {
         if (-not $app.HasExited) { Stop-Process -Id $app.Id -ErrorAction SilentlyContinue }
     }

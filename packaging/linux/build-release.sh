@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-rustc="$(rustup which --toolchain stable rustc)"
+rustc="$(rustup which --toolchain 1.101.0 rustc)"
 toolchain="$(cd "$(dirname "$rustc")/.." && pwd)"
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 mkdir -p "$cargo_home/registry"

@@ -31,9 +31,8 @@ sign_code() {
 staging=$(mktemp -d "$(dirname -- "$bundle")/.sonafolio-bundle.XXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
 app="$staging/Sonafolio.app"
-helpers="$app/Contents/Helpers"
 resources="$app/Contents/Resources"
-mkdir -p "$app/Contents/MacOS" "$helpers" "$resources"
+mkdir -p "$app/Contents/MacOS" "$resources"
 cp -- "$script_dir/Info.plist" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $release_version" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $release_version" "$app/Contents/Info.plist"
@@ -46,12 +45,16 @@ cp -- "$script_dir/../../LICENSE" "$app/Contents/Resources/LICENSE"
 cp -- "$script_dir/../../assets/Sonafolio.icns" "$resources/"
 cp -- "$script_dir/../../assets/fonts/LICENSE-DejaVu.txt" "$resources/"
 cp -- "$script_dir"/../../assets/brand/OFL-*.txt "$resources/"
-install -m 755 "$binary" "$app/Contents/MacOS/sonafolio-desktop"
+desktop="$app/Contents/MacOS/sonafolio-desktop"
+install -m 755 "$binary" "$desktop"
+# Keep the original Cargo binary for symbolication. Strip only local symbols
+# from the staged copy, before the final code signature is applied.
+/usr/bin/strip -x "$desktop"
 plutil -lint "$app/Contents/Info.plist"
 sign_code "$app"
 codesign --verify --deep --strict "$app"
 mv -n -- "$app" "$bundle"
-if [ -e "$app" ]; then
+if [ -e "$app" ] || [ ! -x "$bundle/Contents/MacOS/sonafolio-desktop" ] || [ -e "$bundle/Sonafolio.app" ]; then
     printf '%s\n' 'The bundle destination became occupied.' >&2
     exit 1
 fi
