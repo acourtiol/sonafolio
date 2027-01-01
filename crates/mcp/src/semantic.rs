@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 use sonafolio_assistant::{
     SummaryError,
-    embeddings::{Flavor, InputKind, Session},
+    embeddings::{InputKind, Session},
 };
 use sonafolio_notebook::{
     search::SearchSession,
@@ -128,11 +128,9 @@ pub(crate) fn search(
                         }
                     },
                 )?;
-                let flavor = flavor(config.model);
                 let mut session = Session::start(
                     &config.executable,
                     &config.weights,
-                    flavor,
                     config.model.dimensions(),
                     cancelled,
                 )
@@ -234,14 +232,6 @@ fn distinct_session_ids(hits: &[(Candidate, ScoredHit)]) -> Vec<String> {
     ids
 }
 
-fn flavor(model: EmbeddingModel) -> Flavor {
-    match model {
-        EmbeddingModel::Gemma => Flavor::EmbeddingGemma,
-        EmbeddingModel::Qwen3 => Flavor::Qwen3,
-        EmbeddingModel::BgeM3 => Flavor::BgeM3,
-    }
-}
-
 fn sanitize_embedding_error(error: SummaryError) -> String {
     match error {
         SummaryError::Cancelled => "request cancelled".into(),
@@ -318,7 +308,7 @@ mod tests {
             executable: directory.path().join("missing-llama-server"),
             weights: directory.path().join("missing-model.gguf"),
             cache_root: cache_root.clone(),
-            model: EmbeddingModel::Gemma,
+            model: EmbeddingModel::Qwen3,
         };
         let cancelled = AtomicBool::new(false);
 
@@ -356,7 +346,7 @@ mod tests {
         fs::write(&session_path, b"session").unwrap();
         let projection = candidate(session_path.clone());
         let chunks = semantic_search::chunks(&projection.search);
-        let model = EmbeddingModel::Gemma;
+        let model = EmbeddingModel::Qwen3;
         let expected_method = format!(
             "llama-retrieval-v1-{}-{}-{}",
             model.component_id(),

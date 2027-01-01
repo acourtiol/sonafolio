@@ -307,27 +307,43 @@ impl LibraryIndex {
             ..IndexCoverage::default()
         };
         let mut present = BTreeSet::new();
-        let mut ids = BTreeMap::<String, usize>::new();
+        let mut listed = BTreeMap::<&str, usize>::new();
         for listing in listings {
-            *ids.entry(listing.id.clone()).or_default() += 1;
+            *listed.entry(&listing.id).or_default() += 1;
         }
-        let duplicates = ids
-            .into_iter()
-            .filter_map(|(id, count)| (count > 1).then_some(id))
-            .collect::<BTreeSet<_>>();
         for listing in listings {
             if cancelled.load(Ordering::Relaxed) {
                 coverage.cancelled = true;
                 break;
             }
-            if duplicates.contains(&listing.id) {
+            if listed[listing.id.as_str()] > 1 {
                 coverage.failed += 1;
                 continue;
             }
-            let validated = validate_listing(&self.root, listing);
-            let Ok(path) = validated else {
-                coverage.failed += 1;
-                continue;
+            let path = match listing_directory(&self.root, listing) {
+                Ok(path) => path,
+                Err(error) => {
+                    if retryable_read(&error)
+                        && self.has_cached_session(&listing.id, &path_hash(&listing.path), None)?
+                    {
+                        present.insert(listing.id.clone());
+                    }
+                    coverage.failed += 1;
+                    continue;
+                }
+            };
+            let folder = path_hash(&path);
+            let version = match validate_listing_files(&path, &listing.id) {
+                Ok(version) => version,
+                Err(error) => {
+                    if (retryable_read(&error) || error.kind() == ErrorKind::NotFound)
+                        && self.has_cached_session(&listing.id, &folder, None)?
+                    {
+                        present.insert(listing.id.clone());
+                    }
+                    coverage.failed += 1;
+                    continue;
+                }
             };
             let before = quick_source_stamp(&path);
             let cached = before.as_ref().ok().and_then(|stamp| {
@@ -340,9 +356,7 @@ impl LibraryIndex {
                     .optional()
                     .ok()
                     .flatten()
-                    .map(|(stored, stored_path)| {
-                        stored == *stamp && stored_path == path_hash(&path)
-                    })
+                    .map(|(stored, stored_path)| stored == *stamp && stored_path == folder)
             });
             if cached == Some(true) {
                 self.freshness
@@ -378,11 +392,18 @@ impl LibraryIndex {
                     present.insert(listing.id.clone());
                     coverage.indexed += 1;
                 }
-                Err(_) => coverage.failed += 1,
+                Err(error) => {
+                    if error.kind() != ErrorKind::PermissionDenied
+                        && self.has_cached_session(&listing.id, &folder, Some(&version))?
+                    {
+                        present.insert(listing.id.clone());
+                    }
+                    coverage.failed += 1;
+                }
             }
         }
         if !coverage.cancelled {
-            self.prune(&present)?;
+            self.prune(&present, &listed)?;
         }
         Ok(coverage)
     }
@@ -1142,22 +1163,71 @@ impl LibraryIndex {
         transaction.commit().map_err(sql_error)
     }
 
-    fn prune(&mut self, present: &BTreeSet<String>) -> io::Result<()> {
+    // Retain a failed refresh only for the same folder and, when readable,
+    // the same active version. Reads independently check freshness.
+    fn has_cached_session(
+        &self,
+        id: &str,
+        folder: &str,
+        version: Option<&str>,
+    ) -> io::Result<bool> {
+        self.connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND path_hash=?2
+             AND (?3 IS NULL OR active_version=?3))",
+                params![id, folder, version],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)
+    }
+
+    fn prune(
+        &mut self,
+        present: &BTreeSet<String>,
+        listed: &BTreeMap<&str, usize>,
+    ) -> io::Result<()> {
         let mut statement = self
             .connection
-            .prepare("SELECT id FROM sessions")
+            .prepare("SELECT id, path_hash, active_version FROM sessions")
             .map_err(sql_error)?;
         let rows = statement
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
             .map_err(sql_error)?;
-        let mut remove = Vec::new();
+        let mut remove = BTreeSet::new();
+        let mut omitted = BTreeMap::new();
         for row in rows {
-            let id = row.map_err(sql_error)?;
+            let (id, folder, version) = row.map_err(sql_error)?;
             if !present.contains(&id) {
-                remove.push(id);
+                if !listed.contains_key(id.as_str()) {
+                    omitted.insert(folder, (id.clone(), version));
+                }
+                remove.insert(id);
             }
         }
         drop(statement);
+        // Discovery skips interrupted JSON writes. Only inspect omitted folders
+        // that match a cached path. Never rescue a rejected or moved listing.
+        if !omitted.is_empty()
+            && let Ok(entries) = fs::read_dir(self.root.join("sessions"))
+        {
+            for entry in entries.flatten() {
+                if let Some((id, version)) = omitted.get(&path_hash(&entry.path()))
+                    && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                    && can_retain_omitted(&entry.path(), id, version)
+                {
+                    remove.remove(id);
+                }
+            }
+        }
+        if remove.is_empty() {
+            return Ok(());
+        }
         let transaction = self.connection.transaction().map_err(sql_error)?;
         for id in remove {
             transaction
@@ -1947,6 +2017,12 @@ fn quick_stamp_files(files: &mut [PathBuf]) -> io::Result<String> {
 }
 
 fn validate_listing(root: &Path, listing: &NotebookListing) -> io::Result<PathBuf> {
+    let path = listing_directory(root, listing)?;
+    validate_listing_files(&path, &listing.id)?;
+    Ok(path)
+}
+
+fn listing_directory(root: &Path, listing: &NotebookListing) -> io::Result<PathBuf> {
     let sessions = root.join("sessions").canonicalize()?;
     let metadata = fs::symlink_metadata(&listing.path)?;
     if !metadata.file_type().is_dir() {
@@ -1963,6 +2039,39 @@ fn validate_listing(root: &Path, listing: &NotebookListing) -> io::Result<PathBu
     if name.is_empty() || name.starts_with('.') || listing.id.is_empty() {
         return Err(invalid_data("Invalid notebook identity."));
     }
+    Ok(path)
+}
+
+fn can_retain_omitted(folder: &Path, id: &str, version: &str) -> bool {
+    // A save may finish between discovery and pruning. In that case the
+    // canonical files must still describe the cached meeting and version.
+    match validate_listing_files(folder, id) {
+        Ok(current) if current != version => return false,
+        Err(error) => return retryable_read(&error),
+        Ok(_) => {}
+    }
+    match fs::read(folder.join("meta.json")) {
+        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+            .map_or_else(|error| error.is_eof(), |meta| meta.is_object()),
+        Err(error) => error.kind() == ErrorKind::NotFound || retryable_read(&error),
+    }
+}
+
+fn retryable_read(error: &io::Error) -> bool {
+    // Sharing and lock violations during a Windows save are transient.
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(32 | 33)) {
+        return true;
+    }
+    // A partial session.json can be observed while a notebook is being saved.
+    error.get_ref().is_some_and(|e| e.is::<serde_json::Error>())
+        || matches!(
+            error.kind(),
+            ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::UnexpectedEof
+        )
+}
+
+fn validate_listing_files(path: &Path, id: &str) -> io::Result<String> {
     let session_file = path.join("session.json");
     reject_symlink(&session_file)?;
     reject_symlink(&path.join("meta.json"))?;
@@ -1970,6 +2079,9 @@ fn validate_listing(root: &Path, listing: &NotebookListing) -> io::Result<PathBu
     reject_symlink(&path.join("notebook/notebook.json"))?;
     let session: serde_json::Value = serde_json::from_slice(&fs::read(session_file)?)
         .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
+    if session.get("id").and_then(serde_json::Value::as_str) != Some(id) {
+        return Err(invalid_data("Notebook identity changed while indexing."));
+    }
     let version = session
         .get("activeVersion")
         .and_then(serde_json::Value::as_str)
@@ -1978,7 +2090,7 @@ fn validate_listing(root: &Path, listing: &NotebookListing) -> io::Result<PathBu
         return Err(invalid_data("Invalid active transcript version."));
     }
     let version_dir = if version == "v1" {
-        path.clone()
+        path.to_owned()
     } else {
         reject_symlink(&path.join("versions"))?;
         let version_dir = path.join("versions").join(version);
@@ -1989,7 +2101,7 @@ fn validate_listing(root: &Path, listing: &NotebookListing) -> io::Result<PathBu
         reject_symlink(&version_dir.join(source))?;
     }
     reject_symlink(&path.join("notebook/slides"))?;
-    if let Ok(annotations) = Notebook::read_annotations(&path) {
+    if let Ok(annotations) = Notebook::read_annotations(path) {
         for slide in annotations.slides {
             if slide.file_name.is_empty() || Path::new(&slide.file_name).components().count() != 1 {
                 return Err(invalid_data("Invalid slide image path."));
@@ -1997,7 +2109,7 @@ fn validate_listing(root: &Path, listing: &NotebookListing) -> io::Result<PathBu
             reject_symlink(&path.join("notebook/slides").join(slide.file_name))?;
         }
     }
-    Ok(path)
+    Ok(version.to_owned())
 }
 
 fn reject_symlink(path: &Path) -> io::Result<()> {
@@ -3159,6 +3271,85 @@ mod tests {
         );
         assert_eq!(migrated.counts().unwrap().0, 0);
         assert_eq!(listings.len(), 1);
+    }
+
+    #[test]
+    fn temporary_read_failure_keeps_vectors_but_never_serves_a_stale_meeting() {
+        let directory = tempfile::tempdir().unwrap();
+        let session = meeting(directory.path(), "one", "one", "Budget", None, "");
+        let (mut index, listings) = open_index(directory.path());
+        let key = EmbeddingKey {
+            scope: DerivedKey {
+                session_id: "one",
+                version: "v1",
+                recipe: "test",
+            },
+            dimensions: 2,
+        };
+        let vector = ("a".repeat(64), vec![0.25, 0.75]);
+        index
+            .put_passage_vectors(key, std::slice::from_ref(&vector))
+            .unwrap();
+        let path = session.join("session.json");
+        let original = fs::read(&path).unwrap();
+        assert!(
+            !index
+                .ranked("budget", &listings, false, 10)
+                .unwrap()
+                .is_empty()
+        );
+        fs::write(&path, b"{").unwrap();
+        let cancel = AtomicBool::new(false);
+        assert_eq!(index.reconcile(&listings, &cancel).unwrap().failed, 1);
+        assert_eq!(index.counts().unwrap().0, 1);
+        assert!(index.source_state(&listings[0]).unwrap().is_none());
+        assert!(
+            index
+                .ranked("budget", &listings, false, 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(index.projected_session(&listings[0]).unwrap().is_none());
+        assert_eq!(index.passage_vectors(key).unwrap()[&vector.0], vector.1);
+        let rediscovered = Notebook::discover(directory.path()).unwrap();
+        assert!(rediscovered.is_empty());
+        index.reconcile(&rediscovered, &cancel).unwrap();
+        assert_eq!(index.passage_vectors(key).unwrap()[&vector.0], vector.1);
+        fs::write(&path, original).unwrap();
+        // The metadata write can finish after discovery but before pruning.
+        index.reconcile(&rediscovered, &cancel).unwrap();
+        assert_eq!(index.passage_vectors(key).unwrap()[&vector.0], vector.1);
+        assert_eq!(index.reconcile(&listings, &cancel).unwrap().indexed, 1);
+        assert!(index.source_state(&listings[0]).unwrap().is_some());
+        assert!(
+            !index
+                .ranked("budget", &listings, false, 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(index.passage_vectors(key).unwrap()[&vector.0], vector.1);
+        fs::remove_dir_all(session).unwrap();
+        index.reconcile(&[], &cancel).unwrap();
+        assert!(index.passage_vectors(key).unwrap().is_empty());
+    }
+
+    #[test]
+    fn failed_replacement_at_a_different_path_does_not_retain_old_content() {
+        let directory = tempfile::tempdir().unwrap();
+        let session = meeting(directory.path(), "one", "one", "Budget", None, "");
+        let (mut index, mut listings) = open_index(directory.path());
+        let moved = session.with_file_name("other");
+        fs::rename(&session, &moved).unwrap();
+        fs::write(moved.join("session.json"), b"{").unwrap();
+        listings[0].path = moved;
+        assert_eq!(
+            index
+                .reconcile(&listings, &AtomicBool::new(false))
+                .unwrap()
+                .failed,
+            1
+        );
+        assert_eq!(index.counts().unwrap().0, 0);
     }
 
     #[test]
