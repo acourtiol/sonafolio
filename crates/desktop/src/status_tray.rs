@@ -273,8 +273,8 @@ mod native {
     pub fn drain_menu_actions(phase: Option<Phase>, muted: Option<bool>) -> Vec<TrayAction> {
         let mut actions = Vec::new();
         while let Ok(event) = MenuEvent::receiver().try_recv() {
-            if let Some(index) = super::native_menu_index(event.id().as_ref()) {
-                actions.push(TrayAction::Native(index));
+            if let Some(action) = super::native_menu_action(event.id().as_ref()) {
+                actions.push(action);
                 continue;
             }
             let action = match event.id().as_ref() {
@@ -400,8 +400,9 @@ fn action_allowed(action: TrayAction, phase: Option<Phase>) -> bool {
 }
 
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
-fn native_menu_index(id: &str) -> Option<usize> {
-    id.strip_prefix("sonafolio.native.")?.parse().ok()
+fn native_menu_action(id: &str) -> Option<TrayAction> {
+    let index = id.strip_prefix("sonafolio.native.")?.parse().ok()?;
+    Some(TrayAction::Native(index))
 }
 
 #[cfg(test)]
@@ -448,10 +449,16 @@ mod tests {
 
     #[test]
     fn native_menu_events_decode_only_stable_menu_ids() {
-        assert_eq!(native_menu_index("sonafolio.native.0"), Some(0));
-        assert_eq!(native_menu_index("sonafolio.native.27"), Some(27));
-        assert_eq!(native_menu_index("sonafolio.native.-1"), None);
-        assert_eq!(native_menu_index("sonafolio.tray.quit"), None);
-        assert_eq!(native_menu_index("sonafolio.native.invalid"), None);
+        assert_eq!(
+            native_menu_action("sonafolio.native.0"),
+            Some(TrayAction::Native(0))
+        );
+        assert_eq!(
+            native_menu_action("sonafolio.native.27"),
+            Some(TrayAction::Native(27))
+        );
+        assert_eq!(native_menu_action("sonafolio.native.-1"), None);
+        assert_eq!(native_menu_action("sonafolio.tray.quit"), None);
+        assert_eq!(native_menu_action("sonafolio.native.invalid"), None);
     }
 }
