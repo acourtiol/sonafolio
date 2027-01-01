@@ -21,6 +21,7 @@ pub mod speaker_hints;
 pub mod transcript_import;
 mod trash;
 pub mod vocabulary;
+mod word_timing;
 pub use annotations::{
     MomentKind, NotebookAnnotations, NotebookDraft, NotebookMoment, NotebookSlide,
     action_owner_key, personal_action_owner,
@@ -53,6 +54,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 pub use trash::trash_session;
+pub use word_timing::{TimedLine, TimedWord, build_timed_lines};
 
 /// The local library used when the user has not selected a recording folder.
 pub fn default_library(home: &Path) -> PathBuf {

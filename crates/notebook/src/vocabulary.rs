@@ -113,6 +113,232 @@ pub fn local_vocabulary() -> MatterVocabulary {
         .unwrap_or_default()
 }
 
+/// Terms used only to help transcription, excluding words already covered by an
+/// exact correction. These terms may inform review suggestions but never mutate text.
+pub fn prompt_terms_for_session(session: &Path, ids: &[String]) -> Vec<String> {
+    let global = local_vocabulary();
+    let scoped = session_library(session)
+        .map(|library| collections(library, ids))
+        .unwrap_or_default();
+    let mut terms = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for vocabulary in std::iter::once(&global).chain(scoped.iter().map(|matter| &matter.vocabulary))
+    {
+        let corrected: std::collections::BTreeSet<_> = vocabulary
+            .corrections
+            .values()
+            .map(|value| fold_word(value))
+            .collect();
+        for term in vocabulary.terms.iter().chain(&vocabulary.preferred_terms) {
+            let folded = fold_word(term);
+            if !folded.is_empty() && !corrected.contains(&folded) && seen.insert(folded) {
+                terms.push(term.clone());
+            }
+        }
+    }
+    terms
+}
+
+/// Find one close, unambiguous prompt-term spelling in a line. Common words,
+/// short tokens, and terms that are themselves common words are excluded.
+/// The returned range identifies the original token for explicit user review.
+pub fn prompt_term_suggestion(
+    line: &str,
+    terms: &[String],
+) -> Option<(std::ops::Range<usize>, String)> {
+    let mut best: Option<(std::ops::Range<usize>, String, usize)> = None;
+    let mut ambiguous = false;
+    for (start, token) in line
+        .char_indices()
+        .filter(|(index, c)| {
+            c.is_alphanumeric()
+                && (*index == 0
+                    || !line[..*index].chars().next_back().is_some_and(|previous| {
+                        previous.is_alphanumeric() || is_combining_mark(previous)
+                    }))
+        })
+        .filter_map(|(start, _)| {
+            let end = line[start..]
+                .char_indices()
+                .take_while(|(_, c)| c.is_alphanumeric() || is_combining_mark(*c))
+                .last()
+                .map(|(offset, c)| start + offset + c.len_utf8())?;
+            Some((start..end, &line[start..end]))
+        })
+    {
+        if token.chars().count() < 5 || is_common_word(token) {
+            continue;
+        }
+        let heard = token.to_lowercase();
+        let mut token_best: Option<(&str, usize)> = None;
+        let mut token_ambiguous = false;
+        for term in terms {
+            let candidate = term.trim();
+            if candidate.split_whitespace().count() != 1
+                || candidate.chars().count() < 5
+                || is_common_word(candidate)
+                || candidate.eq_ignore_ascii_case(token)
+            {
+                continue;
+            }
+            let target = candidate.to_lowercase();
+            let distance = char_distance(&heard, &target);
+            let max_chars = heard.chars().count().max(target.chars().count());
+            let allowed = if max_chars >= 9 { 2 } else { 1 };
+            if distance == 0 || distance > allowed || distance * 5 > max_chars {
+                continue;
+            }
+            match token_best {
+                None => token_best = Some((candidate, distance)),
+                Some((_, current)) if distance < current => {
+                    token_best = Some((candidate, distance));
+                    token_ambiguous = false;
+                }
+                Some((_, current)) if distance == current => token_ambiguous = true,
+                _ => {}
+            }
+        }
+        let Some((candidate, distance)) = token_best else {
+            continue;
+        };
+        if token_ambiguous {
+            ambiguous = true;
+            continue;
+        }
+        match &best {
+            None => best = Some((start, candidate.to_owned(), distance)),
+            Some((_, _, current)) if distance < *current => {
+                best = Some((start, candidate.to_owned(), distance));
+                ambiguous = false;
+            }
+            Some((_, _, current)) if distance == *current => ambiguous = true,
+            _ => {}
+        }
+    }
+    if ambiguous {
+        None
+    } else {
+        best.map(|(range, candidate, _)| (range, candidate))
+    }
+}
+
+fn fold_word(value: &str) -> String {
+    value
+        .nfd()
+        .filter(|character| !is_combining_mark(*character))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn is_common_word(word: &str) -> bool {
+    const COMMON: &[&str] = &[
+        "alors",
+        "avec",
+        "besoin",
+        "bonjour",
+        "cette",
+        "chose",
+        "comme",
+        "comprendre",
+        "dans",
+        "demande",
+        "deux",
+        "donc",
+        "elle",
+        "elles",
+        "encore",
+        "entre",
+        "équipe",
+        "est",
+        "être",
+        "fait",
+        "faire",
+        "ici",
+        "leur",
+        "livraison",
+        "maintenant",
+        "mais",
+        "merci",
+        "minutes",
+        "moins",
+        "nous",
+        "parce",
+        "parler",
+        "partie",
+        "personne",
+        "peut",
+        "plus",
+        "pour",
+        "prochaine",
+        "projet",
+        "question",
+        "quand",
+        "quel",
+        "quelle",
+        "qui",
+        "quoi",
+        "réunion",
+        "savoir",
+        "semaine",
+        "sans",
+        "sous",
+        "tout",
+        "tous",
+        "toute",
+        "toujours",
+        "vraiment",
+        "vouloir",
+        "vous",
+        "the",
+        "there",
+        "this",
+        "that",
+        "with",
+        "from",
+        "have",
+        "will",
+        "would",
+        "could",
+        "should",
+        "please",
+        "thanks",
+        "thank",
+        "hello",
+        "meeting",
+        "today",
+        "about",
+        "after",
+        "before",
+        "their",
+        "where",
+        "customer",
+        "people",
+        "system",
+        "product",
+        "service",
+        "project",
+        "working",
+        "business",
+        "company",
+    ];
+    COMMON.iter().any(|common| fold_word(word) == *common)
+}
+
+fn char_distance(left: &str, right: &str) -> usize {
+    let right: Vec<_> = right.chars().collect();
+    let mut previous: Vec<usize> = (0..=right.len()).collect();
+    for (row, left_char) in left.chars().enumerate() {
+        let mut current = vec![row + 1; right.len() + 1];
+        for (column, right_char) in right.iter().enumerate() {
+            current[column + 1] = (previous[column + 1] + 1)
+                .min(current[column] + 1)
+                .min(previous[column] + usize::from(left_char != *right_char));
+        }
+        previous = current;
+    }
+    previous[right.len()]
+}
+
 #[derive(Default)]
 pub struct Corrections(Vec<(Regex, String)>);
 
@@ -243,6 +469,39 @@ fn word_character(character: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_term_suggestions_are_close_explicit_and_unambiguous() {
+        let terms = vec!["Sonafolio".into(), "Cohere".into()];
+        assert_eq!(
+            prompt_term_suggestion("Nous utilisons Sonafolio", &terms),
+            None
+        );
+        assert_eq!(
+            prompt_term_suggestion("Nous utilisons Sonafolioo", &terms),
+            Some((15..25, "Sonafolio".into()))
+        );
+        assert_eq!(prompt_term_suggestion("Le service Cohere", &terms), None);
+    }
+
+    #[test]
+    fn prompt_suggestions_skip_common_words_and_ambiguous_near_misses() {
+        let terms = vec!["Merci".into(), "Merca".into()];
+        assert_eq!(prompt_term_suggestion("Merci beaucoup", &terms), None);
+        assert_eq!(
+            prompt_term_suggestion("Project updates", &["Projects".into()]),
+            None
+        );
+        let ambiguous = vec!["Cohere".into(), "Cohara".into()];
+        assert_eq!(prompt_term_suggestion("Cohare arrive", &ambiguous), None);
+    }
+
+    #[test]
+    fn prompt_suggestions_can_recover_an_accent_without_changing_text() {
+        let terms = vec!["Québec".into()];
+        let suggestion = prompt_term_suggestion("Quebec", &terms);
+        assert_eq!(suggestion, Some((0..6, "Québec".into())));
+    }
 
     #[test]
     fn rules_match_accented_whole_terms_and_later_collections_take_precedence() {
