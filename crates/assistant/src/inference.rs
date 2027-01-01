@@ -50,12 +50,16 @@ pub(super) enum Progress<'a> {
 
 pub(super) struct Job {
     pub(super) runtime: SummaryRuntime,
+    server: Option<inference_server::ServerSession>,
+    generation_fallback_used: bool,
 }
 
 impl Job {
     pub(super) fn new(runtime: &SummaryRuntime) -> Self {
         Self {
             runtime: runtime.clone(),
+            server: None,
+            generation_fallback_used: false,
         }
     }
 
@@ -67,14 +71,32 @@ impl Job {
         mut progress: impl FnMut(Progress<'_>),
     ) -> Result<InferenceOutput, SummaryError> {
         loop {
-            let result = run_observed(
-                &self.runtime,
-                prompt,
-                cancelled,
-                started,
-                |text| progress(Progress::Preview(text)),
-                None,
-            );
+            let result = if self
+                .runtime
+                .executable
+                .file_stem()
+                .is_some_and(|stem| stem.eq_ignore_ascii_case("llama-server"))
+            {
+                inference_server::run(
+                    &self.runtime,
+                    prompt,
+                    cancelled,
+                    started,
+                    |text| progress(Progress::Preview(text)),
+                    None,
+                    &mut self.server,
+                )
+            } else {
+                self.server.take();
+                run_observed(
+                    &self.runtime,
+                    prompt,
+                    cancelled,
+                    started,
+                    |text| progress(Progress::Preview(text)),
+                    None,
+                )
+            };
             if matches!(
                 result,
                 Err(SummaryError::Startup(_)
@@ -84,14 +106,20 @@ impl Job {
                 crate::litert::record_failure(self.runtime.expected_backend);
             }
             // Once a request has run, subsequent prompts in the job keep its engine.
-            if !matches!(result, Err(SummaryError::Startup(_))) {
-                self.runtime.startup_fallbacks.clear();
+            let startup_failure = matches!(&result, Err(SummaryError::Startup(_)));
+            let generation_failure = matches!(&result, Err(SummaryError::Generation(_)));
+            let retry_generation = generation_failure && !self.generation_fallback_used;
+            if self.generation_fallback_used || (!startup_failure && !retry_generation) {
                 return result;
             }
             let Some(fallback) = self.runtime.startup_fallbacks.pop_front() else {
                 return result;
             };
             crate::check(cancelled, started, self.runtime.job_timeout)?;
+            self.server.take();
+            if generation_failure {
+                self.generation_fallback_used = true;
+            }
             self.runtime.executable = fallback.executable;
             self.runtime.gpu_layers = fallback.gpu_layers;
             self.runtime.expected_backend = fallback.expected_backend;
@@ -117,7 +145,16 @@ pub(super) fn run_observed(
         .file_stem()
         .is_some_and(|stem| stem.eq_ignore_ascii_case("llama-server"))
     {
-        return inference_server::run(runtime, prompt, cancelled, started, on_preview, observation);
+        let mut server = None;
+        return inference_server::run(
+            runtime,
+            prompt,
+            cancelled,
+            started,
+            on_preview,
+            observation,
+            &mut server,
+        );
     }
     crate::check(cancelled, started, runtime.job_timeout)?;
     if let Some(backend) = runtime
@@ -552,7 +589,7 @@ done
 exit 1
 "#,
         );
-        let mut alternate = SummaryRuntime::new(fallback);
+        let mut alternate = SummaryRuntime::new(&fallback);
         alternate.gpu_layers = Some(0);
         let runtime = SummaryRuntime::new(primary).with_startup_fallback(alternate);
         let mut job = Job::new(&runtime);
@@ -576,15 +613,43 @@ exit 1
 
     #[cfg(unix)]
     #[test]
-    fn a_failed_generation_with_output_never_switches_engines() {
+    fn a_generation_failure_retries_once_on_the_next_engine() {
         let fixture = tempfile::tempdir().unwrap();
         let primary = executable(
             fixture.path(),
             "llama-cli",
-            "printf 'ANSWER\nFirst clause\n'\nexit 1\n",
+            r#"count_file="$(dirname "$0")/primary-count"
+count=$(cat "$count_file" 2>/dev/null || echo 0)
+count=$((count + 1))
+echo "$count" > "$count_file"
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-o" ]; then
+        if [ "$count" -eq 1 ]; then
+            printf 'Primary complete\n' > "$2"
+            exit 0
+        fi
+        printf 'Partial output that must not leak\n' > "$2"
+        exit 1
+    fi
+    shift
+done
+exit 1
+"#,
         );
-        let fallback = fixture.path().join("other-llama");
-        let mut alternate = SummaryRuntime::new(fallback);
+        let fallback = executable(
+            fixture.path(),
+            "other-llama",
+            r#"while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-o" ]; then
+        printf 'Generated on fallback\n' > "$2"
+        exit 0
+    fi
+    shift
+done
+exit 1
+"#,
+        );
+        let mut alternate = SummaryRuntime::new(&fallback);
         alternate.gpu_layers = Some(0);
         let runtime = SummaryRuntime::new(&primary).with_startup_fallback(alternate);
         let mut job = Job::new(&runtime);
@@ -595,11 +660,64 @@ exit 1
             }),
             ..synthetic_prompt(fixture.path())
         };
+        let mut switches = 0;
+        let first = job
+            .run(prompt, &AtomicBool::new(false), Instant::now(), |_| {})
+            .unwrap();
+        assert_eq!(first.transcript, "Primary complete");
         let result = job.run(prompt, &AtomicBool::new(false), Instant::now(), |event| {
-            assert!(!matches!(event, Progress::SwitchingEngine));
+            if matches!(event, Progress::SwitchingEngine) {
+                switches += 1;
+            }
         });
+        let result = result.unwrap();
+        assert_eq!(result.transcript, "Generated on fallback");
+        assert!(
+            !result
+                .transcript
+                .contains("Partial output that must not leak")
+        );
+        assert_eq!(job.runtime.executable, fallback);
+        assert_eq!(switches, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn generation_recovery_does_not_chain_through_another_engine() {
+        let fixture = tempfile::tempdir().unwrap();
+        let primary = executable(
+            fixture.path(),
+            "llama-cli",
+            "echo 'primary failure' >&2\nexit 1\n",
+        );
+        let first = executable(
+            fixture.path(),
+            "first-fallback",
+            "echo 'fallback failure' >&2\nexit 1\n",
+        );
+        let second = executable(
+            fixture.path(),
+            "second-fallback",
+            "while [ \"$#\" -gt 0 ]; do if [ \"$1\" = '-o' ]; then echo unexpected > \"$2\"; exit 0; fi; shift; done\n",
+        );
+        let runtime = SummaryRuntime::new(primary)
+            .with_startup_fallback(SummaryRuntime::new(first.clone()))
+            .with_startup_fallback(SummaryRuntime::new(second));
+        let mut job = Job::new(&runtime);
+        let mut switches = 0;
+        let result = job.run(
+            synthetic_prompt(fixture.path()),
+            &AtomicBool::new(false),
+            Instant::now(),
+            |event| {
+                if matches!(event, Progress::SwitchingEngine) {
+                    switches += 1;
+                }
+            },
+        );
         assert!(matches!(result, Err(SummaryError::Generation(_))));
-        assert_eq!(job.runtime.executable, primary);
+        assert_eq!(job.runtime.executable, first);
+        assert_eq!(switches, 1);
     }
 
     #[test]

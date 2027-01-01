@@ -170,18 +170,11 @@ pub fn measure_search_with_cpu_reference(
     })?;
     let started = Instant::now();
     let mut session = if backend == Compute::Cpu {
-        embeddings::Session::start(
-            executable,
-            model,
-            choice.into(),
-            choice.dimensions(),
-            cancelled,
-        )?
+        embeddings::Session::start(executable, model, choice.dimensions(), cancelled)?
     } else {
         embeddings::Session::start_with_gpu_offload(
             executable,
             model,
-            choice.into(),
             choice.dimensions(),
             backend,
             cancelled,

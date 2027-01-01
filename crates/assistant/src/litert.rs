@@ -67,7 +67,6 @@ fn profile(name: &str, target: &str) -> Option<Profile<'static>> {
             file: "model.q4nx",
             backend: match name {
                 "amd-12b" => "fastflowlm-12b",
-                "amd-e4b" => "fastflowlm-e4b",
                 _ => "fastflowlm-e2b",
             },
             targets,
@@ -86,7 +85,7 @@ pub(super) fn capacity(backend: &str) -> Option<u32> {
     match backend {
         "litert-intel" | "litert-qualcomm" => Some(4096),
         "litert-apple" | "litert-nvidia" | "litert-intel-12b" | "fastflowlm-e2b"
-        | "fastflowlm-e4b" | "fastflowlm-12b" => Some(32768),
+        | "fastflowlm-12b" => Some(32768),
         _ => None,
     }
 }
@@ -461,7 +460,6 @@ printf '%s\n' '[1] Elena deploys Friday.' '<!-- SONAFOLIO_SUMMARY_COMPLETE -->' 
             ("intel-ptl-12b", "windows-x86_64"),
             ("intel-lnl-12b", "windows-x86_64"),
             ("amd-e2b", "linux-x86_64"),
-            ("amd-e4b", "windows-x86_64"),
             ("amd-12b", "linux-x86_64"),
             ("amd-12b", "windows-x86_64"),
             ("qualcomm", "windows-aarch64"),
@@ -482,6 +480,7 @@ printf '%s\n' '[1] Elena deploys Friday.' '<!-- SONAFOLIO_SUMMARY_COMPLETE -->' 
             assert!(profile(key, "linux-aarch64").is_none());
         }
         assert!(profile("../apple", "macos-aarch64").is_none());
+        assert!(profile("amd-e4b", "windows-x86_64").is_none());
         assert!(profile("qualcomm", "windows-x86_64").is_none());
         assert!(profile("intel-ptl", "windows-aarch64").is_none());
     }

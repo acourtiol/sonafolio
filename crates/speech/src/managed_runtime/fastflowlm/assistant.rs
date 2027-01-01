@@ -121,7 +121,7 @@ pub fn generate(req: Request<'_>, cancel: &AtomicBool, deadline: Instant) -> io:
         .and_then(Path::parent)
         .filter(|d| d.is_absolute())
         .ok_or_else(|| io::Error::other("Missing model folder."))?;
-    let m = ["amd-e2b", "amd-e4b", "amd-12b"]
+    let m = ["amd-e2b", "amd-12b"]
         .into_iter()
         .filter_map(model)
         .find(|m| dir.join("models").join(m.repository).join("model.q4nx") == req.weights)
@@ -195,7 +195,7 @@ mod tests {
     use super::*;
     #[test]
     fn catalog_has_complete_pinned_models() {
-        for name in ["amd-e2b", "amd-e4b", "amd-12b"] {
+        for name in ["amd-e2b", "amd-12b"] {
             let m = model(name).unwrap();
             assert_eq!(m.revision.len(), 40);
             assert!(m.bytes() > m.weights().0);

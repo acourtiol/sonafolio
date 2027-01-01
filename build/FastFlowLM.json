@@ -41,48 +41,6 @@
       }
     ]
   },
-  "amd-e4b": {
-    "tag": "gemma4-it:e4b",
-    "repository": "Gemma4-E4B-IT-NPU2",
-    "revision": "cb9ae3fffd7259fd11c2c61898fedbd02ddf0e39",
-    "files": [
-      {
-        "file": "audio_weight.q4nx",
-        "size": 956326424,
-        "sha256": "944fbd6cca496801437df8f98ed4c592f6a3b9b1d097d95b0723b218d4e27c47"
-      },
-      {
-        "file": "chat_template.jinja",
-        "size": 18454,
-        "sha256": "b02ebf04e5bbb72884be2fbed43366b1175c2344ca197375a7633689a5d63602"
-      },
-      {
-        "file": "config.json",
-        "size": 7229,
-        "sha256": "9e84a00cc8fa482d0e38cac95785d1cef244bcc5294e39a05d61a872e6719770"
-      },
-      {
-        "file": "model.q4nx",
-        "size": 7142621252,
-        "sha256": "356d155beeee7f8a6008163957963e3df609bbb1c2d6b9c18ba1859906aab924"
-      },
-      {
-        "file": "tokenizer.json",
-        "size": 32156428,
-        "sha256": "91d9cf86906f78e197021fda88214d448e5c120665d0243a8e776e046986c6bc"
-      },
-      {
-        "file": "tokenizer_config.json",
-        "size": 2138,
-        "sha256": "e592c513cc86edf9962b9a4072f034c20f3c1facfbb2f1c60de8391774c4786e"
-      },
-      {
-        "file": "vision_weight.q4nx",
-        "size": 956326592,
-        "sha256": "9b943744723fb611adb54c2d4e74f3c0ccaf763d8cec0f2156903c91a5dc1d65"
-      }
-    ]
-  },
   "amd-12b": {
     "tag": "gemma4-it:12b",
     "repository": "Gemma4-12B-IT-NPU2",

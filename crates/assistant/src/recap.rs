@@ -1,7 +1,7 @@
 use super::{
     COMPLETE, GenerationContext, MAX_CONTEXT, SummaryError, SummaryPhase, SummaryProgress,
-    SummaryRuntime, check, evidence::format_stamp, inference, input_budget, language_instruction,
-    run_complete_checked, sha256_file, timestamp_now, writing,
+    SummaryRuntime, check, coverage_marker, coverage_markers, evidence::format_stamp, inference,
+    input_budget, language_instruction, run_complete_checked, sha256_file, timestamp_now, writing,
 };
 use sha2::{Digest, Sha256};
 use sonafolio_notebook::{Notebook, NotebookAnnotations, NotebookDraft};
@@ -136,7 +136,7 @@ pub(super) fn generate_and_append_inner(
             ),
     );
     let language = format!("{language}{spelling}");
-    let evidence = prepare(
+    let mut evidence = prepare(
         book,
         &annotations,
         &language,
@@ -166,16 +166,55 @@ pub(super) fn generate_and_append_inner(
         cancel: &cancel,
         started,
         progress: &mut generation_progress,
-        incomplete_message: "The model could not finish a recap with valid source times. No revision was saved.",
+        incomplete_message: "The local model could not finish a recap with complete source coverage and valid timestamps. No revision was saved.",
     };
-    let result = run_complete_checked(
-        &mut generation,
-        &evidence.prompt,
-        context,
-        output_tokens,
-        false,
-        |text| evidence.has_valid_times(text),
-    )?;
+    let (result, resolved) = if evidence.excerpted && evidence.total > 0 {
+        (generation.progress)(SummaryProgress::Phase(SummaryPhase::ReadingTranscript));
+        // Reserve time for a labelled excerpt even if the full writer fails.
+        // Clone only the bounded excerpt, never the entire meeting.
+        let lines = std::mem::take(&mut evidence.all_lines);
+        let mut complete = evidence.clone();
+        complete.all_lines = lines;
+        let deadline = generation.job.runtime.job_timeout;
+        generation.job.runtime.job_timeout = deadline - deadline / 5;
+        let attempt = map_reduce_evidence(
+            &mut generation,
+            &mut complete,
+            &language,
+            context,
+            request.template,
+            request.previous_structure,
+        )
+        .and_then(|()| {
+            let citations = complete.number_sources();
+            if citations.is_empty() {
+                return Err(SummaryError::Generation(
+                    "Working notes lost their source times.".into(),
+                ));
+            }
+            write_evidence(
+                &mut generation,
+                &complete,
+                &citations,
+                context,
+                output_tokens,
+            )
+        });
+        generation.job.runtime.job_timeout = deadline;
+        check(&cancel, started, deadline)?;
+        match attempt {
+            Ok(output) => {
+                evidence = complete;
+                output
+            }
+            Err(SummaryError::Generation(_) | SummaryError::Deadline) => {
+                write_evidence(&mut generation, &evidence, &[], context, output_tokens)?
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        write_evidence(&mut generation, &evidence, &[], context, output_tokens)?
+    };
     check(&cancel, started, runtime.job_timeout)?;
     let mut extra: std::collections::BTreeMap<String, serde_json::Value> = Default::default();
     extra.insert(
@@ -207,7 +246,7 @@ pub(super) fn generate_and_append_inner(
         ),
         model: inference::model_file(request.model_path),
         backend: result.backend.into(),
-        text: result.transcript,
+        text: super::strip_coverage_line(&resolved),
         included: evidence.included,
         total: evidence.total,
         excerpted: evidence.excerpted,
@@ -227,8 +266,39 @@ pub(super) fn generate_and_append_inner(
     Ok(draft)
 }
 
+fn write_evidence<F>(
+    generation: &mut GenerationContext<'_, F>,
+    evidence: &Evidence,
+    citations: &[String],
+    context: usize,
+    output_tokens: usize,
+) -> Result<(inference::InferenceOutput, String), SummaryError>
+where
+    F: FnMut(SummaryProgress<'_>),
+{
+    (generation.progress)(SummaryProgress::Phase(SummaryPhase::Generating));
+    let result = run_complete_checked(
+        generation,
+        &evidence.prompt,
+        context,
+        output_tokens,
+        false,
+        |text| {
+            resolve_sources(text, citations)
+                .is_some_and(|resolved| evidence.has_valid_times(&resolved))
+        },
+    )?;
+    let resolved = resolve_sources(&result.transcript, citations)
+        .ok_or_else(|| SummaryError::Generation(generation.incomplete_message.into()))?;
+    Ok::<_, SummaryError>((result, resolved))
+}
+
+#[derive(Clone)]
 struct Evidence {
     prompt: String,
+    prefix: String,
+    all_lines: Vec<String>,
+    notes_excerpted: bool,
     included: usize,
     total: usize,
     excerpted: bool,
@@ -236,7 +306,100 @@ struct Evidence {
     require_time: bool,
 }
 
+fn is_timestamp(label: &str) -> bool {
+    label
+        .as_bytes()
+        .windows(3)
+        .any(|part| part[0].is_ascii_digit() && part[1] == b':' && part[2].is_ascii_digit())
+}
+
+// Never offer the final writer a time invented by an intermediate pass.
+// A matching timestamp from another block does not support this block.
+fn grounded_notes(notes: &str, block: &str, source: &std::collections::HashSet<&str>) -> String {
+    let mut result = String::with_capacity(notes.len());
+    let mut parts = notes.split('[');
+    result.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        if let Some((label, rest)) = part.split_once(']')
+            && is_timestamp(label)
+            && (!source.contains(label) || !block.contains(&format!("[{label}]")))
+        {
+            result.push_str(rest);
+        } else {
+            result.push('[');
+            result.push_str(part);
+        }
+    }
+    result
+}
+
+// A local writer can transpose digits when copying long timestamps.
+// Restore times from the evidence and reject invented references.
+fn resolve_sources(text: &str, citations: &[String]) -> Option<String> {
+    if citations.is_empty() {
+        return Some(text.to_owned());
+    }
+    let mut result = String::with_capacity(text.len());
+    let mut parts = text.split('[');
+    result.push_str(parts.next()?);
+    for part in parts {
+        if let Some(id) = part.strip_prefix('S')
+            && id.starts_with(|c: char| c.is_ascii_digit())
+        {
+            let (group, rest) = part.split_once(']')?;
+            for (position, token) in group.split(',').enumerate() {
+                let number = token.trim().strip_prefix('S')?;
+                let index = number.parse::<usize>().ok()?.checked_sub(1)?;
+                let stamp = citations.get(index)?;
+                if position > 0 {
+                    result.push(' ');
+                }
+                result.push_str(&format!("[{stamp}]"));
+            }
+            result.push_str(rest);
+        } else {
+            if part
+                .split_once(']')
+                .is_some_and(|(label, _)| is_timestamp(label))
+            {
+                return None;
+            }
+            result.push('[');
+            result.push_str(part);
+        }
+    }
+    Some(result)
+}
+
 impl Evidence {
+    fn number_sources(&mut self) -> Vec<String> {
+        if self.times.is_empty() {
+            return Vec::new();
+        }
+        let mut citations = Vec::new();
+        let mut indexed = std::collections::HashMap::new();
+        let allowed: std::collections::HashSet<_> = self.times.iter().map(String::as_str).collect();
+        let mut parts = self.prompt.split('[');
+        let mut prompt = parts.next().unwrap_or_default().to_owned();
+        for part in parts {
+            if let Some((label, rest)) = part.split_once(']')
+                && allowed.contains(label)
+            {
+                let id = indexed.entry(label).or_insert_with(|| {
+                    citations.push(label.to_owned());
+                    citations.len()
+                });
+                prompt.push_str(&format!("[S{id}]{rest}"));
+            } else {
+                prompt.push('[');
+                prompt.push_str(part);
+            }
+        }
+        self.prompt = prompt.replacen("[HH:MM:SS]", "[S<number>]", 1);
+        self.prompt.push_str(&format!("\nWrite at most 12 concise points. Copy an exact source ID such as [S1] from the evidence after each point. Never generate clock times. Use only IDs present in the evidence. Finish with this exact final line: {COMPLETE}"));
+        citations
+    }
+
     fn has_valid_times(&self, text: &str) -> bool {
         let mut found = false;
         let valid = text
@@ -244,12 +407,7 @@ impl Evidence {
             .skip(1)
             .filter_map(|s| s.split_once(']'))
             .all(|(label, _)| {
-                let parts: Vec<_> = label.split(':').collect();
-                if parts.len() != 3
-                    || !parts
-                        .iter()
-                        .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-                {
+                if !is_timestamp(label) {
                     return true;
                 }
                 found = true;
@@ -278,7 +436,7 @@ fn prepare(
     };
     let template_instruction = template.instruction();
     let prefix = format!(
-        "{}\n{}\n{language}\nWrite the finished recap as Markdown.{template_instruction}{structure} Finish with this exact final line: {COMPLETE}\n\nMy notes\n",
+        "{}\n{}\n{language}\nWrite the finished recap as Markdown in at most 350 words.{template_instruction}{structure} Finish with this exact final line: {COMPLETE}\n\nMy notes\n",
         writing::RECAP,
         writing::STYLE
     );
@@ -330,7 +488,8 @@ fn prepare(
     let budget = input_budget(context, output_tokens)
         .saturating_sub(prefix.len() + evidence_heading.len() + coverage.len());
     let note_limit = if lines.is_empty() { budget } else { budget / 2 };
-    let mut excerpted = notes.len() > note_limit;
+    let notes_excerpted = notes.len() > note_limit;
+    let mut excerpted = notes_excerpted;
     let notes = if excerpted {
         let half = note_limit.saturating_sub(7) / 2;
         format!("{}\n[…]\n{}", truncate(&notes, half), suffix(&notes, half))
@@ -400,14 +559,163 @@ fn prepare(
         .collect::<Vec<_>>()
         .join("\n");
     let coverage = if excerpted { coverage } else { "" };
+    let prefix = format!("{prefix}{notes}{evidence_heading}{coverage}");
     Ok(Evidence {
-        prompt: format!("{prefix}{notes}{evidence_heading}{coverage}{body}"),
+        prompt: format!("{prefix}{body}"),
+        prefix,
+        notes_excerpted,
         included: selected.len(),
         total,
         excerpted,
         times: selected.iter().map(|&i| lines[i].2.clone()).collect(),
         require_time: notes.is_empty() && !selected.is_empty(),
+        all_lines: lines.into_iter().map(|(line, _, _)| line).collect(),
     })
+}
+
+fn map_reduce_evidence<F>(
+    generation: &mut GenerationContext<'_, F>,
+    evidence: &mut Evidence,
+    language: &str,
+    context: usize,
+    template: RecapTemplate,
+    previous_structure: &[String],
+) -> Result<(), SummaryError>
+where
+    F: FnMut(SummaryProgress<'_>),
+{
+    const MAP_OUTPUT: usize = 600;
+    let max_rows = (context / 128).clamp(32, 128);
+    const MAX_DEPTH: usize = 4;
+    let template_instruction = template.instruction();
+    let structure = if template != RecapTemplate::Default || previous_structure.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Reuse relevant headings from this prior recap structure without copying its content: {}",
+            serde_json::to_string(previous_structure).map_err(std::io::Error::other)?
+        )
+    };
+    let map_prefix = format!(
+        "{}\n{language}\nWrite up to 90 words of chronological working notes for this block, without headings or commentary. Prioritize decisions, actions and owners, dates, amounts, proposals, corrections, risks and unresolved questions. Keep exact bracketed source timestamps for decisions and actions. Never invent or round a time. If there is no substantive information, say so in one short sentence. Ignore internal block identifiers.{template_instruction}{structure}\nFinish with this exact final line: {COMPLETE}\n\nComplete source block:\n",
+        writing::EXTRACT
+    );
+    let map_budget = input_budget(context, MAP_OUTPUT).saturating_sub(map_prefix.len());
+    if map_budget < 256 {
+        return Err(SummaryError::Generation(
+            "The local model context is too small for complete recap notes.".into(),
+        ));
+    }
+    let source_times: Vec<_> = evidence
+        .all_lines
+        .iter()
+        .filter_map(|line| Some(line.strip_prefix('[')?.split_once(']')?.0.to_owned()))
+        .collect();
+    let valid_times = source_times.iter().map(String::as_str).collect();
+    let mut records = Vec::new();
+    for line in evidence.all_lines.drain(..) {
+        if line.len() < map_budget {
+            records.push(line);
+        } else {
+            let prefix_end = line.find(" · ").map_or(0, |index| index + 3);
+            let prefix = &line[..prefix_end];
+            for part in super::split_chars(
+                &line[prefix_end..],
+                map_budget.saturating_sub(prefix.len() + 1),
+            ) {
+                records.push(format!("{prefix}{part}"));
+            }
+        }
+    }
+    if records.is_empty() {
+        return Err(SummaryError::Invalid(
+            "There is no transcript evidence to summarize.".into(),
+        ));
+    }
+    let final_budget =
+        input_budget(context, (context / 4).min(1600)).saturating_sub(evidence.prefix.len() + 320);
+    let mut depth = 0;
+    while {
+        let content = records.iter().map(|line| line.len() + 1).sum::<usize>();
+        let markers = coverage_markers(&records.join("\n"));
+        let marker_line = if markers.is_empty() {
+            0
+        } else {
+            markers.iter().map(|marker| marker.len() + 1).sum::<usize>() + 96
+        };
+        content.saturating_add(marker_line) > final_budget
+    } {
+        if depth >= MAX_DEPTH {
+            return Err(SummaryError::Generation(
+                "The complete transcript notes exceed this local model's context limit. Choose a model with a larger context window.".into(),
+            ));
+        }
+        (generation.progress)(SummaryProgress::Phase(if depth == 0 {
+            SummaryPhase::ReadingTranscript
+        } else {
+            SummaryPhase::CombiningNotes
+        }));
+        let chunks = super::group_records_bounded(&records, map_budget, max_rows);
+        let mut mapped = Vec::with_capacity(chunks.len());
+        for (index, chunk) in chunks.into_iter().enumerate() {
+            check(
+                generation.cancel.as_ref(),
+                generation.started,
+                generation.job.runtime.job_timeout,
+            )?;
+            let existing = coverage_markers(&chunk);
+            let marked = if existing.is_empty() {
+                format!("{}\n{chunk}", coverage_marker(index))
+            } else {
+                chunk
+            };
+            let expected = if existing.is_empty() {
+                coverage_markers(&marked)
+            } else {
+                existing
+            };
+            let notes = run_complete_checked(
+                generation,
+                &format!("{map_prefix}{marked}"),
+                context,
+                MAP_OUTPUT,
+                false,
+                |_| true,
+            )?
+            .transcript;
+            let notes = grounded_notes(&notes, &marked, &valid_times);
+            let notes = format!("{}\n{notes}", expected.join(" "));
+            if notes.len() > map_budget {
+                return Err(SummaryError::Generation(
+                    "A local recap working note exceeded its safe context budget.".into(),
+                ));
+            }
+            mapped.push(notes);
+        }
+        records = mapped;
+        depth += 1;
+    }
+    let mut prompt = std::mem::take(&mut evidence.prefix);
+    if !evidence.notes_excerpted
+        && let Some(prefix) = prompt.strip_suffix("Sources are excerpted across the meeting.\n")
+    {
+        prompt.truncate(prefix.len());
+    }
+    prompt.push_str(&records.join("\n"));
+    evidence.prompt = prompt;
+    evidence.included = evidence.total;
+    evidence.excerpted = evidence.notes_excerpted;
+    let surviving: std::collections::HashSet<_> = records
+        .iter()
+        .flat_map(|record| record.split('[').skip(1))
+        .filter_map(|part| part.split_once(']').map(|(time, _)| time))
+        .collect();
+    evidence.times = source_times
+        .into_iter()
+        .filter(|time| surviving.contains(time.as_str()))
+        .collect();
+    evidence.require_time &= !evidence.times.is_empty();
+    Ok(())
 }
 
 fn truncate(text: &str, bytes: usize) -> &str {
@@ -469,6 +777,136 @@ mod tests {
                 .contains("[00:01:39] Slide text · Livraison confirmée")
         );
         assert!(evidence.prompt.len() <= (4096 * 4 / 5 - 1024) * 2);
+    }
+
+    #[test]
+    fn numbered_sources_restore_only_supplied_timestamps() {
+        let times = ["00:04:17".to_string(), "00:20:08".to_string()];
+        assert_eq!(
+            resolve_sources("Oui [S2]. Non [S1].", &times).unwrap(),
+            "Oui [00:20:08]. Non [00:04:17]."
+        );
+        assert_eq!(
+            resolve_sources("[S1, S2]", &times).unwrap(),
+            "[00:04:17] [00:20:08]"
+        );
+        for bad in [
+            "[S0]",
+            "[S3]",
+            "[S1, S3]",
+            "[00:04:17]",
+            "[S1",
+            "[00:01-00:03]",
+            "[12:34]",
+            "[00:01:02, 00:59:59]",
+        ] {
+            assert!(resolve_sources(bad, &times).is_none());
+        }
+    }
+
+    #[test]
+    fn intermediate_notes_keep_only_times_from_the_current_source_block() {
+        let times = ["00:00:01", "00:00:03"].into_iter().collect();
+        assert_eq!(
+            grounded_notes(
+                "[note] [00:00:01] [00:00:02] [00:00:03] fin",
+                "[00:00:01] oui [00:00:02]",
+                &times
+            ),
+            "[note] [00:00:01]   fin"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn long_recap_maps_all_932_rows_and_keeps_french_output_sources() {
+        exercise_long_recap(false, false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn incomplete_working_notes_fall_back_to_a_labelled_excerpt() {
+        exercise_long_recap(true, false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invented_final_citation_falls_back_to_the_labelled_excerpt() {
+        exercise_long_recap(false, true);
+    }
+
+    #[cfg(unix)]
+    fn exercise_long_recap(fail_map: bool, fail_final: bool) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let session = tempfile::tempdir().unwrap();
+        fs::write(session.path().join("session.json"), r#"{"schemaVersion":4,"id":"long-fr","activeVersion":"v1","language":"French","endedAtUtc":"2026-12-01T10:00:20Z"}"#).unwrap();
+        let rows = (0..932).map(|index| serde_json::json!({"seq":index+1,"kind":"segment","source":"Local","startMs":index*30_000,"endMs":index*30_000+900,"text":format!("Décision {index}: préparer la livraison et confirmer le budget.")}).to_string()).collect::<Vec<_>>().join("\n");
+        fs::write(session.path().join("transcript.jsonl"), rows).unwrap();
+        let notebook = Notebook::open(session.path()).unwrap();
+        let script = session.path().join("fixture-engine");
+        let body = concat!(
+            "#!/bin/sh\nset -eu\n",
+            "while [ \"$#\" -gt 0 ]; do case \"$1\" in -f) input=$2; shift ;; -o) output=$2; shift ;; esac; shift; done\n",
+            "if grep -q '^Complete source block:' \"$input\"; then grep -c 'Speech ·' \"$input\" >> \"$(dirname \"$0\")/mapped-rows\"; echo 'Décision et action à confirmer [00:00:00].' > \"$output\"; else grep -q 'Write headings and all content in French' \"$input\"; grep -o 'SONAFOLIO-BLOCK-[0-9][0-9][0-9][0-9]' \"$input\" | sort -u | wc -l > \"$(dirname \"$0\")/final-blocks\"; echo '## Compte rendu' > \"$output\"; if grep -q 'Copy an exact source ID' \"$input\"; then echo 'La décision est confirmée [S1].'; else echo 'La décision est confirmée [00:00:00].'; fi >> \"$output\"; fi\n",
+            "echo '<!-- SONAFOLIO_SUMMARY_COMPLETE -->' >> \"$output\"\n"
+        );
+        let body = if fail_map {
+            body.replace(
+                "then grep -c",
+                "then echo incomplete > \"$output\"; exit 0; grep -c",
+            )
+        } else if fail_final {
+            body.replace("[S1]", "[S999]")
+        } else {
+            body.to_owned()
+        };
+        fs::write(&script, body).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let model = session.path().join("model.gguf");
+        fs::write(&model, "fixture").unwrap();
+        let draft = generate_and_append(
+            DraftRequest {
+                session_dir: session.path(),
+                notebook: &notebook,
+                requested_language: None,
+                model_path: &model,
+                model_sha256: None,
+                model_context: 8192,
+                template: RecapTemplate::Default,
+                previous_structure: &[],
+            },
+            &SummaryRuntime::new(script),
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap();
+        if fail_map || fail_final {
+            assert!(draft.excerpted);
+            assert!(draft.included > 0 && draft.included < draft.total);
+            assert_eq!(draft.total, 932);
+            return;
+        }
+        let mapped_rows = fs::read_to_string(session.path().join("mapped-rows"))
+            .unwrap()
+            .lines()
+            .map(|count| count.parse::<usize>().unwrap())
+            .sum::<usize>();
+        assert_eq!(mapped_rows, 932);
+        assert_eq!(draft.included, 932);
+        assert_eq!(draft.total, 932);
+        assert!(!draft.excerpted);
+        assert!(
+            fs::read_to_string(session.path().join("final-blocks"))
+                .unwrap()
+                .trim()
+                .parse::<usize>()
+                .unwrap()
+                > 1
+        );
+        assert!(draft.text.starts_with("## Compte rendu"));
+        assert!(draft.text.contains("[00:00:00]"));
+        assert!(!draft.text.contains("SONAFOLIO-BLOCK"));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use sonafolio_assistant::{
     SummaryRuntime,
     calibration::{self, Task},
-    embeddings::{self, Flavor, InputKind},
+    embeddings::{self, InputKind},
 };
 use sonafolio_speech::{
     catalog::{AssistantModel, EmbeddingModel},
@@ -47,13 +47,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "assistant" => {
             let choice = match key {
                 "qwen4b" => AssistantModel::Qwen4B,
-                "gemmae4b" => AssistantModel::GemmaE4B,
-                "qwen35" => AssistantModel::Qwen35,
                 "gemma12b" => AssistantModel::Gemma12B,
                 _ => {
-                    return Err(
-                        "Unknown assistant MODEL_KEY (qwen4b|gemmae4b|qwen35|gemma12b)".into(),
-                    );
+                    return Err("Unknown assistant MODEL_KEY (qwen4b|gemma12b)".into());
                 }
             };
             calibration::verify_model(&runtime, &model, choice.sha256(), &cancelled)?;
@@ -79,10 +75,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "embedding" => {
             let choice = match key {
-                "gemma" => EmbeddingModel::Gemma,
                 "qwen3" => EmbeddingModel::Qwen3,
-                "bgem3" => EmbeddingModel::BgeM3,
-                _ => return Err("Unknown embedding MODEL_KEY (gemma|qwen3|bgem3)".into()),
+                _ => return Err("Unknown embedding MODEL_KEY (qwen3)".into()),
             };
             let row = calibration::measure_search_on_backend(
                 &executable,
@@ -117,18 +111,11 @@ fn embedding_retrieval(
     cancelled: &AtomicBool,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let mut session = if backend == Compute::Cpu {
-        embeddings::Session::start(
-            executable,
-            model,
-            Flavor::from(choice),
-            choice.dimensions(),
-            cancelled,
-        )?
+        embeddings::Session::start(executable, model, choice.dimensions(), cancelled)?
     } else {
         embeddings::Session::start_with_gpu_offload(
             executable,
             model,
-            Flavor::from(choice),
             choice.dimensions(),
             backend,
             cancelled,
@@ -146,17 +133,100 @@ fn embedding_retrieval(
         "Idriss will send the Atlas quote on June 16. The rollout has no assigned owner.",
         "The proposed Atlas budget is 18,000 euros, and approval is still pending.",
     ];
-    let passage_vectors = session.embed(InputKind::Passage, &passages, cancelled)?;
-    if passage_vectors.len() != passages.len() {
-        return Err("The embedding model returned an incomplete passage batch.".into());
-    }
     let cases = [
         ("What date did the team confirm for the Atlas pilot?", 0),
         ("Quelle date Idriss enverra-t-il le devis ?", 1),
         ("Le budget proposé de l'Atlas est-il approuvé ?", 2),
     ];
+    let mut result = score_retrieval(&mut session, &passages, &cases, cancelled)?;
+    // Similar projects, recurring dates and revised decisions exercise French meeting search.
+    let french = [
+        (
+            "Pour Atlas, la mise en production passe du 12 au 19 juin.",
+            "Quand Atlas sera-t-il déployé ?",
+        ),
+        (
+            "La mise en production de Boréal reste fixée au 12 juin.",
+            "Quelle date de déploiement est maintenue pour Boréal ?",
+        ),
+        (
+            "Mélanie transmettra le devis Atlas au service achats lundi.",
+            "Qui envoie le chiffrage Atlas aux acheteurs ?",
+        ),
+        (
+            "Idriss demandera vendredi un devis pour Boréal.",
+            "Qui doit demander le prix de Boréal ?",
+        ),
+        (
+            "Les achats refusent le surcoût de huit mille euros pour Atlas.",
+            "Quelle dépense supplémentaire a été rejetée sur Atlas ?",
+        ),
+        (
+            "La direction valide une enveloppe de dix-huit mille euros pour Boréal.",
+            "Quel budget a été accepté pour Boréal ?",
+        ),
+        (
+            "Sur Atlas, le responsable de la migration reste à désigner.",
+            "A-t-on nommé quelqu’un pour piloter la migration Atlas ?",
+        ),
+        (
+            "Élodie prendra en charge la migration de Boréal après les congés.",
+            "À qui confie-t-on le transfert de Boréal ?",
+        ),
+        (
+            "Les essais Atlas sont suspendus en attendant les accès au VPN.",
+            "Qu’est-ce qui bloque les tests Atlas ?",
+        ),
+        (
+            "L’équipe réseau a rétabli les accès au VPN pour Boréal.",
+            "Pour quel projet la connexion au réseau privé fonctionne-t-elle de nouveau ?",
+        ),
+        (
+            "Le comité sécurité exige le chiffrement des sauvegardes avant le lancement.",
+            "Quelle condition de sécurité concerne les copies de secours ?",
+        ),
+        (
+            "Le comité juridique attend la signature de l’avenant avant tout lancement.",
+            "Quel document manque encore aux juristes ?",
+        ),
+        (
+            "Le prochain atelier avec les utilisateurs aura lieu à Lyon mardi matin.",
+            "Où les utilisateurs se retrouvent-ils pour la prochaine séance ?",
+        ),
+        (
+            "L’atelier technique de mardi est remplacé par une visioconférence jeudi.",
+            "À quand est reportée la réunion des techniciens ?",
+        ),
+        (
+            "Après le pilote, le support de nuit sera assuré par l’équipe de Montréal.",
+            "Qui répondra aux incidents nocturnes après l’expérimentation ?",
+        ),
+    ];
+    let passages = french.map(|(passage, _)| passage);
+    let cases = french
+        .iter()
+        .enumerate()
+        .map(|(i, (_, query))| (*query, i))
+        .collect::<Vec<_>>();
+    result["frenchMeetings"] = score_retrieval(&mut session, &passages, &cases, cancelled)?;
+    Ok(result)
+}
+
+fn score_retrieval(
+    session: &mut embeddings::Session,
+    passages: &[&str],
+    cases: &[(&str, usize)],
+    cancelled: &AtomicBool,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let mut passage_vectors = Vec::with_capacity(passages.len());
+    for batch in passages.chunks(8) {
+        passage_vectors.extend(session.embed(InputKind::Passage, batch, cancelled)?);
+    }
+    if passage_vectors.len() != passages.len() {
+        return Err("The embedding model returned an incomplete passage batch.".into());
+    }
     let mut results = Vec::new();
-    for (query, expected) in cases {
+    for &(query, expected) in cases {
         let query_vectors = session.embed(InputKind::Query, &[query], cancelled)?;
         let query_vector = query_vectors
             .first()

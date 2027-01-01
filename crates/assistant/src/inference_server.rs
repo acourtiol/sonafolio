@@ -8,7 +8,7 @@ use std::{
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
     net::TcpListener,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -24,28 +24,64 @@ pub(super) fn run(
     started: Instant,
     mut on_preview: impl FnMut(&str),
     mut observation: Option<&mut Observation>,
+    session: &mut Option<ServerSession>,
+) -> Result<InferenceOutput, SummaryError> {
+    let result = run_request(
+        runtime,
+        prompt,
+        cancelled,
+        started,
+        &mut on_preview,
+        &mut observation,
+        session,
+    );
+    if matches!(
+        &result,
+        Err(SummaryError::Cancelled | SummaryError::Deadline)
+    ) {
+        session.take();
+    }
+    result
+}
+
+fn run_request(
+    runtime: &SummaryRuntime,
+    prompt: super::Prompt<'_>,
+    cancelled: &AtomicBool,
+    started: Instant,
+    on_preview: &mut impl FnMut(&str),
+    observation: &mut Option<&mut Observation>,
+    session: &mut Option<ServerSession>,
 ) -> Result<InferenceOutput, SummaryError> {
     crate::check(cancelled, started, runtime.job_timeout)?;
     let attempt_started = Instant::now();
-    let dir = tempfile::tempdir()?;
-    let key = format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    );
-    let key_path = dir.path().join("api-key.txt");
-    let headers_path = dir.path().join("headers.txt");
-    let request_path = dir.path().join("request.json");
-    let stream_path = dir.path().join("stream.sse");
-    let status_path = dir.path().join("http-status.txt");
-    let stderr_path = dir.path().join("server-stderr.txt");
-    write_private(&key_path, key.as_bytes())?;
-    write_private(
-        &headers_path,
-        format!("Content-Type: application/json\nAuthorization: Bearer {key}\n").as_bytes(),
-    )?;
-    let port = reserve_loopback_port()?;
-    let origin = format!("http://127.0.0.1:{port}");
+    let reusable = match session.as_mut() {
+        Some(server) if server.matches(runtime, prompt) => {
+            server.server.child.try_wait()?.is_none()
+        }
+        _ => false,
+    };
+    if !reusable {
+        // Release the old weights before allocating a replacement on the same device.
+        drop(session.take());
+        *session = Some(ServerSession::start(
+            runtime,
+            prompt,
+            cancelled,
+            started,
+            attempt_started,
+            observation.as_deref_mut(),
+        )?);
+    } else if let Some(observation) = observation.as_deref_mut() {
+        observation.loaded(attempt_started);
+    }
+    let server = session.as_mut().expect("server session was started above");
+    server.ensure_alive()?;
+    let request_dir = tempfile::tempdir()?;
+    let headers_path = &server.headers_path;
+    let request_path = request_dir.path().join("request.json");
+    let stream_path = request_dir.path().join("stream.sse");
+    let status_path = request_dir.path().join("http-status.txt");
     let request = chat_request(&prompt);
     write_private(
         &request_path,
@@ -53,83 +89,6 @@ pub(super) fn run(
             SummaryError::Generation(format!("Could not prepare the local model request: {e}"))
         })?,
     )?;
-
-    let mut server_command = Command::new(&runtime.executable);
-    server_command
-        .arg("-m")
-        .arg(prompt.model)
-        .arg("-c")
-        .arg(prompt.context.to_string())
-        .arg("--host")
-        .arg("127.0.0.1")
-        .arg("--port")
-        .arg(port.to_string())
-        .arg("--api-key-file")
-        .arg(&key_path)
-        .args([
-            "--offline",
-            "--no-ui",
-            "-lv",
-            "4",
-            "--parallel",
-            "1",
-            "--reasoning",
-            "off",
-            "--cors-origins",
-        ])
-        .arg(&origin)
-        .args([
-            "--cors-methods",
-            "POST",
-            "--cors-headers",
-            "Authorization,Content-Type",
-            "--no-cors-credentials",
-        ])
-        .env_remove("LLAMA_ARG_SERVER_BASE")
-        .env_remove("LLAMA_API_KEY")
-        .env_remove("HTTP_PROXY")
-        .env_remove("HTTPS_PROXY")
-        .env_remove("ALL_PROXY")
-        .env_remove("http_proxy")
-        .env_remove("https_proxy")
-        .env_remove("all_proxy")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(File::create(&stderr_path)?));
-    if runtime.expected_backend == Some("hexagon") {
-        server_command.args(["--device", "HTP0"]);
-    }
-    if let Some(layers) = runtime.gpu_layers {
-        server_command.arg("-ngl").arg(layers.to_string());
-    }
-    prepare_command(&mut server_command);
-    let mut server = ChildGuard::spawn(server_command).map_err(startup_error)?;
-    #[cfg(windows)]
-    let _server_job = attach_job(&server.child);
-
-    loop {
-        check_limits(cancelled, started, attempt_started, runtime)?;
-        if let Some(observation) = observation.as_deref_mut() {
-            observation.memory(&server.child);
-        }
-        if server.ready_or_exited(port, &stderr_path)? {
-            if let Some(observation) = observation.as_deref_mut() {
-                observation.loaded(attempt_started);
-            }
-            break;
-        }
-        std::thread::sleep(POLL);
-    }
-
-    if let Some(expected) = runtime.expected_backend {
-        let diagnostic = read_tail(&stderr_path, 64 * 1024).unwrap_or_default();
-        let observed = observed_backend(runtime, &diagnostic);
-        if observed != expected {
-            return Err(SummaryError::Startup(format!(
-                "The local model server reported {observed} instead of the selected {expected} backend."
-            )));
-        }
-    }
 
     let mut curl_command = Command::new(curl_path()?);
     curl_command
@@ -161,7 +120,7 @@ pub(super) fn run(
         .arg(&stream_path)
         .arg("--write-out")
         .arg("%{http_code}")
-        .arg(format!("{origin}/v1/chat/completions"))
+        .arg(format!("{}/v1/chat/completions", server.origin))
         .env_remove("HTTP_PROXY")
         .env_remove("HTTPS_PROXY")
         .env_remove("ALL_PROXY")
@@ -182,7 +141,7 @@ pub(super) fn run(
     let status = loop {
         check_limits(cancelled, started, attempt_started, runtime)?;
         if let Some(observation) = observation.as_deref_mut() {
-            observation.memory(&server.child);
+            observation.memory(&server.server.child);
         }
         if let Some(status) = curl.child.try_wait()? {
             break status;
@@ -231,15 +190,13 @@ pub(super) fn run(
         ));
     }
 
-    // Stop the server before reading its diagnostic tail; it is scoped to this request only.
-    server.stop();
-    let diagnostic = read_tail(&stderr_path, 64 * 1024).unwrap_or_default();
+    let diagnostic = read_tail(&server.stderr_path, 64 * 1024).unwrap_or_default();
     if let Some(observation) = observation {
         observation.finish(attempt_started, &diagnostic);
     }
     Ok(InferenceOutput {
         transcript: sse.answer.trim().to_owned(),
-        backend: observed_backend(runtime, &diagnostic),
+        backend: server.backend,
         local_natural_stop: sse.natural_stop,
     })
 }
@@ -491,6 +448,167 @@ impl Drop for ChildGuard {
     }
 }
 
+pub(super) struct ServerSession {
+    _directory: tempfile::TempDir,
+    server: ChildGuard,
+    headers_path: PathBuf,
+    stderr_path: PathBuf,
+    backend: &'static str,
+    origin: String,
+    executable: PathBuf,
+    model: PathBuf,
+    context: usize,
+    expected_backend: Option<&'static str>,
+    gpu_layers: Option<u32>,
+    #[cfg(windows)]
+    _job: Option<std::os::windows::io::OwnedHandle>,
+}
+
+impl ServerSession {
+    fn matches(&self, runtime: &SummaryRuntime, prompt: super::Prompt<'_>) -> bool {
+        self.executable == runtime.executable
+            && self.model == prompt.model
+            && self.context == prompt.context
+            && self.expected_backend == runtime.expected_backend
+            && self.gpu_layers == runtime.gpu_layers
+    }
+
+    fn start(
+        runtime: &SummaryRuntime,
+        prompt: super::Prompt<'_>,
+        cancelled: &AtomicBool,
+        started: Instant,
+        attempt_started: Instant,
+        mut observation: Option<&mut Observation>,
+    ) -> Result<Self, SummaryError> {
+        let directory = tempfile::tempdir()?;
+        let key = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let key_path = directory.path().join("api-key.txt");
+        let headers_path = directory.path().join("headers.txt");
+        let stderr_path = directory.path().join("server-stderr.txt");
+        write_private(&key_path, key.as_bytes())?;
+        write_private(
+            &headers_path,
+            format!("Content-Type: application/json\nAuthorization: Bearer {key}\n").as_bytes(),
+        )?;
+        let port = reserve_loopback_port()?;
+        let origin = format!("http://127.0.0.1:{port}");
+        let mut command = Command::new(&runtime.executable);
+        command
+            .arg("-m")
+            .arg(prompt.model)
+            .arg("-c")
+            .arg(prompt.context.to_string())
+            .arg("--host")
+            .arg("127.0.0.1")
+            .arg("--port")
+            .arg(port.to_string())
+            .arg("--api-key-file")
+            .arg(&key_path)
+            .args([
+                "--offline",
+                "--no-ui",
+                "-lv",
+                "4",
+                "--parallel",
+                "1",
+                "--reasoning",
+                "off",
+                "--cors-origins",
+            ])
+            .arg(&origin)
+            .args([
+                "--cors-methods",
+                "POST",
+                "--cors-headers",
+                "Authorization,Content-Type",
+                "--no-cors-credentials",
+            ])
+            // The process lives for one job. Do not retain earlier meeting
+            // prompts in the server's multi-request RAM or disk caches.
+            .env("LLAMA_ARG_CACHE_RAM", "0")
+            .env_remove("LLAMA_ARG_CACHE_DISK")
+            .env_remove("LLAMA_ARG_SERVER_BASE")
+            .env_remove("LLAMA_API_KEY")
+            .env_remove("HTTP_PROXY")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("ALL_PROXY")
+            .env_remove("http_proxy")
+            .env_remove("https_proxy")
+            .env_remove("all_proxy")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(File::create(&stderr_path)?));
+        if runtime.expected_backend == Some("hexagon") {
+            command.args(["--device", "HTP0"]);
+        }
+        if let Some(layers) = runtime.gpu_layers {
+            command.arg("-ngl").arg(layers.to_string());
+        }
+        prepare_command(&mut command);
+        let mut server = ChildGuard::spawn(command).map_err(startup_error)?;
+        #[cfg(windows)]
+        let server_job = attach_job(&server.child);
+        loop {
+            check_limits(cancelled, started, attempt_started, runtime)?;
+            if let Some(observation) = observation.as_deref_mut() {
+                observation.memory(&server.child);
+            }
+            if server.ready_or_exited(port, &stderr_path)? {
+                if let Some(observation) = observation.as_deref_mut() {
+                    observation.loaded(attempt_started);
+                }
+                break;
+            }
+            std::thread::sleep(POLL);
+        }
+        // Device evidence is logged once at startup and can roll out of the log tail.
+        let diagnostic = read_tail(&stderr_path, 64 * 1024).unwrap_or_default();
+        let observed = observed_backend(runtime, &diagnostic);
+        if let Some(expected) = runtime.expected_backend
+            && observed != expected
+        {
+            return Err(SummaryError::Startup(format!(
+                "The local model server reported {observed} instead of the selected {expected} backend."
+            )));
+        }
+        Ok(Self {
+            _directory: directory,
+            server,
+            headers_path,
+            stderr_path,
+            backend: observed,
+            origin,
+            executable: runtime.executable.clone(),
+            model: prompt.model.to_owned(),
+            context: prompt.context,
+            expected_backend: runtime.expected_backend,
+            gpu_layers: runtime.gpu_layers,
+            #[cfg(windows)]
+            _job: server_job,
+        })
+    }
+
+    fn ensure_alive(&mut self) -> Result<(), SummaryError> {
+        if let Some(status) = self.server.child.try_wait()? {
+            let detail = read_tail(&self.stderr_path, 2000).unwrap_or_default();
+            return Err(SummaryError::Startup(if detail.trim().is_empty() {
+                format!("The local model server exited with {status}.")
+            } else {
+                format!(
+                    "The local model server exited with {status}. {}",
+                    detail.trim()
+                )
+            }));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn attach_job(child: &Child) -> Option<std::os::windows::io::OwnedHandle> {
     super::attach_job(child)
@@ -551,6 +669,133 @@ mod tests {
             check_limits(&cancelled, Instant::now(), Instant::now(), &runtime),
             Err(SummaryError::Cancelled)
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_authenticated_server_handles_multiple_prompts_in_a_job() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let executable = fixture.path().join("llama-server");
+        let script = r##"#!/usr/bin/env python3
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+assert os.environ.get("LLAMA_ARG_CACHE_RAM") == "0"
+assert "LLAMA_ARG_CACHE_DISK" not in os.environ
+args = sys.argv[1:]
+port = int(args[args.index('--port') + 1])
+key_path = args[args.index('--api-key-file') + 1]
+root = os.path.dirname(__file__)
+open(os.path.join(root, 'server-starts'), 'a').write('started\n')
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers['Content-Length'])
+        self.rfile.read(length)
+        key = open(key_path).read().strip()
+        if self.headers.get('Authorization') != 'Bearer ' + key:
+            self.send_error(401)
+            return
+        with open(os.path.join(root, 'requests'), 'a') as log:
+            log.write('request\n')
+        events = [
+            {'choices': [{'delta': {'content': 'draft'}, 'finish_reason': None}]},
+            {'choices': [{'delta': {}, 'finish_reason': 'stop'}]},
+        ]
+        body = ''.join('data: ' + json.dumps(event) + '\n\n' for event in events) + 'data: [DONE]\n\n'
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        self.wfile.write(body.encode())
+    def log_message(self, *_):
+        pass
+
+server = HTTPServer(('127.0.0.1', port), Handler)
+print('server_on_li: listening on http://127.0.0.1:' + str(port), file=sys.stderr, flush=True)
+server.serve_forever()
+"##;
+        fs::write(&executable, script).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let model = fixture.path().join("model.gguf");
+        fs::write(&model, "model").unwrap();
+        let runtime = SummaryRuntime::new(&executable);
+        let cancelled = AtomicBool::new(false);
+        let started = Instant::now();
+        let prompt = |text| super::super::Prompt {
+            model: &model,
+            text,
+            context: 4096,
+            output_tokens: 64,
+            temperature: None,
+            preview: None,
+        };
+        let mut session = None;
+        for text in ["first prompt", "second prompt"] {
+            let result = run(
+                &runtime,
+                prompt(text),
+                &cancelled,
+                started,
+                |_| {},
+                None,
+                &mut session,
+            )
+            .unwrap();
+            assert_eq!(result.transcript, "draft");
+        }
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("server-starts"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("requests"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        let child = &mut session.as_mut().unwrap().server.child;
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let recovered = run(
+            &runtime,
+            prompt("after exit"),
+            &cancelled,
+            started,
+            |_| {},
+            None,
+            &mut session,
+        )
+        .unwrap();
+        assert_eq!(recovered.transcript, "draft");
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("server-starts"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        let cancelled = AtomicBool::new(true);
+        assert!(matches!(
+            run(
+                &runtime,
+                prompt("cancelled prompt"),
+                &cancelled,
+                started,
+                |_| {},
+                None,
+                &mut session,
+            ),
+            Err(SummaryError::Cancelled)
+        ));
+        assert!(session.is_none());
     }
 
     #[test]

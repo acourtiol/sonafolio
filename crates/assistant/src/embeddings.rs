@@ -5,9 +5,7 @@
 
 use crate::{SummaryError, inference::inference_server as server};
 use serde_json::{Value, json};
-use sonafolio_speech::{
-    calibration::ProcessUsage, catalog::EmbeddingModel, managed_runtime::Compute,
-};
+use sonafolio_speech::{calibration::ProcessUsage, managed_runtime::Compute};
 use std::{
     env,
     ffi::OsString,
@@ -34,26 +32,10 @@ const MAX_BATCH_INPUT_BYTES: usize = 64 * 1024;
 const MAX_REQUEST_BYTES: u64 = 512 * 1024;
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_VECTOR_DIMENSIONS: usize = 4096;
+const QWEN3_VECTOR_DIMENSIONS: usize = 512;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(600);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_millis(50);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Flavor {
-    EmbeddingGemma,
-    Qwen3,
-    BgeM3,
-}
-
-impl From<EmbeddingModel> for Flavor {
-    fn from(model: EmbeddingModel) -> Self {
-        match model {
-            EmbeddingModel::Gemma => Self::EmbeddingGemma,
-            EmbeddingModel::Qwen3 => Self::Qwen3,
-            EmbeddingModel::BgeM3 => Self::BgeM3,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InputKind {
@@ -73,7 +55,6 @@ pub struct Session {
     origin: String,
     headers_path: PathBuf,
     stderr_reader: Option<thread::JoinHandle<()>>,
-    flavor: Flavor,
     dimensions: usize,
     gpu_devices: Vec<String>,
     _thread_affine: PhantomData<Rc<()>>,
@@ -87,18 +68,10 @@ impl Session {
     pub fn start(
         executable: &Path,
         model: &Path,
-        flavor: Flavor,
         dimensions: usize,
         cancelled: &AtomicBool,
     ) -> Result<Self, SummaryError> {
-        Self::start_with_gpu_offload(
-            executable,
-            model,
-            flavor,
-            dimensions,
-            Compute::Cpu,
-            cancelled,
-        )
+        Self::start_with_gpu_offload(executable, model, dimensions, Compute::Cpu, cancelled)
     }
 
     /// Starts an embedding server that may use its GPU backend. Kept separate
@@ -106,13 +79,12 @@ impl Session {
     pub fn start_with_gpu_offload(
         executable: &Path,
         model: &Path,
-        flavor: Flavor,
         dimensions: usize,
         expected_backend: Compute,
         cancelled: &AtomicBool,
     ) -> Result<Self, SummaryError> {
         check_cancelled(cancelled)?;
-        validate_configuration(executable, model, flavor, dimensions)?;
+        validate_configuration(executable, model, dimensions)?;
 
         let directory = tempfile::tempdir()?;
         let key = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
@@ -132,7 +104,7 @@ impl Session {
             .arg(model)
             .arg("--embedding")
             .arg("--pooling")
-            .arg(pooling(flavor))
+            .arg("last")
             .arg("-c")
             .arg(CONTEXT_TOKENS.to_string())
             .arg("-b")
@@ -233,7 +205,6 @@ impl Session {
             origin,
             headers_path,
             stderr_reader: Some(stderr_reader),
-            flavor,
             dimensions,
             gpu_devices,
             _thread_affine: PhantomData,
@@ -270,7 +241,7 @@ impl Session {
             "The team plans to deliver the project on Friday.",
             "Morgan will complete the remaining tests by Wednesday.",
         ];
-        let mut cpu = Self::start(executable, weights, self.flavor, self.dimensions, cancelled)?;
+        let mut cpu = Self::start(executable, weights, self.dimensions, cancelled)?;
         for (kind, texts) in [
             (InputKind::Query, QUERIES.as_slice()),
             (InputKind::Passage, PASSAGES.as_slice()),
@@ -322,7 +293,7 @@ impl Session {
                         "The embedding batch exceeded the local size limit.",
                     ));
                 }
-                Ok(format_prompt(self.flavor, kind, text))
+                Ok(format_prompt(kind, text))
             })
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -563,7 +534,6 @@ fn parse_gpu_layers(line: &[u8]) -> Option<usize> {
 fn validate_configuration(
     executable: &Path,
     model: &Path,
-    flavor: Flavor,
     dimensions: usize,
 ) -> Result<(), SummaryError> {
     if !executable.is_file() || !model.is_file() {
@@ -571,36 +541,18 @@ fn validate_configuration(
             "The local embedding runtime or model file was not found.",
         ));
     }
-    if dimensions == 0 || dimensions > MAX_VECTOR_DIMENSIONS {
-        return Err(invalid(
-            "The embedding dimension is outside the supported range.",
-        ));
-    }
-    if flavor == Flavor::BgeM3 && dimensions != 1024 {
-        return Err(invalid("BGE-M3 dense embeddings require 1024 dimensions."));
+    if dimensions != QWEN3_VECTOR_DIMENSIONS {
+        return Err(invalid("Qwen3 embeddings must use exactly 512 dimensions."));
     }
     Ok(())
 }
 
-fn pooling(flavor: Flavor) -> &'static str {
-    match flavor {
-        Flavor::EmbeddingGemma => "mean",
-        Flavor::Qwen3 => "last",
-        Flavor::BgeM3 => "cls",
-    }
-}
-
-fn format_prompt(flavor: Flavor, kind: InputKind, text: &str) -> String {
-    match (flavor, kind) {
-        (Flavor::EmbeddingGemma, InputKind::Query) => {
-            format!("task: search result | query: {text}")
-        }
-        (Flavor::EmbeddingGemma, InputKind::Passage) => format!("title: none | text: {text}"),
-        (Flavor::Qwen3, InputKind::Query) => format!(
+fn format_prompt(kind: InputKind, text: &str) -> String {
+    match kind {
+        InputKind::Query => format!(
             "Instruct: Given a search query, retrieve relevant transcript passages.\nQuery:{text}"
         ),
-        (Flavor::Qwen3, InputKind::Passage) => text.to_owned(),
-        (Flavor::BgeM3, _) => text.to_owned(),
+        InputKind::Passage => text.to_owned(),
     }
 }
 
@@ -790,28 +742,12 @@ mod tests {
     }
 
     #[test]
-    fn retrieval_prompts_match_existing_dotnet_behavior() {
+    fn retrieval_prompts_match_qwen3_embedding_contract() {
         assert_eq!(
-            format_prompt(Flavor::EmbeddingGemma, InputKind::Query, "abc"),
-            "task: search result | query: abc"
-        );
-        assert_eq!(
-            format_prompt(Flavor::EmbeddingGemma, InputKind::Passage, "abc"),
-            "title: none | text: abc"
-        );
-        assert_eq!(
-            format_prompt(Flavor::Qwen3, InputKind::Query, "abc"),
+            format_prompt(InputKind::Query, "abc"),
             "Instruct: Given a search query, retrieve relevant transcript passages.\nQuery:abc"
         );
-        assert_eq!(
-            format_prompt(Flavor::Qwen3, InputKind::Passage, "abc"),
-            "abc"
-        );
-        assert_eq!(format_prompt(Flavor::BgeM3, InputKind::Query, "abc"), "abc");
-        assert_eq!(
-            format_prompt(Flavor::BgeM3, InputKind::Passage, "abc"),
-            "abc"
-        );
+        assert_eq!(format_prompt(InputKind::Passage, "abc"), "abc");
     }
 
     #[test]
@@ -839,43 +775,25 @@ mod tests {
     }
 
     #[test]
-    fn rejects_bge_dimension_mismatch_and_bounds_input_batches() {
+    fn accepts_qwen_dimensions_and_bounds_input_batches() {
         let temp = tempfile::tempdir().unwrap();
         let executable = temp.path().join("llama-server");
         let model = temp.path().join("model.gguf");
         fs::write(&executable, b"synthetic executable").unwrap();
         fs::write(&model, b"synthetic model").unwrap();
-        assert!(validate_configuration(&executable, &model, Flavor::BgeM3, 512).is_err());
-        assert!(validate_configuration(&executable, &model, Flavor::BgeM3, 1024).is_ok());
+        assert!(validate_configuration(&executable, &model, 512).is_ok());
+        assert!(validate_configuration(&executable, &model, 511).is_err());
+        assert!(validate_configuration(&executable, &model, 1024).is_err());
         assert_eq!(MAX_BATCH, 8);
         assert_eq!(MAX_INPUT_BYTES, 16 * 1024);
     }
 
     #[test]
-    #[ignore = "requires native llama-server and all three embedding model fixtures"]
+    #[ignore = "requires native llama-server and the Qwen3 embedding model fixture"]
     fn native_b10221_embedding_models_return_ordered_normalized_vectors() {
         let server = env::var_os("SONAFOLIO_TEST_EMBEDDING_SERVER")
             .expect("SONAFOLIO_TEST_EMBEDDING_SERVER is required");
-        let cases = [
-            (
-                "EmbeddingGemma",
-                "SONAFOLIO_TEST_EMBEDDING_GEMMA",
-                Flavor::EmbeddingGemma,
-                256,
-            ),
-            (
-                "Qwen3",
-                "SONAFOLIO_TEST_EMBEDDING_QWEN3",
-                Flavor::Qwen3,
-                512,
-            ),
-            (
-                "BGE-M3",
-                "SONAFOLIO_TEST_EMBEDDING_BGE_M3",
-                Flavor::BgeM3,
-                1024,
-            ),
-        ];
+        let cases = [("Qwen3", "SONAFOLIO_TEST_EMBEDDING_QWEN3", 512)];
         let inputs = [
             "When will the launch review take place?",
             "How was the release meeting scheduled?",
@@ -896,12 +814,11 @@ mod tests {
             "The project budget was approved without changes.",
             "No changes were made to the approved project budget.",
         ];
-        for (name, env_name, flavor, dimensions) in cases {
+        for (name, env_name, dimensions) in cases {
             let model = env::var_os(env_name).unwrap_or_else(|| panic!("{env_name} is required"));
             let mut session = Session::start(
                 Path::new(&server),
                 Path::new(&model),
-                flavor,
                 dimensions,
                 &AtomicBool::new(false),
             )
@@ -956,13 +873,7 @@ mod tests {
             Err(SummaryError::Generation(_))
         ));
         assert!(matches!(
-            Session::start(
-                Path::new("missing"),
-                Path::new("missing"),
-                Flavor::Qwen3,
-                512,
-                &cancelled
-            ),
+            Session::start(Path::new("missing"), Path::new("missing"), 512, &cancelled),
             Err(SummaryError::Cancelled)
         ));
     }

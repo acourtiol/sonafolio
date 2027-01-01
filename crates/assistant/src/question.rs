@@ -1000,11 +1000,6 @@ fi
     }
 
     #[test]
-    fn official_llama_cli_gemma_e4b_can_quote_transcript_evidence() {
-        run_real_question("SONAFOLIO_GEMMA_E4B");
-    }
-
-    #[test]
     fn official_llama_cli_gemma_12b_can_quote_transcript_evidence() {
         run_real_question("SONAFOLIO_GEMMA_12B");
     }

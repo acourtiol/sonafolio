@@ -28,7 +28,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const PROMPT_VERSION: u32 = 7;
+const PROMPT_VERSION: u32 = 8;
 const COMPLETE: &str = "<!-- SONAFOLIO_SUMMARY_COMPLETE -->";
 const INCOMPLETE_SUMMARY: &str =
     "The model could not finish this summary. No revision was saved. Try another summary model.";
@@ -36,6 +36,7 @@ const MAX_OUTPUT: usize = 8192;
 const MAP_OUTPUT: usize = 600;
 const MAX_DEPTH: usize = 2;
 const MAX_CONTEXT: usize = 32768;
+const MAX_SOURCE_RECORDS_PER_MAP: usize = 40;
 const RETRY_INSTRUCTION: &str = "Write a shorter complete response from the original sources. Include the required final line.\n";
 
 #[derive(Clone, Debug)]
@@ -441,7 +442,7 @@ impl SummaryGenerator {
             request.source_language,
         );
         let map_prefix = format!(
-            "{}\n{language}\nFinish with this exact final line: {COMPLETE}\n\nSource material, in chronological order:\n",
+            "{}\n{language}\nKeep every supplied coverage marker exactly once in your notes. Every source block must contribute its important names, dates, decisions, proposals, corrections, actions and open questions. Do not skip a block because it repeats earlier material. Finish with this exact final line: {COMPLETE}\n\nSource material, in chronological order:\n",
             writing::EXTRACT
         );
         let map_budget = input_budget(context, MAP_OUTPUT).saturating_sub(map_prefix.len());
@@ -463,7 +464,7 @@ impl SummaryGenerator {
             let prefix = format!("[{}] {speaker}: ", evidence::format_stamp(line.at_ms));
             let text = strip_timestamp(&line.text).replace(COMPLETE, "");
             if !text.trim().is_empty() {
-                for part in split_chars(&text, map_budget.saturating_sub(prefix.len() + 1)) {
+                for part in split_chars(&text, map_budget.saturating_sub(prefix.len() + 48)) {
                     records.push(format!("{prefix}{part}"));
                 }
             }
@@ -519,15 +520,30 @@ impl SummaryGenerator {
                 SummaryPhase::CombiningNotes
             }));
             let mut mapped = Vec::new();
-            for chunk in group_records(&records, map_budget) {
+            for (index, chunk) in
+                group_records_bounded(&records, map_budget, MAX_SOURCE_RECORDS_PER_MAP)
+                    .into_iter()
+                    .enumerate()
+            {
                 check(cancel.as_ref(), started, runtime.job_timeout)?;
-                let fingerprint = hex::encode(Sha256::digest(chunk.as_bytes()));
+                let expected_markers = coverage_markers(&chunk);
+                let marked_chunk = if expected_markers.is_empty() {
+                    format!("{}\n{chunk}", coverage_marker(index))
+                } else {
+                    chunk.clone()
+                };
+                let expected_markers = if expected_markers.is_empty() {
+                    coverage_markers(&marked_chunk)
+                } else {
+                    expected_markers
+                };
+                let fingerprint = hex::encode(Sha256::digest(marked_chunk.as_bytes()));
                 let notes = match cached.get(&fingerprint) {
                     Some(notes) => notes.clone(),
                     None => {
                         run_complete(
                             &mut generation,
-                            &format!("{map_prefix}{chunk}"),
+                            &format!("{map_prefix}{marked_chunk}"),
                             context,
                             MAP_OUTPUT,
                             false,
@@ -535,7 +551,13 @@ impl SummaryGenerator {
                         .transcript
                     }
                 };
-                mapped.extend(split_chars(&notes, map_budget.saturating_sub(1)));
+                let notes = format!("{}\n{notes}", expected_markers.join(" "));
+                if notes.len() > map_budget {
+                    return Err(SummaryError::Generation(
+                        "A working note exceeded the local model's safe context budget.".into(),
+                    ));
+                }
+                mapped.push(notes.clone());
                 if catalog.is_some() {
                     used_notes.push((fingerprint, notes));
                 }
@@ -544,12 +566,13 @@ impl SummaryGenerator {
             depth += 1;
         }
         (generation.progress)(SummaryProgress::Phase(SummaryPhase::Generating));
-        let prompt = final_prefix + &records.join("\n");
+        let mut prompt = final_prefix;
+        prompt.push_str(&records.join("\n"));
         let result = run_complete(&mut generation, &prompt, context, output_tokens, true)?;
         check(cancel.as_ref(), started, runtime.job_timeout)?;
         // Prior claims never enter the current meeting narrative. The comparison
         // pass chooses a row, but cannot invent either quotation.
-        let mut content = result.transcript;
+        let mut content = strip_coverage_line(&result.transcript);
         if let Some(text) = reference {
             let french = french_output(output_name(
                 request.requested_language,
@@ -678,20 +701,63 @@ fn input_budget(context: usize, output: usize) -> usize {
         .saturating_sub(writing::SYSTEM.len() + RETRY_INSTRUCTION.len())
 }
 
+#[cfg(test)]
 fn group_records(records: &[String], budget: usize) -> Vec<String> {
+    group_records_bounded(records, budget, usize::MAX)
+}
+
+fn group_records_bounded(records: &[String], budget: usize, max_records: usize) -> Vec<String> {
     let mut groups = Vec::new();
     let mut chunk = String::new();
+    let mut count = 0;
     for row in records {
-        if !chunk.is_empty() && chunk.len() + row.len() + 1 > budget {
+        if !chunk.is_empty() && (count >= max_records || chunk.len() + row.len() + 1 > budget) {
             groups.push(std::mem::take(&mut chunk));
+            count = 0;
         }
         chunk.push_str(row);
         chunk.push('\n');
+        count += 1;
     }
     if !chunk.is_empty() {
         groups.push(chunk);
     }
     groups
+}
+
+fn coverage_marker(index: usize) -> String {
+    format!("[[SONAFOLIO-BLOCK-{index:04}]]")
+}
+
+fn coverage_markers(text: &str) -> Vec<String> {
+    let mut markers = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("[[SONAFOLIO-BLOCK-") {
+        let candidate = &rest[start..];
+        let Some(end) = candidate.find("]]") else {
+            break;
+        };
+        let marker = &candidate[..end + 2];
+        if !markers.iter().any(|existing| existing == marker) {
+            markers.push(marker.to_owned());
+        }
+        rest = &candidate[end + 2..];
+    }
+    markers
+}
+
+fn strip_coverage_line(text: &str) -> String {
+    let mut cleaned = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("Coverage:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned();
+    for marker in coverage_markers(&cleaned) {
+        cleaned = cleaned.replace(&marker, "");
+    }
+    cleaned.trim().to_owned()
 }
 
 /// Chronological sample including both ends when more than one item fits.
@@ -1177,6 +1243,35 @@ mod tests {
                 .contains("extra")
         );
     }
+
+    #[test]
+    fn coverage_markers_are_deduplicated_and_removed_from_minutes() {
+        let text = format!(
+            "Résumé.\nCoverage: {} {}\nActions: vérifier. {0}",
+            coverage_marker(0),
+            coverage_marker(1),
+        );
+        assert_eq!(
+            coverage_markers(&text),
+            [coverage_marker(0), coverage_marker(1)]
+        );
+        assert_eq!(strip_coverage_line(&text), "Résumé.\nActions: vérifier.");
+    }
+
+    #[test]
+    fn bounded_chunks_keep_chronological_rows_and_limit_each_batch() {
+        let rows: Vec<_> = (0..932).map(|i| format!("row-{i}")).collect();
+        let chunks = group_records_bounded(&rows, 4096, MAX_SOURCE_RECORDS_PER_MAP);
+        assert_eq!(chunks.len(), 24);
+        assert!(chunks.iter().all(|chunk| chunk.lines().count() <= 40));
+        assert_eq!(
+            chunks
+                .iter()
+                .flat_map(|chunk| chunk.lines())
+                .collect::<Vec<_>>(),
+            rows.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+    }
     #[test]
     fn a_marker_echoed_from_the_prompt_cannot_finish_an_incomplete_draft() {
         assert_eq!(
@@ -1214,9 +1309,10 @@ if grep -q '^Compare ' "$input"; then
     echo "CHANGE 1" > "$output"
 elif grep -q '^Source material, in chronological order:' "$input"; then
     echo map >> "$(dirname "$0")/map-calls"
-    grep -o 'ROW-[0-9][0-9]' "$input" | sed 's/ROW-/NOTE-/' > "$output"
+    grep -o 'ROW-[0-9][0-9]' "$input" | sed 's/ROW-/NOTE-/' >> "$output"
+    grep -o 'NOTE-[0-9][0-9]' "$input" >> "$output" || true
 else
-    grep -o 'NOTE-[0-9][0-9]' "$input" > "$output"
+    grep -o 'NOTE-[0-9][0-9]' "$input" >> "$output"
 fi
 echo '<!-- SONAFOLIO_SUMMARY_COMPLETE -->' >> "$output"
 "#,
@@ -1393,13 +1489,6 @@ echo '<!-- SONAFOLIO_SUMMARY_COMPLETE -->' >> "$output"
             .err()
             .expect("an unfinished response must fail");
         assert!(matches!(err, SummaryError::Generation(_)));
-    }
-
-    /// Opt-in real-model qualification. Supply absolute Windows paths through the
-    /// PowerShell helper: SONAFOLIO_LLAMA_CLI and SONAFOLIO_GEMMA_E4B.
-    #[test]
-    fn official_llama_cli_gemma_e4b_french_synthetic() {
-        run_real_fixture("SONAFOLIO_GEMMA_E4B", "Gemma 4 E4B Q4_0");
     }
 
     #[test]
