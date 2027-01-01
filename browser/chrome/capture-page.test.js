@@ -1,14 +1,19 @@
 // Hardware-free integration of the actual capture page. Audio/Chrome objects are fakes:
 // no browser, AudioContext, OS device or playback process is created.
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { nativeConnectionError } from './native-channel.js';
+import { captureTransportError, createCaptureTransport } from './native-channel.js';
 import * as utils from './capture-utils.js';
+
+const originalChrome = globalThis.chrome;
+afterEach(() => {
+  globalThis.chrome = originalChrome;
+});
 
 async function page(mode, capability = 800, meetingLabels = [], denyMedia = false, language = 'en', approval = false, storage = undefined, selectMode = undefined, fault = undefined) {
   const elements = {};
-  let draws = 0, constraints, tick, node, receiver, disconnects = 0, posted = [];
+  let draws = 0, constraints, tick, node, receiver, nativeDisconnect, disconnects = 0, posted = [];
   const ids = [...fs.readFileSync(new URL('capture.html', import.meta.url), 'utf8').matchAll(/id="([^"]+)"/g)].map(m => m[1]);
   for (const id of ids) elements[id] = { id, value: id === 'capture-mode' ? mode : id === 'audio-output' ? 'default' : id === 'code' && approval ? '' : 'ABCD1234',
     hidden: true, checked: false, disabled: true, listeners: {},
@@ -24,7 +29,8 @@ async function page(mode, capability = 800, meetingLabels = [], denyMedia = fals
     async resume() {} async close() { this.state = 'closed'; }
   }
   const port = {
-    onMessage: { addListener(callback) { receiver = callback; } }, onDisconnect: { addListener() {} },
+    onMessage: { addListener(callback) { receiver = callback; } },
+    onDisconnect: { addListener(callback) { nativeDisconnect = callback; } },
     disconnect() { disconnects++; },
     postMessage(request) {
       posted.push(request);
@@ -34,8 +40,12 @@ async function page(mode, capability = 800, meetingLabels = [], denyMedia = fals
     }
   };
   const env = {
-    ...utils, nativeConnectionError, URL, location: { href: 'chrome-extension://test/capture.html?tab=7' },
-    document: { querySelectorAll: () => Object.values(elements), createElement: () => ({}) },
+    ...utils, captureTransportError, createCaptureTransport, URL, location: { href: 'chrome-extension://test/capture.html?tab=7' },
+    document: { querySelectorAll: () => Object.values(elements), createElement: tag => {
+      if (tag === 'video') return { async play() {} };
+      if (tag === 'canvas') return { getContext() { throw new Error('Canvas unavailable'); } };
+      return {};
+    } },
     chrome: { runtime: { connectNative: () => port, getURL: p => p },
       tabs: { async get() { return { url: 'https://meet.google.com/abc-defg-hij' }; }, async getCurrent() { return { id: 8 }; },
         onRemoved: { addListener() {} }, onUpdated: { addListener() {} } },
@@ -70,11 +80,21 @@ async function page(mode, capability = 800, meetingLabels = [], denyMedia = fals
     window: { localStorage: storage, addEventListener() {} }, btoa: value => Buffer.from(value, 'binary').toString('base64')
   };
   const source = fs.readFileSync(new URL('capture.js', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '');
+  globalThis.chrome = env.chrome;
   new Function(...Object.keys(env), source)(...Object.values(env));
   if (selectMode) elements['capture-mode'].value = selectMode;
   await elements['capture-mode'].listeners.change();
   await elements['pair-form'].listeners.submit({ preventDefault() {} });
-  return { elements, constraints, posted, node, tick, track, disconnects: () => disconnects, draws: () => draws };
+  return {
+    elements, constraints, posted, node, tick, track,
+    disconnects: () => disconnects,
+    draws: () => draws,
+    disconnectNative() {
+      globalThis.chrome.runtime.lastError = { message: 'Native host has exited' };
+      nativeDisconnect();
+      delete globalThis.chrome.runtime.lastError;
+    },
+  };
 }
 
 test('remembers only a successfully connected allowed capture mode', async () => {
@@ -99,7 +119,7 @@ test('remembers only a successfully connected allowed capture mode', async () =>
 test('blocked storage does not prevent capture and headset disclosure is localized', async () => {
   const storage = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); } };
   const p = await page('audio-only', 800, [], false, 'fr', true, storage);
-  assert.match(p.elements.status.textContent, /Audio de l’onglet uniquement actif/);
+  assert.match(p.elements.status.textContent, /Seul le son de l’onglet est capturé/);
   const html = fs.readFileSync(new URL('capture.html', import.meta.url), 'utf8');
   assert.match(html, /<details id="audio-options" hidden>/);
   assert.match(html, /data-fr="Options du casque">Headset options/);
@@ -114,14 +134,14 @@ test('desktop approval requests the selected mode and completes without a code',
   assert.equal(poll.bindingToken, 'request-token');
   assert.equal(p.posted.some(m => m.kind === 'pair'), false);
   assert.equal(p.constraints.video, false);
-  assert.match(p.elements.status.textContent, /Tab audio only is active/);
+  assert.match(p.elements.status.textContent, /This tab is recording audio only/);
 });
 
 test('French capture status and actions render in a single language', async () => {
   const view = await page('audio-only', 800, [], false, 'fr-CA');
-  assert.match(view.elements.status.textContent, /Audio de l’onglet uniquement actif/);
+  assert.match(view.elements.status.textContent, /Seul le son de l’onglet est capturé/);
   assert.equal(view.elements.start.textContent, 'Démarrer l’audio de l’onglet');
-  assert.doesNotMatch(view.elements.status.textContent, /Tab audio only/);
+  assert.doesNotMatch(view.elements.status.textContent, /This tab is recording audio only|Sonafolio records your microphone/);
 });
 
 test('audio-only executes no video/preview/crop/image path and rejects deterministic packets after Stop', async () => {
@@ -130,7 +150,7 @@ test('audio-only executes no video/preview/crop/image path and rejects determini
   assert.equal(p.constraints.audio.mandatory.chromeMediaSource, 'tab');
   assert.equal(p.elements['preview-area'].hidden, true);
   assert.equal(p.node.options.processorOptions.packetSamples, 800);
-  assert.match(p.elements.status.textContent, /Tab audio only is active/);
+  assert.match(p.elements.status.textContent, /This tab is recording audio only/);
   const bytes = new Uint8Array(1600).fill(32);
   await p.node.port.onmessage({ data: { pcm: bytes.buffer, sequence: 0, sampleOffset: 0, endTime: 1 } });
   assert.equal(p.posted.filter(m => m.kind === 'audio').length, 1);
@@ -182,6 +202,20 @@ test("a local port timeout rejects the pending request and stops tab capture", a
   assert.equal(p.track.stopped, true);
 });
 
+test("native disconnect says the microphone recording continues", async () => {
+  const p = await page("audio-only");
+  p.disconnectNative();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.match(p.elements.status.textContent, /Microphone recording continues/);
+});
+
+test("French native disconnect reassurance stays in French", async () => {
+  const p = await page("audio-only", 800, [], false, "fr");
+  p.disconnectNative();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.match(p.elements.status.textContent, /Le microphone continue d’enregistrer/);
+});
+
 test("Stop during media acquisition releases the late track before switching desktop audio", async () => {
   const p = await page("audio-only", 800, [], false, "en", true, undefined, undefined, "stop-during-media");
   assert.equal(p.track.stopped, true);
@@ -216,4 +250,17 @@ test('speaker cues require an explicit choice and a single visible speaking name
   assert.equal(p.posted.filter(request => request.kind === 'speaker-clear').length, 2);
   await p.elements.stop.listeners.click();
   assert.equal(p.elements['speaker-cues'].checked, false);
+});
+
+test('failed slide pin reports stopped tab audio in both languages', async () => {
+  for (const [language, stopped] of [['en', /Tab capture stopped/], ['fr', /capture de l’onglet s’est arrêtée/]]) {
+    const { elements, track } = await page('slides-audio', 800, [], false, language);
+    assert.equal(track.stopped, false);
+    elements.preview.listeners.keydown({ key: 'ArrowRight', preventDefault() {} });
+    elements.confirm.listeners.click();
+    assert.equal(elements.pin.disabled, false);
+    await elements.pin.listeners.click();
+    assert.equal(track.stopped, true);
+    assert.match(elements.status.textContent, stopped);
+  }
 });

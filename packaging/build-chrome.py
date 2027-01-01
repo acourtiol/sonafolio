@@ -13,7 +13,7 @@ FILES = (
     "manifest.json", "background.js", "capture.html", "capture.css", "capture.js",
     "capture-utils.js", "pcm-worklet.js", "pcm-encoder.js",
     "companion.html", "companion.js", "companion.css", "companion-ui.json", "live-transcript.js", "offscreen.html", "offscreen.js", "native-channel.js",
-    "fonts/InstrumentSans.woff2", "fonts/InstrumentSerif-Regular.woff2", "fonts/OFL.txt",
+    "fonts/InstrumentSans.woff2", "fonts/OFL.txt",
 )
 EXTENSION_ID = "dpcehelioamjefefinbbbmmglebpobae"
 

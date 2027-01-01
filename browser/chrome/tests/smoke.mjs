@@ -468,7 +468,7 @@ async function exercise(name, url, mode, termination, legacyPackets = false) {
   await evaluate(source.sessionId, "window.changeSlide('#3158c9')");
   await sleep(2800);
   } else {
-    await waitFor(capture.sessionId, "document.getElementById('status').textContent.includes('Tab audio only is active')", "audio-only capture", 15000);
+    await waitFor(capture.sessionId, "document.getElementById('status').textContent.includes('This tab is recording audio only')", "audio-only capture", 15000);
     assert.equal(await evaluate(capture.sessionId, "document.getElementById('preview-area').hidden"), true);
     assert.deepEqual(await evaluate(capture.sessionId, "window.captureRequest"), { videoRequested: false, tracks: ["audio"] });
     await sleep(3500);

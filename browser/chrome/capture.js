@@ -1,4 +1,4 @@
-import { nativeConnectionError } from "./native-channel.js";
+import { captureTransportError, createCaptureTransport } from "./native-channel.js";
 import { providerFor, meetingCue, normalizedCrop, difference, jpegPayload, captureOptions, audioPacketSamples, pendingAudioPacketLimit, AudioInputActivity } from "./capture-utils.js";
 
 const targetId = Number(new URL(location.href).searchParams.get("tab"));
@@ -10,7 +10,7 @@ function localized(pair) {
 }
 if (french && document.documentElement) {
   document.documentElement.lang = "fr";
-  document.title = "Sonafolio — Onglet de réunion";
+  document.title = "Capture de réunion dans Sonafolio";
   for (const element of document.querySelectorAll("[data-fr]")) element.textContent = element.dataset.fr;
   ui.preview.setAttribute("aria-label", "Aperçu de la présentation");
 }
@@ -19,11 +19,17 @@ video.muted = true;
 const preview = ui.preview.getContext("2d");
 let stream, binding, targetUrl, crop, dragging, timer, lastSaved, candidate, candidateAt, lastHint;
 let phase = "idle";
+const nativeTransport = createCaptureTransport(french, reason => {
+  if (phase === "active") {
+    const explanation = captureTransportError(new Error(reason), french).message;
+    const reassurance = french ? "Le microphone continue d’enregistrer." : "Microphone recording continues.";
+    void stop(`${explanation} ${reassurance}`);
+  }
+});
 let confirmed = false;
 let busy = false;
 let paused = false;
-let nativePort, nativePending, approvalToken;
-const nativeQueue = [];
+let approvalToken;
 let audioContext, playback, audioNode;
 let pendingAudio = 0;
 let options = captureOptions();
@@ -37,7 +43,7 @@ function connectionError(code) {
     "app-unavailable": "Start a recording in Sonafolio, then try again. / Démarrez un enregistrement dans Sonafolio, puis réessayez.",
     "no-recording": "Start a recording in Sonafolio, then try again. / Démarrez un enregistrement dans Sonafolio, puis réessayez.",
     "paused": "Resume the recording in Sonafolio, then try again. / Reprenez l’enregistrement dans Sonafolio, puis réessayez.",
-    "request-pending": "Another tab is awaiting approval in Sonafolio. Complete or decline it first. / Un autre onglet attend une autorisation dans Sonafolio. Autorisez-le ou refusez-le d’abord.",
+    "request-pending": "Another tab is awaiting approval in Sonafolio. Approve or decline that request first. / Un autre onglet attend une autorisation dans Sonafolio. Acceptez ou refusez cette demande avant de continuer.",
     "approval-expired": "The request was declined or expired. Try again if you want to connect this tab. / La demande a été refusée ou a expiré. Réessayez pour connecter cet onglet.",
     "invalid-code": "That pairing code is incorrect. Check the code in Sonafolio. / Ce code de jumelage est incorrect. Vérifiez le code dans Sonafolio."
   };
@@ -45,61 +51,11 @@ function connectionError(code) {
 }
 
 async function native(kind, extra = {}) {
-  if (kind === "audio" && (phase !== "active")) throw new Error("Audio capture stopped");
-  const message = {
+  if (kind === "audio" && phase !== "active") throw new Error("Audio capture stopped");
+  return nativeTransport.send({
     version: 1, kind, url: targetUrl, bindingToken: binding?.bindingToken,
     sessionId: binding?.sessionId, ...extra
-  };
-  if (!nativePort) {
-    let port;
-    try { port = chrome.runtime.connectNative("ai.sonafolio.meeting"); }
-    catch (error) { throw nativeConnectionError(error.message, french); }
-    nativePort = port;
-    port.onMessage.addListener(reply => {
-      if (port !== nativePort) return;
-      const request = nativePending;
-      nativePending = undefined;
-      clearTimeout(request?.timeout);
-      request?.resolve(reply);
-      pumpNative();
-    });
-    port.onDisconnect.addListener(() => {
-      const error = nativeConnectionError(chrome.runtime.lastError?.message, french);
-      resetNative(port, error);
-    });
-  }
-  if (nativeQueue.length >= 8) throw new Error("Browser bridge backpressure");
-  return new Promise((resolve, reject) => {
-    nativeQueue.push({ message, resolve, reject, enqueuedAt: performance.now() });
-    pumpNative();
   });
-}
-
-function resetNative(port, error) {
-  if (port !== nativePort) return;
-  nativePort = undefined;
-  const request = nativePending;
-  nativePending = undefined;
-  clearTimeout(request?.timeout);
-  request?.reject(error);
-  nativeQueue.splice(0).forEach(item => item.reject(error));
-  if (phase === "active") void stop("Browser bridge disconnected. Microphone recording continues. / Liaison interrompue, le micro continue.");
-}
-
-function pumpNative() {
-  if (nativePending || !nativePort || !nativeQueue.length) return;
-  const port = nativePort;
-  const request = nativeQueue.shift();
-  nativePending = request;
-  function failed(error) {
-    if (nativePending !== request || nativePort !== port) return;
-    resetNative(port, error);
-    port.disconnect();
-  }
-  request.timeout = setTimeout(() => failed(new Error("Browser bridge timed out")), request.message.kind === "audio-start" ? 35000 : 5000);
-  if (["audio", "speaker", "speaker-clear"].includes(request.message.kind))
-    request.message.captureAgeMs += Math.round(performance.now() - request.enqueuedAt);
-  try { port.postMessage(request.message); } catch (error) { failed(nativeConnectionError(error.message, french)); }
 }
 
 function showAudioActivity() {
@@ -136,7 +92,7 @@ function startTabAudio() {
   source.connect(audioNode).connect(silent).connect(audioContext.destination);
   audioNode.port.onmessage = async event => {
     if (phase !== "active") return;
-    if (pendingAudio >= pendingAudioPacketLimit(packetSamples)) return void stop("Tab audio transport is too slow. Re-pair to continue. / Transport audio saturé, reconnectez l’onglet.");
+    if (pendingAudio >= pendingAudioPacketLimit(packetSamples)) return void stop("Tab audio transport is too slow. Re-pair to continue. / Transport audio saturé. Reconnectez l’onglet.");
     pendingAudio++;
     const packet = event.data;
     audioActivity.observe(packet.pcm, performance.now());
@@ -181,7 +137,7 @@ ui["choose-output"].addEventListener("click", async () => {
         if (![...ui["audio-output"].options].some(option => option.value === device.deviceId))
           ui["audio-output"].add(new Option(device.label || localized("Audio output / Sortie audio"), device.deviceId));
       }
-      status("Choose an available output. Grant site speaker-selection access in Chrome if your headset is hidden. / Choisissez une sortie autorisée dans Chrome.");
+      status("Choose an available output. Grant site speaker-selection access in Chrome if your headset is hidden. / Choisissez une sortie audio disponible. Si votre casque n’apparaît pas, autorisez le choix de la sortie audio dans Chrome.");
     }
   } catch { status("Output selection cancelled / Sélection de sortie annulée"); }
 });
@@ -206,8 +162,7 @@ async function cue(show, hints = false, speaker = false) {
 }
 
 function discardQueuedAudio() {
-  for (let i = nativeQueue.length - 1; i >= 0; i--)
-    if (nativeQueue[i].message.kind === "audio") nativeQueue.splice(i, 1)[0].reject(new Error("Audio capture stopped"));
+  nativeTransport.discardAudio();
 }
 
 async function stop(reason) {
@@ -310,7 +265,7 @@ async function tick() {
     const observed = performance.now();
     const meeting = await cue(true, confirmed && ui.cues.checked, ui["speaker-cues"].checked);
     if (phase !== "active") { await cue(false); return; }
-    if (!meeting?.inCall) return await stop("Call controls unavailable. Tab capture stopped; microphone recording continues. / Commandes d’appel indisponibles. Capture arrêtée, le micro continue.");
+    if (!meeting?.inCall) return await stop("Tab capture stopped because the call controls are unavailable. Microphone recording continues. / La capture de l’onglet s’est arrêtée, car les commandes d’appel sont indisponibles. Le microphone continue d’enregistrer.");
     const hint = meeting.hint;
     if (hint && hint !== lastHint) {
       const saved = await native("hint", { hint });
@@ -338,14 +293,14 @@ async function tick() {
     candidateAt = performance.now();
     if (stable && difference(lastSaved, next) >= 0.07) await save("slide", canvas, firstSeen);
   } catch {
-    await stop("Browser bridge unavailable. Microphone recording continues in Sonafolio. / Capture indisponible, le micro continue.");
+    await stop("Browser bridge unavailable. Microphone recording continues in Sonafolio. / La liaison avec Sonafolio est indisponible. Le microphone continue d’enregistrer.");
   } finally { busy = false; }
 }
 
 async function checkConnection() {
   try {
     const tab = await chrome.tabs.get(targetId);
-    if (!providerFor(tab.url)) return status("Open a supported meeting tab first. / Ouvrez d’abord un onglet de réunion compatible.");
+    if (!providerFor(tab.url)) return status("Open a Google Meet, Teams or Zoom meeting in Chrome. / Ouvrez une réunion Google Meet, Teams ou Zoom dans Chrome.");
     if (phase !== "idle") return;
     targetUrl = tab.url;
     const reply = await native("health");
@@ -353,7 +308,7 @@ async function checkConnection() {
     if (reply.ok) status("Connected to the active Sonafolio recording. Choose what to capture. / Connecté à l’enregistrement Sonafolio. Choisissez le contenu à capturer.");
     else if (reply.status === "app-unavailable" || reply.status === "no-recording") status("Extension connected. Start a recording in Sonafolio, then return here. / Extension connectée. Démarrez un enregistrement dans Sonafolio, puis revenez ici.");
     else if (reply.status === "paused") status("Resume your Sonafolio recording first. / Reprenez d’abord l’enregistrement Sonafolio.");
-    else if (reply.status === "binding-expired") status("Connected to an older Sonafolio version; use the pairing code below. / Ancienne version de Sonafolio connectée ; utilisez le code ci-dessous.");
+    else if (reply.status === "binding-expired") status("This version of Sonafolio uses a pairing code. Enter it below. / Cette version de Sonafolio utilise un code de jumelage. Saisissez-le ci-dessous.");
     else status(`Sonafolio: ${reply.status}`);
   } catch {
     if (phase === "idle") status("Could not reach Sonafolio. Complete Chrome setup in the app, then reopen this page. / Sonafolio est inaccessible. Terminez la configuration Chrome dans l’application puis rouvrez cette page.");
@@ -372,7 +327,7 @@ ui["pair-form"].addEventListener("submit", async event => {
     const tab = await chrome.tabs.get(targetId);
     if (phase !== "starting") return;
     targetUrl = tab.url;
-    if (!providerFor(targetUrl)) throw new Error("Open a Meet or Teams web meeting / Ouvrez une réunion Meet ou Teams web");
+    if (!providerFor(targetUrl)) throw new Error("Open a Google Meet, Teams or Zoom meeting in Chrome. / Ouvrez une réunion Google Meet, Teams ou Zoom dans Chrome.");
     const meeting = await cue(false);
     if (phase !== "starting") return;
     if (!meeting?.inCall) throw new Error("Join the call first. Leave-call controls must be visible. / Rejoignez l’appel avec la commande Quitter visible.");
@@ -448,9 +403,9 @@ ui["pair-form"].addEventListener("submit", async event => {
     }
     if (options.slides) draw();
     status(options.slides
-      ? (options.audio ? "Tab audio active; slides need crop confirmation. / Audio de l’onglet actif ; validez la zone des diapositives."
-        : "Preview only. Select the slide region, then confirm. / Aperçu. Choisissez et validez la zone.")
-      : "Tab audio only is active — no images captured. Microphone stays in Sonafolio. / Audio de l’onglet uniquement actif — aucune image capturée. Le micro reste dans Sonafolio.");
+      ? (options.audio ? "Tab audio is recording. Slides are in preview until you confirm the area. / Le son de l’onglet est enregistré. Les diapositives restent en aperçu tant que vous n’avez pas confirmé la zone."
+        : "Preview only. Select and confirm the slide area. / Aperçu uniquement. Sélectionnez et confirmez la zone des diapositives.")
+      : "This tab is recording audio only. Sonafolio records your microphone separately. / Seul le son de l’onglet est capturé. Sonafolio enregistre votre micro séparément.");
     timer = setInterval(tick, 1000);
   } catch (error) {
     if (phase === "stopped") return;
@@ -523,7 +478,7 @@ ui.confirm.addEventListener("click", () => {
   ui.confirm.disabled = true;
   ui.pin.disabled = paused;
   ui.recrop.disabled = false;
-  status("Selected region enabled. Save now or enable automatic changes. / Zone validée. Épinglez ou activez le mode automatique.");
+  status("Area confirmed. Save a frame or turn on automatic slide capture. / Zone confirmée. Enregistrez une image ou activez la capture automatique des diapositives.");
 });
 ui.recrop.addEventListener("click", () => {
   confirmed = false;
@@ -536,7 +491,7 @@ ui.pin.addEventListener("click", async () => {
   if (phase !== "active" || !confirmed || paused || busy) return;
   busy = true;
   try { await save("pinned", frame()); }
-  catch { await stop("Capture failed; audio continues / Échec de capture, l’audio continue"); }
+  catch { await stop("Could not save the slide. Tab capture stopped. Reconnect the tab. / Impossible d’enregistrer la diapositive. La capture de l’onglet s’est arrêtée. Reconnectez l’onglet."); }
   finally { busy = false; }
 });
 ui["speaker-cues"].addEventListener("change", () => {
@@ -545,7 +500,7 @@ ui["speaker-cues"].addEventListener("change", () => {
     void native("speaker-clear", { captureAgeMs: 0 }).catch(() => {});
   }
 });
-ui.stop.addEventListener("click", () => stop("Tab capture stopped. Microphone recording continues in Sonafolio. / Capture de l’onglet arrêtée, le micro continue."));
+ui.stop.addEventListener("click", () => stop("Tab capture stopped. Microphone recording continues in Sonafolio. / Capture de l’onglet arrêtée. Le microphone continue d’enregistrer."));
 chrome.tabs.onRemoved.addListener(id => { if (id === targetId) void stop("Meeting tab closed / Onglet de réunion fermé"); });
 chrome.tabs.onUpdated.addListener((id, change) => {
   if (id === targetId && targetUrl && (change.url || change.status === "loading")) {

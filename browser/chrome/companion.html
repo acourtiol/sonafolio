@@ -42,12 +42,12 @@
     <form id="start-form" hidden>
       <label for="mode" data-fr="Source de réunion">Meeting source</label>
       <select id="mode">
-        <option value="audio-only" data-fr="Audio de cet onglet + micro">This tab’s audio + microphone</option>
-        <option value="slides-audio" data-fr="Audio, micro et présentation">Tab audio, microphone and slides</option>
+        <option value="audio-only" data-fr="Son de l’onglet et micro">Tab audio and microphone</option>
+        <option value="slides-audio" data-fr="Son de l’onglet, micro et présentation">Tab audio, microphone and slides</option>
         <option value="slides" data-fr="Présentation uniquement">Slides only</option>
       </select>
       <p id="mode-hint" class="hint" aria-live="polite"></p>
-      <p class="hint" data-fr="Fermer ce panneau ne coupe pas la capture. Utilisez Pause ou Arrêter pour interrompre l’enregistrement.">Closing this panel keeps capture running. Use Pause or Stop to interrupt recording.</p>
+      <p class="hint" data-fr="L’enregistrement continue si vous fermez le panneau. Utilisez les commandes de pause ou d’arrêt pour l’interrompre.">Recording continues when you close the panel. Use the recording controls to pause or stop.</p>
       <details id="output-settings">
         <summary data-fr="Sortie audio">Audio output</summary>
         <label for="output" data-fr="Appareil de sortie">Output device</label>
@@ -81,7 +81,7 @@
     </section>
     <section id="prep-panel" role="tabpanel" aria-labelledby="tab-prep">
       <p id="prep" class="plain"></p>
-      <button id="agenda" type="button" data-fr="Ouvrir l’ordre du jour">Open Agenda</button>
+      <button id="agenda" type="button" data-fr="Ouvrir Agenda">Open Agenda</button>
     </section>
     <section id="transcript-panel" role="tabpanel" aria-labelledby="tab-transcript">
       <div class="row">
@@ -91,7 +91,7 @@
       <ol id="transcript" tabindex="0"></ol>
     </section>
     <section id="summary-panel" role="tabpanel" aria-labelledby="tab-summary">
-      <h2 data-fr="Résumé jusqu’ici">Recap so far</h2>
+      <h2 data-fr="Résumé de la réunion">Meeting recap</h2>
       <p id="summary-status" role="status"></p>
       <ul id="recap"></ul>
       <button id="summary-settings" type="button" data-fr="Configurer l’assistant local" hidden>Set up local assistant</button>
@@ -112,15 +112,15 @@
       <canvas id="preview" hidden></canvas>
       <div class="row">
         <button id="confirm-crop" type="button" data-fr="Confirmer la zone" disabled>Confirm region</button>
-        <button id="pin" type="button" data-fr="Enregistrer une image" disabled>Save still</button>
+        <button id="pin" type="button" data-fr="Enregistrer l’image" disabled>Save frame</button>
       </div>
       <label class="option"><input id="auto" type="checkbox" disabled>
-        <span data-fr="Enregistrer les changements stables">Save stable changes</span>
+        <span data-fr="Enregistrer automatiquement les changements de présentation">Save slide changes automatically</span>
       </label>
     </details>
     <details id="cues" hidden>
-      <summary data-fr="Indices de réunion">Meeting cues</summary>
-      <label class="option"><input id="hints" type="checkbox"><span data-fr="Indices de micro et de présentation">Microphone and presentation cues</span></label>
+      <summary data-fr="Indications de la réunion">Meeting cues</summary>
+      <label class="option"><input id="hints" type="checkbox"><span data-fr="État du micro et de la présentation">Microphone and presentation status</span></label>
       <label class="option"><input id="speakers" type="checkbox"><span data-fr="Proposer des noms d’intervenants">Suggest speaker names</span></label>
     </details>
   </div>

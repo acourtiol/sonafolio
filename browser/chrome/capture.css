@@ -1,38 +1,36 @@
 @font-face { font-family: "Instrument Sans"; src: url("fonts/InstrumentSans.woff2") format("woff2"); font-weight: 400 700; font-display: swap; }
-@font-face { font-family: "Instrument Serif"; src: url("fonts/InstrumentSerif-Regular.woff2") format("woff2"); font-display: swap; }
 :root {
   color-scheme: light dark;
-  --canvas: #faf9f6; --surface: #fffefa; --ink: #1c1b18; --muted: #69665e;
-  --line: #e6e3dc; --action: #9c432e; --on-action: white;
-  font: 16px/1.5 "Instrument Sans", "Segoe UI", -apple-system, system-ui, sans-serif;
+  --canvas: #ffffff; --surface: #ffffff; --sidebar: #f4f6f8; --ink: #20252b; --muted: #56606b;
+  --line: #dce1e6; --action: #9c432e; --on-action: #ffffff;
+  font: 15px/1.5 "Instrument Sans", "Segoe UI", -apple-system, system-ui, sans-serif;
   color: var(--ink); background: var(--canvas);
 }
 * { box-sizing: border-box; }
 body { margin: 0; }
-.masthead { color: #eceae4; background: #1c1b18; }
+.masthead { color: var(--ink); background: var(--sidebar, #f4f6f8); }
 .masthead-inner, main { width: min(100% - 40px, 760px); margin-inline: auto; }
 .masthead-inner, .row, .wordmark { display: flex; align-items: center; gap: .75rem; }
 .masthead-inner { min-height: 74px; justify-content: space-between; }
-.wordmark, h1, h2 { font-family: "Instrument Serif", Georgia, "Times New Roman", serif; font-weight: 400; }
-.wordmark { font-size: 1.65rem; letter-spacing: -.05em; }
+.wordmark, h1, h2 { font-family: inherit; font-weight: 600; letter-spacing: -.02em; }
+.wordmark { font-size: 1.25rem; }
 main { padding-block: clamp(24px, 5vw, 56px); }
-h1 { margin: 0; font-size: clamp(2.4rem, 6vw, 3.75rem); line-height: 1.06; letter-spacing: -.055em; }
-h2 { font-size: 2rem; line-height: 1.2; margin: 0; }
+h1 { margin: 0; font-size: 1.75rem; line-height: 1.25; }
+h2 { font-size: 1.25rem; line-height: 1.35; margin: 0; }
 p { color: var(--muted); margin: .55rem 0 1rem; }
-.intro { max-width: 62ch; font-size: 1.05rem; margin: .9rem 0 1.6rem; }
-.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: clamp(18px, 4vw, 32px); }
+.intro { max-width: 62ch; margin: .75rem 0 1.4rem; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: clamp(18px, 4vw, 28px); }
 label { display: block; font-weight: 600; }
 label[for="code"], #audio-options { margin-top: 1.35rem; }
 .hint { margin: .25rem 0 .65rem; }
 button, input, select { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: .55rem .85rem; }
-button { cursor: pointer; font-weight: 600; }
+button { cursor: pointer; font-weight: 500; }
 .primary { background: var(--action); color: var(--on-action); border-color: var(--action); }
 button:not(:disabled):hover { filter: brightness(.92); }
 button:disabled { opacity: .55; cursor: default; }
-.masthead button { background: transparent; color: #eceae4; border-color: #9faab8; }
+.masthead button { background: transparent; color: var(--ink); border-color: var(--muted); }
 .masthead button:disabled { visibility: hidden; }
-:focus-visible { outline: 3px solid var(--action); outline-offset: 3px; }
-.masthead :focus-visible { outline-color: #f5a27f; }
+:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
 select { max-width: 100%; margin-top: .3rem; }
 #code { width: 10.1em; max-width: 100%; text-transform: uppercase; letter-spacing: .14em; }
 .row { flex-wrap: wrap; }
@@ -42,7 +40,7 @@ canvas { width: 100%; display: block; background: #172030; border-radius: 6px; c
 #status:not(:empty), #audio-activity { border-inline-start: 3px solid var(--action); padding-inline-start: .7rem; margin-block: 1.2rem; }
 [hidden] { display: none !important; }
 @media (prefers-color-scheme: dark) {
-  :root { --canvas: #161615; --surface: #212120; --ink: #eceae4; --muted: #a6a299; --line: #34332f; --action: #f5a27f; --on-action: #1c1b18; }
+  :root { --canvas: #17191c; --surface: #202327; --sidebar: #202327; --ink: #f1f3f5; --muted: #adb6c0; --line: #373c43; --action: #f5a27f; --on-action: #20252b; }
 }
 @media (forced-colors: active) { canvas { outline: 2px solid CanvasText; } }
 

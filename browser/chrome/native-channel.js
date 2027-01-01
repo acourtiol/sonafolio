@@ -15,12 +15,12 @@ export function nativeErrorCode(message) {
 
 export const nativeStatus = {
   "host-forbidden": [
-    "Chrome can’t connect to this version of Sonafolio. Update the desktop app, then open Settings → Connections → Repair Chrome connection.",
-    "Chrome ne peut pas se connecter à cette version de Sonafolio. Mettez à jour l’application de bureau, puis ouvrez Paramètres → Connexions → Réparer la connexion Chrome.",
+    "Chrome can’t connect to this version of Sonafolio. Update the desktop app, then select Repair Chrome connection under Connections in Settings.",
+    "Chrome ne peut pas se connecter à cette version de Sonafolio. Mettez à jour l’application de bureau, puis choisissez Réparer la connexion Chrome dans la rubrique Connexions des paramètres.",
   ],
   "host-missing": [
-    "Open Sonafolio and choose Settings → Connections → Add to Chrome.",
-    "Ouvrez Sonafolio, puis choisissez Paramètres → Connexions → Ajouter à Chrome.",
+    "In Sonafolio settings, open Connections and select Add to Chrome.",
+    "Dans les paramètres de Sonafolio, ouvrez Connexions et choisissez Ajouter à Chrome.",
   ],
   "host-start-failed": [
     "Chrome couldn’t start the Sonafolio connection. Open Sonafolio and try again.",
@@ -62,6 +62,38 @@ export function nativeConnectionError(message, french) {
   const code = nativeErrorCode(message);
   if (message) console.warn("Sonafolio native messaging:", message);
   return new Error(nativeStatus[code][french ? 1 : 0]);
+}
+
+export function captureTransportError(error, french) {
+  const reason = error.message;
+  const captureStatus = {
+    "bridge-busy": ["Browser bridge is busy.", "La liaison avec le navigateur est occupée."],
+    "capture-ended": ["Audio capture stopped.", "La capture audio est arrêtée."],
+    "bridge-timeout": ["Browser bridge timed out.", "La liaison avec le navigateur a expiré."],
+  };
+  if (reason === "stale-capture") {
+    return new Error(french
+      ? "L’audio de l’onglet est arrivé trop tard. Reconnectez-vous pour continuer."
+      : "Tab audio arrived too late. Re-pair to continue.");
+  }
+  const localized = captureStatus[reason] || nativeStatus[reason];
+  if (localized) return new Error(localized[french ? 1 : 0]);
+  return nativeConnectionError(reason, french);
+}
+
+export function createCaptureTransport(french, disconnected) {
+  const channel = new NativeChannel(disconnected);
+  return {
+    send(message) {
+      const deadline = message.kind === "audio-start" ? 35000 : 5000;
+      return channel.send(message, deadline).catch(error => {
+        throw captureTransportError(error, french);
+      });
+    },
+    discardAudio() {
+      channel.discardAudio("capture-ended");
+    },
+  };
 }
 
 // Native messaging preserves order. Give media and UI independent ports so a
@@ -108,11 +140,11 @@ export class NativeChannel {
     }
     const item = this.#current = this.#waiting.shift();
     let message = item.message;
-    if (message.kind === "audio" && Number.isInteger(message.captureAgeMs)) {
-      // Include time queued behind an earlier audio packet or an image. An
-      // expired packet ends this binding rather than creating a sequence gap.
+    if (["audio", "speaker", "speaker-clear"].includes(message.kind) && Number.isInteger(message.captureAgeMs)) {
+      // Include time queued behind an earlier packet in the age reported to the host.
       const captureAgeMs = message.captureAgeMs + Math.ceil(performance.now() - item.queuedAt);
-      if (captureAgeMs > MAX_PCM_AGE_MS) {
+      if (message.kind === "audio" && captureAgeMs > MAX_PCM_AGE_MS) {
+        // An expired PCM packet ends this binding rather than creating a sequence gap.
         this.close("stale-capture");
         return;
       }
@@ -130,6 +162,15 @@ export class NativeChannel {
 
   discardWaiting(reason = "capture-ended") {
     for (const item of this.#waiting.splice(0)) item.reject(new Error(reason));
+  }
+
+  discardAudio(reason = "capture-ended") {
+    const waiting = this.#waiting;
+    this.#waiting = [];
+    for (const item of waiting) {
+      if (item.message.kind === "audio") item.reject(new Error(reason));
+      else this.#waiting.push(item);
+    }
   }
 
   close(reason = "bridge-closed") {

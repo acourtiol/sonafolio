@@ -1,5 +1,5 @@
 import { captionSpeaker, transcriptParagraphs } from "./live-transcript.js";
-import { mediaReplyStatus, NativeChannel, nativeErrorCode, nativeStatus } from "./native-channel.js";
+import { captureTransportError, createCaptureTransport, mediaReplyStatus, NativeChannel, nativeErrorCode, nativeStatus } from "./native-channel.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { providerFor, normalizedCrop, difference, jpegPayload, MAX_IMAGE_BYTES, captureOptions, audioPacketSamples, AudioInputActivity, pendingAudioPacketLimit } from "./capture-utils.js";
@@ -95,19 +95,19 @@ test("negotiated 50ms packets bound unflushed tail below 50ms without post-stop 
 
 test("audio activity distinguishes silence, real input and stalled transport without retaining PCM", () => {
   const activity = new AudioInputActivity(0);
-  assert.match(activity.describe(0), /Waiting for this tab/);
+  assert.match(activity.describe(0), /Waiting for this tab’s audio/);
   const silent = new ArrayBuffer(1600);
   activity.observe(silent, 50);
-  assert.match(activity.describe(50), /silence is normal/);
+  assert.match(activity.describe(50), /Pauses between speakers are normal/);
   for (let now = 100; now <= 10000; now += 50) activity.observe(silent, now);
-  assert.match(activity.describe(10000), /Silence may be normal/);
-  assert.match(activity.describe(10000), /stop and pair again/);
+  assert.match(activity.describe(10000), /No sound from this tab yet/);
+  assert.match(activity.describe(10000), /stop capture and reconnect the tab/);
   const sound = new ArrayBuffer(1600); new DataView(sound).setInt16(0, 1000, true);
   activity.observe(sound, 10100);
   assert.match(activity.describe(10100), /Receiving this tab/);
   for (let now = 10150; now <= 20200; now += 50) activity.observe(silent, now);
   assert.match(activity.describe(20200), /This tab is quiet/);
-  assert.match(activity.describe(23000), /Waiting for tab audio packets/);
+  assert.match(activity.describe(23000), /Waiting for audio from this tab/);
   assert.deepEqual(Object.keys(activity).sort(), ["lastPacketAt", "lastSoundAt", "startedAt"]);
 });
 
@@ -123,12 +123,12 @@ test("native host authorization failures have actionable English and French copy
 function fakeNativeChannel(t, disconnected) {
   const chrome = globalThis.chrome;
   const sent = [];
-  let reply;
+  let reply, disconnect;
   globalThis.chrome = {
     runtime: {
       connectNative: () => ({
         onMessage: { addListener: listener => { reply = listener; } },
-        onDisconnect: { addListener() {} },
+        onDisconnect: { addListener: listener => { disconnect = listener; } },
         postMessage: message => sent.push(message),
         disconnect() {},
       }),
@@ -139,12 +139,19 @@ function fakeNativeChannel(t, disconnected) {
     channel.close();
     globalThis.chrome = chrome;
   });
-  return { channel, sent, acknowledge: () => reply({ ok: true }) };
+  return {
+    channel,
+    sent,
+    acknowledge: () => reply({ ok: true }),
+    disconnect: () => disconnect?.(),
+  };
 }
 
 test("short PCM packets can absorb brief native delays without reordering", async t => {
-  assert.equal(pendingAudioPacketLimit(800), 6);
-  assert.equal(pendingAudioPacketLimit(3200), 2);
+  assert.equal(pendingAudioPacketLimit(800), 8);
+  assert.equal(pendingAudioPacketLimit(3200), 4);
+  assert.ok(pendingAudioPacketLimit(800) * 50 < 1000);
+  assert.ok(pendingAudioPacketLimit(3200) * 200 < 1000);
   const { channel, sent, acknowledge } = fakeNativeChannel(t);
   const first = channel.send({ kind: "audio", sequence: 0, sampleOffset: 0, captureAgeMs: 5 });
   const second = channel.send({ kind: "audio", sequence: 1, sampleOffset: 800, captureAgeMs: 5 });
@@ -170,6 +177,132 @@ test("an expired queued PCM packet ends the binding without skipping its sequenc
   assert.deepEqual(reasons, ["stale-capture"]);
 });
 
+test("legacy capture queue cleanup drops waiting PCM but retains control messages", async t => {
+  const { sent, acknowledge } = fakeNativeChannel(t);
+  const transport = createCaptureTransport(false, () => {});
+  const start = transport.send({ kind: "audio-start" });
+  const dropped = assert.rejects(transport.send({ kind: "audio", sequence: 0 }), /Audio capture stopped/);
+  const stop = transport.send({ kind: "stop" });
+  transport.discardAudio();
+  await dropped;
+  acknowledge();
+  await delay(10);
+  assert.deepEqual(sent.map(message => message.kind), ["audio-start", "stop"]);
+  acknowledge();
+  await Promise.all([start, stop]);
+});
+
+test("queued speaker messages report their full age through the shared channel", async t => {
+  const { channel, sent, acknowledge } = fakeNativeChannel(t);
+  const start = channel.send({ kind: "audio-start" });
+  const speaker = channel.send({ kind: "speaker", captureAgeMs: 10 });
+  await delay(60);
+  acknowledge();
+  await delay(10);
+  assert.ok(sent[1].captureAgeMs >= 60);
+  acknowledge();
+  await Promise.all([start, speaker]);
+});
+
+test("legacy capture transport uses the shared stale-packet and disconnect handling", async t => {
+  const reasons = [];
+  const chrome = globalThis.chrome;
+  let reply;
+  globalThis.chrome = {
+    runtime: {
+      connectNative: () => ({
+        onMessage: { addListener: listener => { reply = listener; } },
+        onDisconnect: { addListener() {} },
+        postMessage() {},
+        disconnect() {},
+      }),
+    },
+  };
+  t.after(() => {
+    globalThis.chrome = chrome;
+  });
+  const transport = createCaptureTransport(true, reason => reasons.push(reason));
+  await delay(0);
+  const start = transport.send({ kind: "audio-start" });
+  const stale = assert.rejects(transport.send({ kind: "audio", sequence: 1, captureAgeMs: 990 }), /arrivé trop tard/);
+  await delay(30);
+  reply({ ok: true });
+  await start;
+  await stale;
+  assert.deepEqual(reasons, ["stale-capture"]);
+});
+
+test("legacy capture transport preserves host-disconnect errors", async t => {
+  const reasons = [];
+  const chrome = globalThis.chrome;
+  let disconnect;
+  globalThis.chrome = {
+    runtime: {
+      connectNative: () => ({
+        onMessage: { addListener() {} },
+        onDisconnect: { addListener: listener => { disconnect = listener; } },
+        postMessage() {},
+        disconnect() {},
+      }),
+    },
+  };
+  t.after(() => {
+    globalThis.chrome = chrome;
+  });
+  const transport = createCaptureTransport(true, reason => reasons.push(reason));
+  const pending = assert.rejects(transport.send({ kind: "audio-start" }), /Dans les paramètres de Sonafolio/);
+  globalThis.chrome.runtime.lastError = { message: "Specified native messaging host not found" };
+  disconnect();
+  delete globalThis.chrome.runtime.lastError;
+  await pending;
+  assert.deepEqual(reasons, ["host-missing"]);
+});
+
+test("native disconnect rejects the current and queued requests", async t => {
+  const reasons = [];
+  const { channel, disconnect } = fakeNativeChannel(t, reason => reasons.push(reason));
+  const current = assert.rejects(channel.send({ kind: "audio-start" }), /host-missing/);
+  const queued = assert.rejects(channel.send({ kind: "stop" }), /host-missing/);
+  globalThis.chrome.runtime.lastError = { message: "Specified native messaging host not found" };
+  disconnect();
+  delete globalThis.chrome.runtime.lastError;
+  await Promise.all([current, queued]);
+  assert.deepEqual(reasons, ["host-missing"]);
+});
+
+test("native channel reconnects on the next send after disconnect", async t => {
+  const chrome = globalThis.chrome;
+  const ports = [];
+  globalThis.chrome = {
+    runtime: {
+      connectNative: () => {
+        const port = {
+          onMessage: { addListener: listener => { port.reply = listener; } },
+          onDisconnect: { addListener: listener => { port.disconnectListener = listener; } },
+          postMessage() {},
+          disconnect() {},
+        };
+        ports.push(port);
+        return port;
+      },
+    },
+  };
+  const channel = new NativeChannel();
+  t.after(() => {
+    channel.close();
+    globalThis.chrome = chrome;
+  });
+  const first = assert.rejects(channel.send({ kind: "status" }), /host-missing/);
+  globalThis.chrome.runtime.lastError = { message: "Specified native messaging host not found" };
+  ports[0].disconnectListener();
+  delete globalThis.chrome.runtime.lastError;
+  await first;
+  const second = channel.send({ kind: "status" });
+  assert.equal(ports.length, 2);
+  ports[1].reply({ ok: true });
+  assert.deepEqual(await second, { ok: true });
+});
+
 test("native media diagnostics describe the IPC stage and handle older hosts", () => {
   assert.equal(mediaReplyStatus({ status: "app-unavailable" }), "capture-disconnected");
   assert.equal(mediaReplyStatus({ status: "no-recording" }), "no-recording");
@@ -179,6 +312,15 @@ test("native media diagnostics describe the IPC stage and handle older hosts", (
     assert.match(nativeStatus[status][0], /reconnect this tab/);
     assert.match(nativeStatus[status][1], /reconnectez cet onglet/);
   }
+});
+
+test("capture transport errors are localized and punctuated", () => {
+  assert.equal(captureTransportError(new Error("bridge-timeout"), true).message,
+    "La liaison avec le navigateur a expiré.");
+  assert.equal(captureTransportError(new Error("bridge-busy"), true).message,
+    "La liaison avec le navigateur est occupée.");
+  assert.equal(captureTransportError(new Error("capture-ended"), true).message,
+    "La capture audio est arrêtée.");
 });
 
 test("live transcript joins short pauses and keeps timestamps for late captions", () => {

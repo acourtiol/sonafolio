@@ -2,9 +2,9 @@
 
 ## Store description
 
-Keep Sonafolio beside your Google Meet, Microsoft Teams web or Zoom Web App call. Write private notes, read meeting preparation, see a live transcript and summary, and ask questions about the discussion. The companion requires the Sonafolio desktop app on the same computer and the appropriate local models.
+Open Sonafolio beside your Google Meet, Microsoft Teams web or Zoom Web App call. Take private notes, read your meeting brief and follow the live transcript. With a local assistant model, you can get a recap and ask questions about what was said. The companion connects to the Sonafolio desktop app on the same computer.
 
-Connect your Chrome profile to Sonafolio once. Choose what to capture from the panel and start recording. The app records the configured microphone separately and processes the meeting locally. Closing the panel makes room for the call and keeps approved tab capture running. Reopen it to pause or stop. Meeting tab navigation, closure and leaving also stop tab capture.
+Connect your Chrome profile to Sonafolio, then choose what to capture and start recording. The app records your selected microphone separately and processes the meeting on your computer. Closing the side panel leaves approved tab capture running. Reopen it to pause or stop. Tab capture also ends if you leave the call, change pages or close the meeting tab.
 
 ## Permission explanations for the publisher
 
@@ -13,7 +13,7 @@ The extension’s single purpose is to pair the selected meeting tab with the lo
 | Chrome permission | Reason |
 | --- | --- |
 | `activeTab` | Read the URL of the selected meeting tab and scope the connection to it. |
-| `tabCapture` | Capture the user-selected tab’s audio or confirmed presentation crop. |
+| `tabCapture` | Capture audio from the selected tab or video frames for the presentation area you confirm. |
 | `scripting` | Show the capture indicator, detect active-call controls, and read optional visible cues. |
 | `nativeMessaging` | Connect to the desktop app on the same computer and exchange meeting data. |
 | `sidePanel` | Show the Sonafolio workspace beside the selected tab. |
@@ -33,13 +33,13 @@ Use a synthetic meeting with the Chrome side panel open to Summary or Notes. Sho
 3. Before submitting, run **Build and release Sonafolio** with the Chrome Web Store item ID in `chrome_store_id` and leave release rehearsal off. The unsigned preview includes a native host that trusts that item. Use the item’s public key from the dashboard in a separate unpacked copy to verify the exact Store identity. Give the reviewer a download link to a compatible desktop build and the pairing steps. Choose the distribution settings and submit for review.
 4. Once the listing is available to users, build the desktop release with the published Store ID in the shared bridge policy. Verify **Add to Chrome…** on the installed release, then pair from the published extension. Existing unpacked installations continue to work.
 
-Google documents upload, required listing assets and testing an item’s assigned identity. [Publish an item](https://developer.chrome.com/docs/webstore/publish/) · [Listing assets](https://developer.chrome.com/docs/webstore/cws-dashboard-listing) · [Verify the extension ID](https://developer.chrome.com/docs/extensions/reference/manifest/key)
+Google’s guides explain how to [publish an item](https://developer.chrome.com/docs/webstore/publish/), [prepare listing assets](https://developer.chrome.com/docs/webstore/cws-dashboard-listing) and [verify the extension ID](https://developer.chrome.com/docs/extensions/reference/manifest/key).
 
 ## Automated updates
 
 The [Chrome release workflow](../../.github/workflows/chrome-release.yml) uses the existing Sonafolio Web Store item. Pull requests and manual runs run the Chrome and packaging tests and attach the keyless ZIP. Once the workflow is on `main`, manually dispatch **Build and submit Chrome companion** with **Check Store credentials** to verify access using `fetchStatus`.
 
-Configure a service account in the Google Cloud project that has the Chrome Web Store API enabled. Grant only that service account access under **Publisher → Settings** in the Chrome Web Store Developer Dashboard. Configure GitHub Workload Identity Federation through the service account. Scope its trust to this repository's ID and the Chrome release workflow on `main` and `chrome-v*` refs. Use GitHub's `chrome-web-store` environment with those same deployment refs. [Store service accounts](https://developer.chrome.com/docs/webstore/service-accounts/) · [Google Workload Identity Federation](https://github.com/google-github-actions/auth#authenticate-to-google-cloud)
+Configure a service account in the Google Cloud project that has the Chrome Web Store API enabled. Grant only that service account access under **Settings** under **Publisher** in the Chrome Web Store Developer Dashboard. Configure GitHub Workload Identity Federation through the service account. Scope its trust to this repository's ID and the Chrome release workflow on `main` and `chrome-v*` refs. Use GitHub's `chrome-web-store` environment with those same deployment refs. [Store service accounts](https://developer.chrome.com/docs/webstore/service-accounts/) and [GitHub authentication to Google Cloud](https://github.com/google-github-actions/auth#authenticate-to-google-cloud)
 
 Set these variables in the `chrome-web-store` environment.
 

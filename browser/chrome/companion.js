@@ -9,7 +9,7 @@ new ResizeObserver(updateHeaderHeight).observe(header);
 updateHeaderHeight();
 const fr = navigator.language.toLowerCase().startsWith("fr");
 const tr = (en, french) => fr ? french : en;
-const revealUnsavedNotes = tr("Show content to review your unsaved notes.", "Affichez le contenu pour vérifier vos notes non enregistrées.");
+const revealUnsavedNotes = tr("Show the panel content to review your unsaved notes.", "Affichez le contenu du panneau pour vérifier vos notes non enregistrées.");
 const revealNotesToCopy = tr("Show content to copy your unsaved notes before closing.", "Affichez le contenu pour copier vos notes non enregistrées avant de fermer.");
 let companionUI;
 const colorScheme = matchMedia("(prefers-color-scheme: dark)");
@@ -107,25 +107,25 @@ const statuses = {
   "audio-backpressure": ["The recorder could not keep up with tab audio. Reconnect this tab.", "L’enregistreur n’a pas pu suivre le son de l’onglet. Reconnectez cet onglet."],
   "stale-capture": ["Tab audio arrived too late. Reconnect this tab.", "Le son de l’onglet est arrivé trop tard. Reconnectez cet onglet."],
   "audio-binding-expired": ["The tab audio connection expired. Reconnect this tab.", "La connexion audio de l’onglet a expiré. Reconnectez cet onglet."],
-  "invalid-pcm": ["The tab sent invalid or out-of-order audio. Reconnect this tab.", "L’onglet a envoyé du son invalide ou dans le désordre. Reconnectez cet onglet."],
+  "invalid-pcm": ["The tab sent invalid or out-of-order audio. Reconnect this tab.", "Les données audio envoyées par l’onglet sont invalides ou désordonnées. Reconnectez l’onglet."],
   "capture-ended": ["Tab capture stopped.", "Capture de l’onglet arrêtée."],
   "headset-disconnected": ["Headset disconnected. Tab capture stopped.", "Casque déconnecté. Capture arrêtée."],
   "tab-audio-active": ["Tab audio connected", "Audio de l’onglet connecté"],
   "slides-active": ["Presentation capture connected", "Capture de présentation connectée"],
   "connecting": ["Connecting the tab…", "Connexion de l’onglet…"],
   "live-speakers-unavailable": ["Live speaker labels are unavailable.", "L’identification des intervenants en direct est indisponible."],
-  "live-speakers-off": ["Live speaker labels are off for this recording.", "L’identification des locuteurs en direct est désactivée pour cet enregistrement."],
-  "live-speakers-keep-call-responsive": ["Automatic skipped live speaker labels to keep this call responsive.", "Le mode automatique a réservé les ressources à l’appel."],
+  "live-speakers-off": ["Live speaker labels are off for this recording.", "L’identification des intervenants en direct est désactivée pour cet enregistrement."],
+  "live-speakers-keep-call-responsive": ["Sonafolio skipped live speaker labels to avoid slowing down the call.", "Sonafolio a désactivé l’identification en direct pour éviter de ralentir l’appel."],
   "capture-deferred": ["Recording audio. Transcription will start when the local model is ready.", "Enregistrement audio en cours. La transcription démarrera dès que le modèle local sera prêt."],
   "captions-live": ["Live transcript", "Transcription en direct"],
   "captions-paused": ["Transcription paused", "Transcription en pause"],
   "caption-gaps": ["Some speech may be missing from the live transcript.", "Il peut manquer des passages dans la transcription en direct."],
   "live-captions-fell-behind": ["Live captions fell behind and may have missed speech. Try a smaller model or record audio and transcribe it later.", "Le sous-titrage en direct a pris du retard et certains passages peuvent manquer. Essayez un modèle plus léger ou enregistrez l’audio pour le transcrire plus tard."],
   "captions-unavailable": ["Live transcription is unavailable.", "La transcription en direct est indisponible."],
-  "companion-thinking": ["Working on this device…", "Traitement sur cet appareil…"],
-  "companion-model-unavailable": ["Local assistant setup is needed.", "Configurez l’assistant local."],
+  "companion-thinking": ["Working on this device…", "Calcul sur cet appareil…"],
+  "companion-model-unavailable": ["Set up the local assistant.", "Configurez l’assistant local."],
   "companion-deferred": ["Waiting for transcription to catch up…", "En attente de la transcription…"],
-  "companion-model-failed": ["The local assistant could not finish.", "L’assistant local n’a pas pu terminer."],
+  "companion-model-failed": ["The local assistant could not finish this request.", "L’assistant local n’a pas pu terminer cette demande."],
   "ask-unavailable": ["Wait for captured speech or for the current answer.", "Attendez la transcription ou la réponse en cours."],
   "desktop-busy": ["Sonafolio is busy. Try again.", "Sonafolio est occupé. Réessayez."],
   "waiting": ["Waiting for captured speech", "En attente de paroles transcrites"]
@@ -345,7 +345,7 @@ async function hello() {
     clearRecordingStatus();
     ui.workspace.hidden = ui.privacy.hidden = true;
     const message = reply.status === "host-missing"
-      ? tr("Chrome can’t find Sonafolio. Already installed? Open Settings → Connections → Repair Chrome connection.", "Chrome ne trouve pas Sonafolio. Déjà installé ? Ouvrez Paramètres → Connexions → Réparer la connexion Chrome.")
+      ? tr("Chrome can’t find Sonafolio. If it’s installed, open Settings and choose Repair Chrome connection under Connections.", "Chrome ne trouve pas Sonafolio. Si l’application est installée, ouvrez ses paramètres. Dans Connexions, choisissez Réparer la connexion Chrome.")
       : reply.status === "trust-required"
         ? tr("Connect this Chrome profile, then approve it in the Sonafolio desktop app.", "Connectez ce profil Chrome, puis approuvez-le dans l’application Sonafolio.")
         : status(reply.status);
@@ -374,7 +374,7 @@ async function hello() {
   if (reply.prep || linked) {
     ui.workspace.hidden = hidden;
     ui.privacy.hidden = false;
-    ui.prep.textContent = reply.prep || tr("Choose a meeting in Agenda to see its preparation.", "Choisissez une réunion dans l’ordre du jour.");
+    ui.prep.textContent = reply.prep || tr("Choose a meeting in Agenda to see its prep notes.", "Choisissez une réunion dans Agenda pour voir sa fiche de préparation.");
     disableUnavailableTabs(!linked);
     if (!linked) select("prep");
   }
@@ -442,7 +442,7 @@ async function poll() {
       const mic = tr("Microphone: ", "Micro : ") + label(states[0]);
       const meeting = tr("Meeting audio: ", "Son de la réunion : ") + label(states[1]);
       const hint = states[1] === "quiet" && mediaActive && captureMode !== "slides" && phase === "recording"
-        ? tr("Can you hear the meeting? Check tab playback.", "Entendez-vous la réunion ? Vérifiez le son de l’onglet.")
+        ? tr("If people are speaking, check that you can hear the tab.", "Si des personnes parlent, vérifiez que vous entendez le son de l’onglet.")
         : "";
       updateText(audio, [mic, meeting, hint].filter(Boolean).join("\n"));
     }
@@ -464,7 +464,7 @@ async function poll() {
     updateRecordingStatus(phase === "paused" ? tr("Paused", "En pause") : tr("Recording", "Enregistrement"), reply.elapsed);
     const captionStatus = reply.captionsFellBehind ? "live-captions-fell-behind" : reply.captionStatus;
     updateText(ui["caption-status"], [status(captionStatus), status(reply.speakerStatus)].filter(Boolean).join("\n"));
-    ui.prep.textContent = reply.prep || tr("Choose a meeting in Agenda to see its preparation.", "Choisissez une réunion dans l’ordre du jour.");
+    ui.prep.textContent = reply.prep || tr("Choose a meeting in Agenda to see its prep notes.", "Choisissez une réunion dans Agenda pour voir sa fiche de préparation.");
     cursor = reply.cursor;
     appendTranscript(reply.rows, reply.speakerSpans, reply.micName);
     if (!noteReady || !notesSaving && !conflict && ui.note.value === noteBase
@@ -622,7 +622,7 @@ ui["copy-draft"].addEventListener("click", async () => {
 function setConflict() {
   ui["copy-draft"].hidden = false;
   conflict = true;
-  ui["note-status"].textContent = tr("Notes changed elsewhere. Your text is still here.", "Les notes ont été modifiées ailleurs. Votre texte est toujours ici.");
+  ui["note-status"].textContent = tr("The saved notes changed. Your draft is still here.", "Les notes enregistrées ont changé. Votre brouillon est toujours ici.");
   ui["retry-note"].hidden = ui["use-saved"].hidden = false;
 }
 function clearConflict() {

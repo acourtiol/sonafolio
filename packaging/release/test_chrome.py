@@ -19,6 +19,8 @@ class ChromeReleaseTest(unittest.TestCase):
                 )
             with zipfile.ZipFile(root / "pilot.zip") as pilot, zipfile.ZipFile(root / "store.zip") as store:
                 self.assertEqual(set(store.namelist()), set(pilot.namelist()))
+                self.assertIn("fonts/InstrumentSans.woff2", pilot.namelist())
+                self.assertNotIn("fonts/InstrumentSerif-Regular.woff2", pilot.namelist())
                 pilot_manifest = json.loads(pilot.read("manifest.json"))
                 self.assertTrue(pilot_manifest.pop("key"))
                 self.assertEqual(json.loads(store.read("manifest.json")), pilot_manifest)

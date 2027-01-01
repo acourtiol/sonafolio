@@ -1,6 +1,6 @@
 # Chrome capture qualification
 
-This page records synthetic browser results and the checks that still need a real client or device. It is not evidence from live calls.
+The runs recorded here use synthetic calls. See the [companion README](../README.md#verification) for the test procedure.
 
 ## In-call companion
 
@@ -8,11 +8,9 @@ Chrome 151 on macOS passed the silent side-panel fixture and the slide fixture. 
 
 Chrome 158 on Linux passed the silent side-panel fixture. It opened from the toolbar, used the first-time trust action, started selected-tab PCM, acknowledged a private note, and navigated from a recap citation to the transcript. Closing and reopening the panel preserved the stream and note. Pause and Stop released the offscreen document. Resume reconnected the original tab. A separate Zoom Web App route fixture checked navigation revocation.
 
-The production native host also cold-launched the desktop app under Xvfb and received its trust-required response. The local recap and question smoke ran on CPU with llama.cpp and a Qwen3 4B model using synthetic meeting text. Real calls, physical headset routing, native overlay behavior and hour-long contention on pilot hardware remain separate qualification checks.
+Under Xvfb, the production native host launched the desktop app from a cold start and received a request to approve the browser profile. A separate local assistant test used llama.cpp and Qwen3 4B on CPU to recap and answer questions about synthetic meeting text.
 
 ## Browser extension
-
-The runner creates synthetic Meet and Teams tabs with a native messaging fixture. It exercises extension permissions, `tabCapture`, WebAudio, native messaging and the capture UI. Use `--keep` to retain synthetic images, PCM and event logs for inspection. Run the tone smoke only after verifying that audio is routed to a private null sink. `--allow-audio` confirms awareness of generated tones. It does not make the audio route private.
 
 The December 2026 browser run covered slide capture, crop confirmation, manual pinning, navigation, pause and reconnect, Teams and Meet tab audio, audio-only mode, and older 200 ms packet compatibility. A selected 440 Hz tone reached the recording. The unrelated tab’s 880 Hz component stayed below 0.000029 in the successful runs. The reconnect run contained 143 ordered packets over 7.15 seconds. Audio-only produced no slide images. Measured capture age stayed under 12 ms and arrival-clock drift stayed within 14 ms in that run.
 
@@ -26,9 +24,9 @@ The browser fixture and DOM tests cover English and French cues, shared accounts
 
 ## Open checks
 
-Validate the extension with current stable Chrome and real Meet, Teams and Zoom calls. Check physical headset selection and removal, Windows audio endings, macOS accessibility, real Teams window discovery, and a long recording. The synthetic runs provide short-duration evidence. They do not establish performance during an hour-long meeting.
+Validate the extension with current stable Chrome and real Meet, Teams and Zoom calls. Check physical headset selection and removal, Windows audio endings, macOS accessibility, real Teams window discovery, and a long recording. The synthetic runs establish short-duration behavior. Use a full-length call to check for slowdowns and dropped audio over time.
 
-The extension supports Chrome's **Developer mode → Load unpacked** flow. A Chrome Web Store release also requires the published extension ID to match the desktop native-host allow-list. See [store listing materials](../STORE.md).
+For Web Store releases, verify that the published extension ID matches the desktop host’s allow-list. [Store listing materials](../STORE.md)
 
 ### Commands
 

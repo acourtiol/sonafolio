@@ -49,9 +49,10 @@ export function captureOptions(mode = "slides") {
 export function audioPacketSamples(reply) { return reply?.audioPacketSamples === 800 ? 800 : 3200; }
 
 export function pendingAudioPacketLimit(samples) {
-  // Absorb brief native delays while leaving room for control traffic in the
-  // native queue and keeping less than a second of audio in flight.
-  return samples === 800 ? 6 : 2;
+  // Absorb short native-host scheduling stalls without allowing packets to
+  // age past NativeChannel's one-second capture deadline. The total stays at
+  // eight so the extension never overfills the native channel's waiting queue.
+  return samples === 800 ? 8 : 4;
 }
 
 // Keeps timestamps/levels only; never retains or logs PCM or changes the audio source.
@@ -67,14 +68,14 @@ export class AudioInputActivity {
   }
   describe(now) {
     if (now - (this.lastPacketAt ?? this.startedAt) > 2000)
-      return "Waiting for tab audio packets. If this continues, stop and pair again. / En attente des paquets audio. Si cela persiste, arrêtez et reconnectez l’onglet.";
+      return "Waiting for audio from this tab. If sound does not return, stop capture and reconnect the tab. / En attente du signal audio de l’onglet. Si le son ne revient pas, arrêtez la capture et reconnectez l’onglet.";
     if (this.lastSoundAt !== null && now - this.lastSoundAt < 1500)
-      return "Receiving this tab’s sound / Son de cet onglet reçu";
+      return "Receiving this tab’s audio / Réception du son de l’onglet";
     if (now - (this.lastSoundAt ?? this.startedAt) >= 10000)
       return this.lastSoundAt === null
-        ? "No sound received from this tab yet. Silence may be normal. If people are speaking, check this tab’s playback, then stop and pair again. / Aucun son reçu de cet onglet. Le silence peut être normal. Si des personnes parlent, vérifiez l’écoute puis arrêtez et reconnectez l’onglet."
-        : "This tab is quiet. If you hear speech but this stays quiet, check playback, then stop and pair again. / Cet onglet est silencieux. Si vous entendez des voix, vérifiez l’écoute puis arrêtez et reconnectez l’onglet.";
-    return "Waiting for this tab’s sound — silence is normal between speakers / En attente du son de cet onglet — le silence entre les interventions est normal";
+        ? "No sound from this tab yet. If people are speaking, check tab playback, then stop capture and reconnect the tab. / Aucun son reçu de cet onglet. Si des personnes parlent, vérifiez le son de l’onglet, puis arrêtez la capture et reconnectez-le."
+        : "This tab is quiet. If you can hear the call, check tab playback, then stop capture and reconnect the tab. / Cet onglet est silencieux. Si vous entendez l’appel, vérifiez le son de l’onglet, puis arrêtez la capture et reconnectez-le.";
+    return "Waiting for this tab’s audio. Pauses between speakers are normal. / En attente du son de l’onglet. Les pauses entre les interventions sont normales.";
   }
 }
 
@@ -85,7 +86,7 @@ export function meetingCue(showIndicator, includeHints, modeLabel, includeSpeake
   if (showIndicator && !badge) {
     badge = document.createElement("div");
     badge.id = "sonafolio-capture-indicator";
-    badge.textContent = "Sonafolio — " + modeLabel;
+    badge.textContent = "Sonafolio (" + modeLabel + ")";
     badge.setAttribute("role", "status");
     Object.assign(badge.style, {
       position: "fixed", top: "8px", right: "8px", zIndex: "2147483647",
