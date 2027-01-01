@@ -115,10 +115,10 @@ A match means the file matches the release. It doesn’t guarantee that the soft
 
 ### Verify who published the checksums
 
-GitHub Actions signs the checksum list with Sigstore. This lets you verify which workflow published it. Gatekeeper and SmartScreen use separate checks. Download both `SHA256SUMS` and `SHA256SUMS.sigstore.json` into the same folder. To verify the release signature, install Cosign 3 and use the exact tag for your installer. This example verifies version 1.4.0.
+GitHub Actions signs the checksum list with Sigstore. This lets you verify which workflow published it. Gatekeeper and SmartScreen use separate checks. Download both `SHA256SUMS` and `SHA256SUMS.sigstore.json` into the same folder. To verify the release signature, install Cosign 3 and use the exact tag for your installer. This example verifies version 1.4.1.
 
 ```sh
-cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity "https://github.com/acourtiol/sonafolio/.github/workflows/desktop-preview.yml@refs/tags/v1.4.0" --certificate-oidc-issuer "https://token.actions.githubusercontent.com" SHA256SUMS
+cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity "https://github.com/acourtiol/sonafolio/.github/workflows/desktop-preview.yml@refs/tags/v1.4.1" --certificate-oidc-issuer "https://token.actions.githubusercontent.com" SHA256SUMS
 ```
 
 [Sigstore verification](https://docs.sigstore.dev/cosign/verifying/verify/)

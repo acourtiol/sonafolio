@@ -59,13 +59,15 @@ def main():
         raise ValueError(f"{tag} already names a prerelease. Verify the release before publishing.")
     if release is None:
         highlights = ""
-        if release_version == "1.4.0":
+        if release_version == "1.4.1":
             highlights = (
-                "On supported M4 and M5 Macs, choose French and leave both models on Automatic. "
-                "Cohere Nano handles live captions and Cohere Standard prepares the final transcript. "
-                "You can test the microphone and meeting audio before your first call.\n\n"
-                "Review speaker labels and follow the timestamps in your draft minutes to check decisions and next steps. "
-                "The Chrome companion now reports gaps in tab audio and helps you reconnect.\n\n"
+                "Check the meeting language during setup and leave both models on Automatic. "
+                "On compatible computers, Sonafolio now chooses Cohere Transcribe 2 Nano for live captions "
+                "and Standard for the final transcript based on language, memory and runtime availability. "
+                "Whisper remains available as a fallback.\n\n"
+                "Radeon GPUs now use Vulkan for transcription, meeting minutes and search. "
+                "You no longer need a separate ROCm download. Settings makes better use of wide screens "
+                "and shows your hardware above the setup controls.\n\n"
                 f"[Première réunion Teams en français](https://github.com/{repo}/blob/{tag}/docs/premiere-reunion.md)\n\n"
             )
         notes = (highlights +
