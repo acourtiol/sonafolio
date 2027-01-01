@@ -5,13 +5,14 @@ use std::{
     sync::{OnceLock, mpsc},
     thread,
 };
-use wasapi::{deinitialize, initialize_mta};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
 pub(super) struct Apartment(PhantomData<*mut ()>);
 
 impl Apartment {
     pub(super) fn initialize() -> io::Result<Self> {
-        initialize_mta()
+        // SAFETY: the guard balances each successful initialization on this thread.
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
             .ok()
             .map_err(|problem| error(format!("Could not initialize Windows audio: {problem}")))?;
         Ok(Self(PhantomData))
@@ -26,7 +27,7 @@ impl Apartment {
 impl Drop for Apartment {
     fn drop(&mut self) {
         // SAFETY: Initialization succeeded, and the marker prevents dropping on another thread.
-        unsafe { deinitialize() };
+        unsafe { CoUninitialize() };
     }
 }
 

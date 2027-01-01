@@ -286,6 +286,7 @@ fn configured_client(scope: LoopbackScope) -> Result<AudioClient, String> {
     let (pid, include_tree) = scope.application();
     let format = WaveFormat::new(32, 32, SampleType::Float, 48_000, 2, None);
     let mut client = AudioClient::new_application_loopback_client(pid, include_tree)
+        .join()
         .map_err(|error| format!("Could not activate audio loopback: {error}"))?;
     client
         .initialize_client(

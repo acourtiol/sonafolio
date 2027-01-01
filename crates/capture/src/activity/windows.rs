@@ -4,12 +4,9 @@ use wasapi::{DeviceEnumerator, Direction, SessionState, WasapiError};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, STILL_ACTIVE},
-        System::{
-            Com::CoUninitialize,
-            Threading::{
-                GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32,
-                PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-            },
+        System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
         },
     },
     core::PWSTR,
@@ -20,7 +17,7 @@ use super::{AudioActivity, Flow};
 /// Read active sessions on every active endpoint without opening a stream.
 /// The returned values contain no COM interfaces and are safe for the polling/UI layer to keep.
 pub(super) fn scan(flow: Flow) -> io::Result<Vec<AudioActivity>> {
-    let _apartment = ComApartment::initialize()?;
+    let _apartment = crate::windows_audio::Apartment::initialize()?;
     scan_initialized(match flow {
         Flow::Input => Direction::Capture,
         Flow::Output => Direction::Render,
@@ -94,31 +91,10 @@ fn scan_initialized(direction: Direction) -> io::Result<Vec<AudioActivity>> {
     Ok(active)
 }
 
-struct ComApartment;
-
 pub(super) fn process_identity_matches(pid: u32, expected: &str) -> io::Result<bool> {
     Ok(
         matches!(process_image_id(pid)?, ProcessImage::Named(id) if id.eq_ignore_ascii_case(expected)),
     )
-}
-
-impl ComApartment {
-    fn initialize() -> io::Result<Self> {
-        wasapi::initialize_mta().ok().map_err(|error| {
-            io::Error::other(format!(
-                "Initializing COM for the audio-session scan: {error}"
-            ))
-        })?;
-        Ok(Self)
-    }
-}
-
-impl Drop for ComApartment {
-    fn drop(&mut self) {
-        // All WASAPI wrappers are scoped to scan_initialized and have released
-        // their COM references before this per-call MTA initialization ends.
-        unsafe { CoUninitialize() };
-    }
 }
 
 enum ProcessImage {
