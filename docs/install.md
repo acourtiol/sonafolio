@@ -89,7 +89,7 @@ For meeting audio on Linux, Sonafolio uses the default PulseAudio or PipeWire-Pu
 
 ## First use
 
-On the setup screen, choose the language you use in meetings. Review the total before selecting **Set up**. **Download details** shows which files Sonafolio needs to transcribe, identify speakers and draft minutes on your computer. Download the models before your first call if you can. A name and calendar connection are optional.
+Check the meeting language on the setup screen. Sonafolio suggests your system language when it recognizes it. Choose **Auto-detect** if the language varies between meetings. Review the total before selecting **Set up**. **Download details** shows which files Sonafolio needs to transcribe, identify speakers and draft minutes on your computer. Download the models before your first call if you can. A name and calendar connection are optional.
 
 If the meeting is about to start, open **Advanced options** and choose **Open recording setup**. To transcribe a meeting after recording without a model, keep the audio. The [first meeting checklist](user-guide.md#your-first-meeting) covers permissions and the ten-second audio test.
 

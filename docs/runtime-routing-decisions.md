@@ -4,7 +4,9 @@ Automatic selects an eligible NPU, then GPU, then CPU for local inference. Expli
 
 ## Transcription
 
-On qualified Apple M4 systems with at least 16 GiB and M5 systems with at least 24 GiB, French and other supported Cohere languages use Cohere Transcribe 2 Nano Q8 for live captions and Standard Q8 for the final pass. Nano is limited to live windows because full-track decoding can truncate. Whisper Turbo is the final-pass fallback. Whisper Base, Small and Turbo cover other languages and hardware. Windows users can select Cohere under Advanced.
+Automatic uses Cohere Transcribe 2 Nano Q8 for live captions and Standard Q8 for the final pass when the language is supported and the native package is available. The decision uses total RAM, with 4 GiB reserved for the system and capture plus 1.5 times the model size for inference. This estimate applies to each pass separately. Device names and the amount of free RAM at launch do not determine eligibility. A calibrated, usable NPU route takes priority.
+
+Nano is limited to live windows because full-track decoding can truncate. Keep Whisper Turbo installed for fallback. Whisper Base, Small and Turbo cover other languages and hardware. Windows ARM64 uses the native Whisper routes because transcribe.cpp 0.6.0 has no Windows ARM64 package.
 
 Cohere supports Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. Automatic language detection needs consistent language evidence from each retained source. If detection is uncertain, use Whisper. A failed or cancelled pass leaves the existing transcript available.
 
@@ -23,7 +25,7 @@ Cohere supports Arabic, Chinese, Dutch, English, French, German, Greek, Italian,
 | --- | --- |
 | Apple Silicon | Eligible Core ML NPU, then Metal, then CPU. Core ML provider success alone does not establish Neural Engine use. |
 | Intel Core Ultra and Intel graphics | Eligible OpenVINO NPU, OpenVINO GPU or Vulkan, then CPU. |
-| AMD Ryzen AI | Eligible FastFlowLM NPU, then ROCm or Vulkan, then CPU. |
+| AMD Ryzen AI | Eligible FastFlowLM NPU, then Vulkan, then CPU. |
 | NVIDIA graphics | Eligible CUDA or Vulkan, then CPU. Check GPU use while the meeting workload is active. |
 | Windows on Snapdragon | Hexagon when a trusted runtime pack is published and its probe passes, then Adreno OpenCL, then ARM64 CPU. |
 | Linux, WSL or a virtual machine | Check the accelerator from inside the guest. Keep a working CPU route when the guest driver does not expose the device. |

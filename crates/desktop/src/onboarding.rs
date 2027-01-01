@@ -25,9 +25,16 @@ pub(super) struct ConsentNotice {
     app_version: String,
 }
 
+fn initial_meeting_language(locale: &str) -> LanguagePreference {
+    let code = locale.split(['-', '_', '.']).next().unwrap_or_default();
+    sonafolio_languages::Language::from_code_or_name(code)
+        .map_or(LanguagePreference::Detect, LanguagePreference::Fixed)
+}
+
 impl Onboarding {
     pub(super) fn fresh() -> Self {
         Self {
+            language: initial_meeting_language(&sys_locale::get_locale().unwrap_or_default()),
             refine_after_recording: true,
             ..Self::default()
         }
@@ -421,55 +428,20 @@ impl Reader {
 
     fn onboarding_speech_language(&self, draft: &Onboarding, cx: &mut Context<Self>) -> gpui::Div {
         let l = language(cx);
-        let languages = l.text("meeting-languages");
-        let several = draft.language == LanguagePreference::Detect;
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(field(
-                languages,
-                select(
-                    "welcome-language-mode",
-                    languages,
-                    Some(several),
-                    vec![
-                        (false, l.text("one-meeting-language").into(), true),
-                        (true, l.text("several-meeting-languages").into(), true),
-                    ],
-                    None,
-                    move |reader, several, cx| {
-                        let choice = if several {
-                            LanguagePreference::Detect
-                        } else if language(cx) == Language::FRENCH {
-                            LanguagePreference::FRENCH
-                        } else {
-                            LanguagePreference::ENGLISH
-                        };
-                        reader.set_onboarding_speech_language(choice, cx);
-                    },
-                    cx,
-                ),
-            ))
-            .when(!several, |view| {
-                let label = l.text("transcription-language");
-                view.child(field(
-                    label,
-                    select(
-                        "welcome-language",
-                        label,
-                        Some(draft.language),
-                        super::model_guide::speech_language_options(l)
-                            .into_iter()
-                            .filter(|(choice, _, _)| *choice != LanguagePreference::Detect)
-                            .collect(),
-                        None,
-                        Reader::set_onboarding_speech_language,
-                        cx,
-                    )
-                    .searchable(),
-                ))
-            })
+        let label = l.text("transcription-language");
+        field(
+            label,
+            select(
+                "welcome-language",
+                label,
+                Some(draft.language),
+                super::model_guide::speech_language_options(l),
+                None,
+                Reader::set_onboarding_speech_language,
+                cx,
+            )
+            .searchable(),
+        )
     }
 
     fn set_onboarding_speech_language(
@@ -772,8 +744,7 @@ impl Reader {
         let device = self
             .recording
             .model_guide
-            .onboarding_device_label()
-            .map(str::to_owned);
+            .onboarding_device_label(language(cx), self.recording.engines.gpu_names());
         let speech_bytes = models
             .iter()
             .map(|model| crate::model_guide::speech_model_download_bytes(model, npu_accelerator))
@@ -832,6 +803,22 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_meeting_uses_the_system_language_when_recognized() {
+        assert_eq!(
+            initial_meeting_language("fr-CA"),
+            LanguagePreference::FRENCH
+        );
+        assert_eq!(
+            initial_meeting_language("en_GB.UTF-8"),
+            LanguagePreference::ENGLISH
+        );
+        assert_eq!(initial_meeting_language("de-DE").code(), Some("de"));
+        for locale in ["", "C", "zz-ZZ"] {
+            assert_eq!(initial_meeting_language(locale), LanguagePreference::Detect);
+        }
+    }
 
     #[test]
     fn fresh_setup_enables_the_final_pass_without_accepting_the_notice() {

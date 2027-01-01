@@ -8,8 +8,8 @@ To see what works on your computer, open **Models & hardware** in **Settings** a
 
 | Workload | Managed choices and automatic defaults |
 | --- | --- |
-| Live transcription | With a supported language selected, qualified Apple M4 and M5 setups use Cohere Transcribe 2 Nano. Whisper covers other inputs and hardware. The Balanced CPU-only profile with 8 GiB uses Whisper Base for live captions. |
-| Final transcription | Qualified Apple M4 and M5 setups use Cohere Transcribe 2 Standard for supported languages. Whisper Turbo is the Cohere fallback. The Balanced CPU-only profile with 8 GiB uses Whisper Small. |
+| Live transcription | With a supported language selected, compatible computers with enough memory use Cohere Transcribe 2 Nano. Whisper covers other inputs and hardware. When Whisper is needed, the Balanced CPU-only profile with 8 GiB uses Base for live captions. |
+| Final transcription | Compatible computers with enough memory use Cohere Transcribe 2 Standard for supported languages. Whisper Turbo is the Cohere fallback. When Cohere is unavailable, the Balanced CPU-only profile with 8 GiB uses Whisper Small. |
 | Speaker diarization and voice matching | Pyannote segmentation and CAM++ embeddings through Sherpa-ONNX. Sonafolio tests live matching and full diarization separately before using acceleration. |
 | Assistant | Automatic chooses Qwen3 4B for compact setups, including Apple silicon with up to 16 GiB, or Gemma 4 12B for more detail when it fits. Live answers and minutes have separate timing checks. |
 | Library search embeddings | Qwen3 Embedding 0.6B produces 512-dimensional vectors. Accelerator use requires a vector compatibility check. |
@@ -22,11 +22,12 @@ Sonafolio can raise the level of isolated quiet replies for captions and Cohere 
 
 | Computer | Engines Sonafolio can set up |
 | --- | --- |
-| Windows 11 x64 | Cohere via transcribe.cpp on Vulkan or CPU under Advanced. Whisper.cpp on CPU, Vulkan, NVIDIA CUDA, or ROCm. OpenVINO for compatible Intel GPUs and NPUs. FastFlowLM for supported AMD XDNA2 NPUs. |
+| Windows 11 x64 | Cohere via transcribe.cpp on Vulkan or CPU. Whisper.cpp on CPU, Vulkan or NVIDIA CUDA. OpenVINO for compatible Intel GPUs and NPUs. FastFlowLM for supported AMD XDNA2 NPUs. |
 | Windows 11 ARM64 | Native CPU engines and Adreno OpenCL packages for speech and the assistant. Hexagon NPU support is experimental. |
 | Apple silicon, macOS 15 or later | Cohere via transcribe.cpp on Metal or CPU. Whisper.cpp with Metal, Core ML, or CPU. The Core ML helper uses a matching downloaded encoder and enables Metal for decoding. |
-| Ubuntu, Fedora, and compatible x86-64 Linux | Whisper.cpp on CPU, Vulkan, NVIDIA CUDA, or ROCm. OpenVINO for compatible Intel GPUs and NPUs. FastFlowLM for supported AMD XDNA2 NPUs. |
-| Ubuntu, Fedora, and compatible ARM64 Linux | Native CPU engines for speech and the assistant. |
+| Intel Mac | Cohere and Whisper.cpp on CPU. |
+| Ubuntu, Fedora, and compatible x86-64 Linux | Cohere on Vulkan or CPU. Whisper.cpp on CPU, Vulkan or NVIDIA CUDA. OpenVINO for compatible Intel GPUs and NPUs. FastFlowLM for supported AMD XDNA2 NPUs. |
+| Ubuntu, Fedora, and compatible ARM64 Linux | Cohere on Vulkan or CPU. Native CPU engines for speech and the assistant. |
 
 ### Snapdragon on Windows
 
@@ -34,7 +35,7 @@ Sonafolio for Windows ARM64 checks the Adreno driver and runs a sample before ac
 
 ### Other accelerators
 
-Automatic setup considers CUDA on GPUs with at least 4 GiB of memory and a driver that supports CUDA 12.4 on Windows or CUDA 12.8 on Linux. Sonafolio downloads the matching runtime with Whisper. Automatic setup starts with Vulkan on compatible Radeon GPUs. Managed ROCm Whisper packages require a matching kernel architecture. The current pins cover `gfx1200`, `gfx1201`, `gfx1150`, `gfx1151` and `gfx1103`. GPU routes in virtual machines and WSL need a working guest driver and a successful workload test. [NVIDIA driver compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/) · [Unsloth releases](https://github.com/unslothai/whisper.cpp/releases)
+Automatic setup considers CUDA on GPUs with at least 4 GiB of memory and a driver that supports CUDA 12.4 on Windows or CUDA 12.8 on Linux. Sonafolio downloads the matching runtime with Whisper. Automatic setup starts with Vulkan on compatible Radeon GPUs. GPU routes in virtual machines and WSL need a working guest driver and a successful workload test. [NVIDIA driver compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/) · [Unsloth releases](https://github.com/unslothai/whisper.cpp/releases)
 
 For OpenVINO, Sonafolio downloads a private Python runtime, compatible OpenVINO packages, and converted Whisper models. The adapter caches compiled GPU and NPU graphs in the user's local cache when it can write there. FastFlowLM runs and calibrates its own Whisper Turbo weights after checking the AMD XDNA2 device, driver, and firmware. Installing the compatible Whisper.cpp Turbo weights enables a separate GPU or CPU fallback. [OpenVINO](https://github.com/openvinotoolkit/openvino) · [FastFlowLM requirements](https://github.com/ROCm/FastFlowLM)
 
@@ -46,7 +47,7 @@ Choose **Install speaker detection** when prompted, then choose **Detect speaker
 
 ## Local assistant and library search
 
-The local assistant uses llama.cpp to prepare briefs, draft summaries, and answer questions. On x86-64 Windows and Linux it can use CPU, Vulkan, CUDA, or ROCm. On Apple silicon it can use Metal or CPU. Library search runs a separate embedding model and uses GPU offload when the engine can produce compatible vectors. Manage the assistant and its models in **Models & hardware**. [llama.cpp](https://github.com/ggml-org/llama.cpp)
+The local assistant uses llama.cpp to prepare briefs, draft summaries, and answer questions. On x86-64 Windows and Linux it can use CPU, Vulkan or CUDA. On Apple silicon it can use Metal or CPU. Library search runs a separate embedding model and uses GPU offload when the engine can produce compatible vectors. Manage the assistant and its models in **Models & hardware**. [llama.cpp](https://github.com/ggml-org/llama.cpp)
 
 ### Try an experimental assistant
 

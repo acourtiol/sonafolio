@@ -34,9 +34,8 @@ struct Scan {
     hardware: HardwareBudget,
     // Downloads are a durable choice. A running call still needs headroom.
     setup_hardware: HardwareBudget,
-    cohere_qualified: bool,
     below_speech_floor: bool,
-    device_label: String,
+    cpu_label: String,
     models: Vec<ModelCandidate>,
     installed_families: Vec<Family>,
     downloads: Vec<ModelCandidate>,
@@ -130,14 +129,13 @@ impl Scan {
             hardware.cpu_threads,
             &calibration_inputs.drivers,
         );
-        let device_label = format!(
-            "{}, {} GB RAM",
-            system
-                .cpus()
-                .first()
-                .map_or(std::env::consts::ARCH, |cpu| cpu.brand()),
-            system.total_memory() / (1024 * 1024 * 1024),
-        );
+        let cpu_label = system
+            .cpus()
+            .first()
+            .map(|cpu| cpu.brand().trim())
+            .filter(|brand| !brand.is_empty())
+            .unwrap_or(std::env::consts::ARCH)
+            .to_owned();
         let benchmarks = calibration::Benchmarks::discover(
             &models,
             calibration_inputs,
@@ -148,13 +146,8 @@ impl Scan {
         Self {
             hardware,
             setup_hardware,
-            cohere_qualified: cfg!(all(target_os = "macos", target_arch = "aarch64"))
-                && system
-                    .cpus()
-                    .first()
-                    .is_some_and(|cpu| qualified_cohere(cpu.brand(), system.total_memory())),
             below_speech_floor,
-            device_label,
+            cpu_label,
             models,
             installed_families,
             downloads,
@@ -181,8 +174,8 @@ fn below_speech_floor(total_ram: u64) -> bool {
         .is_none()
 }
 
-// A newly tested platform must be added explicitly. RAM at launch only
-// affects whether a particular inference can run safely.
+// Use total RAM so launching a meeting while other apps are open does not
+// change which engine Automatic chooses.
 fn cohere_target(
     choice: ModelChoice,
     language: LanguagePreference,
@@ -200,13 +193,11 @@ fn cohere_target(
         }
 }
 
-fn qualified_cohere(cpu: &str, total: u64) -> bool {
-    let minimum_gib = match cpu {
-        "Apple M4" => 16,
-        "Apple M5" => 24,
-        _ => return false,
-    };
-    total >= minimum_gib * 1024 * 1024 * 1024
+fn cohere_memory_eligible(total_ram: u64, live: bool) -> bool {
+    let model_bytes = sonafolio_speech::cohere_install::maximum_download_bytes(live, false);
+    let working_memory = model_bytes.saturating_add(model_bytes / 2);
+    let system_reserve = 4 * 1024 * 1024 * 1024;
+    total_ram >= working_memory.saturating_add(system_reserve)
 }
 
 impl ModelGuide {
@@ -240,7 +231,9 @@ impl ModelGuide {
                 self.stage_choice(live),
                 language,
                 live,
-                self.scan.as_ref().is_some_and(|scan| scan.cohere_qualified),
+                self.scan.as_ref().is_some_and(|scan| {
+                    cohere_memory_eligible(scan.setup_hardware.available_ram, live)
+                }),
             )
     }
 
@@ -526,8 +519,20 @@ impl ModelGuide {
         self.scan_id
     }
 
-    pub(super) fn onboarding_device_label(&self) -> Option<&str> {
-        self.scan.as_ref().map(|scan| scan.device_label.as_str())
+    pub(super) fn onboarding_device_label(
+        &self,
+        locale: Language,
+        gpus: &[String],
+    ) -> Option<String> {
+        let scan = self.scan.as_ref()?;
+        let mut parts = vec![scan.cpu_label.clone()];
+        parts.extend_from_slice(gpus);
+        let total = scan.setup_hardware.available_ram;
+        if total > 0 {
+            let gib = (total as f64 / 1_073_741_824.).round() as u64;
+            parts.push(locale.message("device-memory", &[("amount", gib.to_string())]));
+        }
+        Some(parts.join(", "))
     }
 
     pub(super) fn render_hardware_warning(
@@ -1790,21 +1795,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cohere_respects_qualification_language_and_pins() {
+    fn cohere_automatic_uses_model_footprint_and_supported_languages() {
         let french = LanguagePreference::FRENCH;
-        assert!(qualified_cohere("Apple M5", 24 * GIB));
-        assert!(qualified_cohere("Apple M4", 16 * GIB));
-        assert!(qualified_cohere("Apple M4", 24 * GIB));
-        for (cpu, ram) in [
-            ("Apple M5", 16),
-            ("Apple M4", 8),
-            ("Apple M4 Pro", 24),
-            ("AMD Ryzen", 64),
-            ("Intel", 64),
-            ("Qualcomm", 32),
-        ] {
-            assert!(!qualified_cohere(cpu, ram * GIB));
-        }
+        let nano_bytes = sonafolio_speech::cohere_install::maximum_download_bytes(true, false);
+        let standard_bytes = sonafolio_speech::cohere_install::maximum_download_bytes(false, false);
+        let reserve = 4 * GIB;
+        let nano_limit = nano_bytes + nano_bytes / 2 + reserve;
+        let standard_limit = standard_bytes + standard_bytes / 2 + reserve;
+        assert!(cohere_memory_eligible(nano_limit, true));
+        assert!(cohere_memory_eligible(standard_limit, false));
+        assert!(!cohere_memory_eligible(standard_limit - 1, false));
+        assert!(cohere_memory_eligible(standard_limit - 1, true));
+        assert!(!cohere_memory_eligible(0, true));
         for live in [true, false] {
             assert!(cohere_target(ModelChoice::Automatic, french, live, true));
             assert!(!cohere_target(ModelChoice::Automatic, french, live, false));
@@ -1825,6 +1827,22 @@ mod tests {
                 !live
             );
         }
+    }
+
+    #[test]
+    fn automatic_cohere_uses_total_ram_even_when_free_ram_is_low() {
+        if !sonafolio_speech::cohere_install::available() {
+            return;
+        }
+        let standard_bytes = sonafolio_speech::cohere_install::maximum_download_bytes(false, false);
+        let total_ram = standard_bytes + standard_bytes / 2 + 4 * GIB;
+        let directory = tempfile::tempdir().unwrap();
+        let mut guide = french_metal_scan(directory.path());
+        let scan = guide.scan.as_mut().unwrap();
+        scan.setup_hardware.available_ram = total_ram;
+        scan.hardware.available_ram = 0;
+
+        assert!(guide.wants_cohere(false, LanguagePreference::FRENCH));
     }
 
     #[test]
@@ -1895,11 +1913,36 @@ mod tests {
     }
 
     #[test]
+    fn hardware_summary_shows_graphics_and_rounds_reserved_memory() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut guide = french_metal_scan(directory.path());
+        let scan = guide.scan.as_mut().unwrap();
+        scan.cpu_label = "Processor".into();
+        scan.setup_hardware.available_ram = 51_211_456_512;
+        let names = ["Radeon RX 9070 XT".to_owned()];
+        let english = guide
+            .onboarding_device_label(Language::ENGLISH, &names)
+            .unwrap();
+        assert!(english.starts_with("Processor, Radeon RX 9070 XT, "));
+        assert!(english.contains("48") && english.ends_with("GiB RAM"));
+        let french = guide
+            .onboarding_device_label(Language::FRENCH, &[])
+            .unwrap();
+        assert!(french.contains("48") && french.ends_with("Gio de mémoire vive"));
+        guide.scan.as_mut().unwrap().setup_hardware.available_ram = 0;
+        assert_eq!(
+            guide
+                .onboarding_device_label(Language::ENGLISH, &[])
+                .as_deref(),
+            Some("Processor")
+        );
+    }
+
+    #[test]
     fn fresh_profiles_only_offer_three_multilingual_whisper_downloads() {
         let directory = tempfile::tempdir().unwrap();
         let mut guide = french_metal_scan(directory.path());
         let scan = guide.scan.as_mut().unwrap();
-        scan.cohere_qualified = false;
         scan.setup_hardware = HardwareBudget {
             available_ram: 24 * GIB,
             gpu_budget: Some(12 * GIB),
@@ -1953,7 +1996,6 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut guide = french_metal_scan(directory.path());
         let scan = guide.scan.as_mut().unwrap();
-        scan.cohere_qualified = false;
         scan.setup_hardware = HardwareBudget {
             available_ram: 24 * GIB,
             gpu_budget: Some(12 * GIB),
@@ -2014,7 +2056,7 @@ mod tests {
         }
         let directory = tempfile::tempdir().unwrap();
         let mut guide = french_metal_scan(directory.path());
-        guide.scan.as_mut().unwrap().cohere_qualified = true;
+        guide.scan.as_mut().unwrap().setup_hardware.available_ram = 16 * GIB;
         let resources = crate::runtime_setup::LocalSetup::cohere_onboarding_resources(
             &guide,
             LanguagePreference::FRENCH,
@@ -2046,7 +2088,10 @@ mod tests {
         let guide = french_metal_scan(&directory);
         assert_eq!(guide.stage_choice(true), ModelChoice::Automatic);
         assert_eq!(guide.stage_choice(false), ModelChoice::Automatic);
-        assert!(guide.scan.as_ref().unwrap().cohere_qualified);
+        assert!(cohere_memory_eligible(
+            guide.scan.as_ref().unwrap().setup_hardware.available_ram,
+            false
+        ));
         for live in [true, false] {
             let (library, model) = guide.cohere_installed(live).unwrap();
             sonafolio_speech::cohere_install::verify(&library, &model, live).unwrap();
@@ -2184,7 +2229,7 @@ mod tests {
     }
 
     #[test]
-    fn balanced_cpu_uses_base_live_and_small_for_minutes_when_both_fit() {
+    fn balanced_cpu_falls_back_to_whisper_when_cohere_does_not_support_language() {
         let directory = tempfile::tempdir().unwrap();
         let mut guide = french_metal_scan(directory.path());
         let hardware = HardwareBudget {
@@ -2193,10 +2238,12 @@ mod tests {
             cpu_threads: 8,
         };
         let scan = guide.scan.as_mut().unwrap();
-        scan.cohere_qualified = false;
         scan.hardware = hardware;
         scan.setup_hardware = hardware;
-        guide.set_initial_preferences(LanguagePreference::FRENCH, Priority::Balanced);
+        let russian = LanguagePreference::Fixed(
+            sonafolio_languages::Language::from_code_or_name("ru").unwrap(),
+        );
+        guide.set_initial_preferences(russian, Priority::Balanced);
         let stages = guide.onboarding_stages(None);
         assert_eq!(stages[0].as_ref().unwrap().family, Family::Base);
         assert_eq!(stages[1].as_ref().unwrap().family, Family::Small);
@@ -2285,9 +2332,8 @@ mod tests {
             scan: Some(Scan {
                 hardware,
                 setup_hardware: hardware,
-                cohere_qualified: false,
                 below_speech_floor: false,
-                device_label: String::new(),
+                cpu_label: String::new(),
                 installed_families: Default::default(),
                 models: vec![live.clone()],
                 downloads: models.clone(),

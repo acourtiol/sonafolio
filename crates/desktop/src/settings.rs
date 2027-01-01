@@ -158,7 +158,7 @@ impl Reader {
         } else {
             section =
                 section
-                    .child(div().text_sm().child(
+                    .child(div().max_w(gpui::px(720.)).text_sm().child(
                         locale.text("names-expressions-and-spelling-corrections-here-apply"),
                     ))
                     .child(button(
@@ -243,6 +243,7 @@ impl Reader {
             .when(selected == AudioRetention::TranscriptOnly, |section| {
                 section.child(
                     div()
+                        .max_w(gpui::px(720.))
                         .text_sm()
                         .child(locale.text("imports-always-keep-the-original-file-unchanged")),
                 )
@@ -497,8 +498,7 @@ impl Reader {
             .px_1();
         let body = div()
             .w_full()
-            .max_w(gpui::px(860.))
-            .mx_auto()
+            .px_4()
             .flex()
             .flex_col()
             .gap_5()
@@ -838,38 +838,50 @@ impl Reader {
             || self.assistant_testing();
         let testing = recording.model_guide.testing_models() || self.assistant_testing();
         let tools_open = self.models_tools_open || testing;
-        let mut page = div().flex().flex_col().gap_5().child(
-            crate::controls::action_row()
-                .child(crate::workspace::primary(
-                    "settings-recommended-setup",
-                    l.text("review-recommended-setup").into(),
-                    Reader::review_device_setup,
-                    cx,
-                ))
-                .child(button(
-                    "open-model-library",
-                    l.text("open-model-library").into(),
-                    Reader::open_model_library,
-                    cx,
-                )),
-        );
-        let expanded = self.models_choices_open;
         let device = recording
             .model_guide
-            .onboarding_device_label()
-            .unwrap_or(l.text("checking-this-device"));
-        page = page
-            .child(div().text_sm().text_color(p.muted).child(device.to_owned()))
-            .child(crate::controls::disclosure(
-                "model-choices",
-                l.text("model-choices"),
-                expanded,
-                |r, c| {
-                    r.models_choices_open = !r.models_choices_open;
-                    c.notify()
-                },
-                cx,
-            ));
+            .onboarding_device_label(l, recording.engines.gpu_names())
+            .unwrap_or_else(|| l.text("checking-this-device").to_owned());
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .max_w(gpui::px(720.))
+                    .whitespace_normal()
+                    .text_sm()
+                    .text_color(p.muted)
+                    .child(device),
+            )
+            .child(
+                crate::controls::action_row()
+                    .child(crate::workspace::primary(
+                        "settings-recommended-setup",
+                        l.text("review-recommended-setup").into(),
+                        Reader::review_device_setup,
+                        cx,
+                    ))
+                    .child(button(
+                        "open-model-library",
+                        l.text("open-model-library").into(),
+                        Reader::open_model_library,
+                        cx,
+                    )),
+            );
+        let expanded = self.models_choices_open;
+        page = page.child(crate::controls::disclosure(
+            "model-choices",
+            l.text("model-choices"),
+            expanded,
+            |r, c| {
+                r.models_choices_open = !r.models_choices_open;
+                c.notify()
+            },
+            cx,
+        ));
         page = page.when(expanded, |v| {
             v.child(
                 divider()
@@ -1020,6 +1032,7 @@ impl Reader {
             section = section
                 .child(
                     div()
+                        .max_w(gpui::px(720.))
                         .text_sm()
                         .child(locale.text("sharing-your-entire-screen-can-show-your")),
                 )
