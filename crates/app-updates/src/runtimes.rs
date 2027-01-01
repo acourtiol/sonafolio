@@ -534,8 +534,7 @@ impl GithubRuntimeProvider {
             staging_suffix(staging.path())
         );
         let final_dir = versions.join(&dirname);
-        fs::rename(staging.path(), &final_dir)?;
-        check_cancelled(cancelled)?;
+        install_and_probe(staging.path(), &final_dir, &update.entry, cancelled, health)?;
         write_active(
             &component,
             &ActiveRecord {
@@ -663,8 +662,7 @@ where
         staging_suffix(staging.path())
     );
     let final_dir = versions.join(&dirname);
-    fs::rename(staging.path(), &final_dir)?;
-    check_cancelled(cancel)?;
+    install_and_probe(staging.path(), &final_dir, entry, cancel, health)?;
     write_active(
         &component,
         &ActiveRecord {
@@ -675,6 +673,33 @@ where
         },
     )?;
     Ok(final_dir.join(entry))
+}
+
+// A relocated runtime may lose sibling libraries or fail platform policy.
+// Probe the installed path while the component lock still protects the old
+// active record. A failed trial must never be visible through latest_path.
+fn install_and_probe(
+    staging: &Path,
+    installed: &Path,
+    entry: &Path,
+    cancel: &AtomicBool,
+    health: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    fs::rename(staging, installed)?;
+    let result = check_cancelled(cancel)
+        .and_then(|()| {
+            if is_windows_executable(entry) {
+                check_sibling_dlls(installed, &read_version_metadata(installed)?)?;
+            }
+            health(&installed.join(entry))
+        })
+        .and_then(|()| check_cancelled(cancel));
+    if result.is_err() {
+        // Return this candidate to its TempDir for cleanup. If a platform
+        // still holds it open, orphan reuse will recheck digests and health.
+        let _ = fs::rename(installed, staging);
+    }
+    result
 }
 
 pub fn latest_path(root: &Path, id: &str) -> io::Result<Option<PathBuf>> {
@@ -688,6 +713,18 @@ pub fn latest_path(root: &Path, id: &str) -> io::Result<Option<PathBuf>> {
         return Err(invalid(
             "The active runtime directory is not a regular directory.",
         ));
+    }
+    if is_windows_executable(&record.entry) {
+        let meta = read_version_metadata(&base)?;
+        if meta.entry != record.entry
+            || meta.revision != record.revision
+            || meta.version != record.version
+        {
+            return Err(invalid(
+                "The active runtime does not match its installation record.",
+            ));
+        }
+        check_sibling_dlls(&base, &meta)?;
     }
     let path = base.join(record.entry);
     ensure_regular_file(&path)?;
@@ -722,6 +759,7 @@ pub fn previous_revision(root: &Path, id: &str) -> io::Result<Option<(u64, Strin
             continue;
         };
         if meta.revision < active
+            && check_sibling_dlls(&item.path(), &meta).is_ok()
             && previous
                 .as_ref()
                 .is_none_or(|(revision, _)| meta.revision > *revision)
@@ -872,17 +910,17 @@ where
             continue;
         };
         if name.starts_with(&format!("{revision}-"))
-            && read_version_metadata(&path).is_ok_and(|meta| meta.revision == revision)
+            && let Ok(meta) = read_version_metadata(&path)
+            && meta.revision == revision
+            && validate_relative(&meta.entry).is_ok()
+            && check_sibling_dlls(&path, &meta).is_ok()
         {
-            chosen = Some((path, name));
-        }
-        if chosen.is_some() {
+            chosen = Some((path, name, meta));
             break;
         }
     }
-    let (dir, dirname) =
-        chosen.ok_or_else(|| invalid("The requested rollback revision is not installed."))?;
-    let meta = read_version_metadata(&dir)?;
+    let (dir, dirname, meta) = chosen
+        .ok_or_else(|| invalid("The requested rollback revision is unavailable or incomplete."))?;
     let entry = dir.join(&meta.entry);
     ensure_regular_file(&entry)?;
     health(&entry)?;
@@ -2053,6 +2091,43 @@ struct VersionMetadata {
     #[serde(default)]
     payload: Option<BTreeMap<PathBuf, String>>,
 }
+fn is_windows_executable(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+}
+
+// Windows can display a blocking loader dialog before a health probe gets control.
+// Check the sidecars recorded at install time without rehashing large GPU libraries
+// on every lookup. Staging and reuse still verify the complete payload.
+fn check_sibling_dlls(base: &Path, meta: &VersionMetadata) -> io::Result<()> {
+    if !is_windows_executable(&meta.entry) {
+        return Ok(());
+    }
+    validate_relative(&meta.entry)?;
+    let payload = meta
+        .payload
+        .as_ref()
+        .filter(|files| files.contains_key(&meta.entry))
+        .ok_or_else(|| invalid("Missing runtime file inventory. Reinstall this engine."))?;
+    for relative in payload.keys().filter(|path| {
+        path.parent() == meta.entry.parent()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+    }) {
+        validate_relative(relative)?;
+        let file = fs::symlink_metadata(base.join(relative)).map_err(|_| {
+            invalid("A required runtime library is missing. Reinstall this engine.")
+        })?;
+        if !file.is_file() || file.len() == 0 {
+            return Err(invalid(
+                "A required runtime library is damaged. Reinstall this engine.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn read_version_metadata(dir: &Path) -> io::Result<VersionMetadata> {
     serde_json::from_slice(&fs::read(dir.join(".runtime.json"))?)
         .map_err(|_| invalid("The installed runtime metadata is damaged."))
@@ -2430,6 +2505,46 @@ mod tests {
     }
 
     #[test]
+    fn missing_whisper_dll_blocks_resolution_and_rollback_before_probe() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "speech-cpu";
+        let install = |revision| {
+            stage_recipe(
+                root.path(),
+                id,
+                revision,
+                &format!("b{revision}"),
+                Path::new("Release/whisper-cli.exe"),
+                &AtomicBool::new(false),
+                |dir| {
+                    let bin = dir.join("Release");
+                    fs::create_dir(&bin)?;
+                    fs::write(bin.join("ggml.dll"), b"ggml")?;
+                    fs::write(bin.join("whisper-cli.exe"), b"cli")
+                },
+                |_| Ok(()),
+            )
+            .unwrap()
+        };
+        let cli = install(1);
+        assert_eq!(latest_path(root.path(), id).unwrap().as_ref(), Some(&cli));
+        let dll = cli.with_file_name("ggml.dll");
+        fs::write(&dll, b"").unwrap();
+        assert!(latest_path(root.path(), id).is_err());
+        fs::remove_file(&dll).unwrap();
+        assert!(latest_path(root.path(), id).is_err());
+        let next = install(2);
+        assert!(previous_revision(root.path(), id).unwrap().is_none());
+        assert!(
+            rollback(root.path(), id, 1, |_| panic!(
+                "incomplete runtime launched"
+            ))
+            .is_err()
+        );
+        assert_eq!(latest_path(root.path(), id).unwrap(), Some(next));
+    }
+
+    #[test]
     fn recipe_activation_is_transactional_and_rollback_keeps_old_revision() {
         let temp = tempfile::tempdir().unwrap();
         let cancel = AtomicBool::new(false);
@@ -2523,6 +2638,45 @@ mod tests {
         assert_eq!(
             fs::read(latest_path(temp.path(), "speakers").unwrap().unwrap()).unwrap(),
             b"known-good"
+        );
+    }
+
+    #[test]
+    fn installed_path_failure_keeps_the_known_good_runtime_active() {
+        let temp = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let entry = Path::new("helper");
+        let install = |revision, health| {
+            stage_recipe(
+                temp.path(),
+                "speakers",
+                revision,
+                &format!("{revision}.0"),
+                entry,
+                &cancel,
+                |dir| fs::write(dir.join(entry), [revision as u8]),
+                health,
+            )
+        };
+        let good = install(1, (|_: &Path| Ok(())) as fn(&Path) -> io::Result<()>).unwrap();
+        let error = install(2, |path: &Path| {
+            if path
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .ends_with("versions")
+            {
+                return Err(io::Error::other("missing installed sidecar"));
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "missing installed sidecar");
+        assert_eq!(latest_path(temp.path(), "speakers").unwrap(), Some(good));
+        assert_eq!(
+            active_version(temp.path(), "speakers").unwrap().unwrap().0,
+            1
         );
     }
 

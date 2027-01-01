@@ -120,12 +120,19 @@ pub(super) fn discover_pack(
 
 impl Pack {
     pub(super) fn bytes(&self) -> u64 {
-        self.sdk.as_ref().map_or(0, |sdk| sdk.bytes)
-            + self.signed_sdk.as_ref().map_or(0, RuntimeUpdate::bytes)
-            + self.cuda.as_ref().map_or(0, |(asset, _)| asset.bytes)
-            + self.embedding.bytes
-            + self.segmentation.bytes
-            + self.licenses.iter().map(|l| l.asset.bytes).sum::<u64>()
+        download_bytes(
+            self.sdk.as_ref().map(|sdk| sdk.bytes),
+            self.signed_sdk.as_ref().map(RuntimeUpdate::bytes),
+            self.cuda.as_ref().map(|(asset, _)| asset.bytes),
+            [
+                self.embedding.bytes,
+                self.segmentation.bytes,
+                self.licenses
+                    .iter()
+                    .map(|license| license.asset.bytes)
+                    .sum(),
+            ],
+        )
     }
     pub(super) fn asset_digests(&self) -> BTreeMap<String, String> {
         self.sdk
@@ -240,6 +247,22 @@ impl Pack {
     }
 }
 
+fn download_bytes(
+    sdk: Option<u64>,
+    signed_sdk: Option<u64>,
+    cuda: Option<u64>,
+    fallback_assets: [u64; 3],
+) -> u64 {
+    sdk.unwrap_or_default()
+        + signed_sdk.unwrap_or_default()
+        + cuda.unwrap_or_default()
+        + if signed_sdk.is_some() {
+            0
+        } else {
+            fallback_assets.into_iter().sum()
+        }
+}
+
 fn unpack(
     archive: &Path,
     stage: &Path,
@@ -282,4 +305,35 @@ fn unpack_with_limit(
         return Err(invalid("Speaker package is missing required files"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::download_bytes;
+
+    #[test]
+    fn signed_pack_counts_embedded_models_and_licenses_once() {
+        assert_eq!(
+            download_bytes(
+                None,
+                Some(44_000_000),
+                Some(12_000_000),
+                [28_000_000, 7_000_000, 500_000]
+            ),
+            56_000_000
+        );
+    }
+
+    #[test]
+    fn direct_download_fallback_counts_models_and_licenses() {
+        assert_eq!(
+            download_bytes(
+                Some(10_000_000),
+                None,
+                None,
+                [28_000_000, 7_000_000, 500_000]
+            ),
+            45_500_000
+        );
+    }
 }

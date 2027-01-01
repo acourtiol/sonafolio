@@ -1,6 +1,8 @@
 use super::*;
 
-const MANIFEST_LIMIT: u64 = 128 * 1024;
+// b13729-mix-2232914 ships a 189,692-byte GGML manifest. Keep an
+// independent, bounded JSON limit in addition to the release asset pin.
+const MANIFEST_LIMIT: u64 = 256 * 1024;
 
 #[derive(Deserialize)]
 struct WhisperManifest {
@@ -91,8 +93,8 @@ fn manifest<T: for<'de> Deserialize<'de>>(
     cancelled: &AtomicBool,
 ) -> io::Result<T> {
     let pin = pinned_asset(release, repo, name)
-        .filter(|pin| pin.size <= MANIFEST_LIMIT)
         .ok_or_else(|| invalid("Missing or invalid Unsloth release manifest."))?;
+    check_manifest_size(pin.size)?;
     let file = tempfile::NamedTempFile::new()?;
     // Close the original handle before the downloader opens the file on Windows.
     let path = file.into_temp_path();
@@ -400,4 +402,23 @@ mod tests {
             RuntimePlatform::WindowsX86_64
         ));
     }
+}
+
+fn check_manifest_size(size: u64) -> io::Result<()> {
+    if (1..=MANIFEST_LIMIT).contains(&size) {
+        Ok(())
+    } else {
+        Err(invalid(
+            "Unsloth release manifest exceeds the supported size.",
+        ))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn accepts_current_ggml_metadata_but_bounds_oversized_manifests() {
+    assert!(check_manifest_size(189_692).is_ok());
+    assert!(check_manifest_size(MANIFEST_LIMIT).is_ok());
+    assert!(check_manifest_size(MANIFEST_LIMIT + 1).is_err());
+    assert!(check_manifest_size(0).is_err());
 }

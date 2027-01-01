@@ -7,10 +7,15 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 REPOSITORY = "acourtiol/sonafolio-runtimes"
 FILE = "runtime-catalog-v1.json"
+EXPIRY_FILE = "runtime-catalog-v1.expiry.json"
+CATALOG_LIFETIME = 30 * 24 * 60 * 60
+RENEWAL_WINDOW = 7 * 24 * 60 * 60
+CLOCK_SKEW = 5 * 60
 TARGETS = ["LinuxX86_64", "LinuxAarch64", "WindowsX86_64", "WindowsAarch64", "MacosAarch64"]
 
 
@@ -34,14 +39,14 @@ def check(records):
                 raise ValueError(f"Invalid asset in {key}")
 
 
-def signature(data, private=None, signature=None):
+def signature(data, private=None, signature=None, filename=FILE):
     """Match the desktop's domain-separated Ed25519 verifier."""
     public = bytes.fromhex(os.environ["SONAFOLIO_RUNTIME_PUBLIC_KEY"])
     if len(public) != 32:
         raise ValueError("Invalid catalog public key")
     with tempfile.TemporaryDirectory() as work:
         payload = Path(work, "payload")
-        payload.write_bytes(b"Sonafolio updates v1\n" + FILE.encode() + b"\n" + data)
+        payload.write_bytes(b"Sonafolio updates v1\n" + filename.encode() + b"\n" + data)
         sig = Path(work, "signature")
         if private:
             signature = subprocess.check_output(
@@ -54,6 +59,50 @@ def signature(data, private=None, signature=None):
         return signature
 
 
+def expiration(data, revision, now=None):
+    issued = int(time.time()) if now is None else int(now)
+    return (json.dumps({
+        "revision": int(revision),
+        "catalog_sha256": hashlib.sha256(data).hexdigest(),
+        "issued_at_unix": issued,
+        "expires_at_unix": issued + CATALOG_LIFETIME,
+    }, sort_keys=True, indent=2) + "\n").encode()
+
+
+def validate_expiration(metadata, data, revision, now=None, allow_expired=False):
+    now = int(time.time()) if now is None else int(now)
+    value = json.loads(metadata)
+    issued = value.get("issued_at_unix")
+    expires = value.get("expires_at_unix")
+    if (type(value.get("revision")) is not int or value["revision"] != revision or
+            value.get("catalog_sha256") != hashlib.sha256(data).hexdigest() or
+            type(issued) is not int or type(expires) is not int or
+            issued > now + CLOCK_SKEW or expires <= issued or
+            expires - issued > CATALOG_LIFETIME or
+            (not allow_expired and expires <= now)):
+        raise ValueError("Invalid, expired, or mismatched runtime catalog expiration")
+    return expires
+
+
+def expiration_assets_present(names):
+    found = {EXPIRY_FILE, EXPIRY_FILE + ".sig"} & set(names)
+    if found and len(found) != 2:
+        raise ValueError("Incomplete runtime catalog expiration assets")
+    return bool(found)
+
+
+def publication_needed(records, old, expires_at, now=None):
+    now = int(time.time()) if now is None else int(now)
+    return records != old or expires_at is None or expires_at <= now + RENEWAL_WINDOW
+
+
+def verify_catalog(records, expires_at, now=None):
+    check(records)
+    now = int(time.time()) if now is None else int(now)
+    if expires_at is None or expires_at <= now:
+        raise ValueError("Missing or expired signed runtime catalog sidecar")
+
+
 def previous():
     tags = subprocess.check_output(["gh", "release", "list", "--limit", "100", "--json",
                                     "tagName,isPrerelease,isDraft"])
@@ -61,13 +110,21 @@ def previous():
                if not t["isPrerelease"] and not t["isDraft"]
                and re.fullmatch("runtime-catalog-v1-[0-9]+", t["tagName"])), default=0)
     if not rev:
-        return {}
+        return {}, None
+    tag = f"runtime-catalog-v1-{rev}"
     def read(name):
-        return subprocess.check_output(["gh", "release", "download", f"runtime-catalog-v1-{rev}",
+        return subprocess.check_output(["gh", "release", "download", tag,
                                         "-p", name, "-O", "-"])
     data = read(FILE)
     signature(data, signature=read(FILE + ".sig"))
-    return json.loads(data)
+    release = json.loads(subprocess.check_output(["gh", "release", "view", tag, "--json", "assets"]))
+    has_expiration = expiration_assets_present(asset["name"] for asset in release["assets"])
+    expires_at = None
+    if has_expiration:
+        metadata = read(EXPIRY_FILE)
+        signature(metadata, signature=read(EXPIRY_FILE + ".sig"), filename=EXPIRY_FILE)
+        expires_at = validate_expiration(metadata, data, rev, allow_expired=True)
+    return json.loads(data), expires_at
 
 
 def mirror(records, directory, tag):
@@ -97,9 +154,9 @@ def mirror(records, directory, tag):
 def main():
     os.environ["GH_REPO"] = REPOSITORY
     private = os.environ.pop("CATALOG_SIGNING_KEY", None)
-    old = previous()
+    old, expires_at = previous()
     if sys.argv[1] == "verify":
-        check(old)
+        verify_catalog(old, expires_at)
         return
     if not private:
         raise ValueError("Missing SONAFOLIO_RUNTIME_SIGNING_KEY")
@@ -116,8 +173,9 @@ def main():
             if key not in old or record["revision"] > old[key]["revision"]:
                 records[key] = record
     check(records)
-    if records == old:
-        print("No changes to publish")
+    now = int(time.time())
+    if not publication_needed(records, old, expires_at, now):
+        print("No catalog changes and expiry is more than seven days away")
         return
     tag = "runtime-catalog-v1-" + str(int(os.environ["GITHUB_RUN_NUMBER"]))
     with tempfile.TemporaryDirectory() as directory:
@@ -126,6 +184,10 @@ def main():
         data = (json.dumps(records, sort_keys=True, indent=2) + "\n").encode()
         (folder / FILE).write_bytes(data)
         (folder / (FILE + ".sig")).write_bytes(signature(data, private=private))
+        expiry = expiration(data, int(os.environ["GITHUB_RUN_NUMBER"]), now=now)
+        (folder / EXPIRY_FILE).write_bytes(expiry)
+        (folder / (EXPIRY_FILE + ".sig")).write_bytes(
+            signature(expiry, private=private, filename=EXPIRY_FILE))
         subprocess.run(["gh", "release", "create", tag, "--target", os.environ["GITHUB_SHA"],
                         "--latest", "--title", tag, "--notes", "Signed Sonafolio runtime catalog",
                         *sorted(folder.iterdir())], check=True)
