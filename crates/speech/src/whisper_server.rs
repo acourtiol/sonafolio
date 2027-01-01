@@ -212,12 +212,12 @@ impl Session {
             .read_to_end(&mut log_bytes)?;
         let log = String::from_utf8_lossy(&log_bytes);
         let backend = observed_backend(&config.runtime, &log);
-        if let Some(target_backend) = target_backend {
-            if backend != target_backend {
-                return Err(io::Error::other(format!(
-                    "Whisper server did not activate a {target_backend} device."
-                )));
-            }
+        if let Some(target_backend) = target_backend
+            && backend != target_backend
+        {
+            return Err(io::Error::other(format!(
+                "Whisper server did not activate a {target_backend} device."
+            )));
         }
         if let Some(probe) = calibration {
             probe.usage.sample(&process.0);
