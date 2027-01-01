@@ -1219,22 +1219,28 @@ fn merge_source(
 }
 
 fn best_cluster(line: &SpeechLine, spans: &[SpeakerSpan]) -> Option<u32> {
-    let mut best: Option<(u64, u32)> = None;
-    for span in spans {
-        let overlap = line
-            .end_ms
-            .min(span.end_ms)
-            .saturating_sub(line.start_ms.max(span.start_ms));
-        if overlap == 0 {
-            continue;
-        }
-        if best.is_none_or(|(best_overlap, best_cluster)| {
-            overlap > best_overlap || (overlap == best_overlap && span.cluster < best_cluster)
-        }) {
-            best = Some((overlap, span.cluster));
-        }
-    }
-    best.map(|(_, cluster)| cluster)
+    let mut overlaps: Vec<_> = spans
+        .iter()
+        .filter_map(|span| {
+            let start = span.start_ms.max(line.start_ms);
+            let end = span.end_ms.min(line.end_ms);
+            (start < end).then_some((span.cluster, start, end))
+        })
+        .collect();
+    overlaps.sort_unstable();
+    overlaps
+        .chunk_by(|a, b| a.0 == b.0)
+        .map(|group| {
+            let mut duration = 0;
+            let mut previous_end = 0;
+            for &(_, start, end) in group {
+                duration += end.saturating_sub(start.max(previous_end));
+                previous_end = previous_end.max(end);
+            }
+            (duration, std::cmp::Reverse(group[0].0))
+        })
+        .max()
+        .map(|(_, cluster)| cluster.0)
 }
 
 fn is_machine_default(side: &str, key: &str, name: &str) -> bool {
@@ -1591,7 +1597,7 @@ mod tests {
     }
 
     #[test]
-    fn overlap_uses_max_single_span_and_ties_choose_lower_cluster() {
+    fn equal_overlap_chooses_lower_cluster() {
         let line = SpeechLine {
             seq: 1,
             start_ms: 0,
@@ -1633,6 +1639,40 @@ mod tests {
             ),
             Some(2)
         );
+    }
+
+    #[test]
+    fn assignment_counts_the_total_time_per_speaker_without_counting_duplicates_twice() {
+        let line = SpeechLine {
+            seq: 1,
+            start_ms: 100,
+            end_ms: 1100,
+        };
+        let mut spans = vec![
+            SpeakerSpan {
+                start_ms: 700,
+                end_ms: 1200,
+                cluster: 9,
+            },
+            SpeakerSpan {
+                start_ms: 0,
+                end_ms: 280,
+                cluster: 9,
+            },
+            SpeakerSpan {
+                start_ms: 200,
+                end_ms: 700,
+                cluster: 2,
+            },
+        ];
+        // Speaker 9 has two disjoint turns totaling 580 ms.
+        assert_eq!(best_cluster(&line, &spans), Some(9));
+        spans.push(SpeakerSpan {
+            start_ms: 250,
+            end_ms: 690,
+            cluster: 2,
+        });
+        assert_eq!(best_cluster(&line, &spans), Some(9));
     }
 
     #[test]
