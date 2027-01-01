@@ -155,50 +155,21 @@ pub fn signature(
             }
             hash_field(&mut hash, directory.to_string_lossy().as_bytes());
         }
-        crate::Runtime::MlxWhisper => {
-            hash_field(&mut hash, b"mlx-whisper");
-            stamp_required(&mut hash, "mlx-python-executable", &config.executable)?;
-            stamp_mlx_model(&mut hash, &config.model)?;
-            let bin = get_parent(&config.executable)?;
-            stamp_runtime_libraries(&mut hash, bin, "python-runtime-library")?;
-            if let Some(prefix) = bin.parent() {
-                stamp_python_packages(&mut hash, prefix)?;
-            }
-            hash_field(&mut hash, include_bytes!("mlx_whisper.py"));
-            for name in ["VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONHOME", "PYTHONPATH"] {
-                hash_field(&mut hash, name.as_bytes());
-                if let Some(value) = std::env::var_os(name) {
-                    hash_os_string(&mut hash, &value);
-                } else {
-                    hash_field(&mut hash, b"<unset>");
-                }
-            }
-        }
-        crate::Runtime::Parakeet { directory } => {
-            hash_field(&mut hash, b"parakeet-sherpa-cpu");
-            stamp_required(&mut hash, "parakeet-helper", &config.executable)?;
-            stamp_directory(&mut hash, "parakeet-runtime-directory", directory)?;
-            for artifact in crate::catalog::parakeet_artifacts() {
-                let filename = Path::new(&artifact.file)
-                    .file_name()
-                    .ok_or_else(|| invalid_data("Parakeet catalog entry has no filename."))?;
-                stamp_required(
-                    &mut hash,
-                    "parakeet-model-file",
-                    &config.model.join(filename),
-                )?;
-            }
-            stamp_runtime_libraries(&mut hash, directory, "parakeet-runtime-library")?;
-            if cfg!(target_os = "macos")
-                && directory.ends_with("Contents/Resources/runtimes/speakers")
-                && let Some(contents) = directory.ancestors().nth(3)
-            {
-                stamp_runtime_libraries(
-                    &mut hash,
-                    &contents.join("Frameworks"),
-                    "parakeet-runtime-library",
-                )?;
-            }
+        crate::Runtime::Cohere {
+            library,
+            device,
+            nano,
+            ..
+        } => {
+            hash_field(
+                &mut hash,
+                format!("transcribe.cpp-{}-verbatim", crate::cohere_install::VERSION).as_bytes(),
+            );
+            hash_field(&mut hash, device.as_bytes());
+            hash_field(&mut hash, &[*nano as u8]);
+            stamp_required(&mut hash, "cohere-helper", &config.executable)?;
+            stamp_required(&mut hash, "cohere-library", library)?;
+            stamp_required(&mut hash, "cohere-model", &config.model)?;
         }
     }
 
@@ -400,10 +371,6 @@ fn stamp_optional(hash: &mut Sha256, label: &str, path: &Path) -> io::Result<()>
     stamp_path(hash, label, path, false)
 }
 
-fn stamp_directory(hash: &mut Sha256, label: &str, path: &Path) -> io::Result<()> {
-    stamp_one(hash, label, path, true, true)
-}
-
 fn stamp_path(hash: &mut Sha256, label: &str, path: &Path, required: bool) -> io::Result<()> {
     stamp_one(hash, label, path, required, false)
 }
@@ -534,43 +501,6 @@ fn collect_libraries(
     Ok(())
 }
 
-fn stamp_python_packages(hash: &mut Sha256, prefix: &Path) -> io::Result<()> {
-    stamp_optional(hash, "python-environment", &prefix.join("pyvenv.cfg"))?;
-    let lib = prefix.join("lib");
-    let mut packages = Vec::new();
-    for version in fs::read_dir(lib).into_iter().flatten().take(256).flatten() {
-        if !version
-            .file_name()
-            .to_string_lossy()
-            .starts_with("python3.")
-        {
-            continue;
-        }
-        let site = version.path().join("site-packages");
-        for item in fs::read_dir(site)
-            .into_iter()
-            .flatten()
-            .take(MAX_DIRECTORY_ENTRIES)
-            .flatten()
-        {
-            let filename = item.file_name();
-            let name = filename.to_string_lossy();
-            if name.ends_with(".dist-info")
-                && ["mlx-", "mlx_whisper-", "numpy-"]
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix))
-            {
-                packages.push(item.path().join("METADATA"));
-            }
-        }
-    }
-    packages.sort();
-    for package in packages {
-        stamp_optional(hash, "python-package", &package)?;
-    }
-    Ok(())
-}
-
 fn is_shared_library(path: &Path) -> bool {
     let name = path
         .file_name()
@@ -603,91 +533,6 @@ fn stamp_coreml_encoder(hash: &mut Sha256, model: &Path) -> io::Result<()> {
         stamp_optional(hash, "coreml-encoder-component", &encoder.join(component))?;
     }
     Ok(())
-}
-
-fn stamp_mlx_model(hash: &mut Sha256, directory: &Path) -> io::Result<()> {
-    stamp_directory(hash, "mlx-model-directory", directory)?;
-    let mut files = Vec::new();
-    let mut visited = 0;
-    let mut has_config = false;
-    let mut has_weights = false;
-    for entry in fs::read_dir(directory)? {
-        visited += 1;
-        if visited > MAX_DIRECTORY_ENTRIES {
-            return Err(invalid_data(
-                "MLX model folder has too many entries to stamp.",
-            ));
-        }
-        let entry = entry?;
-        let path = entry.path();
-        let file_type = entry.file_type()?;
-        if (file_type.is_file() || file_type.is_symlink()) && is_mlx_model_asset(&path) {
-            let name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            has_config |= name == "config.json";
-            has_weights |= is_mlx_weight(&path);
-            files.push(path);
-        }
-    }
-    files.sort();
-    if !has_config || !has_weights || files.len() > MAX_RUNTIME_FILES {
-        return Err(invalid_data(
-            "MLX model folder needs config.json and supported weights, with a bounded asset list.",
-        ));
-    }
-    for path in files {
-        stamp_required(hash, "mlx-model-asset", &path)?;
-    }
-    Ok(())
-}
-
-fn is_mlx_model_asset(path: &Path) -> bool {
-    let name = path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_ascii_lowercase();
-    let extension = path
-        .extension()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        "config.json"
-            | "generation_config.json"
-            | "tokenizer.json"
-            | "tokenizer_config.json"
-            | "special_tokens_map.json"
-            | "added_tokens.json"
-            | "vocab.json"
-            | "merges.txt"
-            | "model.safetensors"
-            | "weights.safetensors"
-            | "weights.npz"
-    ) || matches!(extension.as_str(), "safetensors" | "npz")
-}
-
-fn is_mlx_weight(path: &Path) -> bool {
-    let name = path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        "model.safetensors" | "weights.safetensors" | "weights.npz"
-    ) || matches!(
-        path.extension()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_ascii_lowercase()
-            .as_str(),
-        "safetensors" | "npz"
-    )
 }
 
 fn storage_parent(path: &Path) -> io::Result<&Path> {
@@ -858,64 +703,5 @@ mod tests {
         assert_ne!(first, signature(&config, Some("fr"), "device-b").unwrap());
         fs::write(&model, b"changed weights").unwrap();
         assert_ne!(first, signature(&config, Some("fr"), "device-a").unwrap());
-    }
-
-    #[test]
-    fn parakeet_signature_tracks_model_files_and_bundled_runtime_libraries() {
-        let directory = tempfile::tempdir().unwrap();
-        let executable = directory
-            .path()
-            .join("runtimes/parakeet/sonafolio-parakeet");
-        let runtime = executable.parent().unwrap().to_path_buf();
-        let model = directory.path().join("models/parakeet");
-        fs::create_dir_all(runtime.join("lib")).unwrap();
-        fs::create_dir_all(&model).unwrap();
-        fs::write(&executable, b"helper").unwrap();
-        let runtime_library = runtime.join("lib/libonnxruntime.so");
-        fs::write(&runtime_library, b"native runtime").unwrap();
-        for artifact in crate::catalog::parakeet_artifacts() {
-            let filename = Path::new(&artifact.file).file_name().unwrap();
-            fs::write(model.join(filename), b"model component").unwrap();
-        }
-        let config = crate::Configuration {
-            executable,
-            model: model.clone(),
-            language: None,
-            prompt: None,
-            runtime: crate::Runtime::Parakeet { directory: runtime },
-            fallbacks: Vec::new(),
-            timeout: std::time::Duration::from_secs(30),
-        };
-        let baseline = signature(&config, None, "cpu").unwrap();
-        fs::write(model.join("encoder.int8.onnx"), b"changed model component").unwrap();
-        assert_ne!(baseline, signature(&config, None, "cpu").unwrap());
-        fs::write(runtime_library, b"changed native runtime").unwrap();
-        assert_ne!(baseline, signature(&config, None, "cpu").unwrap());
-    }
-
-    #[test]
-    fn mlx_signature_requires_and_tracks_config_and_weights() {
-        let directory = tempfile::tempdir().unwrap();
-        let python = directory.path().join("bin/python");
-        let model = directory.path().join("mlx-model");
-        fs::create_dir_all(python.parent().unwrap()).unwrap();
-        fs::create_dir_all(&model).unwrap();
-        fs::write(&python, b"python executable").unwrap();
-        fs::write(model.join("config.json"), b"{}\n").unwrap();
-        fs::write(model.join("model.safetensors"), b"weights").unwrap();
-        let config = crate::Configuration {
-            executable: python,
-            model: model.clone(),
-            language: None,
-            prompt: None,
-            runtime: crate::Runtime::MlxWhisper,
-            fallbacks: Vec::new(),
-            timeout: std::time::Duration::from_secs(30),
-        };
-        let baseline = signature(&config, Some("en"), "mlx").unwrap();
-        fs::write(model.join("config.json"), b"{\"changed\":true}\n").unwrap();
-        assert_ne!(baseline, signature(&config, Some("en"), "mlx").unwrap());
-        fs::remove_file(model.join("config.json")).unwrap();
-        assert!(signature(&config, Some("en"), "mlx").is_err());
     }
 }

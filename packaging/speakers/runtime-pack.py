@@ -86,7 +86,7 @@ def resolved_pins():
         return baseline
     names = {
         name
-        for path in ("native.rs", "parakeet.rs")
+        for path in ("native.rs",)
         for name in re.findall(r'b"(SherpaOnnx\w+)"', (ROOT / "crates/speakers/src" / path).read_text())
     }
     reference = abi(get(f"{SOURCE}/v{BASE}/sherpa-onnx/c-api/c-api.h").decode(), names)
@@ -148,29 +148,6 @@ def stage(platform, output, runtime):
             environment.write(f"{name}={value}\n")
 
 
-def qualify_parakeet(helper, runtime):
-    catalog = json.loads((ROOT / "build/ModelCatalog.json").read_text())
-    models = [item for item in catalog["components"] if item["id"].startswith("parakeet-v3-")]
-    expected = {"encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"}
-    if {Path(item["file"]).name for item in models} != expected or len(models) != len(expected):
-        raise ValueError("The Parakeet model catalog no longer matches the helper")
-    # Use the same length and SHA-256 checks as the Sherpa publisher downloads.
-    staging = runpy.run_path(str(ROOT / "packaging/build-speakers.py"))
-    acquire, asset_type = staging["acquire"], staging["Asset"]
-    with tempfile.TemporaryDirectory() as working:
-        workspace = Path(working)
-        for model in models:
-            pin = asset_type(Path(model["file"]).name, model["url"], model["bytes"], model["sha256"])
-            acquire(pin, None, workspace)
-        subprocess.run(
-            [helper.resolve(), "--probe-parakeet", runtime.resolve(), workspace,
-             (ROOT / "assets/sample/pilot.flac").resolve()],
-            check=True,
-            timeout=120,
-        )
-
-
-
 def pack(platform, output, runtime, helper):
     helper_dir = runtime / "bin"
     helper_dir.mkdir()
@@ -194,7 +171,6 @@ def pack(platform, output, runtime, helper):
         check=True,
         timeout=120,
     )
-    qualify_parakeet(installed, runtime)
     with tarfile.open(output / f"sonafolio-speakers-v1-{platform}.tar.gz", "w:gz") as archive:
         for name in ("bin", "lib", "THIRD_PARTY_NOTICES.txt", "manifest.json"):
             archive.add(runtime / name, arcname=name)

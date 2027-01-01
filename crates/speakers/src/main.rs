@@ -1,7 +1,6 @@
 mod audio;
 mod clustering;
 mod native;
-mod parakeet;
 
 use native::SpeakerEngine;
 use sonafolio_speakers::{
@@ -84,36 +83,12 @@ fn command() -> io::Result<()> {
             serde_json::to_writer(io::stdout().lock(), &result).map_err(io::Error::other)
         }
         [operation, directory] if operation == "--job" => run_job(&PathBuf::from(directory)),
-        [operation, runtime, model, fixture] if operation == "--probe-parakeet" => {
-            let engine = parakeet::ParakeetEngine::open(Path::new(runtime), Path::new(model), 3)?;
-            let audio = audio::read(Path::new(fixture))?;
-            let text = engine.transcribe(&audio)?;
-            if text.split_whitespace().count() < 5 {
-                return Err(io::Error::other(
-                    "Parakeet did not transcribe the speech fixture.",
-                ));
-            }
-            println!("Parakeet passed the speech fixture.");
-            Ok(())
-        }
-        [operation, runtime, model, threads] if operation == "--parakeet-stream" => {
-            let threads = threads
-                .to_str()
-                .and_then(|value| value.parse::<i32>().ok())
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "Invalid Parakeet thread count.",
-                    )
-                })?;
-            parakeet::run_protocol(Path::new(runtime), Path::new(model), threads)
-        }
         [operation, runtime] if operation == "--live-voice-stream" => {
             run_live_voice_stream(Path::new(runtime))
         }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Expected --probe RUNTIME_DIRECTORY, --job PRIVATE_JOB_DIRECTORY, --parakeet-stream RUNTIME_DIRECTORY MODEL_DIRECTORY THREADS, or --live-voice-stream RUNTIME_DIRECTORY.",
+            "Expected --probe RUNTIME_DIRECTORY, --job PRIVATE_JOB_DIRECTORY, or --live-voice-stream RUNTIME_DIRECTORY.",
         )),
     }
 }

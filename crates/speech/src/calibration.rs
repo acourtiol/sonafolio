@@ -3,8 +3,8 @@ pub use crate::calibration_profiles::{Profile, load, local_engine_signature, sav
 pub use crate::calibration_usage::ProcessUsage;
 
 use crate::{
-    Configuration, DecodeControl, Input, Runtime, Transcriber, Transcript, load_parakeet,
-    transcribe_once, transcribe_once_with_control,
+    Configuration, DecodeControl, Input, Runtime, Transcript, transcribe_once,
+    transcribe_once_with_control,
 };
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use std::{
@@ -54,7 +54,6 @@ pub fn live_factor(profile: &Profile) -> Option<f64> {
 pub struct Sample {
     full: Arc<[u8]>,
     live: Arc<[u8]>,
-    warmup: Arc<[u8]>,
     seconds: f64,
     pilot_reference: bool,
 }
@@ -114,7 +113,6 @@ impl Sample {
         Ok(Self {
             full: encode(&pcm)?,
             live: encode(&pcm[..live_frames])?,
-            warmup: encode(&pcm[..SAMPLE_RATE as usize])?,
             seconds: pcm.len() as f64 / f64::from(SAMPLE_RATE),
             pilot_reference: false,
         })
@@ -154,7 +152,6 @@ impl Sample {
         Ok(Self {
             full: encode(&pcm)?,
             live: encode(&pcm[..live_frames])?,
-            warmup: encode(&pcm[..SAMPLE_RATE as usize])?,
             seconds: pcm.len() as f64 / f64::from(SAMPLE_RATE),
             pilot_reference: false,
         })
@@ -237,7 +234,6 @@ pub fn measure(
     configuration.prompt = None;
     configuration.timeout = configuration.timeout.min(Duration::from_secs(120));
     let result = match configuration.runtime {
-        Runtime::Parakeet { .. } => measure_parakeet(&configuration, sample, cancelled)?,
         Runtime::FastFlowLmWhisper { .. } => measure_fastflowlm(&configuration, sample, cancelled)?,
         _ => measure_whisper(&configuration, sample, cancelled)?,
     };
@@ -326,45 +322,6 @@ fn measure_whisper(
         load_seconds,
         live,
         usage: probe.usage,
-    })
-}
-
-fn measure_parakeet(
-    config: &Configuration,
-    sample: &Sample,
-    cancelled: &AtomicBool,
-) -> io::Result<Measurement> {
-    let mut transcriber = Transcriber::new(config);
-    let startup = Instant::now();
-    transcriber.parakeet = Some(load_parakeet(config, startup, cancelled)?);
-    let load_seconds = startup.elapsed().as_secs_f64();
-    let mut usage = ProcessUsage::new(false);
-    transcriber.transcribe_parakeet(sample.warmup.as_ref(), cancelled)?;
-    let start = Instant::now();
-    let output = transcriber.transcribe_parakeet(sample.full.as_ref(), cancelled)?;
-    let check_reference = sample.checks_pilot_reference(config);
-    let mut final_timing = commit_timing(output, start, check_reference)?;
-    if let Some(session) = &transcriber.parakeet {
-        session.sample_usage(&mut usage);
-    }
-    let live_start = Instant::now();
-    let live = transcriber.transcribe_parakeet(sample.live.as_ref(), cancelled);
-    let live = live_timing(
-        live,
-        live_start,
-        &final_timing.backend,
-        check_reference,
-        cancelled,
-    )?;
-    if let Some(session) = &transcriber.parakeet {
-        session.sample_usage(&mut usage);
-    }
-    final_timing.seconds += load_seconds;
-    Ok(Measurement {
-        final_timing,
-        load_seconds: Some(load_seconds),
-        live,
-        usage,
     })
 }
 

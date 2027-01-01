@@ -91,58 +91,27 @@ pub fn overlapping_speech(spans: &[SpeakerSpan]) -> Vec<TimeRange> {
     overlap
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn macos_bundle_resolves_models_and_libraries_to_sibling_locations() {
-        let contents = Path::new("Sonafolio Preview.app/Contents");
-        let resources = contents.join("Resources/runtimes/speakers");
-        assert_eq!(
-            macos_bundle_speaker_resources(&contents.join("MacOS")),
-            Some(resources.clone())
-        );
-        assert_eq!(
-            macos_bundle_frameworks(&resources),
-            Some(contents.join("Frameworks"))
-        );
-        assert_eq!(macos_bundle_speaker_resources(Path::new("release")), None);
-        assert_eq!(
-            macos_bundle_frameworks(Path::new("release/runtimes/speakers")),
-            None
-        );
+fn speaker_command(helper: &Path, backend: Backend) -> Command {
+    let mut command = Command::new(helper);
+    // CPU speaker inference should yield to the call and other foreground work.
+    #[cfg(unix)]
+    if backend == Backend::Cpu && Path::new("/usr/bin/nice").is_file() {
+        command = Command::new("/usr/bin/nice");
+        command.args(["-n", "10", "--"]).arg(helper);
     }
-
-    #[test]
-    fn speaker_overlap_is_independent_of_repeated_boundaries() {
-        let span = |start_ms, end_ms, cluster| SpeakerSpan {
-            start_ms,
-            end_ms,
-            cluster,
-        };
-        let spans = [
-            span(100, 800, 0),
-            span(200, 400, 0),
-            span(100, 350, 1),
-            span(650, 950, 1),
-            span(800, 950, 2),
-            span(950, 1000, 3),
-        ];
-        assert_eq!(
-            overlapping_speech(&spans),
-            vec![
-                TimeRange {
-                    start_ms: 100,
-                    end_ms: 350
-                },
-                TimeRange {
-                    start_ms: 650,
-                    end_ms: 950
-                }
-            ]
-        );
+    backend.apply(&mut command);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        let mut flags = CREATE_NO_WINDOW;
+        if backend == Backend::Cpu {
+            flags |= BELOW_NORMAL_PRIORITY_CLASS;
+        }
+        command.creation_flags(flags);
     }
+    command
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -240,7 +209,7 @@ pub fn managed_helper_path(runtime: &Path) -> PathBuf {
     runtime.join("bin").join(format!("{HELPER}{EXE_SUFFIX}"))
 }
 
-/// Locate the managed runtime used by speakers and Parakeet.
+/// Locate the managed Sherpa runtime used for speaker identification.
 pub fn local_helper_paths() -> io::Result<(PathBuf, PathBuf)> {
     let app = env::current_exe()?;
     let beside_app = app
@@ -462,31 +431,13 @@ impl LocalSpeakers {
         serde_json::to_writer(File::create(directory.path().join("job.json"))?, &request)
             .map_err(io::Error::other)?;
         let diagnostics_path = directory.path().join("diagnostics.txt");
-        let mut command = Command::new(&self.helper);
-        // Batch CPU inference should yield to the call and other foreground work.
-        #[cfg(unix)]
-        if backend == Backend::Cpu && Path::new("/usr/bin/nice").is_file() {
-            command = Command::new("/usr/bin/nice");
-            command.args(["-n", "10", "--"]).arg(&self.helper);
-        }
-        backend.apply(&mut command);
+        let mut command = speaker_command(&self.helper, backend);
         command
             .arg("--job")
             .arg(directory.path())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(File::create(&diagnostics_path)?);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
-            let mut flags = CREATE_NO_WINDOW;
-            if backend == Backend::Cpu {
-                flags |= BELOW_NORMAL_PRIORITY_CLASS;
-            }
-            command.creation_flags(flags);
-        }
         let started = Instant::now();
         let mut helper = command.spawn()?;
         let output = helper
@@ -603,4 +554,75 @@ fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_cpu_speaker_inference_yields_to_the_call() {
+        let path = Path::new("/test/speaker helper");
+        let nice = Path::new("/usr/bin/nice");
+        let cpu = speaker_command(path, Backend::Cpu);
+        if nice.is_file() {
+            assert_eq!(cpu.get_program(), nice);
+            assert!(cpu.get_args().any(|arg| arg == path));
+        } else {
+            assert_eq!(cpu.get_program(), path);
+        }
+        for backend in [Backend::CoreMl, Backend::Cuda] {
+            assert_eq!(speaker_command(path, backend).get_program(), path);
+        }
+    }
+
+    #[test]
+    fn macos_bundle_resolves_models_and_libraries_to_sibling_locations() {
+        let contents = Path::new("Sonafolio Preview.app/Contents");
+        let resources = contents.join("Resources/runtimes/speakers");
+        assert_eq!(
+            macos_bundle_speaker_resources(&contents.join("MacOS")),
+            Some(resources.clone())
+        );
+        assert_eq!(
+            macos_bundle_frameworks(&resources),
+            Some(contents.join("Frameworks"))
+        );
+        assert_eq!(macos_bundle_speaker_resources(Path::new("release")), None);
+        assert_eq!(
+            macos_bundle_frameworks(Path::new("release/runtimes/speakers")),
+            None
+        );
+    }
+
+    #[test]
+    fn speaker_overlap_is_independent_of_repeated_boundaries() {
+        let span = |start_ms, end_ms, cluster| SpeakerSpan {
+            start_ms,
+            end_ms,
+            cluster,
+        };
+        let spans = [
+            span(100, 800, 0),
+            span(200, 400, 0),
+            span(100, 350, 1),
+            span(650, 950, 1),
+            span(800, 950, 2),
+            span(950, 1000, 3),
+        ];
+        assert_eq!(
+            overlapping_speech(&spans),
+            vec![
+                TimeRange {
+                    start_ms: 100,
+                    end_ms: 350
+                },
+                TimeRange {
+                    start_ms: 650,
+                    end_ms: 950
+                }
+            ]
+        );
+    }
 }

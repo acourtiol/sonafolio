@@ -64,8 +64,11 @@ printf '%s' '{"transcription":[{"offsets":{"from":12,"to":30000},"text":"Bonjour
             },
         )
         .unwrap();
-        for _ in 0..1600 {
-            writer.write_sample(0i16).unwrap();
+        // Keep this a decoder test. Digital silence intentionally bypasses the helper.
+        for i in 0..1600 {
+            writer
+                .write_sample(if i % 2 == 0 { 1i16 } else { -1 })
+                .unwrap();
         }
         writer.finalize().unwrap();
         for result in [
@@ -440,35 +443,5 @@ fn pinned_windows_packages_supply_usable_speech_engines() {
         if compute == Compute::Cpu {
             cpu = Some(path);
         }
-    }
-}
-
-#[test]
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-#[ignore = "requires an Apple Silicon Mac with a local MLX Whisper environment and weights"]
-fn real_mlx_transcribes_wav() {
-    let config = Configuration {
-        executable: std::env::var_os("SONAFOLIO_TEST_MLX_PYTHON")
-            .unwrap()
-            .into(),
-        model: std::env::var_os("SONAFOLIO_TEST_MLX_MODEL").unwrap().into(),
-        language: Some("fr".into()),
-        prompt: None,
-        runtime: Runtime::MlxWhisper,
-        fallbacks: Vec::new(),
-        timeout: Duration::from_secs(90),
-    };
-    let wav: PathBuf = std::env::var_os("SONAFOLIO_TEST_WAV").unwrap().into();
-    let streamed =
-        transcribe_wav_bytes_with_cancel(&config, fs::read(&wav).unwrap(), &AtomicBool::new(false));
-    for transcript in [transcribe(&config, &wav), streamed] {
-        let transcript = transcript.unwrap();
-        assert_eq!(transcript.backend, "mlx");
-        assert!(
-            transcript
-                .segments
-                .iter()
-                .any(|segment| !segment.text.trim().is_empty())
-        );
     }
 }

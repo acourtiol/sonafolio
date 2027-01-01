@@ -1,6 +1,4 @@
-use crate::catalog::{
-    Artifact, AssistantModel, EmbeddingModel, Family, ModelCandidate, artifacts, parakeet_artifacts,
-};
+use crate::catalog::{Artifact, AssistantModel, EmbeddingModel, Family, ModelCandidate, artifacts};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
@@ -161,7 +159,7 @@ pub fn download_model_with_accelerator(
     received: &AtomicU64,
 ) -> io::Result<()> {
     if accelerator == Some(SpeechAccelerator::OpenVino) {
-        if model.family == Family::Parakeet {
+        if model.family.openvino_name().is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "OpenVINO is available for Whisper Base and Small only.",
@@ -180,24 +178,6 @@ pub fn download_model_with_accelerator(
             ));
         }
         crate::openvino::download_model(&model.path, completed, cancelled, received)?;
-        return Ok(());
-    }
-    if model.family == Family::Parakeet {
-        let directory = model.path.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "Choose a model folder first.")
-        })?;
-        let mut completed = 0;
-        for artifact in parakeet_artifacts() {
-            download_artifact(
-                &directory.join(&artifact.file),
-                artifact,
-                cancelled,
-                |bytes| {
-                    received.store(completed + bytes, Ordering::Relaxed);
-                },
-            )?;
-            completed += artifact.bytes;
-        }
         return Ok(());
     }
     let artifact = model.artifact.ok_or_else(|| {
@@ -248,21 +228,10 @@ fn accelerator_artifact(
     family: Family,
     accelerator: SpeechAccelerator,
 ) -> Option<&'static Artifact> {
-    let slug = match family {
-        Family::TinyEnglish => "tiny.en",
-        Family::Base => "base",
-        Family::BaseEnglish => "base.en",
-        Family::Small => "small",
-        Family::SmallEnglish => "small.en",
-        Family::MediumEnglish => "medium.en",
-        Family::Turbo => "large-v3-turbo",
-        _ => return None,
-    };
-    let id = match accelerator {
-        SpeechAccelerator::CoreMl => format!("whisper-coreml-{slug}"),
-        SpeechAccelerator::OpenVino => return None,
-    };
-    artifacts().iter().find(|artifact| artifact.id == id)
+    match accelerator {
+        SpeechAccelerator::CoreMl => Some(family.whisper_artifacts().1),
+        SpeechAccelerator::OpenVino => None,
+    }
 }
 
 fn install_coreml_archive(
@@ -414,29 +383,6 @@ fn install_coreml_archive(
     Ok(())
 }
 
-pub(crate) fn verify_parakeet(directory: &Path, cancelled: &AtomicBool) -> io::Result<()> {
-    for artifact in parakeet_artifacts() {
-        let filename = Path::new(&artifact.file)
-            .file_name()
-            .expect("a Parakeet component has a file name");
-        let path = directory.join(filename);
-        File::open(path)
-            .and_then(|mut file| {
-                verify_contents(&mut file, artifact.bytes, &artifact.sha256, cancelled)
-            })
-            .map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!(
-                        "Parakeet model file {}: {error}",
-                        filename.to_string_lossy()
-                    ),
-                )
-            })?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod accelerator_archive_tests {
     use super::*;
@@ -491,6 +437,53 @@ mod accelerator_archive_tests {
 #[cfg(test)]
 mod staging_tests {
     use super::*;
+
+    #[test]
+    fn partial_copy_failure_restarts_cleanly_except_on_cancellation() {
+        let directory = tempfile::tempdir().unwrap();
+        let stage = staged_download(directory.path()).unwrap();
+        let path = directory.path().join("partial");
+        fs::write(&path, b"saved prefix").unwrap();
+        for cancelled in [true, false] {
+            let result = recover_prefix(&path, &stage, &AtomicBool::new(cancelled), || {
+                fs::write(stage.path(), b"broken")?;
+                Err(io::Error::other("test write error"))
+            });
+            if cancelled {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+                assert!(path.exists());
+            } else {
+                assert_eq!(result.unwrap(), 0);
+                assert_eq!(stage.as_file().metadata().unwrap().len(), 0);
+                assert!(!path.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn resumes_only_full_pinned_downloads_and_rechecks_the_prefix() {
+        let directory = tempfile::tempdir().unwrap();
+        let stage = staged_download(directory.path()).unwrap();
+        let digest = hex::encode(Sha256::digest(b"abcd"));
+        assert!(partial_path(&stage, 1 << 30, "../invalid", None).is_none());
+        assert!(partial_path(&stage, 1 << 30, &digest, Some(1)).is_none());
+        let path = partial_path(&stage, 1 << 30, &digest, None).unwrap();
+        fs::write(&path, b"ab").unwrap();
+        let cancelled = AtomicBool::new(true);
+        assert!(copy_partial(&path, &stage, 4, &cancelled).is_err());
+        assert!(path.exists());
+        cancelled.store(false, Ordering::Relaxed);
+        assert_eq!(copy_partial(&path, &stage, 4, &cancelled).unwrap(), 2);
+        OpenOptions::new()
+            .append(true)
+            .open(stage.path())
+            .unwrap()
+            .write_all(b"cd")
+            .unwrap();
+        verify_contents(&mut stage.reopen().unwrap(), 4, &digest, &cancelled).unwrap();
+        fs::write(stage.path(), b"xbcd").unwrap();
+        assert!(verify_contents(&mut stage.reopen().unwrap(), 4, &digest, &cancelled).is_err());
+    }
 
     #[test]
     fn retry_cleans_only_abandoned_owned_stages_and_keeps_active_downloads() {
@@ -777,6 +770,69 @@ pub fn stage_pinned(
     Ok(())
 }
 
+// Reuse a partial only for a complete, pinned large artifact. Copy into a
+// new private file so curl never writes through a pre-existing link. The
+// entire result, including the prefix, is verified before publication.
+fn partial_path(
+    stage: &DownloadedTemp,
+    bytes: u64,
+    hash: &str,
+    offset: Option<u64>,
+) -> Option<PathBuf> {
+    (offset.is_none()
+        && bytes >= 64 * 1024 * 1024
+        && hash.len() == 64
+        && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then(|| stage.path().with_file_name(format!("partial-{hash}")))
+}
+
+fn copy_partial(
+    path: &Path,
+    stage: &DownloadedTemp,
+    bytes: u64,
+    cancelled: &AtomicBool,
+) -> io::Result<u64> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() > 0 && meta.len() < bytes => meta,
+        _ => return Ok(0),
+    };
+    let mut source = File::open(path)?.take(metadata.len());
+    let mut target = stage.reopen()?;
+    let mut buffer = vec![0; 256 * 1024];
+    loop {
+        check_cancelled(cancelled)?;
+        let n = source.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        target.write_all(&buffer[..n])?;
+    }
+    drop(source);
+    let _ = fs::remove_file(path);
+    Ok(target.metadata()?.len())
+}
+
+fn recover_prefix(
+    path: &Path,
+    stage: &DownloadedTemp,
+    cancelled: &AtomicBool,
+    copy: impl FnOnce() -> io::Result<u64>,
+) -> io::Result<u64> {
+    match copy() {
+        Ok(length) => Ok(length),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Err(error),
+        Err(_) => {
+            check_cancelled(cancelled)?;
+            // A stale or unreadable cache entry cannot block a fresh install.
+            stage.as_file().set_len(0)?;
+            if fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+                let _ = fs::remove_file(path);
+            }
+            Ok(0)
+        }
+    }
+}
+
 fn fetch_range(
     url: &str,
     bytes: u64,
@@ -788,8 +844,18 @@ fn fetch_range(
 ) -> io::Result<DownloadedTemp> {
     check_cancelled(cancelled)?;
     let temporary = staged_download(directory)?;
+    let partial = partial_path(&temporary, bytes, sha256, offset);
+    let resume = match &partial {
+        Some(path) => recover_prefix(path, &temporary, cancelled, || {
+            copy_partial(path, &temporary, bytes, cancelled)
+        })?,
+        None => 0,
+    };
     let mut command = Command::new(curl_executable());
     command.arg("--disable");
+    if resume > 0 {
+        command.arg("--continue-at").arg(resume.to_string());
+    }
     // Retry transient CDN errors while retaining the same pinned revision and hash.
     if url.starts_with("https://huggingface.co/litert-community/")
         || url.starts_with("https://huggingface.co/FastFlowLM/")
@@ -864,6 +930,14 @@ fn fetch_range(
     if let Err(error) = result {
         let _ = child.kill();
         let _ = child.wait();
+        if let Some(path) = partial
+            && let Ok(meta) = temporary.as_file().metadata()
+            && meta.len() > resume
+            && meta.len() < bytes
+        {
+            // A concurrent transfer may already have saved its prefix.
+            let _ = temporary.persist_noclobber(path);
+        }
         return Err(error);
     }
 

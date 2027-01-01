@@ -37,7 +37,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("cpu", []) => Runtime::WhisperCpp { cpu_only: true },
         ("vulkan" | "rocm" | "cuda" | "metal", []) => Runtime::WhisperCpp { cpu_only: false },
         ("coreml", []) => Runtime::WhisperCppCoreMl,
-        ("mlx", []) => Runtime::MlxWhisper,
         ("openvino-npu", []) => Runtime::WhisperOpenVino {
             device: OpenVinoDevice::Npu,
         },
@@ -47,13 +46,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("fastflowlm-npu", []) => Runtime::FastFlowLmWhisper {
             fallback_model: None,
         },
-        ("parakeet", [directory]) => Runtime::Parakeet {
-            directory: PathBuf::from(directory).canonicalize()?,
-        },
         _ => return Err("Unsupported mode or runtime path".into()),
     };
     let expected = match mode {
-        "parakeet" => "cpu",
         "openvino-npu" | "fastflowlm-npu" => "npu",
         _ => mode,
     };
@@ -68,7 +63,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let configuration = Configuration {
         executable: PathBuf::from(engine).canonicalize()?,
         model: PathBuf::from(weights).canonicalize()?,
-        language: (language != "auto" && mode != "parakeet").then(|| language.to_owned()),
+        language: (language != "auto").then(|| language.to_owned()),
         prompt: None,
         runtime,
         fallbacks: Vec::new(),
@@ -118,7 +113,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "persistent_seconds": persistent_seconds,
             "reuses_loaded_helper": matches!(
                 configuration.runtime,
-                Runtime::Parakeet { .. } | Runtime::FastFlowLmWhisper { .. }
+                Runtime::FastFlowLmWhisper { .. }
             ),
             "segments": segments,
         }))?

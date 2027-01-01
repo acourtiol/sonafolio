@@ -1,6 +1,8 @@
 //! Redetect language across a long Whisper track. Whisper chooses one language per
 //! invocation, even when its decoder history is disabled.
 
+pub(super) mod silence;
+
 use super::{DecodeControl, Input, Transcriber, Transcript, strip_duplicate_prefix};
 use hound::{SampleFormat, WavReader, WavWriter};
 use std::{
@@ -49,12 +51,15 @@ impl Transcriber<'_> {
         let timeout = self.config.timeout;
         let mut run = || {
             let windows = plan(&mut reader, cancelled, started, timeout)?;
-            // Defer all-silence input to the existing one-shot path.
+            // A verified all-zero track needs no decoder process.
             if windows.is_empty() {
-                return Ok(None);
+                progress(100);
+                return Ok(Some(silence::empty_transcript(self.config)));
             }
             let scratch = tempfile::tempdir()?;
             let mut config = self.config.clone();
+            #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+            let mut server = None;
             let mut transcript = None;
             // The macOS CLI redetects language for each file while reusing the model.
             // Keep the batch small for progress updates and bounded temporary audio.
@@ -93,6 +98,8 @@ impl Transcriber<'_> {
                     offline: true,
                     retry,
                     windowed: true,
+                    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+                    server: server.take(),
                     extra_files: &files[1..],
                     ..Default::default()
                 };
@@ -139,6 +146,10 @@ impl Transcriber<'_> {
                     }
                     output?
                 };
+                #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+                {
+                    server = control.server.take();
+                }
                 for (window, output) in batch
                     .iter()
                     .zip(std::iter::once(first).chain(control.extra_results))
@@ -335,6 +346,49 @@ mod tests {
             Duration::from_secs(5),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn long_digital_silence_returns_without_starting_whisper() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("silence.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: RATE,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        };
+        let mut wav = WavWriter::create(&path, spec).unwrap();
+        for _ in 0..(MAX_WINDOW + RATE) {
+            wav.write_sample(0_i16).unwrap();
+        }
+        wav.finalize().unwrap();
+        let config = crate::Configuration {
+            executable: scratch.path().join("missing-whisper-cli"),
+            model: Path::new("ggml-large-v3-turbo-q8_0.bin").to_owned(),
+            language: None,
+            prompt: None,
+            runtime: crate::Runtime::WhisperCpp { cpu_only: true },
+            fallbacks: Vec::new(),
+            timeout: Duration::from_secs(5),
+        };
+        let mut progress = 0;
+        let output = Transcriber::new(&config)
+            .transcribe_offline_file(&path, &AtomicBool::new(false), false, &mut |value| {
+                progress = value;
+            })
+            .unwrap();
+        assert!(output.segments.is_empty());
+        assert_eq!(output.model, "large-v3-turbo");
+        assert!(output.backend.is_empty());
+        assert_eq!(progress, 100);
+
+        let cancelled = AtomicBool::new(true);
+        let error = Transcriber::new(&config)
+            .transcribe_offline_file(&path, &cancelled, false, &mut |_| {})
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Catalog model inventory and removal from the app's managed download directory.
 
-use crate::catalog::{AssistantModel, EmbeddingModel, Family, artifacts, parakeet_artifacts};
+use crate::catalog::{AssistantModel, EmbeddingModel, Family, artifacts};
 use std::{
     fs::{self, Metadata, OpenOptions},
     io,
@@ -49,29 +49,9 @@ impl SlideTextModel {
 impl CatalogModel {
     fn artifacts(self) -> Vec<(&'static str, u64)> {
         let files = match self {
-            Self::Speech(Family::Parakeet) => parakeet_artifacts().collect(),
             Self::Speech(family) => {
-                let mut files: Vec<_> = family
-                    .artifact_ids()
-                    .iter()
-                    .filter_map(|id| artifacts().iter().find(|artifact| artifact.id == *id))
-                    .collect();
-                let accelerator_ids: &[&str] = match family {
-                    Family::TinyEnglish => &["whisper-coreml-tiny.en"],
-                    Family::Base => &["whisper-coreml-base"],
-                    Family::BaseEnglish => &["whisper-coreml-base.en"],
-                    Family::Small => &["whisper-coreml-small"],
-                    Family::SmallEnglish => &["whisper-coreml-small.en"],
-                    Family::MediumEnglish => &["whisper-coreml-medium.en"],
-                    Family::Turbo => &["whisper-coreml-large-v3-turbo"],
-                    _ => &[],
-                };
-                files.extend(
-                    accelerator_ids
-                        .iter()
-                        .filter_map(|id| artifacts().iter().find(|artifact| artifact.id == *id)),
-                );
-                files
+                let (weights, encoder) = family.whisper_artifacts();
+                vec![weights, encoder]
             }
             Self::Assistant(model) => vec![model.artifact()],
             Self::Search(model) => vec![model.artifact()],
@@ -88,23 +68,14 @@ impl CatalogModel {
             .collect()
     }
 
-    fn complete(self, matches: impl IntoIterator<Item = bool>) -> bool {
-        let mut matches = matches.into_iter();
-        if self == Self::Speech(Family::Parakeet) {
-            matches.all(|matches| matches)
-        } else {
-            matches.any(|matches| matches)
-        }
-    }
-
     /// External and bundled models can be used from their existing locations.
     pub fn installed_in(self, directory: &Path) -> bool {
-        self.complete(self.artifacts().into_iter().map(|(filename, bytes)| {
+        self.artifacts().into_iter().any(|(filename, bytes)| {
             directory
                 .join(filename)
                 .metadata()
                 .is_ok_and(|info| info.is_file() && info.len() == bytes)
-        }))
+        })
     }
 
     pub fn download_bytes(self) -> u64 {
@@ -113,11 +84,7 @@ impl CatalogModel {
             .into_iter()
             .filter(|(filename, _)| !filename.contains("-encoder"))
             .map(|(_, size)| size);
-        if self == Self::Speech(Family::Parakeet) {
-            files.sum()
-        } else {
-            files.min().unwrap_or_default()
-        }
+        files.min().unwrap_or_default()
     }
 
     /// Read only the pinned paths in the dedicated download directory.
@@ -141,7 +108,7 @@ impl CatalogModel {
             // Older versions can leave a resumable partial beside the pinned file.
             paths.push(root.join(relative));
             paths.push(root.join(relative.with_added_extension("partial")));
-            if matches!(self, Self::Speech(family) if family != Family::Parakeet)
+            if matches!(self, Self::Speech(_))
                 && let Some(artifact) = artifacts()
                     .iter()
                     .find(|artifact| artifact.file == filename)
@@ -315,32 +282,6 @@ mod tests {
             .download_bytes()
             .unwrap();
         assert_eq!(model.download_bytes(), model_bytes);
-    }
-
-    #[test]
-    fn reviewed_removal_keeps_unknown_files_and_declines_changed_downloads() {
-        // macOS may alias its temporary directory through /var.
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let model = CatalogModel::Speech(Family::Parakeet);
-        let files = model.artifacts();
-        let encoder = root.join(files[0].0);
-        let partial = root.join(files[1].0).with_added_extension("partial");
-        let unrelated = root.join("custom-model.gguf");
-        fs::create_dir_all(encoder.parent().unwrap()).unwrap();
-        fs::write(&encoder, b"encoder").unwrap();
-        fs::write(&partial, b"partial file").unwrap();
-        fs::write(&unrelated, b"custom").unwrap();
-        let reviewed = model.inspect_downloads(&root).unwrap();
-        assert_eq!(reviewed.bytes(), 19);
-        fs::write(&partial, b"longer partial data").unwrap();
-        assert!(reviewed.remove(&root).is_err());
-        assert!(encoder.exists());
-        assert!(partial.exists());
-        let current = model.inspect_downloads(&root).unwrap();
-        assert!(current.remove(&root).unwrap().is_none());
-        assert!(!encoder.exists() && !partial.exists());
-        assert_eq!(fs::read(unrelated).unwrap(), b"custom");
     }
 
     #[cfg(unix)]

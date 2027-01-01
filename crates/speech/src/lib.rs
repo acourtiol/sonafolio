@@ -3,6 +3,9 @@ pub mod calibration;
 mod calibration_profiles;
 mod calibration_usage;
 pub mod catalog;
+pub mod cohere;
+pub mod cohere_install;
+mod cohere_native;
 mod download;
 #[cfg(target_os = "linux")]
 mod linux_process_socket;
@@ -10,9 +13,8 @@ pub mod managed_runtime;
 pub mod model_storage;
 mod offline;
 pub mod openvino;
-mod parakeet;
-mod parakeet_audio;
 mod publisher_models;
+pub mod quiet;
 pub mod routing;
 pub mod runtime_tools;
 pub use download::{
@@ -25,7 +27,7 @@ pub use openvino::OpenVinoDevice;
 use serde::Deserialize;
 use std::{
     fs::{self, File},
-    io::{self, BufReader, Read, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -40,9 +42,7 @@ use std::{
 #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 mod whisper_server;
 
-pub const PARAKEET_MODEL_ID: &str = "parakeet-tdt-0.6b-v3";
-
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Configuration {
     pub executable: PathBuf,
     pub model: PathBuf,
@@ -54,7 +54,7 @@ pub struct Configuration {
     pub timeout: Duration,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RuntimeFallback {
     pub executable: PathBuf,
     pub cpu_only: bool,
@@ -62,6 +62,12 @@ pub struct RuntimeFallback {
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Runtime {
+    Cohere {
+        library: PathBuf,
+        device: String,
+        nano: bool,
+        fallback: Box<Configuration>,
+    },
     WhisperCpp {
         cpu_only: bool,
     },
@@ -77,13 +83,9 @@ pub enum Runtime {
     WhisperOpenVino {
         device: OpenVinoDevice,
     },
-    MlxWhisper,
-    Parakeet {
-        directory: PathBuf,
-    },
 }
 
-pub const fn supports_mlx() -> bool {
+pub const fn is_apple_silicon() -> bool {
     cfg!(all(target_os = "macos", target_arch = "aarch64"))
 }
 
@@ -233,12 +235,14 @@ impl Input<'_> {
 pub struct Transcriber<'a> {
     config: &'a Configuration,
     fallback: Option<Configuration>,
-    parakeet: Option<parakeet::ParakeetSession>,
+    cohere: Option<cohere::Session>,
     fastflowlm: Option<managed_runtime::fastflowlm::Session>,
 }
 
 #[derive(Default)]
 struct DecodeControl<'a> {
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    server: Option<whisper_server::Session>,
     offline: bool,
     retry: bool,
     windowed: bool,
@@ -267,9 +271,9 @@ impl DecodeControl<'_> {
             ]);
             if self.retry {
                 command.arg("--no-fallback");
-            } else if !self.windowed
-                && let Some(vad) = download::verified_whisper_vad(&config.model, cancelled)
-            {
+            } else if let Some(vad) = download::verified_whisper_vad(&config.model, cancelled) {
+                // Even short Detect windows may contain room tone. The verified
+                // detector handles those, with padding for short responses.
                 command
                     .args(["--vad", "--vad-speech-pad-ms", "160", "--vad-model"])
                     .arg(vad);
@@ -283,7 +287,7 @@ impl<'a> Transcriber<'a> {
         Self {
             config,
             fallback: None,
-            parakeet: None,
+            cohere: None,
             fastflowlm: None,
         }
     }
@@ -332,13 +336,57 @@ impl<'a> Transcriber<'a> {
         cancelled: &AtomicBool,
         control: &mut DecodeControl<'_>,
     ) -> io::Result<Transcript> {
-        if matches!(self.config.runtime, Runtime::Parakeet { .. }) {
-            return match input {
-                Input::File(path) => {
-                    self.transcribe_parakeet(BufReader::new(File::open(path)?), cancelled)
+        if let Runtime::Cohere { nano, fallback, .. } = &self.config.runtime {
+            if self.fallback.is_none() {
+                let attempt = (|| {
+                    if self.cohere.is_none() {
+                        self.cohere = Some(cohere::Session::start(self.config, cancelled)?);
+                    }
+                    let engine = self.cohere.as_mut().unwrap();
+                    let out = match input {
+                        Input::Pipe(bytes) => engine.live(Arc::clone(bytes), cancelled)?,
+                        Input::File(path) => engine.transcribe(path, cancelled, &mut |_| {})?,
+                    };
+                    let segments = match (out.words.first(), out.words.last()) {
+                        (Some(first), Some(last)) => vec![Segment {
+                            text: out.text,
+                            start_ms: first.start_ms,
+                            end_ms: last.end_ms,
+                        }],
+                        _ => Vec::new(),
+                    };
+                    Ok(Transcript {
+                        segments,
+                        language: self.config.language.clone(),
+                        backend: engine.device().to_owned(),
+                        initialized_ggml_backend: None,
+                        weights_file: self
+                            .config
+                            .model
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                        model: if *nano {
+                            "cohere-transcribe-2.0-nano"
+                        } else {
+                            "cohere-transcribe-2.0"
+                        }
+                        .into(),
+                    })
+                })();
+                match attempt {
+                    Ok(result) => return Ok(result),
+                    Err(error) if cancelled.load(Ordering::Acquire) => return Err(error),
+                    Err(_) => {
+                        self.cohere.take();
+                        let mut backup = (**fallback).clone();
+                        backup.timeout = backup.timeout.min(self.config.timeout);
+                        self.fallback = Some(backup);
+                    }
                 }
-                Input::Pipe(bytes) => self.transcribe_parakeet(&bytes[..], cancelled),
-            };
+            }
+            return transcribe_whisper(fallback, input, cancelled, &mut self.fallback, control);
         }
         if self.fallback.is_none()
             && matches!(self.config.runtime, Runtime::FastFlowLmWhisper { .. })
@@ -476,81 +524,6 @@ impl<'a> Transcriber<'a> {
             ),
         }
     }
-
-    fn transcribe_parakeet(
-        &mut self,
-        audio: impl Read,
-        cancelled: &AtomicBool,
-    ) -> io::Result<Transcript> {
-        let started = Instant::now();
-        let time_left = || parakeet_time_left(self.config, started, cancelled);
-        time_left()?;
-        let mut session = self.parakeet.take();
-        let segments = parakeet_audio::transcribe(audio, |samples| {
-            if session.is_none() {
-                session = Some(load_parakeet(self.config, started, cancelled)?);
-            }
-            session.as_mut().expect("model session is ready").decode(
-                samples,
-                time_left()?,
-                cancelled,
-            )
-        })?;
-        self.parakeet = session;
-        Ok(Transcript {
-            segments,
-            language: None,
-            backend: "cpu".into(),
-            initialized_ggml_backend: None,
-            weights_file: self
-                .config
-                .model
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            model: PARAKEET_MODEL_ID.into(),
-        })
-    }
-}
-
-fn load_parakeet(
-    config: &Configuration,
-    started: Instant,
-    cancelled: &AtomicBool,
-) -> io::Result<parakeet::ParakeetSession> {
-    let Runtime::Parakeet { directory } = &config.runtime else {
-        unreachable!("only the Parakeet runtime loads this model");
-    };
-    download::verify_parakeet(&config.model, cancelled)?;
-    parakeet::ParakeetSession::new(
-        &config.executable,
-        directory,
-        &config.model,
-        parakeet_time_left(config, started, cancelled)?,
-        cancelled,
-    )
-}
-
-fn parakeet_time_left(
-    config: &Configuration,
-    started: Instant,
-    cancelled: &AtomicBool,
-) -> io::Result<Duration> {
-    if cancelled.load(Ordering::Relaxed) {
-        return Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "transcription cancelled",
-        ));
-    }
-    let remaining = config
-        .timeout
-        .saturating_sub(started.elapsed())
-        .min(Duration::from_secs(120));
-    if remaining.is_zero() {
-        return Err(timeout(&config.runtime));
-    }
-    Ok(remaining)
 }
 
 fn transcribe_whisper(
@@ -568,11 +541,14 @@ fn transcribe_whisper(
         ));
     }
     let started = Instant::now();
+    if !control.windowed && offline::silence::digital_zero(input, cancelled, config.timeout)? {
+        if let Some(progress) = &mut control.progress {
+            progress(100);
+        }
+        return Ok(offline::silence::empty_transcript(config));
+    }
     let mut result = transcribe_once_with_control(config, input, cancelled, started, None, control);
-    if matches!(
-        config.runtime,
-        Runtime::WhisperCpp { cpu_only: true } | Runtime::MlxWhisper | Runtime::Parakeet { .. }
-    ) {
+    if matches!(config.runtime, Runtime::WhisperCpp { cpu_only: true }) {
         return result;
     }
     let mut failures = Vec::new();
@@ -875,9 +851,6 @@ fn timeout(runtime: &Runtime) -> io::Error {
 }
 
 fn observed_backend(runtime: &Runtime, log: &str) -> &'static str {
-    if *runtime == Runtime::MlxWhisper {
-        return "mlx";
-    }
     if let Runtime::WhisperOpenVino { device } = runtime {
         return if log.lines().any(|line| {
             line.trim() == format!("sonafolio-openvino: executed on {}", device.argument())
@@ -952,8 +925,8 @@ fn initialized_ggml_backend(log: &str) -> Option<&'static str> {
 }
 
 impl Runtime {
-    pub fn supports_vocabulary_prompt(&self) -> bool {
-        !matches!(self, Self::Parakeet { .. })
+    pub const fn supports_vocabulary_prompt(&self) -> bool {
+        true
     }
 
     fn label(&self) -> &'static str {
@@ -967,8 +940,7 @@ impl Runtime {
             Self::WhisperOpenVino {
                 device: OpenVinoDevice::Gpu,
             } => "OpenVINO GPU",
-            Self::MlxWhisper => "MLX Whisper",
-            Self::Parakeet { .. } => "Parakeet",
+            Self::Cohere { .. } => "Cohere Transcribe 2",
         }
     }
 }
@@ -1024,47 +996,6 @@ fn command_for(
             let (weights, model) = whisper_model_identity(&config.model);
             Ok((command, weights, model))
         }
-        Runtime::MlxWhisper => {
-            if !supports_mlx() {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "MLX Whisper requires Apple Silicon macOS.",
-                ));
-            }
-            let directory = config.model.canonicalize()?;
-            if !directory.join("config.json").is_file() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Choose a local MLX Whisper model folder containing config.json.",
-                ));
-            }
-            let mut candidates = ["model.safetensors", "weights.safetensors", "weights.npz"]
-                .into_iter()
-                .filter(|name| directory.join(name).is_file());
-            let weights_file = candidates.next().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "The model folder has no MLX Whisper weights.",
-                )
-            })?;
-            // Some releases of mlx-whisper use a different priority for these filenames.
-            if candidates.next().is_some() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Choose an MLX model folder with one weights file.",
-                ));
-            }
-            command
-                .args(["-I", "-c", include_str!("mlx_whisper.py")])
-                .arg(wav)
-                .arg(directory)
-                .arg(output)
-                .arg(config.language.as_deref().unwrap_or(""))
-                .arg(config.prompt.as_deref().unwrap_or(""))
-                .env("HF_HUB_OFFLINE", "1")
-                .env("HF_HUB_DISABLE_TELEMETRY", "1");
-            Ok((command, weights_file.into(), selected.into_owned()))
-        }
         Runtime::WhisperOpenVino { device } => {
             if !openvino::model_is_installed(&config.model) {
                 return Err(io::Error::new(
@@ -1072,23 +1003,7 @@ fn command_for(
                     "Download the matching OpenVINO Whisper model before transcribing.",
                 ));
             }
-            let script = config
-                .executable
-                .parent()
-                .filter(|path| path.is_absolute())
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "OpenVINO Python path must be absolute.",
-                    )
-                })?
-                .join("sonafolio_openvino.py");
-            if !config.executable.is_file() || !script.is_file() {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "The bundled Intel OpenVINO runtime is unavailable.",
-                ));
-            }
+            let mut command = openvino::command(&config.executable)?;
             let model = openvino::model_directory(&config.model)?.canonicalize()?;
             if !model.is_dir() {
                 return Err(io::Error::new(
@@ -1097,8 +1012,6 @@ fn command_for(
                 ));
             }
             command
-                .args(["-I", "-B"])
-                .arg(script)
                 .args(["--device", device.argument(), "--model"])
                 .arg(&model)
                 .args(["--input"])
@@ -1115,7 +1028,7 @@ fn command_for(
                 openvino::model_name(&config.model)?.to_owned(),
             ))
         }
-        Runtime::Parakeet { .. } => unreachable!("Parakeet uses the persistent speech helper"),
+        Runtime::Cohere { .. } => Err(io::Error::other("Cohere requires its isolated helper")),
         Runtime::FastFlowLmWhisper { .. } => {
             unreachable!("FastFlowLM uses its private server session")
         }

@@ -108,17 +108,7 @@ fn manifest() -> &'static Manifest {
 
 /// Pick the matching OpenVINO export beside the ordinary Whisper weights.
 pub fn model_directory(weights: &Path) -> io::Result<PathBuf> {
-    let family = catalog::model_family(weights).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "OpenVINO supports Whisper Base and Small models.",
-        )
-    })?;
-    let manifest_family = match family {
-        Family::Base | Family::BaseEnglish => "base",
-        Family::Small | Family::SmallEnglish => "small",
-        _ => return Err(unsupported_family()),
-    };
+    let manifest_family = model_name(weights)?;
     let parent = weights
         .parent()
         .filter(|path| path.is_absolute())
@@ -134,11 +124,9 @@ pub fn model_directory(weights: &Path) -> io::Result<PathBuf> {
 }
 
 pub fn model_name(weights: &Path) -> io::Result<&'static str> {
-    match catalog::model_family(weights).ok_or_else(unsupported_family)? {
-        Family::Base | Family::BaseEnglish => Ok("base"),
-        Family::Small | Family::SmallEnglish => Ok("small"),
-        _ => Err(unsupported_family()),
-    }
+    catalog::model_family(weights)
+        .and_then(Family::openvino_name)
+        .ok_or_else(unsupported_family)
 }
 
 pub fn model_download_bytes(weights: &Path) -> io::Result<u64> {
@@ -222,6 +210,24 @@ pub fn download_model(
 }
 
 pub fn probe(python: &Path) -> io::Result<ProbeResult> {
+    let mut command = command(python)?;
+    command
+        .arg("--probe")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = crate::runtime_tools::probe_output(&mut command, PROBE_TIMEOUT, MAX_PROBE_OUTPUT)?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "OpenVINO device probe failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    parse_probe(&output.stdout)
+}
+
+/// Build an isolated invocation of the pinned OpenVINO adapter.
+pub(crate) fn command(python: &Path) -> io::Result<Command> {
     let script = python
         .parent()
         .filter(|path| path.is_absolute())
@@ -239,26 +245,13 @@ pub fn probe(python: &Path) -> io::Result<ProbeResult> {
         ));
     }
     let mut command = Command::new(python);
-    command
-        .args(["-I", "-B"])
-        .arg(script)
-        .arg("--probe")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.args(["-I", "-B"]).arg(script);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
-    let output = crate::runtime_tools::probe_output(&mut command, PROBE_TIMEOUT, MAX_PROBE_OUTPUT)?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "OpenVINO device probe failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    parse_probe(&output.stdout)
+    Ok(command)
 }
 
 fn parse_probe(bytes: &[u8]) -> io::Result<ProbeResult> {
@@ -402,6 +395,28 @@ mod tests {
         assert_eq!(probe.runtime, "openvino");
         assert!(parse_probe(br#"{"runtime":"openvino","devices":["CPU"]}"#).is_err());
         assert!(parse_probe(br#"{"runtime":"other","devices":["GPU"]}"#).is_err());
+    }
+
+    #[test]
+    fn adapter_command_rejects_missing_or_relative_runtime_paths() {
+        assert_eq!(
+            command(Path::new("python")).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let python = directory.path().join("python");
+        fs::write(&python, "#!/bin/sh\nexit 0\n").unwrap();
+        assert_eq!(
+            command(&python).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        fs::write(
+            directory.path().join("sonafolio_openvino.py"),
+            "# adapter\n",
+        )
+        .unwrap();
+        let command = command(&python).unwrap();
+        assert_eq!(command.get_program(), python.as_os_str());
     }
 
     #[test]

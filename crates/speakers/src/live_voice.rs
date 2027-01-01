@@ -8,7 +8,7 @@ use super::{Backend, Runtime, check_helper, stop_helper};
 use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -85,19 +85,13 @@ impl LiveVoiceStream {
         Runtime::from_directory(runtime)?;
         check_cancelled(&cancelled)?;
 
-        let mut command = Command::new(helper);
-        backend.apply(&mut command);
+        let mut command = super::speaker_command(helper, backend);
         command
             .arg("--live-voice-stream")
             .arg(runtime)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
         let mut child = command.spawn()?;
         let Some(input) = child.stdin.take() else {
             stop_helper(&mut child);
